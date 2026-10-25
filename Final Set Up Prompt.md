@@ -266,21 +266,30 @@ What the filters do: every MCP `env` and `headers` value, every argument after a
 
 ## Part E — Inventory on 2026-10-25 (reference; the bundle is the source of truth)
 
-Facts from this claude.ai account (read by Claude on 2026-10-25) and from the plugin list you sent from this PC. A different claude.ai account on the new PC → add these by hand; same account → they arrive on sign-in (skills and plugins sync in terminal sessions from Claude Code v2.1.273; connectors appear in `/mcp`).
+Facts from this claude.ai account (read by Claude on 2026-10-25 twice: in a claude.ai cloud session, then in the Code tab on this PC), from this PC's files (`~/.claude/`, `%APPDATA%\Claude\`) and from the plugin list you sent. A different claude.ai account on the new PC → add the claude.ai rows by hand; same account → they arrive on sign-in (skills and plugins sync in terminal sessions from Claude Code v2.1.273; connectors appear in `/mcp`). PC rows travel in the bundle.
 
 | kind | name | state / source | on a new account |
 |---|---|---|---|
-| claude.ai connector | Cloudflare Developer Platform | installed, connect incomplete | add at claude.ai/customize/connectors, then sign in |
-| claude.ai connector | Gmail | installed, not connected | same |
-| claude.ai connector | Google Calendar | installed, not connected | same |
-| claude.ai connector | Google Drive | installed, not connected | same |
-| claude.ai connector | Postman | installed, connect incomplete | same |
-| claude.ai skill | reference-consolidator | your own skill (enabled) | upload it again in the claude.ai skills settings (keep a copy of its folder) |
-| claude.ai skills | docs, google-workspace, computer-use, chrome-browser, built-in-browser, deep-research, import-memory, morning, learn, skill-creator, mcp-builder, algorithmic-art, xlsx, pptx, pdf, docx | Anthropic skills (enabled) | turn on in the claude.ai skills settings; availability depends on plan: unknown |
-| claude.ai plugin | cowork-plugin-management | linked to the account (your list; this cloud session's plugin listing returned none: unverified) | turn on again on claude.ai |
-| Claude Code plugin (this PC, user scope) | superpowers, postman, github, serena, playwright, unity, superdesign, feature-dev, frontend-design, mcp-apps, mcp-server-dev, mcp-tunnels, microsoft-docs, modern-web-guidance, plugin-dev, playground, skill-creator, preset-cli-skills | all from `claude-plugins-official` (your list) | the bundle installs them; manual fallback below |
+| claude.ai connector | Claude Docs | installed, connected | add at claude.ai/customize/connectors |
+| claude.ai connector | visualize | installed, connected | same |
+| claude.ai connector | Cloudflare Developer Platform | installed, connect incomplete (cloud read; not in the Code-tab list) | add at claude.ai/customize/connectors, then sign in |
+| claude.ai connector | Gmail | installed, not connected (cloud read; not in the Code-tab list) | same |
+| claude.ai connector | Google Calendar | installed, not connected (cloud read; not in the Code-tab list) | same |
+| claude.ai connector | Google Drive | installed, not connected (cloud read; not in the Code-tab list) | same |
+| claude.ai connector | Postman | installed, connect incomplete (cloud read; not in the Code-tab list) | same |
+| claude.ai skill | reference-consolidator | your own skill (enabled in the cloud read; not in the Code-tab list: disabled or removed?) | upload it again in the claude.ai skills settings (keep a copy of its folder) |
+| claude.ai skills | docs, google-workspace, computer-use, chrome-browser, built-in-browser, deep-research, import-memory, morning, learn, skill-creator, mcp-builder, algorithmic-art, xlsx, pptx, pdf, docx | Anthropic skills (enabled; mcp-builder not in the Code-tab list) | turn on in the claude.ai skills settings; availability depends on plan: unknown |
+| Anthropic skills (Code tab only) | consolidate-memory, explain-usage, setup-claude | shown in Code sessions as `anthropic-skills:*`, not in the claude.ai skills list | none to add: they come with the app or account (unverified) |
+| claude.ai plugins (knowledge work) | bio-research, cowork-plugin-management, data, design, engineering, finance, legal, marketing, operations, product-management, productivity, sales, small-business | enabled on the account | turn on again on claude.ai, then sign in to the connectors each one needs |
+| claude.ai plugin | vellum (local design mock-ups, no account) | enabled on the account | same |
+| claude.ai plugins (also installed in Claude Code here) | superdesign, postman, mcp-apps, microsoft-docs, serena, feature-dev, frontend-design, plugin-dev, mcp-server-dev, mcp-tunnels, playground, playwright, github, unity, modern-web-guidance | linked to the account | turn on again on claude.ai; the bundle installs the Claude Code copies anyway |
+| Claude Code plugin (this PC, user scope) | superpowers, postman, github, serena, playwright, unity, superdesign, feature-dev, frontend-design, mcp-apps, mcp-server-dev, mcp-tunnels, microsoft-docs, modern-web-guidance, plugin-dev, playground, skill-creator | all from `claude-plugins-official`, all enabled (`installed_plugins.json`) | the bundle installs them; manual fallback below |
+| Claude Code plugin (your list only) | preset-cli-skills | not installed on this PC (`installed_plugins.json`) | fallback line may fail; skip if it does |
+| Claude Code marketplace | claude-plugins-official (GitHub `anthropics/claude-plugins-official`), superpowers-dev (git `https://github.com/obra/superpowers.git`, no plugin installed from it) | `known_marketplaces.json` | the bundle adds both; fallback adds only the first |
+| Claude Code user skills (this PC) | audit-swarm-to-fix-batches, client-content-guard, flake-triage, gate-and-ci-verdict, gated-ship, licensed-asset-sourcing, owner-report, parallel-helpers, program-ledger, session-closeout, usage-pacing-and-stable-stop, visual-safe-deploy, web-quality-audit, windows-agent-traps, windows-dev-env, wired-one-end-hunter, worktree-item-pipeline (+ `SKILLS-INDEX.md`) | your own, `~/.claude/skills/` | the bundle copies them (`files/`); without a bundle copy the folder; `~/.claude/skills-evals/` is not in the bundle: copy it by hand if wanted |
+| Claude Desktop MCP server (this PC) | playwright (`npx -y @playwright/mcp@latest`) | `claude_desktop_config.json`; no desktop extensions installed | the bundle carries it (`desktop-mcp.json`) |
 
-Status on the source PC (your list): postman → not signed in (`/mcp` to authorize); github → failed to connect (bad auth header); serena → failed to connect (connection closed). Causes not verified here: unknown. On the new PC these three need the same sign-in or fix after import.
+Status in the Code tab on this PC (2026-10-25): connected → playwright, microsoft-learn, small-business gmail, google-calendar, google-drive and shopify, bio-research pubmed, biorxiv, consensus, c-trials, chembl and ot; needs sign-in (`/mcp`) → postman and most other knowledge-work plugin connectors; failed (auth server lacks dynamic client registration) → github, asana, pagerduty, bigquery, owkin, box, hubspot, xero, zoom; failed (no URL configured) → the plugins' own gmail, google calendar, google drive, snowflake, databricks and benchling entries; serena → connection closed; definite → endpoint not found. Causes not fixed here. On the new PC these need the same sign-in or fix after import.
 
 Manual fallback without a bundle (Git Bash or pwsh, outside a Claude session, user scope):
 ```
