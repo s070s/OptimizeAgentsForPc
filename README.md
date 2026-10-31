@@ -21,7 +21,7 @@ pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1 -D
 pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1
 ```
 
-Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login`, `/mcp` for github), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps; `-IncludeChrome` adds Chrome.
+Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login`), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps; `-IncludeChrome` adds Chrome.
 
 Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay.
 

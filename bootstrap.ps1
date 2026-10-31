@@ -229,7 +229,7 @@ if (-not $SkipPlugins) { Install-Plugin }
 Write-Output "--- summary: $($Counts.created) created, $($Counts.replaced) replaced (backed up as *.bak-$Timestamp), $($Counts.unchanged) unchanged"
 foreach ($issue in $Issues) { Write-Output "issue: $issue" }
 $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload')
-$ManualSteps.Add('sign in: `claude` then `/login`; `gh auth login`; `/mcp` for the github plugin')
+$ManualSteps.Add('sign in: `claude` then `/login`; `gh auth login`')
 $ManualSteps.Add("optional antivirus exclusion for $env:TEMP\claude (holds browser-profiles) and the toolchain folders")
 Write-Output '--- steps only you can do'
 foreach ($step in $ManualSteps) { Write-Output "- $step" }
