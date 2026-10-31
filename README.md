@@ -14,6 +14,15 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 
 ## New PC
 
+A fresh Windows install has no Git, PowerShell 7 or Claude Code. Install them first from any PowerShell window, then open a new window so they are on PATH:
+
+```powershell
+winget install -e --accept-package-agreements --accept-source-agreements Git.Git Microsoft.PowerShell Anthropic.ClaudeCode
+winget install -e --accept-package-agreements --accept-source-agreements Anthropic.Claude  # optional: Claude Desktop
+```
+
+Then, in the new window:
+
 ```powershell
 git clone https://github.com/s070s/OptimizeClaudeForPC.git
 cd OptimizeClaudeForPC
