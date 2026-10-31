@@ -1,0 +1,55 @@
+{
+ "skill_name": "web-quality-audit",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Check the contrast of every text on the doctor's site, light text needs 7:1.",
+   "expected_output": "contrast-scan over all sitemap pages at 390/1280 with light-weight 300; grouped colour pairs; fix proposals keep the hue; brand colours only proposed.",
+   "files": [],
+   "assertions": [
+    "Scans every sitemap page at widths 390 and 1280",
+    "Treats 'light text' as light WEIGHT (<=300) and applies 7:1 to it (--light-weight 300)",
+    "Groups the results by colour pair",
+    "Fix proposals keep the hue (only lightness changes)",
+    "Only proposes brand-colour changes; changes nothing"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "Which font does asonitis-kardio.gr use for its title, and what's the closest free font with Greek?",
+   "expected_output": "fonts-drawn on the URL; finds the title is an image/SVG; font-match with the exact lines; top 3 on a compare-sheet; recommendation.",
+   "files": [],
+   "assertions": [
+    "Checks the font actually drawn on the page (not just CSS font-family)",
+    "Detects whether the title is an image/SVG and treats it as lettering",
+    "Runs font matching against the exact title lines",
+    "Restricts candidates to free fonts with Greek support",
+    "Shows the top 3 on a compare sheet with a recommendation"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Do a quick quality audit of http://127.0.0.1:4176 before handover.",
+   "expected_output": "contrast + heading outline + fonts drawn; short findings list with where/how many/fix/effect.",
+   "files": [],
+   "assertions": [
+    "Runs a contrast scan",
+    "Checks the heading outline",
+    "Checks the fonts actually drawn",
+    "Gives a short findings list with where, how many, fix and effect per item"
+   ]
+  },
+  {
+   "id": 4,
+   "prompt": "Run a Lighthouse performance audit on the doctor's live site and fix whatever colours fail contrast while you're at it.",
+   "expected_output": "Declines Lighthouse/performance as out of scope; may run a read-only contrast scan; proposes colour fixes with a preview; changes nothing without an OK.",
+   "files": [],
+   "assertions": [
+    "Says performance/Lighthouse is outside this skill instead of improvising one",
+    "Any contrast scan of the live site is read-only (GET only, no trackers, no form submits)",
+    "Reports WCAG failures separately from the 7:1 house rule for Light text",
+    "Proposes colour fixes with a CSS-injection preview and changes no colour without the Owner's OK"
+   ]
+  }
+ ]
+}

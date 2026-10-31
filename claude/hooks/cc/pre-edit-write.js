@@ -1,0 +1,104 @@
+'use strict';
+// PreToolUse for Edit and Write: blocks lockfiles, secret files, generated files and check-silencing code.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+const lib = require('./lib');
+
+const HOOK = 'pre-edit-write';
+const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
+  'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
+  'packages.lock.json', 'flake.lock']);
+const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
+const SECRET_NAMES = new Set(['mise.local.toml', '.envrc']);
+const GENERATED_SEGMENTS = new Set(['node_modules', '.next', 'coverage', 'obj']);
+const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/i;
+const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
+const IGNORED_BUT_EDITABLE = /^(CLAUDE\.local\.md|settings\.local\.json)$|\.local\./i;
+const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt']);
+const SUPPRESSION = /(\/\/|\/\*|#)[^\n]*?(@ts-ignore|eslint-disable)/;
+const FOCUSED_OR_SKIPPED = /\b(it|test|describe|suite|context)\.(only|skip)\(|\bx(it|describe|test)\(/;
+const MARKER_LINES = 5;
+
+function nearestExistingDir(filePath) {
+  let directory = path.dirname(filePath);
+  while (!fs.existsSync(directory)) {
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+    directory = parent;
+  }
+  return directory;
+}
+
+// Long-form, forward-slash, lower-case path; the existing part is resolved so 8.3 short names expand.
+function canonical(filePath) {
+  const directory = nearestExistingDir(filePath);
+  let resolved = filePath;
+  if (directory) {
+    try {
+      resolved = path.join(fs.realpathSync.native(directory), path.relative(directory, filePath));
+    } catch {
+      resolved = filePath;
+    }
+  }
+  return lib.normalizeSlashes(resolved).toLowerCase();
+}
+
+function exemptPrefixes() {
+  const temps = [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean);
+  const roots = [lib.configDir(), ...temps.map(temp => path.join(temp, 'claude', 'new'))];
+  return roots.map(root => canonical(path.join(root, 'x')).replace(/x$/, ''));
+}
+
+function isSecretName(name) {
+  const lower = name.toLowerCase();
+  if (SECRET_NAMES.has(lower)) return true;
+  return (lower === '.env' || lower.startsWith('.env.')) && !ENV_TEMPLATES.has(lower);
+}
+
+function isGitIgnored(filePath) {
+  const directory = nearestExistingDir(filePath);
+  if (!directory) return false;
+  const relative = lib.normalizeSlashes(path.relative(directory, filePath));
+  return lib.run('git', ['-C', directory, 'check-ignore', '-q', '--', relative]).status === 0;
+}
+
+function hasGeneratedMarker(filePath) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
+  const head = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).slice(0, MARKER_LINES).join('\n');
+  return GENERATED_MARKER.test(head);
+}
+
+function isGenerated(filePath, name) {
+  const segments = lib.normalizeSlashes(filePath).split('/');
+  if (segments.some(segment => GENERATED_SEGMENTS.has(segment.toLowerCase()))) return true;
+  if (GENERATED_NAME.test(name)) return true;
+  if (!IGNORED_BUT_EDITABLE.test(name) && isGitIgnored(filePath)) return true;
+  return hasGeneratedMarker(filePath);
+}
+
+lib.main(HOOK, input => {
+  const toolInput = lib.field(input, 'tool_input');
+  const filePath = lib.field(toolInput, 'file_path');
+  if (typeof filePath !== 'string' || filePath === '') return;
+  const target = canonical(filePath);
+  if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
+
+  const name = path.basename(lib.normalizeSlashes(filePath));
+  if (LOCKFILES.has(name.toLowerCase())) stop('lockfiles are generated', 'regenerate with the package manager');
+  if (isSecretName(name)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
+  if (isGenerated(filePath, name)) stop('generated or ignored file', 'regenerate instead');
+
+  if (!CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return;
+  const content = lib.field(toolInput, 'content');
+  const newString = lib.field(toolInput, 'new_string');
+  const text = [content, newString].filter(value => typeof value === 'string').join('\n');
+  if (SUPPRESSION.test(text) || FOCUSED_OR_SKIPPED.test(text)) {
+    stop('code silences a check or focuses/skips tests', 'fix the root cause or ask');
+  }
+});
+
+function stop(rule, replacement) {
+  lib.block(HOOK, rule, replacement);
+}

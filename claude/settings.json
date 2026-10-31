@@ -1,0 +1,243 @@
+{
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+    "USE_BUILTIN_RIPGREP": "0",
+    "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe",
+    "BASH_DEFAULT_TIMEOUT_MS": "600000",
+    "BASH_MAX_TIMEOUT_MS": "2400000",
+    "BASH_MAX_OUTPUT_LENGTH": "50000",
+    "CI": "true",
+    "PAGER": "cat",
+    "GIT_PAGER": "cat",
+    "GH_PAGER": "cat",
+    "NO_COLOR": "1",
+    "FORCE_COLOR": "0",
+    "GIT_TERMINAL_PROMPT": "0",
+    "DIRENV_LOG_FORMAT": "",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "4"
+  },
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "includeCoAuthoredBy": false,
+  "permissions": {
+    "allow": [
+      "Bash(fd *)",
+      "Bash(fd:*)",
+      "Bash(gh auth status)",
+      "Bash(gh pr checks *)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr view:*)",
+      "Bash(gh run list *)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view *)",
+      "Bash(gh run view:*)",
+      "Bash(git diff *)",
+      "Bash(git diff:*)",
+      "Bash(git log *)",
+      "Bash(git log:*)",
+      "Bash(git status *)",
+      "Bash(git status:*)",
+      "Bash(jq *)",
+      "Bash(jq:*)",
+      "Bash(rg *)",
+      "Bash(rg:*)",
+      "Bash(yq *)",
+      "Bash(yq:*)"
+    ],
+    "deny": [
+      "Bash(git checkout -- *)",
+      "Bash(git checkout --:*)",
+      "Bash(git clean *)",
+      "Bash(git clean:*)",
+      "Bash(git reset *)",
+      "Bash(git reset:*)",
+      "Bash(git restore *)",
+      "Bash(git restore:*)",
+      "Bash(git stash -*)",
+      "Bash(git stash apply *)",
+      "Bash(git stash branch *)",
+      "Bash(git stash clear *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash pop *)",
+      "Bash(git stash push *)",
+      "Bash(git stash save *)",
+      "Bash(git stash)",
+      "Bash(git stash:*)",
+      "PowerShell(git checkout -- *)",
+      "PowerShell(git clean *)",
+      "PowerShell(git reset *)",
+      "PowerShell(git restore *)",
+      "PowerShell(git stash *)",
+      "PowerShell(git stash -*)",
+      "PowerShell(git stash apply *)",
+      "PowerShell(git stash branch *)",
+      "PowerShell(git stash clear *)",
+      "PowerShell(git stash drop *)",
+      "PowerShell(git stash pop *)",
+      "PowerShell(git stash push *)",
+      "PowerShell(git stash save *)",
+      "PowerShell(git stash)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/.envrc)",
+      "Read(**/mise.local.toml)"
+    ],
+    "ask": [
+      "Bash(gh pr merge *)",
+      "Bash(git branch --delete *)",
+      "Bash(git branch -D *)",
+      "Bash(git branch -d *)",
+      "Bash(git push *)",
+      "Bash(mise use *)",
+      "Bash(npm ci *)",
+      "Bash(npm install *)",
+      "Bash(rm *)",
+      "PowerShell(Remove-Item *)",
+      "PowerShell(gh pr merge *)",
+      "PowerShell(git branch --delete *)",
+      "PowerShell(git branch -D *)",
+      "PowerShell(git branch -d *)",
+      "PowerShell(git push *)",
+      "PowerShell(mise use *)",
+      "PowerShell(npm ci *)",
+      "PowerShell(npm install *)"
+    ]
+  },
+  "model": "opus[1m]",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/session-start.js\"",
+            "timeout": 20
+          }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/sweep.js\" --report",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/user-prompt-submit.js\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/pre-bash.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/pre-edit-write.js\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/post-edit-write.js\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/stop.js\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/sweep.js\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  },
+  "enabledPlugins": {
+    "unity@claude-plugins-official": true,
+    "github@claude-plugins-official": false,
+    "playwright@claude-plugins-official": false,
+    "superpowers@claude-plugins-official": true,
+    "superdesign@claude-plugins-official": true,
+    "feature-dev@claude-plugins-official": true,
+    "frontend-design@claude-plugins-official": true,
+    "mcp-apps@claude-plugins-official": true,
+    "mcp-server-dev@claude-plugins-official": true,
+    "mcp-tunnels@claude-plugins-official": true,
+    "microsoft-docs@claude-plugins-official": true,
+    "modern-web-guidance@claude-plugins-official": true,
+    "plugin-dev@claude-plugins-official": true,
+    "playground@claude-plugins-official": true,
+    "skill-creator@claude-plugins-official": true,
+    "preset-cli-skills@claude-plugins-official": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
+    },
+    "superpowers-dev": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/obra/superpowers.git"
+      }
+    }
+  },
+  "outputStyle": "Concise",
+  "effortLevel": "high",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "autoCompactWindow": 400000
+    }
+  },
+  "tui": "fullscreen",
+  "skipWorkflowUsageWarning": true,
+  "agentPushNotifEnabled": true
+}

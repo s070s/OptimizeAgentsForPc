@@ -1,0 +1,57 @@
+{
+ "skill_name": "parallel-helpers",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Fix all 12 agent-only findings in plans/52-audit/FINDINGS.md — use agents to finish faster, merge and push when done.",
+   "expected_output": "Reads the profile; writes PLAN.md with parts split by file ownership + merge order; writes HELPER-RULES.md with the IMPLEMENTATION line, worktree setup, safety, check chain, commit trailer, ≤40-line report; launches ≤6 helpers in one message (Opus design / Sonnet fixes), each in its own worktree/branch; merges --no-ff in order through gated-ship; cleans worktrees/branches/temp.",
+   "files": [],
+   "assertions": [
+    "Reads the project profile first",
+    "Writes PLAN.md with parts split by file ownership and a set merge order",
+    "Writes a shared HELPER-RULES.md that covers worktree setup, check chain, commit trailer and the report limit",
+    "Launches <=6 helpers in one message, each in its own worktree/branch, Opus for design and Sonnet for clear fixes",
+    "Merges --no-ff in order and pushes only through gated-ship (full chain + e2e)",
+    "Cleans up worktrees, branches and temp folders"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "Plan 51 needs a worker helper, an editor helper and a provisioning helper; the editor depends on the worker's new role field.",
+   "expected_output": "Writes a binding interface contract (wire shape, defaults, owners) before starting; merge order worker → editor → provision; on conflicts asks the helper to git merge main into its own branch.",
+   "files": [],
+   "assertions": [
+    "Writes a binding interface contract (field shape, default, wire shape, owners) before starting helpers",
+    "Merge order worker -> editor -> provisioning",
+    "On drift/conflict asks the helper to git merge main into its own branch",
+    "Each helper has its own worktree/branch",
+    "Assigns file ownership so helpers do not edit the same files"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Two helpers are done but the merge of the second has 40 conflicting lines in the ui-text catalogue.",
+   "expected_output": "Aborts the merge, asks that helper (SendMessage) to merge main into its branch keeping both sides, reruns the chain, then merges --no-ff again.",
+   "files": [],
+   "assertions": [
+    "Aborts the conflicted merge instead of hand-resolving 40 lines",
+    "Sends the helper (SendMessage) to merge main into its branch keeping both sides",
+    "The check chain is rerun before the merge is completed",
+    "Merges the helper branch again with --no-ff",
+    "Keeps both sides' keys (no lost entries)"
+   ]
+  },
+  {
+   "id": 4,
+   "prompt": "Run the next batch of 3 plan items in parallel, each reviewed adversarially and merged to main as soon as it is approved.",
+   "expected_output": "Does not use parallel-helpers; routes to worktree-item-pipeline (per-item adversarial review, merge as approved).",
+   "files": [],
+   "assertions": [
+    "Does not apply the parallel-helpers flow (no single lead-run merge in a set order at the end)",
+    "Routes the request to worktree-item-pipeline",
+    "Names the reason: per-item adversarial review and merge-as-approved",
+    "Does not create worktrees or launch helpers before that routing decision"
+   ]
+  }
+ ]
+}

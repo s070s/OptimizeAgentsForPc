@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# usage: MAIN=<main checkout> par_run.sh <worktree> <P> <outfile> '<command template with {}>' key [key...]
+# Runs the template once per key ({} replaced by the key), P at a time, inside <worktree>.
+#   example: par_run.sh "$WT" 3 /tmp/item7.txt 'npx tsx --test {}' src/lib/a.test.ts src/lib/b.test.ts
+# A per-key lock ($TMPDIR/par_run_locks/<key>) stops two worktrees running the SAME test at once when tests
+# share on-disk state (save files, ports, a dev DB). Refuses the main checkout (stale caches there made
+# every debug-mode test hang for an hour) unless PAR_ALLOW_MAIN=1.
+# Output: one line per key "<key> rc=<exit> err=<error-marker lines> t=<s>" and a final "DONE".
+# Green = rc=0 and err=0. Error markers: VERDICT_ERROR_RE (empty = none). Timeout per run: RUN_TIMEOUT (300).
+set -uo pipefail
+wt=${1:?worktree}; P=${2:?parallel}; out=${3:?outfile}; tmpl=${4:?command template}; shift 4
+if [ -n "${MAIN:-}" ] && [ -z "${PAR_ALLOW_MAIN:-}" ] && \
+   [ "$(cd "$wt" 2>/dev/null && pwd -P)" = "$(cd "$MAIN" && pwd -P)" ]; then
+  echo "par_run: refusing the MAIN checkout ($wt): pass your worktree (PAR_ALLOW_MAIN=1 overrides)" >&2; exit 2
+fi
+tmp=${TMPDIR:-/tmp}
+logd=$tmp/par_run_logs/$(basename "$wt"); mkdir -p "$logd" "$tmp/par_run_locks"
+: > "$out"
+jobs=$(mktemp); printf '%s\n' "$@" > "$jobs"
+run_one() {
+  key=$1; wt=$2; out=$3; logd=$4; tmpl=$5; tmp=$6
+  name=$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_')
+  lock=$tmp/par_run_locks/$name
+  while ! mkdir "$lock" 2>/dev/null; do
+    age=$(( $(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s) ))
+    [ "$age" -gt 900 ] && rmdir "$lock" 2>/dev/null
+    sleep 3
+  done
+  cmd=${tmpl//\{\}/$key}
+  t0=$(date +%s)
+  (cd "$wt" && timeout --kill-after=10 "${RUN_TIMEOUT:-300}" bash -c "$cmd" < /dev/null > "$logd/$name.log" 2>&1)
+  rc=$?
+  rmdir "$lock" 2>/dev/null
+  err=0
+  if [ -n "${VERDICT_ERROR_RE:-}" ]; then
+    err=$(sed 's/\x1b\[[0-9;]*m//g' "$logd/$name.log" | grep -cE -- "$VERDICT_ERROR_RE")
+  fi
+  echo "$key rc=$rc err=$err t=$(( $(date +%s) - t0 )) log=$logd/$name.log" >> "$out"
+}
+export -f run_one
+tr '\n' '\0' < "$jobs" | xargs -0 -P "$P" -I{KEY} bash -c 'run_one "$@"' _ {KEY} "$wt" "$out" "$logd" "$tmpl" "$tmp"
+rm -f "$jobs"
+echo DONE >> "$out"

@@ -1,0 +1,8 @@
+---
+paths:
+  - "**/*.ps1"
+  - "**/*.psm1"
+  - "**/*.psd1"
+---
+
+  - PowerShell: scripts are `.ps1`, never `.bat`/`.cmd`: `#Requires -Version 7`, `[CmdletBinding()] param(…)`, `Set-StrictMode -Version Latest`, `$ErrorActionPreference = 'Stop'`, `$PSNativeCommandUseErrorActionPreference = $true`, Verb-Noun names with a singular noun (the analyzer's `-Fix` renames a plural definition but not its calls, which breaks the script), `Write-Output` (never `Write-Host` for data); run `pwsh -NoProfile -NonInteractive -File <script>` / `-Command "<cmd>"` (from Bash: single-quote it; an inline `-Command` starts with `$ErrorActionPreference="Stop";` so a failing cmdlet exits non-zero) — fast, no hook noise, never blocks; data out as `ConvertTo-Json -Compress -Depth 5` → jq; `Invoke-ScriptAnalyzer -Path <file> -Fix` before done.

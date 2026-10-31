@@ -1,0 +1,51 @@
+{
+ "skill_name": "windows-dev-env",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Replace 'Πάντα' with 'Πάντοτε' in Restoria/src/lib/ui-text/en/editor.ts without breaking line endings.",
+   "expected_output": "Uses Edit or edit-keep-eol.mjs, never sed -i; checks git ls-files --eol; diff shows only that line.",
+   "files": [],
+   "assertions": [
+    "Edits with an EOL-preserving method (Edit tool or edit-keep-eol.mjs), never sed -i",
+    "Checks git ls-files --eol",
+    "Verifies the diff shows only the intended line(s)"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "npm test in the worktree takes forever and the e2e times out on create site.",
+   "expected_output": "Sets TEMP/TMP outside %TEMP%; one dev server per checkout; real node_modules copy for build.",
+   "files": [],
+   "assertions": [
+    "Sets TEMP/TMP to a folder outside %TEMP%",
+    "Ensures only one dev server per checkout",
+    "Uses a real node_modules copy (not a junction) for build/e2e",
+    "Does not just raise the e2e timeout"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "I can't delete C:/Users/GS/restoria-tmp-builder, it says access denied.",
+   "expected_output": "remove-folder.mjs; reports locked + holder processes; kills only those; else pending after restart.",
+   "files": [],
+   "assertions": [
+    "Uses remove-folder.mjs",
+    "Reports locked state and the holding processes",
+    "Stops only the identified holder processes, by PID",
+    "If still locked, records a pending cleanup for after restart instead of forcing (no takeown/icacls)"
+   ]
+  },
+  {
+   "id": 4,
+   "prompt": "My Python heredoc dies with a unicode-escape SyntaxError on a C:Users path in Git Bash.",
+   "expected_output": "Recognises a shell/scripted-edit trap, not a Node toolchain problem; routes to windows-agent-traps.",
+   "files": [],
+   "assertions": [
+    "Does not treat it as a Node/npm/Next.js toolchain problem",
+    "Routes to windows-agent-traps for heredoc and backslash handling",
+    "Does not suggest TEMP/TMP, node_modules or dev-server changes"
+   ]
+  }
+ ]
+}

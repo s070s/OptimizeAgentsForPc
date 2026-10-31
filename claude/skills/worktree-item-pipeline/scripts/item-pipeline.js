@@ -1,0 +1,137 @@
+export const meta = {
+  name: 'item-pipeline',
+  description: 'Implement items in isolated worktrees, review adversarially (max 3 rounds), then rebase, test and merge each into main under a lock',
+  phases: [
+    { title: 'Implement', detail: 'one worktree per item, verify the claim, red test first' },
+    { title: 'Review', detail: 'fresh adversarial reviewer re-runs the tests' },
+    { title: 'Fix', detail: 'address blockers and majors, re-review' },
+    { title: 'Integrate', detail: 'rebase, rebuild caches, NEW+TOUCHED tests, locked merge' },
+  ],
+}
+
+// TEMPLATE from the worktree-item-pipeline skill. Copy to <repo>/.claude/workflows/<project>-pipeline.js
+// (the Workflow tool refuses a scriptPath outside the working directory) and fill ADAPTER from
+// worktree-item-pipeline/adapters/<project>.md and gate-and-ci-verdict/adapters/<project>.md.
+// Launch: Workflow({scriptPath, args:[{id, title, notes, agent?, pre?:{worktree_path,branch,tests}, resume?:{impl,review}}]})
+const ADAPTER = {
+  PROJECT: '<name, language, framework>',
+  MAIN: '<absolute main checkout path, forward slashes>',
+  SKILL_SCRIPTS: '<absolute path to worktree-item-pipeline/scripts>',
+  SPEC: 'Your item spec is in <plan path>: grep -n "^#### <ID> " then Read with offset/limit; never edit plan or ledger files.',
+  BOOTSTRAP: '<commands to make a fresh worktree runnable, e.g. "npm ci" or "cp -r $MAIN/.godot ./ && <import>">',
+  CACHE_REBUILD: '<command to rebuild caches after a rebase, or "none">',
+  TEST_ONE: '<bounded command for one test, e.g. timeout 300 npx tsx --test <file> < /dev/null>',
+  VERDICT: 'green = exit 0 AND no line matching <error regex> AND inside the timeout; never exit code alone',
+  MODES: 'plain only',                      // or: 'plain AND <strict/debug flag>'
+  TESTS_NEW: 'git diff --name-only --diff-filter=A main...HEAD -- <test dirs>',
+  TESTS_TOUCHED: 'tests under <test dirs> that mention a basename or module/class name from: git diff --name-only main...HEAD -- <src dirs>',
+  PAR: 'MAIN=<main> bash <SKILL_SCRIPTS>/par_run.sh <worktree> 3 /tmp/<item>_results.txt "<TEST_ONE with {}>" <tests...>',
+  MERGE_ENV: 'MAIN=<main> LOCAL_FILES="" MERGE_STYLE=ff',
+  NEVER: 'Never push, never merge any other way, never touch the main checkout, never stage machine-local files.',
+  EXTRA_RULES: '<project traps the agents must know, short>',
+  TRAILER: 'Co-Authored-By: <harness attribution of the day>',
+}
+const A = ADAPTER
+
+const RULES = `PROJECT: ${A.PROJECT}. Main checkout ${A.MAIN} (branch main).
+SPEC: ${A.SPEC} VERIFY every claim against the current code before editing; if it is already fixed or false, report status stale or wrong with evidence instead of building it. Fix at the ROOT cause: no suppressed errors, arbitrary delays, disabled checks or weakened assertions.
+TESTS: one test = ${A.TEST_ONE}. ${A.VERDICT}. Modes: ${A.MODES}. A test that calls the consumer directly proves nothing: drive the REAL producer into the REAL consumer. Never kill processes you did not start.
+SHELL: start every command with "cd <your worktree> &&". Run commands in the FOREGROUND and do not end your turn until 'git status' is clean (you get no notifications for background jobs). Use Bash grep inside gitignored folders (search tools skip them).
+GIT: small atomic commits, explicit 'git add <paths>', message ends with a blank line then: ${A.TRAILER}. ${A.NEVER}
+${A.EXTRA_RULES}`
+
+const PARTEXT = `Run tests in parallel: ${A.PAR} (one line per test 'key rc= err= t=', final DONE; green = rc=0 and err=0). Use a results file name unique to your item.`
+
+const IMPL = {
+  type: 'object',
+  properties: {
+    worktree_path: { type: 'string' }, branch: { type: 'string' },
+    status: { type: 'string', enum: ['done', 'stale', 'wrong', 'blocked'] },
+    commits: { type: 'array', items: { type: 'object', properties: { sha: { type: 'string' }, subject: { type: 'string' } }, required: ['sha', 'subject'] } },
+    red_runs: { type: 'array', items: { type: 'string' } }, green_runs: { type: 'array', items: { type: 'string' } },
+    tests_to_rerun: { type: 'array', items: { type: 'string' } },
+    deviations: { type: 'string' }, open_concerns: { type: 'string' },
+  },
+  required: ['worktree_path', 'branch', 'status', 'commits', 'red_runs', 'green_runs', 'tests_to_rerun', 'deviations', 'open_concerns'],
+}
+const REVIEW = {
+  type: 'object',
+  properties: {
+    approve: { type: 'boolean' },
+    problems: { type: 'array', items: { type: 'object', properties: { severity: { type: 'string', enum: ['blocker', 'major', 'minor'] }, where: { type: 'string' }, description: { type: 'string' }, required_fix: { type: 'string' } }, required: ['severity', 'where', 'description', 'required_fix'] } },
+    tests_rerun: { type: 'array', items: { type: 'string' } }, summary: { type: 'string' },
+  },
+  required: ['approve', 'problems', 'tests_rerun', 'summary'],
+}
+const INTEG = {
+  type: 'object',
+  properties: {
+    merged: { type: 'boolean' }, status: { type: 'string', enum: ['merged', 'needs_owner', 'failed'] }, main_tip: { type: 'string' },
+    conflicts_resolved: { type: 'array', items: { type: 'string' } }, flakes: { type: 'array', items: { type: 'string' } },
+    preexisting_failures: { type: 'array', items: { type: 'string' } }, regressions_fixed: { type: 'array', items: { type: 'string' } },
+    tests_run: { type: 'integer' }, summary: { type: 'string', description: 'max 600 chars, for the ledger' },
+  },
+  required: ['merged', 'status', 'conflicts_resolved', 'flakes', 'preexisting_failures', 'summary'],
+}
+
+const implPrompt = it => `${RULES}\n\n${PARTEXT}\n\nYOU ARE IN AN ISOLATED GIT WORKTREE created from main. First: report 'git rev-parse --abbrev-ref HEAD' and 'pwd'; run 'git merge --ff-only main' (worktrees can start from a STALE commit) and verify HEAD == main; then: ${A.BOOTSTRAP}.\n\nITEM ${it.id}: ${it.title}\n${it.notes || ''}\n\nMETHOD: read the spec, verify it against current code, write the regression test FIRST and record its red run, fix at the root, run it green in every mode, run every test that references what you changed, commit atomically, update docs the spec names. Return the structured report.`
+
+const reviewPrompt = (it, impl, round) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}: read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec. Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. RE-RUN the key tests yourself. Approve only if correct and complete.\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
+
+const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every blocker and major (minors if cheap) at the root, red-then-green for missed defects, rerun the item's tests in every mode, add NEW commits (no history rewrite). Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
+
+function integratePrompt(it, impl) {
+  const wt = impl.worktree_path, br = impl.branch
+  const listed = (impl.tests_to_rerun || []).join(' ')
+  return `${RULES}\n\n${PARTEXT}\n\nYOU ARE THE INTEGRATOR for ${it.id} (${it.title}): approved branch ${br} in ${wt}. Other integrators merge concurrently; main moves under you. In order:
+1. cd ${wt}; 'git status --short' must be clean (else status failed). 'git rebase main'. Conflicts: read both sides ('git diff --diff-filter=U', 'git log main -5 -- <file>'), keep BOTH intents; same behaviour twice -> keep one; docs: keep both, renumber, counts fixed once at the end; generated/binary files: regenerate, do not hand-merge. A design collision you cannot judge: 'git rebase --abort', status needs_owner, question in summary.
+2. Rebuild caches before any test: ${A.CACHE_REBUILD}.
+3. NEW tests (${A.TESTS_NEW}) in every mode; TOUCHED tests (${A.TESTS_TOUCHED}) plus the implementer's list (${listed}). Run them with the parallel runner; judge every line.
+4. Red test: rerun ALONE once; green = load flake (record). Red again: 'git worktree add --detach /tmp/base-${it.id} main', bootstrap it, run the test there, remove it. Red on main = pre-existing (record, do not fix). Green on main = regression: fix at the root in a new commit, rerun. Never weaken an assertion.
+5. Merge ONLY with: ${A.MERGE_ENV} bash ${A.SKILL_SCRIPTS}/merge_item.sh ${br} . Exit 0 = merged. Exit 12 MAIN_MOVED: rebase again, rebuild caches, rerun NEW tests plus tests touched by the new main commits, retry until merged. Exit 10/13: report the printed error.
+6. Verify 'git -C ${A.MAIN} log --oneline -1' shows your tip, THEN (separate commands, never chained to the merge): git -C ${A.MAIN} worktree remove ${wt} (no --force: if it refuses, report the leftover files) ; git -C ${A.MAIN} worktree prune ; git -C ${A.MAIN} branch -d ${br}
+7. Return the structured report; summary = what the ledger needs.`
+}
+
+function compact(r, it, integ) {
+  const impl = (r && r.impl) || {}
+  return {
+    id: it.id, status: integ ? integ.status : (r ? r.status : 'impl_failed'), merged: integ ? integ.merged : false,
+    tip: integ ? integ.main_tip : undefined, rounds: r ? r.rounds : undefined, branch: impl.branch, worktree: impl.worktree_path,
+    commits: (impl.commits || []).map(c => c.sha),
+    integration: integ ? { conflicts: integ.conflicts_resolved, flakes: integ.flakes, preexisting: integ.preexisting_failures, fixed: integ.regressions_fixed, note: (integ.summary || '').slice(0, 600) } : undefined,
+    concerns: String(impl.open_concerns || '').slice(0, 500),
+  }
+}
+
+const withAgent = it => (it.agent ? { agentType: it.agent } : {})
+const results = await pipeline(
+  args,
+  it => it.pre
+    ? Promise.resolve({ worktree_path: it.pre.worktree_path, branch: it.pre.branch, status: 'done', commits: [], red_runs: [], green_runs: [], tests_to_rerun: it.pre.tests || [], deviations: '', open_concerns: '', preapproved: true })
+    : it.resume
+    ? agent(fixPrompt(it, it.resume.impl, it.resume.review), { phase: 'Fix', label: `fix:${it.id}:resume`, schema: IMPL, ...withAgent(it) })
+    : agent(implPrompt(it), { phase: 'Implement', label: `impl:${it.id}`, schema: IMPL, isolation: 'worktree', ...withAgent(it) }),
+  async (impl, it) => {
+    if (!impl) return { item: it, status: 'impl_failed' }
+    if (impl.status !== 'done') return { item: it, status: impl.status, impl }
+    if (impl.preapproved) return { item: it, status: 'approved', impl, rounds: 0 }
+    let cur = impl, rev = null
+    for (let round = 1; round <= 3; round++) {
+      rev = await agent(reviewPrompt(it, cur, round), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, effort: 'high' })
+      if (!rev) break
+      if (rev.approve) return { item: it, status: 'approved', impl: cur, review: rev, rounds: round }
+      if (round === 3) break
+      const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...withAgent(it) })
+      if (!fixed) break
+      cur = fixed
+    }
+    return { item: it, status: 'not_approved', impl: cur, review: rev }
+  },
+  async (r, it) => {
+    if (!r || r.status !== 'approved') return compact(r, it, null)
+    const integ = await agent(integratePrompt(it, r.impl), { phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG })
+    return compact(r, it, integ)
+  },
+)
+return results

@@ -1,0 +1,96 @@
+{
+  "marketplaces": [
+    {
+      "name": "claude-plugins-official",
+      "source": "github",
+      "repo": "anthropics/claude-plugins-official"
+    },
+    {
+      "name": "superpowers-dev",
+      "source": "git",
+      "url": "https://github.com/obra/superpowers.git"
+    }
+  ],
+  "plugins": [
+    {
+      "id": "feature-dev@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "frontend-design@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "github@claude-plugins-official",
+      "scope": "user",
+      "enabled": false
+    },
+    {
+      "id": "mcp-apps@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "mcp-server-dev@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "mcp-tunnels@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "microsoft-docs@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "modern-web-guidance@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "playground@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "playwright@claude-plugins-official",
+      "scope": "user",
+      "enabled": false
+    },
+    {
+      "id": "plugin-dev@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "preset-cli-skills@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "skill-creator@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "superdesign@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "superpowers@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    },
+    {
+      "id": "unity@claude-plugins-official",
+      "scope": "user",
+      "enabled": true
+    }
+  ]
+}

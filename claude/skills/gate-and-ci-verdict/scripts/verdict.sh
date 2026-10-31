@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# usage: verdict.sh [-t seconds] [-e error_regex] [-p required_pass_regex] [-l logfile] -- cmd [args...]
+# Runs cmd bounded (timeout, stdin from /dev/null), logs to a file, strips ANSI codes, and judges:
+#   FAIL if exit != 0 (124/137 = hung, killed), if error_regex matches a line, or if
+#   required_pass_regex is given and does not match (e.g. '^# fail 0$' for node --test, or a test count).
+# Prints one line: VERDICT PASS|FAIL (<reason>) log=<path>   and exits 0 (PASS) / 1 (FAIL) / 2 (usage).
+# Defaults: -t ${VERDICT_TIMEOUT:-300}, -e "${VERDICT_ERROR_RE}" (empty = no marker check).
+set -uo pipefail
+t=${VERDICT_TIMEOUT:-300}; err=${VERDICT_ERROR_RE:-}; pass=""; log=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -t) t=$2; shift 2 ;;
+    -e) err=$2; shift 2 ;;
+    -p) pass=$2; shift 2 ;;
+    -l) log=$2; shift 2 ;;
+    --) shift; break ;;
+    *) echo "usage: verdict.sh [-t s] [-e re] [-p re] [-l log] -- cmd..." >&2; exit 2 ;;
+  esac
+done
+[ $# -gt 0 ] || { echo "verdict.sh: no command" >&2; exit 2; }
+[ -n "$log" ] || log=$(mktemp "${TMPDIR:-/tmp}/verdict.XXXXXX.log")
+timeout --kill-after=10 "$t" "$@" < /dev/null > "$log" 2>&1
+rc=$?
+clean=$(sed 's/\x1b\[[0-9;]*m//g' "$log")
+reason=""
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then reason="hung, killed after ${t}s"
+elif [ "$rc" -ne 0 ]; then reason="exit $rc"
+elif [ -n "$err" ] && printf '%s\n' "$clean" | grep -qE -- "$err"; then reason="exit 0 but logged: $(printf '%s\n' "$clean" | grep -m1 -E -- "$err" | cut -c1-160)"
+elif [ -n "$pass" ] && ! printf '%s\n' "$clean" | grep -qE -- "$pass"; then reason="exit 0 but required pass line /$pass/ missing"
+fi
+if [ -z "$reason" ]; then echo "VERDICT PASS (exit 0) log=$log"; exit 0; fi
+echo "VERDICT FAIL ($reason) log=$log"
+exit 1
