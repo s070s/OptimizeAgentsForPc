@@ -419,17 +419,18 @@ function Install-Setting {
 
 function Invoke-ClaudeJson([string[]]$Arguments) {
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = & claude @Arguments 2>&1 | Where-Object { "$_".TrimStart().StartsWith('{') -or "$_".TrimStart().StartsWith('[') }
-    if (-not $output) { return $null }
-    return ($output -join "`n") | ConvertFrom-Json -AsHashtable -Depth 10
+    # The JSON spans several lines; anything printed before it (notices) is skipped.
+    $lines = @(& claude @Arguments 2>$null | ForEach-Object { "$_" })
+    $start = 0
+    while ($start -lt $lines.Count -and -not ($lines[$start].TrimStart().StartsWith('{') -or $lines[$start].TrimStart().StartsWith('['))) { $start++ }
+    if ($start -ge $lines.Count) { return $null }
+    return ($lines[$start..($lines.Count - 1)] -join "`n") | ConvertFrom-Json -AsHashtable -Depth 10
 }
 
 function Install-Plugin {
     Write-Output '--- plugins'
-    $pluginsPath = Join-Path $Source 'plugins.json'
-    if (-not (Test-Path -LiteralPath $pluginsPath)) { Write-Output 'absent in repo: plugins.json'; return }
     if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $ManualSteps.Add('install Claude Code, sign in (`claude`, then `/login`), then run bootstrap.ps1 again for the plugins'); return }
-    $wanted = Get-Content -LiteralPath $pluginsPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
+    $wanted = if ($pluginsDocument) { $pluginsDocument } else { [ordered]@{ marketplaces = @(); plugins = @() } }
     $presentMarketplaces = @(@(Invoke-ClaudeJson @('plugin', 'marketplace', 'list', '--json')) | ForEach-Object { $_['name'] })
     foreach ($marketplace in @($wanted['marketplaces'])) {
         if ($marketplace['name'] -in $presentMarketplaces) { continue }
@@ -440,11 +441,18 @@ function Install-Plugin {
     }
     $present = @{}
     foreach ($plugin in @(Invoke-ClaudeJson @('plugin', 'list', '--json'))) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
-    foreach ($plugin in @($wanted['plugins'])) {
-        $id = $plugin['id']
-        if ($plugin['scope'] -ne 'user' -or $id -match $PluginIdsNotPortable -or $id -notin $SelectedPluginIds) { continue }
+    # plugins.json is what the source PC had installed; the inventory decides what is wanted and which stay disabled.
+    $listed = @{}
+    foreach ($plugin in @($wanted['plugins'])) { $listed[$plugin['id']] = $plugin }
+    $inventoryPlugins = @{}
+    foreach ($plugin in @($inventory['plugins'])) { $inventoryPlugins[$plugin['id']] = $plugin }
+    foreach ($id in $SelectedPluginIds) {
+        if ($id -match $PluginIdsNotPortable) { continue }
+        if ($listed.ContainsKey($id) -and $listed[$id]['scope'] -ne 'user') { continue }
+        $entry = if ($inventoryPlugins.ContainsKey($id)) { $inventoryPlugins[$id] } else { $listed[$id] }
+        $keepEnabled = -not ($entry.Contains('enabled') -and -not $entry['enabled'])
         if (-not $present.ContainsKey($id)) { Invoke-PluginCommand @('plugin', 'install', $id, '--scope', 'user', '--json') "install $id"; $present[$id] = $true }
-        if (-not $plugin['enabled'] -and $present[$id]) { Invoke-PluginCommand @('plugin', 'disable', $id, '--scope', 'user', '--json') "disable $id at user scope" }
+        if (-not $keepEnabled -and $present[$id]) { Invoke-PluginCommand @('plugin', 'disable', $id, '--scope', 'user', '--json') "disable $id at user scope" }
     }
 }
 

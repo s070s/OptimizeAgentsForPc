@@ -27,7 +27,7 @@
   "plugins": [
     { "id": "superpowers@claude-plugins-official", "tier": "essential", "why": "planning, debugging, TDD, review and verification skills" },
     { "id": "feature-dev@claude-plugins-official", "tier": "essential", "why": "code explorer, architect and reviewer agents" },
-    { "id": "playwright@claude-plugins-official", "tier": "essential", "why": "browser checks of web apps; disabled until a project enables it" },
+    { "id": "playwright@claude-plugins-official", "tier": "essential", "enabled": false, "why": "browser checks of web apps; disabled until a project enables it" },
     { "id": "skill-creator@claude-plugins-official", "tier": "optional", "why": "writing and testing your own skills" },
     { "id": "plugin-dev@claude-plugins-official", "tier": "optional", "why": "building Claude Code plugins, hooks and agents" },
     { "id": "frontend-design@claude-plugins-official", "tier": "optional", "why": "web UI design guidance" },
@@ -40,6 +40,6 @@
     { "id": "mcp-tunnels@claude-plugins-official", "tier": "optional", "why": "reaching private MCP servers" },
     { "id": "playground@claude-plugins-official", "tier": "optional", "why": "interactive HTML playgrounds" },
     { "id": "preset-cli-skills@claude-plugins-official", "tier": "optional", "why": "preset CLI skills" },
-    { "id": "github@claude-plugins-official", "tier": "optional", "why": "GitHub MCP server; stays disabled (needs a token), gh covers GitHub" }
+    { "id": "github@claude-plugins-official", "tier": "optional", "enabled": false, "why": "GitHub MCP server; stays disabled (needs a token), gh covers GitHub" }
   ]
 }
