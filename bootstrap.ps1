@@ -6,13 +6,14 @@ Applies this repo's claude/ folder to a PC: toolkit, config tree, settings.json 
 Safe to re-run: identical files are skipped, a file that would change is backed up next to itself as
 <file>.bak-<timestamp> first, files that exist only on the PC are never deleted, and secrets are never written.
 Reads this PC's hardware and writes the limits that depend on it (rules/machine.md, pc-profile.json, two env keys).
-Installs the essentials from skills/fresh-pc-setup/inventory.json plus the optional items chosen with -Set/-Optional,
-or in a menu when run in an interactive console; without either, a non-interactive run reuses this PC's last choice.
+Installs the essentials from skills/fresh-pc-setup/inventory.json plus the optional groups or items chosen with
+-Set/-Optional, or in a menu when run in an interactive console; without either, a non-interactive run reuses this
+PC's last choice, else installs the essentials only. A chosen group or tool brings the runtime it needs.
 Steps that need a person (sign-ins, antivirus exclusions, restarts) are printed at the end.
 .EXAMPLE
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
 .EXAMPLE
-pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1 -Set Pick -Optional hyperfine,unity
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1 -Set Pick -Optional python,hyperfine,unity
 #>
 [CmdletBinding()]
 param(
@@ -53,6 +54,7 @@ $ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
 $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Source = Join-Path $RepoDir 'claude'
 $InventoryPath = Join-Path $Source 'skills\fresh-pc-setup\inventory.json'
+. (Join-Path $Source 'skills\fresh-pc-setup\scripts\inventory.ps1')
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
 $MachineRulePath = Join-Path $ConfigDir 'rules\machine.md'
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -80,26 +82,33 @@ function Read-JsonFile([string]$Path) {
     return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -Depth 20
 }
 
-# Plugin ids are chosen by their short name (superpowers for superpowers@claude-plugins-official).
-function Get-PluginName([string]$PluginId) {
-    return $PluginId.Split('@')[0]
+# A plugin in plugins.json that the inventory lacks (sync can add one) is an optional item without a group.
+function Add-UnlistedPlugin($Inventory, $PluginList) {
+    $knownPluginIds = @($Inventory['plugins'] | ForEach-Object { $_['id'] })
+    foreach ($plugin in @($PluginList | Where-Object { $_['id'] -notin $knownPluginIds })) {
+        $Inventory['plugins'] += , [ordered]@{ id = $plugin['id']; tier = 'optional'; why = 'not in inventory.json yet' }
+    }
 }
 
-# Optional items for the menu: inventory tools and plugins, plus any plugin in plugins.json the inventory lacks.
-function Get-OptionalItem($Inventory, $PluginList) {
-    $items = [System.Collections.Generic.List[object]]::new()
-    foreach ($tool in @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' })) {
-        $items.Add([ordered]@{ id = $tool['id']; kind = 'tool'; why = $tool['why'] })
+function Get-GroupMember($Inventory, [string]$GroupId) {
+    return @(Get-InventoryItem $Inventory | Where-Object {
+            $_['tier'] -eq 'optional' -and $_.Contains('groups') -and $GroupId -in $_['groups'] -and (Test-InstallableItem $_)
+        })
+}
+
+# Menu entries: groups with something to install, then optional items without a group.
+function Get-MenuEntry($Inventory) {
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($group in @($Inventory['groups'])) {
+        $memberCount = @(Get-GroupMember $Inventory $group['id']).Count
+        if ($memberCount -eq 0) { continue }
+        $entries.Add([ordered]@{ name = $group['id']; text = "$($group['title']) ($memberCount to install)" })
     }
-    $knownPluginIds = @($Inventory['plugins'] | ForEach-Object { $_['id'] })
-    foreach ($plugin in @($Inventory['plugins'] | Where-Object { $_['tier'] -eq 'optional' })) {
-        $items.Add([ordered]@{ id = Get-PluginName $plugin['id']; kind = 'plugin'; why = $plugin['why'] })
+    $ungrouped = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and -not $_.Contains('groups') })
+    foreach ($item in $ungrouped) {
+        $entries.Add([ordered]@{ name = Get-PluginName $item['id']; text = $item['why'] })
     }
-    foreach ($plugin in @($PluginList)) {
-        if ($plugin['id'] -in $knownPluginIds) { continue }
-        $items.Add([ordered]@{ id = Get-PluginName $plugin['id']; kind = 'plugin'; why = 'not in inventory.json yet' })
-    }
-    return , $items
+    return , $entries
 }
 
 function Test-InteractiveConsole {
@@ -107,57 +116,79 @@ function Test-InteractiveConsole {
     return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' })
 }
 
-function Read-OptionalPick($OptionalItems) {
-    $lines = for ($index = 0; $index -lt $OptionalItems.Count; $index++) {
-        $item = $OptionalItems[$index]
-        '{0,3}. {1} ({2}): {3}' -f ($index + 1), $item['id'], $item['kind'], $item['why']
+# Numbers pick menu entries; any other word is a group or item name, checked against the inventory.
+function Read-OptionalPick($Inventory, $MenuEntries) {
+    $lines = for ($index = 0; $index -lt $MenuEntries.Count; $index++) {
+        '{0,3}. {1}: {2}' -f ($index + 1), $MenuEntries[$index]['name'], $MenuEntries[$index]['text']
     }
-    $prompt = "Optional items:`n$($lines -join "`n")`nNumbers to install, comma-separated (empty = none)"
+    $prompt = "Optional groups:`n$($lines -join "`n")`nNumbers or group/tool names, comma-separated (empty = none)"
     for (;;) {
         $answer = (Read-Host -Prompt $prompt).Trim()
         if ($answer -eq '') { return @() }
-        $numbers = @($answer -split '[,\s]+' | Where-Object { $_ })
-        $valid = @($numbers | Where-Object { $_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $OptionalItems.Count })
-        if ($valid.Count -eq $numbers.Count) { return @($valid | ForEach-Object { $OptionalItems[[int]$_ - 1]['id'] } | Select-Object -Unique) }
-        $prompt = "Use numbers from 1 to $($OptionalItems.Count), comma-separated (empty = none)"
+        $tokens = @($answer -split '[,\s]+' | Where-Object { $_ })
+        $outOfRange = @($tokens | Where-Object { $_ -match '^\d+$' -and ([int]$_ -lt 1 -or [int]$_ -gt $MenuEntries.Count) })
+        if ($outOfRange.Count -gt 0) {
+            $prompt = "Numbers go from 1 to $($MenuEntries.Count); numbers or group/tool names, comma-separated (empty = none)"
+            continue
+        }
+        $names = @($tokens | ForEach-Object { if ($_ -match '^\d+$') { $MenuEntries[[int]$_ - 1]['name'] } else { $_ } })
+        try {
+            Resolve-InventoryName -Inventory $Inventory -Names $names | Out-Null
+            return @($names | Select-Object -Unique)
+        }
+        catch {
+            $prompt = "$($_.Exception.Message)`nNumbers or group/tool names, comma-separated (empty = none)"
+        }
     }
 }
 
-function Read-SetChoice($OptionalItems) {
-    $prompt = 'Install 1 = everything, 2 = essentials only, 3 = essentials + optional items you pick [1]'
+function Read-SetChoice($Inventory, $MenuEntries) {
+    $allNames = @(Get-AllOptionalName $Inventory)
+    $installableCount = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and (Test-InstallableItem $_) }).Count
+    $prompt = "Install 1 = everything ($installableCount optional items, many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), " +
+    '2 = essentials only, 3 = essentials + groups you pick [2]'
     for (;;) {
         switch ((Read-Host -Prompt $prompt).Trim()) {
-            { $_ -in @('', '1') } { return @($OptionalItems | ForEach-Object { $_['id'] }) }
-            '2' { return @() }
-            '3' { return @(Read-OptionalPick $OptionalItems) }
+            '1' { return $allNames }
+            { $_ -in @('', '2') } { return @() }
+            '3' { return @(Read-OptionalPick $Inventory $MenuEntries) }
         }
         $prompt = 'Answer 1, 2 or 3'
     }
 }
 
-# Optional ids to install: -Optional, else -Set, else the menu (interactive), else this PC's last choice, else all.
-function Resolve-Selection($OptionalItems, $PreviousProfile, [string]$SetChoice, [string[]]$OptionalChoice) {
-    $optionalIds = @($OptionalItems | ForEach-Object { $_['id'] })
+# Everything optional, named as the menu names it: every group, then the items without a group.
+function Get-AllOptionalName($Inventory) {
+    $entries = Get-MenuEntry $Inventory
+    return @($entries | ForEach-Object { $_['name'] })
+}
+
+# Names chosen: -Optional, else -Set, else the menu (interactive), else this PC's last choice, else none.
+function Resolve-Selection($Inventory, $MenuEntries, $PreviousProfile, [string]$SetChoice, [string[]]$OptionalChoice) {
     if ($OptionalChoice) {
-        # pwsh -File passes "a,b" as one string
-        $requested = @($OptionalChoice | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
         if ($SetChoice -and $SetChoice -ne 'Pick') { throw "-Optional goes with -Set Pick or alone, not with -Set $SetChoice" }
-        $unknown = @($requested | Where-Object { $_ -notin $optionalIds })
-        if ($unknown.Count -gt 0) { throw "unknown optional item(s): $($unknown -join ', '); choose from: $($optionalIds -join ', ')" }
+        # pwsh -File passes "a,b" as one string
+        $requested = @($OptionalChoice | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        Resolve-InventoryName -Inventory $Inventory -Names $requested | Out-Null
         return @($requested | Select-Object -Unique)
     }
-    if ($SetChoice -eq 'All') { return $optionalIds }
+    if ($SetChoice -eq 'All') { return @(Get-AllOptionalName $Inventory) }
     if ($SetChoice -eq 'Essentials') { return @() }
     $interactive = Test-InteractiveConsole
     if ($SetChoice -eq 'Pick') {
-        if (-not $interactive) { throw '-Set Pick needs -Optional <ids> or an interactive console' }
-        return @(Read-OptionalPick $OptionalItems)
+        if (-not $interactive) { throw '-Set Pick needs -Optional <groups or names> or an interactive console' }
+        return @(Read-OptionalPick $Inventory $MenuEntries)
     }
-    if ($interactive) { return @(Read-SetChoice $OptionalItems) }
+    if ($interactive) { return @(Read-SetChoice $Inventory $MenuEntries) }
     if ($PreviousProfile -and $PreviousProfile.Contains('selection')) {
-        return @($PreviousProfile['selection']['optional'] | Where-Object { $_ -in $optionalIds })
+        # Names dropped from the inventory since the choice was recorded are ignored.
+        $knownNames = @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] }) + @($Inventory['groups'] | ForEach-Object { $_['id'] })
+        $previous = $PreviousProfile['selection']
+        # Older profiles kept only the expanded item names.
+        $previousNames = if ($previous.Contains('chosen')) { $previous['chosen'] } else { $previous['optional'] }
+        return @($previousNames | Where-Object { $_ -in $knownNames })
     }
-    return $optionalIds
+    return @()
 }
 
 function Invoke-Probe([string]$Name, [scriptblock]$Probe, $Fallback) {
@@ -231,9 +262,16 @@ function Get-PcProfile {
     }
 }
 
-function Get-MachineRuleText($PcProfile, [string[]]$NotInstalled) {
+function Get-ListText([string[]]$Names) {
+    if ($Names.Count -eq 0) { return 'none' }
+    return $Names -join ', '
+}
+
+function Get-MachineRuleText($PcProfile) {
+    $groupIds = @($inventory['groups'] | ForEach-Object { $_['id'] })
+    $chosenGroups = @($ChosenNames | Where-Object { $_ -in $groupIds })
+    $chosenItems = @($ChosenNames | Where-Object { $_ -notin $groupIds })
     $ramText = if ($PcProfile.ramGb -gt 0) { "$($PcProfile.ramGb) GB RAM" } else { "RAM $UnknownValue" }
-    $notInstalledText = if ($NotInstalled.Count -gt 0) { $NotInstalled -join ', ' } else { 'none' }
     return @(
         '# This PC'
         ''
@@ -242,7 +280,7 @@ function Get-MachineRuleText($PcProfile, [string[]]$NotInstalled) {
         "- $($PcProfile.os), $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T, $ramText; drives: $($PcProfile.drives); home on $($PcProfile.homeDrive). pwsh $($PcProfile.pwsh) default."
         "- Heavy slots: $($PcProfile.heavySlots) (CPU-heavy jobs, and agents that build or test, at once PC-wide). Free-RAM floor: $($PcProfile.freeRamFloorGb) GB."
         "- Antivirus: $($PcProfile.antivirus)."
-        "- Optional toolkit items and plugins not installed here (ask me before installing one): $notInstalledText."
+        "- Optional toolkit chosen here (skill fresh-pc-setup's inventory.json, with the runtimes they need): groups $(Get-ListText $chosenGroups); single items $(Get-ListText $chosenItems). Any other optional item is not installed: ask me before installing one."
         ''
     ) -join "`n"
 }
@@ -259,13 +297,14 @@ function Install-GeneratedFile([string]$Path, [string]$Text, [string]$Label) {
     Write-Output "$state`: $Label"
 }
 
-function Install-PcFile([string[]]$NotInstalled) {
+function Install-PcFile {
     Write-Output '--- this PC'
     Write-Output "$($PcProfile.os) | $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T | $($PcProfile.ramGb) GB | $($PcProfile.drives) | antivirus $($PcProfile.antivirus) | heavy slots $($PcProfile.heavySlots), subagents $($PcProfile.maxSubagents), free-RAM floor $($PcProfile.freeRamFloorGb) GB"
-    Install-GeneratedFile -Path $MachineRulePath -Text (Get-MachineRuleText $PcProfile $NotInstalled) -Label 'rules/machine.md'
+    Install-GeneratedFile -Path $MachineRulePath -Text (Get-MachineRuleText $PcProfile) -Label 'rules/machine.md'
     $document = [ordered]@{}
     foreach ($key in @($PcProfile.Keys)) { $document[$key] = $PcProfile[$key] }
-    $document['selection'] = [ordered]@{ optional = @($ChosenOptional); notInstalled = @($NotInstalled) }
+    # chosen = the names picked; optional = those names expanded to items and the runtimes they need.
+    $document['selection'] = [ordered]@{ chosen = @($ChosenNames); optional = @($ChosenOptional) }
     Install-GeneratedFile -Path $PcProfilePath -Text (($document | ConvertTo-Json -Depth 10) + "`n") -Label 'pc-profile.json'
 }
 
@@ -472,19 +511,18 @@ $inventory = Read-JsonFile $InventoryPath
 if (-not $inventory) { throw "No inventory at $InventoryPath" }
 $pluginsDocument = Read-JsonFile (Join-Path $Source 'plugins.json')
 $pluginList = if ($pluginsDocument) { @($pluginsDocument['plugins']) } else { @() }
-$optionalItems = Get-OptionalItem $inventory $pluginList
-$ChosenOptional = @(Resolve-Selection -OptionalItems $optionalItems -PreviousProfile (Read-JsonFile $PcProfilePath) -SetChoice $Set -OptionalChoice $Optional)
-$NotInstalled = @($optionalItems | ForEach-Object { $_['id'] } | Where-Object { $_ -notin $ChosenOptional })
+Add-UnlistedPlugin $inventory $pluginList
+$menuEntries = Get-MenuEntry $inventory
+$ChosenNames = @(Resolve-Selection -Inventory $inventory -MenuEntries $menuEntries -PreviousProfile (Read-JsonFile $PcProfilePath) -SetChoice $Set -OptionalChoice $Optional)
+$ChosenOptional = @(Resolve-InventoryName -Inventory $inventory -Names $ChosenNames)
 $SelectedToolIds = @($inventory['tools'] | Where-Object { $_['tier'] -eq 'essential' -or $_['id'] -in $ChosenOptional } | ForEach-Object { $_['id'] })
-$essentialPluginIds = @($inventory['plugins'] | Where-Object { $_['tier'] -eq 'essential' } | ForEach-Object { $_['id'] })
-$allPluginIds = @(@($inventory['plugins']) + $pluginList | ForEach-Object { $_['id'] } | Select-Object -Unique)
-$SelectedPluginIds = @($allPluginIds | Where-Object { $_ -in $essentialPluginIds -or (Get-PluginName $_) -in $ChosenOptional })
-Write-Output "--- selection: essentials + optional: $(if ($ChosenOptional.Count -gt 0) { $ChosenOptional -join ', ' } else { 'none' })"
+$SelectedPluginIds = @($inventory['plugins'] | Where-Object { $_['tier'] -eq 'essential' -or (Get-PluginName $_['id']) -in $ChosenOptional } | ForEach-Object { $_['id'] })
+Write-Output "--- selection: essentials + $(@($inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' -and $_['id'] -in $ChosenOptional -and (Test-InstallableItem $_) }).Count) optional tools; chosen: $(Get-ListText $ChosenNames)"
 if (-not $SkipToolkit) { Install-Toolkit }
 # After the toolkit, so a Git installed just now is found.
 $PcProfile = Get-PcProfile
 Install-ConfigFile
-Install-PcFile $NotInstalled
+Install-PcFile
 Install-Setting
 $profilesDir = Join-Path $env:TEMP 'claude\browser-profiles'
 if (-not $DryRun) { New-Item -ItemType Directory -Force $profilesDir | Out-Null }

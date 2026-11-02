@@ -7,7 +7,7 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 | path | what it is |
 |---|---|
 | `claude/` | the config tree as it runs: `CLAUDE.md`, `settings.json` (no secrets, config-dir path as `<CFG>`/`<CFGW>` tokens), `settings.meta.json` (names of the env keys left out), `plugins.json`, `skills/`, `agents/`, `rules/`, `hooks/cc/` |
-| `claude/skills/fresh-pc-setup/inventory.json` | the inventory: every tool and plugin, tagged `essential` (always installed) or `optional` (your choice) |
+| `claude/skills/fresh-pc-setup/inventory.json` | the inventory: ~390 tools and 16 plugins in 36 groups (languages, databases, containers, security…), tagged `essential` (always installed) or `optional` (your choice); items with no Windows package are listed with the reason (`kind: reference`), tools bundled with another are `kind: included` |
 | `bootstrap.ps1` | new or existing PC: reads the PC's hardware, toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
 | `sync.ps1` | source PC: copies the live `~/.claude` back into `claude/`, so `git status` shows the drift |
 | `Final Set Up Prompt.md` | the generator: a Claude Code prompt that builds the tree from the rules text; used only when the rules change |
@@ -31,7 +31,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
 ```
 
-It asks what to install: `1` everything, `2` essentials only, or `3` essentials plus the optional items you pick from a numbered list. Without a console, choose with parameters instead: `-Set All`, `-Set Essentials`, or `-Optional hyperfine,unity` (optional ids from `inventory.json`; plugins by their short name). A non-interactive run without either reuses the PC's last choice, else installs everything. Items left out are never uninstalled.
+It asks what to install: `1` everything (many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), `2` essentials only (the default), or `3` essentials plus the groups you pick from a numbered list (single tool names work too). Without a console, choose with parameters instead: `-Set All`, `-Set Essentials`, or `-Optional python,hyperfine,unity` (group or item names from `inventory.json`; plugins by their short name). A chosen group or tool brings the runtime it needs (`needs`), e.g. `rust` brings rustup and cargo-binstall. A non-interactive run without either reuses the PC's last choice, else installs the essentials only. Items left out are never uninstalled.
 
 Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login`), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps.
 
@@ -41,7 +41,7 @@ Re-running is safe: identical files are skipped, changed files are backed up as 
 
 Nothing about the source PC's hardware is copied. `bootstrap.ps1` reads the PC it runs on (Windows version, CPU cores and threads, RAM, drive types, antivirus, pwsh version, Git Bash path) and writes:
 
-- `~/.claude/rules/machine.md`: those facts for Claude, the heavy-job limit (one per 3 CPU threads, at least 1), the free-RAM floor (RAM ÷ 8, at least 2 GB) and the optional items not installed;
+- `~/.claude/rules/machine.md`: those facts for Claude, the heavy-job limit (one per 3 CPU threads, at least 1), the free-RAM floor (RAM ÷ 8, at least 2 GB) and the optional groups and items chosen;
 - `~/.claude/pc-profile.json`: the same values and your install choice (read by the session hooks and `setup.ps1`);
 - `settings.json` env: `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` (2 per heavy-job slot) and `CLAUDE_CODE_GIT_BASH_PATH`.
 

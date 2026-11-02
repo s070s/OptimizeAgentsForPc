@@ -3,11 +3,11 @@
 .SYNOPSIS
     Installs or repairs the standard Windows toolkit. Idempotent: every step skips what is already present.
 .DESCRIPTION
-    The tools and their tiers come from ../inventory.json. Without -Only it installs the essentials plus the optional
-    tools this PC chose (pc-profile.json in the Claude config dir, written by bootstrap.ps1), or every tool when no
-    choice was recorded.
+    The tools, their tiers and groups come from ../inventory.json. Always installs the essentials. -Only adds the named
+    groups or tools; without it, the optional tools this PC chose (pc-profile.json in the Claude config dir, written by
+    bootstrap.ps1). A chosen tool brings the runtime it needs. Reference items are listed, never installed.
 .EXAMPLE
-    pwsh -NoProfile -NonInteractive -File .\setup.ps1 -DryRun -Only hyperfine
+    pwsh -NoProfile -NonInteractive -File .\setup.ps1 -DryRun -Only python,hyperfine
 #>
 [CmdletBinding()]
 param([string[]]$Only, [switch]$DryRun)
@@ -16,6 +16,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+. (Join-Path $PSScriptRoot 'inventory.ps1')
 $InventoryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'inventory.json'
 $ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
@@ -57,22 +58,37 @@ function Invoke-Step {
     }
 }
 
-# Ids to install: -Only, else essentials + the optional ids recorded for this PC, else everything.
-function Get-SelectedTool {
-    param([object[]]$Tools, [string[]]$OnlyIds)
-    $knownIds = @($Tools | ForEach-Object { $_['id'] })
-    if ($OnlyIds) {
-        # pwsh -File passes "a,b" as one string
-        $requested = @($OnlyIds | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-        $unknown = @($requested | Where-Object { $_ -notin $knownIds })
-        if ($unknown.Count -gt 0) { throw "unknown tool id(s): $($unknown -join ', '); known: $($knownIds -join ', ')" }
-        return @($Tools | Where-Object { $_['id'] -in $requested })
-    }
-    if (-not (Test-Path -LiteralPath $PcProfilePath)) { return $Tools }
+# Names the optional choice comes from: -Only, else the ones recorded for this PC, else none (essentials only).
+function Get-RequestedName {
+    param($Inventory, [string[]]$OnlyNames)
+    if ($OnlyNames) { return $OnlyNames }
+    if (-not (Test-Path -LiteralPath $PcProfilePath)) { return @() }
     $pcProfile = Get-Content -LiteralPath $PcProfilePath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
-    if (-not $pcProfile.Contains('selection')) { return $Tools }
-    $chosenOptional = @($pcProfile['selection']['optional'])
-    return @($Tools | Where-Object { $_['tier'] -eq 'essential' -or $_['id'] -in $chosenOptional })
+    if (-not $pcProfile.Contains('selection')) { return @() }
+    # Names dropped from the inventory since the choice was recorded are ignored.
+    $knownNames = @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] })
+    return @($pcProfile['selection']['optional'] | Where-Object { $_ -in $knownNames })
+}
+
+function Get-SelectedTool {
+    param($Inventory, [string[]]$OnlyNames)
+    $requested = @(Get-RequestedName -Inventory $Inventory -OnlyNames $OnlyNames)
+    $chosen = @(Resolve-InventoryName -Inventory $Inventory -Names $requested)
+    return @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'essential' -or $_['id'] -in $chosen })
+}
+
+# Tools another chosen tool needs install first (cargo-binstall before the cargo: tools).
+function Get-NeededFirst {
+    param([object[]]$Tools)
+    $neededIds = @($Tools | ForEach-Object { Get-ItemDependency $_ })
+    return @(@($Tools | Where-Object { $_['id'] -in $neededIds }) + @($Tools | Where-Object { $_['id'] -notin $neededIds }))
+}
+
+# winget installs change the registry PATH; runtimes they add (go, dotnet, ruby) must be visible to mise right away.
+function Add-RegistryPathToSession {
+    $registryPath = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $missing = @($registryPath -split ';' | Where-Object { $_ -and $_ -notin ($env:Path -split ';') })
+    if ($missing.Count -gt 0) { $env:Path = $env:Path + ';' + ($missing -join ';') }
 }
 
 function Install-WingetPackage {
@@ -103,22 +119,12 @@ function Install-MiseTool {
 }
 
 function Install-PowerShellModule {
-    param([string]$Name)
-    if (Get-Module -ListAvailable -Name $Name) { return }
-    Invoke-Step "Install-Module $Name -Scope CurrentUser -Force" {
-        Install-Module $Name -Scope CurrentUser -Force
+    param([string]$Name, [string]$MinimumVersion = '0.0')
+    if (Get-Module -ListAvailable -Name $Name | Where-Object { $_.Version -ge [version]$MinimumVersion }) { return }
+    Invoke-Step "Install-Module $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Force" {
+        # Windows ships Pester 3.4 signed by another publisher; a newer major version needs -SkipPublisherCheck.
+        Install-Module $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Force -SkipPublisherCheck
     }
-}
-
-function Install-DotnetTool {
-    param([string]$Name)
-    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-        Write-Output "skip: $Name needs dotnet; install the .NET SDK per global.json (else latest LTS) first"
-        return
-    }
-    $installedTools = dotnet tool list -g | Out-String
-    if ($installedTools -match [regex]::Escape($Name)) { return }
-    Invoke-Step "dotnet tool install -g $Name" { dotnet tool install -g $Name }
 }
 
 function Add-ProfileLine {
@@ -142,21 +148,28 @@ function Initialize-GitSetting {
 }
 
 $inventory = Get-Content -LiteralPath $InventoryPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
-$selected = @(Get-SelectedTool -Tools @($inventory['tools']) -OnlyIds $Only)
+$selected = @(Get-SelectedTool -Inventory $inventory -OnlyNames $Only)
 $selectedIds = @($selected | ForEach-Object { $_['id'] })
-Write-Output "tools: $($selectedIds -join ', ')"
+$notInstallable = @($selected | Where-Object { -not (Test-InstallableItem $_) })
+Write-Output "tools: $(@($selected | Where-Object { Test-InstallableItem $_ } | ForEach-Object { $_['id'] }) -join ', ')"
+foreach ($tool in @($notInstallable | Where-Object { $_['kind'] -eq 'reference' })) {
+    Write-Output "by hand: $($tool['id']) - $($tool['reason'])"
+}
 
 foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'winget' })) { Install-WingetPackage $tool['package'] }
+Add-RegistryPathToSession
 
-$miseTools = @($selected | Where-Object { $_['kind'] -eq 'mise' })
+$miseTools = @(Get-NeededFirst @($selected | Where-Object { $_['kind'] -eq 'mise' }))
 if ($miseTools.Count -gt 0) {
     Add-MiseShimPath
     foreach ($tool in $miseTools) { Install-MiseTool $tool['package'] }
     Invoke-Step 'mise reshim' { mise reshim }
 }
 
-foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) { Install-PowerShellModule $tool['package'] }
-foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'dotnet-tool' })) { Install-DotnetTool $tool['package'] }
+foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
+    $minimumVersion = if ($tool.Contains('minimumVersion')) { $tool['minimumVersion'] } else { '0.0' }
+    Install-PowerShellModule -Name $tool['package'] -MinimumVersion $minimumVersion
+}
 
 $profileTools = @('mise', 'direnv' | Where-Object { $_ -in $selectedIds })
 Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] })
