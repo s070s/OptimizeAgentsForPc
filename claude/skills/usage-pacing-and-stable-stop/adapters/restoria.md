@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Same owner and account as CyberJank: the weekly window is shared; the CyberJank adapter's "leftovers only, hard stop at the reset" rule applies unless the Owner says otherwise.
 - Push authorization: the profile's "Git policy" standing go (Restoria `main` after the full check chain + e2e `--runs 2`); `dr-karafotias` main = production deploy and needs the Owner's go per content/look change.

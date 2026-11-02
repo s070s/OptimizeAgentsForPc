@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Channels that go one-ended in a CMS + static site:
   - **content fields** in `content/*.json` / the CMS schema that no component renders, and fields components read that the editor never writes (`undefined` renders as empty silently);

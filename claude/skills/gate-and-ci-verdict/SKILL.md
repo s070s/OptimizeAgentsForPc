@@ -1,13 +1,13 @@
 ---
 name: gate-and-ci-verdict
-description: Use before saying tests, a build or CI "pass", "are green" or are "verified"; before merging, pushing, closing a phase or writing CI status into docs; when CI is red, suspiciously fast, or the badge and the log disagree; when a test run hangs or times out; and when writing or editing a test runner or CI workflow. Adds the verdict rule and CI-reading mechanics on top of superpowers:verification-before-completion. Not for diagnosing an intermittent failure (flake-triage); to run the check chain and push only on success use gated-ship, which relies on this verdict rule.
+description: Use before saying tests, build or CI pass, are green or verified; before merge/push; when CI is red or suspiciously fast, or a test run hangs. Verdict rule and CI-reading. Not for flakes (flake-triage).
 ---
 
 # Gate and CI verdict
 
 **A run is green only when it exited 0 AND logged no error marker AND finished inside its timeout AND actually ran the tests it was meant to run.** Exit code alone has lied in both directions: a null-dereference regression stayed "green" on CI for weeks because the runner printed a script error and still exited 0; a sweep reported "failed" because its last line was a `grep -c` that found zero matches.
 
-REQUIRED BACKGROUND: superpowers:verification-before-completion (evidence before claims). This skill supplies what "evidence" means for test and CI runs.
+REQUIRED BACKGROUND: `finish-checklist` (evidence before claims). This skill supplies what "evidence" means for test and CI runs.
 
 **Adapter:** `adapters/<project>.md` holds the test commands, the error markers, the debug mode, the CI repo and summary line. Other skills (worktree-item-pipeline, flake-triage) read their test facts from this adapter. Without one, discover: the runner (package.json scripts, Makefile, CI yaml), how it reports failures, which strings mean "error" even at exit 0. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 

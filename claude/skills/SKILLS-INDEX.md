@@ -20,7 +20,7 @@ Related skills from the parallel Restoria session (installed 2026-10-09, cross-l
 
 Applied 2026-10-10 at the owner's request: the 7 "whole" files were deleted and the "part" files trimmed to a "See skill X" line; CyberJank-only facts moved into the skills' `adapters/cyberjank.md` first; every removed text is verbatim in `memory\archive\superseded-memories-2026-10-10.txt`.
 
-Memory dir = `C:\Users\GS\.claude\projects\C--Users-GS-Desktop-Dev-Cyberjank-Cyberjank\memory\`. Keep a one-line pointer where a program prompt cites the file name (master prompt step 0.2).
+Memory dir = `~/.claude/projects/<project-folder-slug>/memory/`. Keep a one-line pointer where a program prompt cites the file name (master prompt step 0.2).
 
 | Skill | Supersedes (whole) | Supersedes (part) |
 |---|---|---|

@@ -1,6 +1,6 @@
 ---
 name: parallel-helpers
-description: Use when one job is big enough to split into parts that Agent helpers can do at the same time in one repo — "fix all 31 audit findings", "fix the findings in plans/<n>/FINDINGS.md with agents", "use agents to finish faster", "do all the agent work", or a plan that names several helpers. Load it before opening the findings list or plan the request names. Not for batches of items each reviewed adversarially and merged as soon as approved (worktree-item-pipeline), turning a raw audit into fix batches (audit-swarm-to-fix-batches), or one change on one branch (superpowers:using-git-worktrees).
+description: Use when one big job (fix all 31 audit findings, a plan naming several helpers) should be split among Agent helpers working at once in one repo. Load before opening the findings list. Not for worktree-item-pipeline.
 ---
 
 # Parallel helpers

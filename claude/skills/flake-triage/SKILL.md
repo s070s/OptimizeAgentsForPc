@@ -1,13 +1,13 @@
 ---
 name: flake-triage
-description: Use when a test or CI check passes sometimes and fails other times; fails only under parallel load, only on CI or another OS, or only after several runs; hangs or times out intermittently; or when someone proposes to rerun until green, add a sleep, raise a timeout, skip or quarantine a test. Not for a test that fails every time (superpowers:systematic-debugging). Project-specific load injectors (e.g. CyberJank's gd-test-flakiness / CJ_STALL) plug into step 4.
+description: Use when a test or CI check passes sometimes and fails other times, or hangs intermittently, or someone proposes rerun-until-green, sleep, bigger timeout or skip. Not for always-failing tests (debug-protocol).
 ---
 
 # Flake triage
 
 A "flake" is a hypothesis, not a diagnosis. Most of the reds called flakes in this project's history were real: a product bug that showed 1 run in 6, a test racing its own fixture, an ordering difference between operating systems. **"Passed on rerun" is never a fix**, and loosening an assertion, adding a delay or skipping a check is never the fix either.
 
-REQUIRED BACKGROUND: superpowers:systematic-debugging (root cause before fixes). Test commands and verdict rule: `gate-and-ci-verdict` (its adapter). Project injectors and pins: `adapters/<project>.md`. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+REQUIRED BACKGROUND: `debug-protocol` (root cause before fixes). Test commands and verdict rule: `gate-and-ci-verdict` (its adapter). Project injectors and pins: `adapters/<project>.md`. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## Triage
 

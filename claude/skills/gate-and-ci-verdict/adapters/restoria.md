@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Commands: the profile's **check chain**, **quick chain** and **end-to-end** lines ("Checks"). Judge each step with `verdict.sh`; unit tests (`npm test` = node test runner) also need `-p '^# fail 0$'` (a glob matching no file can still exit 0) and `-e '^not ok |Error \[ERR_|UnhandledPromiseRejection'`; build errors: `Failed to compile|Type error`.
 - e2e: `node scripts/e2e-editor.mjs --runs 2` before **every** push of Restoria `main` (Owner standing rule); CI's own e2e job runs once.

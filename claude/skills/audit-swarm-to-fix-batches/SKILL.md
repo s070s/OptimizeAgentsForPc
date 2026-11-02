@@ -1,6 +1,6 @@
 ---
 name: audit-swarm-to-fix-batches
-description: Use when asked to find everything wrong with a codebase or a release candidate, to verify a "feature-complete" or "no known bugs" claim, to run a full/pre-release/quality audit, to triage a large pile of findings from many reviewers or tools, or to turn an issue list into ordered fix work. Not for reviewing one diff (code-review, superpowers:requesting-code-review) or debugging one known bug (superpowers:systematic-debugging).
+description: Use to audit a whole codebase or release candidate, verify a 'no known bugs' claim, triage many findings, or turn an issue list into ordered fix work. Not for one diff (code-review) or one bug (debug-protocol).
 ---
 
 # Audit swarm to fix batches

@@ -1,6 +1,6 @@
 ---
 name: usage-pacing-and-stable-stop
-description: Use before launching any batch of agents, workflows or long test sweeps; when the user sets a budget or deadline ("spend freely until the reset", "stop at 05:00", "before 70% of the 5-hour limit", "do not spend my weekly usage"); when a usage limit is near or was hit; and whenever the user says "stop for now", "stop at a clean boundary", "wrap up" or asks to finish the session. Not for estimating feature effort, single short tasks with no budget concern, or the notes/memory/pending-cleanup part of closing a session (session-closeout).
+description: Use before launching agent batches or long test sweeps, when the user sets a budget or deadline, when a usage limit is near or hit, or on stop for now / wrap up / stop at a clean boundary. Not for effort estimates.
 ---
 
 # Usage pacing and stable stop

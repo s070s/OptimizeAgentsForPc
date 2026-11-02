@@ -1,6 +1,6 @@
 ---
 name: windows-dev-env
-description: Use when the Node/npm/Next.js toolchain misbehaves on a Windows PC — npm test, build or e2e slow or timing out (antivirus scanning %TEMP%), node_modules for a git worktree (copy vs junction, a bundler refusing a junction), a folder that will not delete (locked, path too long, junction inside), two dev servers in one checkout or a build breaking a running server, stale .next/tsbuildinfo type errors, or headless Chrome via playwright-core and the system Chrome. Not for scripted-edit, encoding, line-ending, shell-path or exit-code traps in any shell (windows-agent-traps).
+description: Use when the Node/npm/Next.js toolchain misbehaves on Windows - slow or timing-out tests and builds (antivirus), worktree node_modules, undeletable folders, dev servers, headless Chrome. Not for shell traps (windows-agent-traps).
 ---
 
 # Windows dev environment

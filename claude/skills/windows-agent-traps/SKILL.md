@@ -1,6 +1,6 @@
 ---
 name: windows-agent-traps
-description: Use when running shell commands, scripted file edits, git or process management on Windows (Git Bash, PowerShell, cmd) - especially heredocs, sed/python edits, anything touching encoding or line endings, rm/cleanup of folders, killing processes, paths with backslashes or a leading slash, background jobs, or when a search returns suspiciously nothing in a gitignored folder or an edit "succeeded" but changed nothing. Not for logic bugs that would happen on any OS, or Node/npm/Next.js environment problems (antivirus on %TEMP%, node_modules in worktrees, locked folders, dev servers, headless Chrome): windows-dev-env.
+description: Use when running shell commands, scripted edits, git or process management on Windows (Git Bash, PowerShell, cmd) - heredocs, encoding, line endings, paths, killing processes. Not for Node/npm env problems (windows-dev-env).
 ---
 
 # Windows agent traps

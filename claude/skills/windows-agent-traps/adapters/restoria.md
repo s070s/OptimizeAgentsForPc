@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Shell and file rules: profile "Shell and files" (PowerShell 7 preferred, Git Bash for `wrangler`; repo files are CRLF in the working tree: edit with Edit/Write or node scripts, never `sed -i`; `TEMP`/`TMP` override). Node/Next toolchain problems: windows-dev-env skill.
 - Paths contain spaces (`Restoria CMS and Businesses`): quote every path.

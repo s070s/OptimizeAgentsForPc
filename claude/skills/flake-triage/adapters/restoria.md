@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Test commands and the e2e entry: profile "Checks"; verdict: `gate-and-ci-verdict/adapters/restoria.md`. Set `TEMP`/`TMP` per the profile (antivirus on `%TEMP%` slows and destabilises runs).
 - Known CI flake: profile "CI" (`@vercel/turbopack-next/internal/font`, Google Fonts fetch): rerun the failed jobs once (`gh run rerun <id> --failed`); a second failure is real. Any NEW recurring flake is triaged with this skill and then added to the profile's list.

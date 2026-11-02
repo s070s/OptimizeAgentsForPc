@@ -1,6 +1,6 @@
 ---
 name: session-closeout
-description: Use when a session or milestone ends and the notes must be left true for the next session — "store context in memory", "we're done for today", "clean up everything", a plan just finished, before switching accounts, or "wrap up" / "stop at a clean boundary" once the work has landed — and at the START of a session to re-check pending cleanups recorded last time. Not for budget gates, stop timing or the merge/push/CI of a stop (usage-pacing-and-stable-stop, gated-ship), a multi-session ledger (program-ledger), or tidying memory with no session ending (anthropic-skills:consolidate-memory).
+description: Use when a session or milestone ends and notes must be left true for the next session (store context in memory, done for today, wrap up), and at session START to re-check pending cleanups. Not for a multi-session ledger (program-ledger).
 ---
 
 # Session closeout

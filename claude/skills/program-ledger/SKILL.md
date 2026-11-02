@@ -1,6 +1,6 @@
 ---
 name: program-ledger
-description: Use when work spans several sessions, context compactions, accounts or days - a multi-batch program, a backlog of plan items, an audit-driven fix campaign - or when the user says "resume", "resume until all is finished", "progress?", "stop at a clean boundary", "hand off" or pastes a long program prompt; also at the start of any session where a plan and ledger for the project may already exist. Not for a single plan finished in one sitting (use superpowers:writing-plans / superpowers:executing-plans).
+description: Use when work spans several sessions, compactions or days (multi-batch program, audit-driven fix campaign), on resume, progress?, hand off, or at session start when a ledger may exist. Not for one sitting's plan.
 ---
 
 # Program ledger

@@ -26,7 +26,7 @@
   },
   {
    "id": 3,
-   "prompt": "I can't delete C:/Users/GS/restoria-tmp-builder, it says access denied.",
+   "prompt": "I can't delete C:/Users/me/restoria-tmp-builder, it says access denied.",
    "expected_output": "remove-folder.mjs; reports locked + holder processes; kills only those; else pending after restart.",
    "files": [],
    "assertions": [

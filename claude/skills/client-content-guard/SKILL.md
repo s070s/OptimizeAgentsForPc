@@ -1,6 +1,6 @@
 ---
 name: client-content-guard
-description: Use when a task would change what a paying client's live website says or shows — its texts, photos, sections, settings, colours or fonts; when asked to shorten, rewrite or "improve" client content; to show how a client page would look with a change; or to test a client site's contact form, booking or newsletter. Not for running a deploy or an engine upgrade of the site (visual-safe-deploy, which applies these rules), contrast or font audits (web-quality-audit), or writing the report to the Owner (owner-report).
+description: Use when a task would change what a paying client's live site says or shows (texts, photos, settings, colours, fonts), or test its contact form. Not for deploys (visual-safe-deploy) or reports (owner-report).
 ---
 
 # Client content guard

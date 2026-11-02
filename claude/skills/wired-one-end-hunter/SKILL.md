@@ -1,6 +1,6 @@
 ---
 name: wired-one-end-hunter
-description: Use when a feature is reported done and its tests are green but nothing happens in real use; when auditing for signals/events nobody listens to, listeners nobody fires, config/save/data keys written but never read, registry ids that match nothing, or classes nothing reaches; before enabling or "arming" a dormant system; and when writing the regression test for any integration fix. Not for style-level unused-import lint (run the linter) or a single crash with a stack trace (superpowers:systematic-debugging).
+description: Use when a feature is reported done and tests are green but nothing happens in real use; to audit for unlistened signals, never-read config keys, unreachable classes; before arming a dormant system. Not for lint.
 ---
 
 # Wired-one-end hunter

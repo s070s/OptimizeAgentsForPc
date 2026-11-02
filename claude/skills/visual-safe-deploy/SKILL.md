@@ -1,6 +1,6 @@
 ---
 name: visual-safe-deploy
-description: Use before and during any deploy or engine upgrade of a live client website, including "only if nothing looks different" — "deploy the doctor's site", "upgrade the site to the latest engine and put it live", "push the site's main", "make sure nothing else changed", "is this build identical to live?". Not for deciding whether client content may change (client-content-guard), contrast or font audits (web-quality-audit), pushes of a repo that deploys nothing (gated-ship), or judging test and CI results (gate-and-ci-verdict).
+description: Use before and during any deploy or engine upgrade of a live client website (only if nothing looks different, is this build identical to live?). Not for content changes (client-content-guard) or test verdicts.
 ---
 
 # Visual-safe deploy

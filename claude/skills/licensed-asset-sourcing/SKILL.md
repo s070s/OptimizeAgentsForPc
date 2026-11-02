@@ -1,6 +1,6 @@
 ---
 name: licensed-asset-sourcing
-description: Use when replacing placeholder art, audio, fonts, icons, textures, models or photos with third-party assets; when choosing free, CC0, public-domain or open-licensed assets; when downloading packs from itch.io, Kenney, OpenGameArt, Freesound, Quaternius, Poly Haven, ambientCG, Google Drive folders or similar; or when building an asset manifest, license record or credits list - for games and websites alike. Not for creating original art, and not for auditing code-library (npm/pip) licenses.
+description: Use when replacing placeholder art, audio, fonts, icons, models or photos with third-party assets, choosing CC0 or open-licensed ones, or building an asset manifest or credits list. Not for original art or npm/pip licenses.
 ---
 
 # Licensed asset sourcing

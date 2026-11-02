@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Policy (confirm per site with the Owner): CC0 / public-domain images, icons and illustrations; fonts under SIL OFL 1.1 (self-hosted via `scripts/generate-fonts.mjs`); icon sets with explicit code-style licenses (MIT/ISC) keep their license text; never "editorial use only" or stock with unclear model releases. Client-supplied photos: record the client as source and the date rights were confirmed.
 - Font choice by look: web-quality-audit's font-match; client colour/content changes need the Owner's field-by-field OK (client-content-guard).

@@ -1,6 +1,6 @@
 ---
 name: automation-pacing
-description: "Input speed and browser-profile rules for any UI automation: Claude in Chrome, the Claude Desktop built-in browser, Playwright, terminator, computer use. Own apps fast with condition waits; internet sites human-paced in a normal browser profile. Use before the first click or keystroke of any automated UI session."
+description: "Input speed and browser-profile rules for UI automation (Chrome, Playwright, terminator, computer use): own apps fast with condition waits, internet sites human-paced. Use before the first automated click."
 ---
 
 - Pick the mode from the target before the first input. Own app = localhost, 127.0.0.1, ::1, file://, a preview or dev server this session started, a desktop app this session built, or a URL I named as mine. Every other site = internet site. Unsure → internet site.

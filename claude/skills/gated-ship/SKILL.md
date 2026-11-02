@@ -1,6 +1,6 @@
 ---
 name: gated-ship
-description: Use when finished work should land on a remote branch — "merge and push", "ship it", "push main after the checks", "land the helpers' branches", "run all the checks but don't push yet", the end of a task whose standing go includes pushing, or CI that failed after a push with a known flaky error. Not for a push that deploys a live client site (visual-safe-deploy, which calls this skill only for its final push), deciding whether a run or CI counts as green (gate-and-ci-verdict), or an intermittent test failure (flake-triage).
+description: Use when finished work should land on a remote branch (merge and push, ship it, land the helpers' branches) or CI failed after a push with a known flaky error. Not for live client site deploys (visual-safe-deploy).
 ---
 
 # Gated ship

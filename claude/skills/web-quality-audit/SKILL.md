@@ -1,6 +1,6 @@
 ---
 name: web-quality-audit
-description: Use when asked how readable or well-built a website is — "check the contrast", "perfect the contrast", "is the text readable", "which font is this site using", "find a free font like this logo", "check the headings", "compare our site with X", WCAG or accessibility questions, or a quality check before handing a site over. Not for changing a client's colours, fonts or content (client-content-guard), live-vs-build deploy compares (visual-safe-deploy), performance, SEO or Lighthouse audits, or font licensing (licensed-asset-sourcing).
+description: Use when asked how readable or well-built a website is - contrast, fonts, headings, WCAG or accessibility, comparing with another site, or a quality check before handover. Not for changing client content or Lighthouse.
 ---
 
 # Web quality audit

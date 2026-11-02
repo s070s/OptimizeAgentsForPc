@@ -1,6 +1,6 @@
 # Adapter: Restoria workspace (example web/CMS adapter)
 
-**Source of truth:** `C:\Users\GS\Desktop\Dev\Doc Sites\Restoria CMS and Businesses\.claude\project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
+**Source of truth:** `<workspace root>/Doc Sites/Restoria CMS and Businesses/.claude/project-profile.md` (read it first; on any conflict the profile wins). This file only maps profile facts onto this skill.
 
 - Plans: `plans/<n>-<name>/PLAN.md` (profile "Worktrees and parallel helpers"); the profile's `RESUME.md` beside it IS the ledger: newest entry first, every entry ending in a RESUME line.
 - Item IDs: "plan NN" (commit subjects end `(plan NN)`), branches `feat/p<plan>-<id>`; worktrees `<Repo>-wt-p<plan>-<id>` in the workspace root.

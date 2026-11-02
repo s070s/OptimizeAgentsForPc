@@ -1,6 +1,6 @@
 ---
 name: owner-report
-description: Use when writing to the project's Owner, a non-technical reader, about work — a task's final report, a reply to "progress?" or "check status", a decision you need from them, a pack of several decisions, or steps only a human can do (logins, payments, web-dashboard settings). Not for messages to the client (never contact the client; draft text for the Owner to forward), commit messages, PR descriptions or notes to a technical reader, or working out a long program's status (program-ledger supplies the facts; this skill formats them).
+description: Use when writing to the project's Owner (non-technical) about work - final report, progress reply, a decision needed, or steps only a human can do. Not for client messages, commit messages or technical notes.
 ---
 
 # Owner report

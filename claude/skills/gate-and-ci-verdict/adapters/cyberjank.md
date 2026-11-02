@@ -1,6 +1,6 @@
 # Adapter: CyberJank (canonical test facts; other skills point here)
 
-- Engine binary: `G=/c/Users/GS/Desktop/Apps/Godot/Godot_v4.7.2-stable_win64_console.exe` (use the `_console` exe; confirm it exists before a long run: the path drifts on engine upgrades).
+- Engine binary: `G=<godot dir>/Godot_v4.7.2-stable_win64_console.exe` (use the `_console` exe; confirm it exists before a long run: the path drifts on engine upgrades).
 - One suite: `timeout 300 "$G" --headless --path . [-d] -s res://tests/<suite>.gd < /dev/null`.
   With verdict.sh: `verdict.sh -t 300 -e '^SCRIPT ERROR|debug>' -- "$G" --headless --path . -s res://tests/smoke_hud.gd`.
 - Error markers: `^SCRIPT ERROR`, `debug>` (with `-d` a script error drops into the debugger prompt and hangs to the timeout). Exit 124 = an unresolved await or error before the logger, not load.

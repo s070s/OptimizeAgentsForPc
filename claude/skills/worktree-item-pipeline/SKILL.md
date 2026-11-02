@@ -1,6 +1,6 @@
 ---
 name: worktree-item-pipeline
-description: Use when several independent items (bugs, plan items, fix batches, audit findings) should be implemented in parallel, each in its own git worktree, reviewed adversarially and merged to main as soon as each is approved - "run the next batch", "do these 6 items in parallel", multi-agent Workflow pipelines - and when parallel branches keep colliding at merge, worktrees go stale or broken, or agents' "done" reports turn out false. Not for one change on one branch (superpowers:using-git-worktrees + superpowers:finishing-a-development-branch), tasks run one after another in this session (superpowers:subagent-driven-development), or a one-off split of a job into helpers that the lead merges --no-ff in a set order (parallel-helpers).
+description: Use when several independent items (bugs, plan items, fix batches) should be built in parallel, each in its own git worktree, reviewed adversarially and merged as approved. Not for one change on one branch (git-gh) or parallel-helpers.
 ---
 
 # Worktree item pipeline
