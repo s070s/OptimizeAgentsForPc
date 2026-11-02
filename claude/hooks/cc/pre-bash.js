@@ -36,6 +36,10 @@ const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern',
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
 const PROFILE_TEMP_ASSIGNMENT = /(^|[\s;&|(])(export\s+)?TEMP=("[^"]*browser-profiles[^"]*"|'[^']*browser-profiles[^']*'|[^\s;&|]*browser-profiles)/i;
 const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
+// Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
+const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
+const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
+const NPM_INSTALL_WORDS = new Set(['install', 'i', 'ci']);
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
@@ -325,17 +329,40 @@ function pathExists(cwd, candidate) {
   }
 }
 
-function checkGit(args, cwd) {
+// Index of the git subcommand, skipping global flags (-C and -c take a value).
+function gitSubcommandIndex(args) {
   let index = 0;
   while (index < args.length && args[index].startsWith('-')) {
     index += args[index] === '-C' || args[index] === '-c' ? 2 : 1;
   }
+  return index;
+}
+
+function checkGit(args, cwd) {
+  const index = gitSubcommandIndex(args);
   const subcommand = args[index];
   if (subcommand !== 'checkout' && subcommand !== 'restore') return;
   const rest = args.slice(index + 1);
   if (rest.some(arg => GIT_SAFE_FLAGS.has(arg))) return;
   const namesPath = rest.some(arg => !arg.startsWith('-') && pathExists(cwd, arg));
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
+}
+
+// Commands that need your confirmation outside bypassPermissions mode; null when none is needed.
+function confirmationReason(name, args) {
+  const words = args.filter(arg => !arg.startsWith('-'));
+  if (name === 'git') {
+    const index = gitSubcommandIndex(args);
+    const subcommand = args[index];
+    if (subcommand === 'push') return 'git push';
+    if (subcommand === 'branch' && args.slice(index + 1).some(arg => GIT_BRANCH_DELETE_FLAGS.has(arg))) return 'git branch delete';
+  }
+  if (name === 'gh' && words[0] === 'pr' && words[1] === 'merge') return 'gh pr merge';
+  if (name === 'mise' && words[0] === 'use') return 'mise use';
+  if (name === 'npm' && NPM_INSTALL_WORDS.has(words[0])) return `npm ${words[0]}`;
+  if (name === 'rm') return 'rm';
+  if (name === 'remove-item') return 'Remove-Item';
+  return null;
 }
 
 function checkCommand(name, args, context) {
@@ -372,6 +399,8 @@ function checkCommand(name, args, context) {
     if (target) checkWriteTarget(target, context.cwd);
   }
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
+  // Remembered, not answered yet: a later block in the same command line must still win.
+  if (!context.confirmation) context.confirmation = confirmationReason(name, args);
 }
 
 function analyzeCommand(command, context, depth) {
@@ -408,5 +437,15 @@ lib.main(HOOK, input => {
   const command = lib.field(lib.field(input, 'tool_input'), 'command');
   if (typeof command !== 'string' || command.trim() === '') return;
   const cwd = lib.field(input, 'cwd');
-  analyzeText(command, { raw: command, cwd: typeof cwd === 'string' ? cwd : process.cwd() }, 0);
+  const context = { raw: command, cwd: typeof cwd === 'string' ? cwd : process.cwd(), confirmation: null };
+  analyzeText(command, context, 0);
+  if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;
+  const decision = {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'ask',
+      permissionDecisionReason: `${context.confirmation} needs your confirmation (skipped in Bypass permissions mode)`,
+    },
+  };
+  lib.writeOut(JSON.stringify(decision));
 });

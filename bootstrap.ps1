@@ -5,17 +5,24 @@ Applies this repo's claude/ folder to a PC: toolkit, config tree, settings.json 
 .DESCRIPTION
 Safe to re-run: identical files are skipped, a file that would change is backed up next to itself as
 <file>.bak-<timestamp> first, files that exist only on the PC are never deleted, and secrets are never written.
+Reads this PC's hardware and writes the limits that depend on it (rules/machine.md, pc-profile.json, two env keys).
+Installs the essentials from skills/fresh-pc-setup/inventory.json plus the optional items chosen with -Set/-Optional,
+or in a menu when run in an interactive console; without either, a non-interactive run reuses this PC's last choice.
 Steps that need a person (sign-ins, antivirus exclusions, restarts) are printed at the end.
 .EXAMPLE
-pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
+.EXAMPLE
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1 -Set Pick -Optional hyperfine,unity
 #>
 [CmdletBinding()]
 param(
     [string]$ConfigDir = (& { if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' } }),
     [string]$RepoDir = $PSScriptRoot,
+    [ValidateSet('All', 'Essentials', 'Pick')]
+    [string]$Set,
+    [string[]]$Optional,
     [switch]$SkipToolkit,
     [switch]$SkipPlugins,
-    [switch]$IncludeChrome,
     [switch]$DryRun
 )
 Set-StrictMode -Version Latest
@@ -27,10 +34,27 @@ $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
 $PluginIdsNotPortable = '@synced$|@inline$|@skills-dir$'
 $MetaFiles = @('settings.json', 'settings.meta.json', 'plugins.json')
+# Former "ask" rules: Claude Code shows them as dialogs even in Bypass permissions mode, so hooks/cc/pre-bash.js
+# asks for these commands instead, outside Bypass only. A PC that still has them gets them removed.
+$RetiredAskCommands = @('gh pr merge *', 'git branch --delete *', 'git branch -D *', 'git branch -d *', 'git push *',
+    'mise use *', 'npm ci *', 'npm install *', 'rm *', 'Remove-Item *')
+$RetiredAskRules = foreach ($command in $RetiredAskCommands) { "Bash($command)"; "PowerShell($command)" }
+# Load limits derived from this PC: one CPU-heavy job per 3 hardware threads (6 threads -> 2), two subagents per
+# heavy slot, and a free-RAM floor of one eighth of the RAM (32 GB -> 4 GB), never below 2 GB.
+$ThreadsPerHeavySlot = 3
+$SubagentsPerHeavySlot = 2
+$RamPerFreeRamFloor = 8
+$MinimumFreeRamFloorGb = 2
+$AntivirusStateEnabled = 1
+$DefenderName = 'Windows Defender'
+$UnknownValue = 'unknown'
 
 $ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
 $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Source = Join-Path $RepoDir 'claude'
+$InventoryPath = Join-Path $Source 'skills\fresh-pc-setup\inventory.json'
+$PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
+$MachineRulePath = Join-Path $ConfigDir 'rules\machine.md'
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()
@@ -51,12 +75,205 @@ function Backup-File([string]$Path) {
     if (-not $DryRun) { Copy-Item -LiteralPath $Path -Destination "$Path.bak-$Timestamp" -Force }
 }
 
-function Install-Toolkit([switch]$WithChrome) {
+function Read-JsonFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -Depth 20
+}
+
+# Plugin ids are chosen by their short name (superpowers for superpowers@claude-plugins-official).
+function Get-PluginName([string]$PluginId) {
+    return $PluginId.Split('@')[0]
+}
+
+# Optional items for the menu: inventory tools and plugins, plus any plugin in plugins.json the inventory lacks.
+function Get-OptionalItem($Inventory, $PluginList) {
+    $items = [System.Collections.Generic.List[object]]::new()
+    foreach ($tool in @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' })) {
+        $items.Add([ordered]@{ id = $tool['id']; kind = 'tool'; why = $tool['why'] })
+    }
+    $knownPluginIds = @($Inventory['plugins'] | ForEach-Object { $_['id'] })
+    foreach ($plugin in @($Inventory['plugins'] | Where-Object { $_['tier'] -eq 'optional' })) {
+        $items.Add([ordered]@{ id = Get-PluginName $plugin['id']; kind = 'plugin'; why = $plugin['why'] })
+    }
+    foreach ($plugin in @($PluginList)) {
+        if ($plugin['id'] -in $knownPluginIds) { continue }
+        $items.Add([ordered]@{ id = Get-PluginName $plugin['id']; kind = 'plugin'; why = 'not in inventory.json yet' })
+    }
+    return , $items
+}
+
+function Test-InteractiveConsole {
+    if ([Console]::IsInputRedirected) { return $false }
+    return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' })
+}
+
+function Read-OptionalPick($OptionalItems) {
+    $lines = for ($index = 0; $index -lt $OptionalItems.Count; $index++) {
+        $item = $OptionalItems[$index]
+        '{0,3}. {1} ({2}): {3}' -f ($index + 1), $item['id'], $item['kind'], $item['why']
+    }
+    $prompt = "Optional items:`n$($lines -join "`n")`nNumbers to install, comma-separated (empty = none)"
+    for (;;) {
+        $answer = (Read-Host -Prompt $prompt).Trim()
+        if ($answer -eq '') { return @() }
+        $numbers = @($answer -split '[,\s]+' | Where-Object { $_ })
+        $valid = @($numbers | Where-Object { $_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $OptionalItems.Count })
+        if ($valid.Count -eq $numbers.Count) { return @($valid | ForEach-Object { $OptionalItems[[int]$_ - 1]['id'] } | Select-Object -Unique) }
+        $prompt = "Use numbers from 1 to $($OptionalItems.Count), comma-separated (empty = none)"
+    }
+}
+
+function Read-SetChoice($OptionalItems) {
+    $prompt = 'Install 1 = everything, 2 = essentials only, 3 = essentials + optional items you pick [1]'
+    for (;;) {
+        switch ((Read-Host -Prompt $prompt).Trim()) {
+            { $_ -in @('', '1') } { return @($OptionalItems | ForEach-Object { $_['id'] }) }
+            '2' { return @() }
+            '3' { return @(Read-OptionalPick $OptionalItems) }
+        }
+        $prompt = 'Answer 1, 2 or 3'
+    }
+}
+
+# Optional ids to install: -Optional, else -Set, else the menu (interactive), else this PC's last choice, else all.
+function Resolve-Selection($OptionalItems, $PreviousProfile, [string]$SetChoice, [string[]]$OptionalChoice) {
+    $optionalIds = @($OptionalItems | ForEach-Object { $_['id'] })
+    if ($OptionalChoice) {
+        # pwsh -File passes "a,b" as one string
+        $requested = @($OptionalChoice | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+        if ($SetChoice -and $SetChoice -ne 'Pick') { throw "-Optional goes with -Set Pick or alone, not with -Set $SetChoice" }
+        $unknown = @($requested | Where-Object { $_ -notin $optionalIds })
+        if ($unknown.Count -gt 0) { throw "unknown optional item(s): $($unknown -join ', '); choose from: $($optionalIds -join ', ')" }
+        return @($requested | Select-Object -Unique)
+    }
+    if ($SetChoice -eq 'All') { return $optionalIds }
+    if ($SetChoice -eq 'Essentials') { return @() }
+    $interactive = Test-InteractiveConsole
+    if ($SetChoice -eq 'Pick') {
+        if (-not $interactive) { throw '-Set Pick needs -Optional <ids> or an interactive console' }
+        return @(Read-OptionalPick $OptionalItems)
+    }
+    if ($interactive) { return @(Read-SetChoice $OptionalItems) }
+    if ($PreviousProfile -and $PreviousProfile.Contains('selection')) {
+        return @($PreviousProfile['selection']['optional'] | Where-Object { $_ -in $optionalIds })
+    }
+    return $optionalIds
+}
+
+function Invoke-Probe([string]$Name, [scriptblock]$Probe, $Fallback) {
+    try { return & $Probe }
+    catch {
+        Write-Warning "probe: $Name $UnknownValue ($($_.Exception.Message))"
+        return $Fallback
+    }
+}
+
+function Get-DriveKind($Disk) {
+    if ("$($Disk.MediaType)" -eq 'HDD') { return 'HDD (slow)' }
+    if ("$($Disk.BusType)" -eq 'NVMe') { return 'NVMe SSD' }
+    if ("$($Disk.MediaType)" -eq 'SSD') { return "$($Disk.BusType) SSD" }
+    return "$($Disk.BusType) drive"
+}
+
+function Get-DriveSummary {
+    $entries = foreach ($disk in @(Get-PhysicalDisk)) {
+        $kind = Get-DriveKind $disk
+        foreach ($partition in @(Get-Partition -DiskNumber $disk.DeviceId -ErrorAction SilentlyContinue | Where-Object DriveLetter)) {
+            "$($partition.DriveLetter): $kind"
+        }
+    }
+    return (@($entries) | Sort-Object) -join ', '
+}
+
+# Security Center productState: bits 12-15 equal to 1 mean the product is on. A third-party product wins over Defender.
+function Get-AntivirusName {
+    $products = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct)
+    $enabled = @($products | Where-Object { (($_.productState -shr 12) -band 0xF) -eq $AntivirusStateEnabled } | ForEach-Object { $_.displayName })
+    $thirdParty = @($enabled | Where-Object { $_ -ne $DefenderName })
+    if ($thirdParty.Count -gt 0) { return $thirdParty -join ', ' }
+    if ($enabled.Count -gt 0) { return $enabled -join ', ' }
+    return 'none detected'
+}
+
+# git.exe sits in <Git>\cmd, <Git>\bin or <Git>\mingw64\bin; bash.exe in <Git>\bin.
+function Get-GitBashPath {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { return $null }
+    $folder = Split-Path -Parent $git.Source
+    for ($level = 0; $level -lt 3; $level++) {
+        $folder = Split-Path -Parent $folder
+        $candidate = Join-Path $folder 'bin\bash.exe'
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+function Get-PcProfile {
+    $processors = @(Invoke-Probe -Name 'cpu' -Probe { @(Get-CimInstance Win32_Processor) } -Fallback @())
+    $threads = if ($processors.Count -gt 0) { [int]($processors | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum } else { [Environment]::ProcessorCount }
+    $cores = if ($processors.Count -gt 0) { [int]($processors | Measure-Object -Property NumberOfCores -Sum).Sum } else { $threads }
+    $ramGb = Invoke-Probe -Name 'ram' -Probe { [int][Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) } -Fallback 0
+    $heavySlots = [int][Math]::Max(1, [Math]::Floor($threads / $ThreadsPerHeavySlot))
+    return [ordered]@{
+        os             = Invoke-Probe -Name 'os' -Probe { $os = Get-CimInstance Win32_OperatingSystem; "$($os.Caption) build $($os.BuildNumber)" } -Fallback $UnknownValue
+        cpu            = if ($processors.Count -gt 0) { "$($processors[0].Name)".Trim() } else { $UnknownValue }
+        cores          = $cores
+        threads        = $threads
+        ramGb          = $ramGb
+        drives         = Invoke-Probe -Name 'drives' -Probe { Get-DriveSummary } -Fallback $UnknownValue
+        homeDrive      = Split-Path -Qualifier $HOME
+        pwsh           = $PSVersionTable.PSVersion.ToString()
+        antivirus      = Invoke-Probe -Name 'antivirus' -Probe { Get-AntivirusName } -Fallback $UnknownValue
+        gitBash        = Get-GitBashPath
+        heavySlots     = $heavySlots
+        maxSubagents   = $heavySlots * $SubagentsPerHeavySlot
+        freeRamFloorGb = [int][Math]::Max($MinimumFreeRamFloorGb, [Math]::Floor($ramGb / $RamPerFreeRamFloor))
+    }
+}
+
+function Get-MachineRuleText($PcProfile, [string[]]$NotInstalled) {
+    $ramText = if ($PcProfile.ramGb -gt 0) { "$($PcProfile.ramGb) GB RAM" } else { "RAM $UnknownValue" }
+    $notInstalledText = if ($NotInstalled.Count -gt 0) { $NotInstalled -join ', ' } else { 'none' }
+    return @(
+        '# This PC'
+        ''
+        'Generated by bootstrap.ps1 from this PC''s hardware; run it again after a hardware change instead of editing this file.'
+        ''
+        "- $($PcProfile.os), $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T, $ramText; drives: $($PcProfile.drives); home on $($PcProfile.homeDrive). pwsh $($PcProfile.pwsh) default."
+        "- Heavy slots: $($PcProfile.heavySlots) (CPU-heavy jobs, and agents that build or test, at once PC-wide). Free-RAM floor: $($PcProfile.freeRamFloorGb) GB."
+        "- Antivirus: $($PcProfile.antivirus)."
+        "- Optional toolkit items and plugins not installed here (ask me before installing one): $notInstalledText."
+        ''
+    ) -join "`n"
+}
+
+# Writes a per-PC generated file (never synced back to the repo); unchanged text is left alone.
+function Install-GeneratedFile([string]$Path, [string]$Text, [string]$Label) {
+    # ConvertTo-Json writes CRLF on Windows; the file is stored with LF.
+    $Text = $Text -replace "`r`n", "`n"
+    if ((Test-Path -LiteralPath $Path) -and ((Get-Content -LiteralPath $Path -Raw) -eq $Text)) { $Counts.unchanged++; return }
+    $state = if (Test-Path -LiteralPath $Path) { 'replaced' } else { 'created' }
+    Backup-File $Path
+    if (-not $DryRun) { Write-Utf8LfFile $Path $Text }
+    $Counts[$state]++
+    Write-Output "$state`: $Label"
+}
+
+function Install-PcFile([string[]]$NotInstalled) {
+    Write-Output '--- this PC'
+    Write-Output "$($PcProfile.os) | $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T | $($PcProfile.ramGb) GB | $($PcProfile.drives) | antivirus $($PcProfile.antivirus) | heavy slots $($PcProfile.heavySlots), subagents $($PcProfile.maxSubagents), free-RAM floor $($PcProfile.freeRamFloorGb) GB"
+    Install-GeneratedFile -Path $MachineRulePath -Text (Get-MachineRuleText $PcProfile $NotInstalled) -Label 'rules/machine.md'
+    $document = [ordered]@{}
+    foreach ($key in @($PcProfile.Keys)) { $document[$key] = $PcProfile[$key] }
+    $document['selection'] = [ordered]@{ optional = @($ChosenOptional); notInstalled = @($NotInstalled) }
+    Install-GeneratedFile -Path $PcProfilePath -Text (($document | ConvertTo-Json -Depth 10) + "`n") -Label 'pc-profile.json'
+}
+
+function Install-Toolkit {
     $setupScript = Join-Path $Source 'skills\fresh-pc-setup\scripts\setup.ps1'
     if (-not (Test-Path -LiteralPath $setupScript)) { $Issues.Add('toolkit: setup.ps1 not in the repo'); return }
-    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $setupScript)
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $setupScript, '-Only', ($SelectedToolIds -join ','))
     if ($DryRun) { $arguments += '-DryRun' }
-    if ($WithChrome) { $arguments += '-IncludeChrome' }
     Write-Output '--- toolkit (setup.ps1)'
     $PSNativeCommandUseErrorActionPreference = $false
     & pwsh @arguments
@@ -120,6 +337,13 @@ function Test-OwnHookEntry($Entry) {
     return $false
 }
 
+function Select-KeptAskRule($Rules) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($rule in @($Rules)) { if ($rule -notin $RetiredAskRules) { $kept.Add($rule) } }
+    foreach ($rule in $kept) { $ManualSteps.Add("settings.json permissions.ask still has `"$rule`" (not from this repo): ask rules show a dialog even in Bypass permissions mode; remove it if that is unwanted") }
+    return , $kept
+}
+
 # Existing keys stay; the repo wins per key it defines; permission lists are unioned; the repo's own hook entries
 # replace earlier copies of themselves and leave every other hook entry alone.
 function Merge-Setting($Existing, $Incoming) {
@@ -133,6 +357,10 @@ function Merge-Setting($Existing, $Incoming) {
                 $permissions = Merge-Dictionary $existingValue $Incoming[$key]
                 foreach ($listName in @('allow', 'ask', 'deny')) {
                     if ($Incoming[$key].Contains($listName)) { $permissions[$listName] = Merge-UniqueList $(if ($existingValue) { $existingValue[$listName] }) $Incoming[$key][$listName] }
+                }
+                if ($permissions.Contains('ask')) {
+                    $keptAskRules = Select-KeptAskRule $permissions['ask']
+                    if ($keptAskRules.Count -eq 0) { $permissions.Remove('ask') } else { $permissions['ask'] = $keptAskRules }
                 }
                 $merged[$key] = $permissions
             }
@@ -150,11 +378,24 @@ function Merge-Setting($Existing, $Incoming) {
     return $merged
 }
 
+# This PC's values (sync.ps1 strips them again) and only the chosen plugins: an enabledPlugins entry for a plugin that
+# is not installed makes Claude Code offer to install it.
+function Add-PcSetting($Settings) {
+    if (-not $Settings.Contains('env')) { $Settings['env'] = [ordered]@{} }
+    $Settings['env']['CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS'] = "$($PcProfile.maxSubagents)"
+    if ($PcProfile.gitBash) { $Settings['env']['CLAUDE_CODE_GIT_BASH_PATH'] = $PcProfile.gitBash }
+    if (-not $Settings.Contains('enabledPlugins')) { return }
+    foreach ($pluginId in @($Settings['enabledPlugins'].Keys)) {
+        if ($pluginId -notin $SelectedPluginIds) { $Settings['enabledPlugins'].Remove($pluginId) }
+    }
+}
+
 function Install-Setting {
     Write-Output '--- settings.json'
     $incomingPath = Join-Path $Source 'settings.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
     $incoming = ConvertFrom-PortableNode (Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    Add-PcSetting $incoming
     $targetPath = Join-Path $ConfigDir 'settings.json'
     $existing = [ordered]@{}
     $existingText = ''
@@ -201,7 +442,7 @@ function Install-Plugin {
     foreach ($plugin in @(Invoke-ClaudeJson @('plugin', 'list', '--json'))) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
     foreach ($plugin in @($wanted['plugins'])) {
         $id = $plugin['id']
-        if ($plugin['scope'] -ne 'user' -or $id -match $PluginIdsNotPortable) { continue }
+        if ($plugin['scope'] -ne 'user' -or $id -match $PluginIdsNotPortable -or $id -notin $SelectedPluginIds) { continue }
         if (-not $present.ContainsKey($id)) { Invoke-PluginCommand @('plugin', 'install', $id, '--scope', 'user', '--json') "install $id"; $present[$id] = $true }
         if (-not $plugin['enabled'] -and $present[$id]) { Invoke-PluginCommand @('plugin', 'disable', $id, '--scope', 'user', '--json') "disable $id at user scope" }
     }
@@ -219,8 +460,23 @@ function Invoke-PluginCommand([string[]]$Arguments, [string]$Label) {
 
 if (-not (Test-Path -LiteralPath $Source -PathType Container)) { throw "No claude/ folder in $RepoDir; run sync.ps1 on the source PC first" }
 Write-Output "bootstrap $Source -> $ConfigDir$(if ($DryRun) { ' (dry run)' })"
-if (-not $SkipToolkit) { Install-Toolkit -WithChrome:$IncludeChrome }
+$inventory = Read-JsonFile $InventoryPath
+if (-not $inventory) { throw "No inventory at $InventoryPath" }
+$pluginsDocument = Read-JsonFile (Join-Path $Source 'plugins.json')
+$pluginList = if ($pluginsDocument) { @($pluginsDocument['plugins']) } else { @() }
+$optionalItems = Get-OptionalItem $inventory $pluginList
+$ChosenOptional = @(Resolve-Selection -OptionalItems $optionalItems -PreviousProfile (Read-JsonFile $PcProfilePath) -SetChoice $Set -OptionalChoice $Optional)
+$NotInstalled = @($optionalItems | ForEach-Object { $_['id'] } | Where-Object { $_ -notin $ChosenOptional })
+$SelectedToolIds = @($inventory['tools'] | Where-Object { $_['tier'] -eq 'essential' -or $_['id'] -in $ChosenOptional } | ForEach-Object { $_['id'] })
+$essentialPluginIds = @($inventory['plugins'] | Where-Object { $_['tier'] -eq 'essential' } | ForEach-Object { $_['id'] })
+$allPluginIds = @(@($inventory['plugins']) + $pluginList | ForEach-Object { $_['id'] } | Select-Object -Unique)
+$SelectedPluginIds = @($allPluginIds | Where-Object { $_ -in $essentialPluginIds -or (Get-PluginName $_) -in $ChosenOptional })
+Write-Output "--- selection: essentials + optional: $(if ($ChosenOptional.Count -gt 0) { $ChosenOptional -join ', ' } else { 'none' })"
+if (-not $SkipToolkit) { Install-Toolkit }
+# After the toolkit, so a Git installed just now is found.
+$PcProfile = Get-PcProfile
 Install-ConfigFile
+Install-PcFile $NotInstalled
 Install-Setting
 $profilesDir = Join-Path $env:TEMP 'claude\browser-profiles'
 if (-not $DryRun) { New-Item -ItemType Directory -Force $profilesDir | Out-Null }

@@ -7,7 +7,8 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 | path | what it is |
 |---|---|
 | `claude/` | the config tree as it runs: `CLAUDE.md`, `settings.json` (no secrets, config-dir path as `<CFG>`/`<CFGW>` tokens), `settings.meta.json` (names of the env keys left out), `plugins.json`, `skills/`, `agents/`, `rules/`, `hooks/cc/` |
-| `bootstrap.ps1` | new or existing PC: toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
+| `claude/skills/fresh-pc-setup/inventory.json` | the inventory: every tool and plugin, tagged `essential` (always installed) or `optional` (your choice) |
+| `bootstrap.ps1` | new or existing PC: reads the PC's hardware, toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
 | `sync.ps1` | source PC: copies the live `~/.claude` back into `claude/`, so `git status` shows the drift |
 | `Final Set Up Prompt.md` | the generator: a Claude Code prompt that builds the tree from the rules text; used only when the rules change |
 | `CLAUDE.md.template` | the rules text the prompt splits into `claude/` |
@@ -26,13 +27,29 @@ Then, in the new window:
 ```powershell
 git clone https://github.com/s070s/OptimizeClaudeForPC.git
 cd OptimizeClaudeForPC
-pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
-pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\bootstrap.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
 ```
 
-Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login`), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps; `-IncludeChrome` adds Chrome.
+It asks what to install: `1` everything, `2` essentials only, or `3` essentials plus the optional items you pick from a numbered list. Without a console, choose with parameters instead: `-Set All`, `-Set Essentials`, or `-Optional hyperfine,unity` (optional ids from `inventory.json`; plugins by their short name). A non-interactive run without either reuses the PC's last choice, else installs everything. Items left out are never uninstalled.
+
+Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login`), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps.
 
 Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay.
+
+## Fitted to each PC
+
+Nothing about the source PC's hardware is copied. `bootstrap.ps1` reads the PC it runs on (Windows version, CPU cores and threads, RAM, drive types, antivirus, pwsh version, Git Bash path) and writes:
+
+- `~/.claude/rules/machine.md`: those facts for Claude, the heavy-job limit (one per 3 CPU threads, at least 1), the free-RAM floor (RAM ÷ 8, at least 2 GB) and the optional items not installed;
+- `~/.claude/pc-profile.json`: the same values and your install choice (read by the session hooks and `setup.ps1`);
+- `settings.json` env: `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` (2 per heavy-job slot) and `CLAUDE_CODE_GIT_BASH_PATH`.
+
+Run it again after a hardware change.
+
+## Bypass permissions mode
+
+Claude Code shows a dialog for every `permissions.ask` rule even in Bypass permissions mode, so the config has none. The confirmations for `git push`, branch deletes, `gh pr merge`, `mise use`, `npm install`/`ci`, `rm` and `Remove-Item` come from the `pre-bash` hook instead: a dialog in the other modes, none in Bypass. `bootstrap.ps1` removes those old ask rules from a PC and names any other ask rule it finds.
 
 ## Changing the configuration
 
@@ -42,4 +59,4 @@ Re-running is safe: identical files are skipped, changed files are backed up as 
 
 ## Never in the repo
 
-`.claude.json`, credentials, `projects/`, history, todos, shell snapshots, plugin caches, `*.bak-*`, the per-PC `autoMode` profile, and any `settings.json` env key whose name looks like a secret (`settings.meta.json` lists the names to set again).
+`.claude.json`, credentials, `projects/`, history, todos, shell snapshots, plugin caches, `*.bak-*`, the per-PC `autoMode` profile, `rules/machine.md`, `pc-profile.json`, the two PC-derived env keys, and any `settings.json` env key whose name looks like a secret (`settings.meta.json` lists the names to set again).

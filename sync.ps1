@@ -22,13 +22,16 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 $TreeFolders = @('skills', 'agents', 'commands', 'rules', 'hooks')
 $ExcludedFolderNames = @('synced', '.trash', 'node_modules', '__pycache__')
-$ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp')
+# machine.md: bootstrap.ps1 writes it per PC from that PC's hardware.
+$ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp', 'machine.md')
 $SecretKeyPattern = '(?i)(key|token|secret|passw|pwd|auth|bearer|cookie|session)'
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
 $PluginIdsNotPortable = '@synced$|@inline$|@skills-dir$'
 # Keys the app regenerates per PC (autoMode holds a profile naming local repos); they never leave the PC.
 $NonPortableTopLevelKeys = @('autoMode')
+# env keys bootstrap.ps1 derives from each PC's hardware and Git install.
+$PcDerivedEnvKeys = @('CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS', 'CLAUDE_CODE_GIT_BASH_PATH')
 
 $ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
 $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
@@ -84,7 +87,7 @@ function Export-Setting {
     $secretNames = @()
     if ($settings.Contains('env') -and $settings['env'] -is [System.Collections.IDictionary]) {
         $secretNames = @($settings['env'].Keys | Where-Object { $_ -match $SecretKeyPattern } | Sort-Object)
-        foreach ($name in $secretNames) { $settings['env'].Remove($name) }
+        foreach ($name in $secretNames + $PcDerivedEnvKeys) { $settings['env'].Remove($name) }
     }
     foreach ($key in $NonPortableTopLevelKeys) { $settings.Remove($key) }
     $portable = ConvertTo-PortableNode $settings

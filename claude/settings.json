@@ -2,7 +2,6 @@
   "env": {
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
     "USE_BUILTIN_RIPGREP": "0",
-    "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe",
     "BASH_DEFAULT_TIMEOUT_MS": "600000",
     "BASH_MAX_TIMEOUT_MS": "2400000",
     "BASH_MAX_OUTPUT_LENGTH": "50000",
@@ -13,8 +12,7 @@
     "NO_COLOR": "1",
     "FORCE_COLOR": "0",
     "GIT_TERMINAL_PROMPT": "0",
-    "DIRENV_LOG_FORMAT": "",
-    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "4"
+    "DIRENV_LOG_FORMAT": ""
   },
   "attribution": {
     "commit": "",
@@ -85,26 +83,6 @@
       "Read(**/.env.*)",
       "Read(**/.envrc)",
       "Read(**/mise.local.toml)"
-    ],
-    "ask": [
-      "Bash(gh pr merge *)",
-      "Bash(git branch --delete *)",
-      "Bash(git branch -D *)",
-      "Bash(git branch -d *)",
-      "Bash(git push *)",
-      "Bash(mise use *)",
-      "Bash(npm ci *)",
-      "Bash(npm install *)",
-      "Bash(rm *)",
-      "PowerShell(Remove-Item *)",
-      "PowerShell(gh pr merge *)",
-      "PowerShell(git branch --delete *)",
-      "PowerShell(git branch -D *)",
-      "PowerShell(git branch -d *)",
-      "PowerShell(git push *)",
-      "PowerShell(mise use *)",
-      "PowerShell(npm ci *)",
-      "PowerShell(npm install *)"
     ]
   },
   "model": "opus[1m]",

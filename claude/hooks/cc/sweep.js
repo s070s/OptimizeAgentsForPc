@@ -8,7 +8,8 @@ fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
 const lib = require('./lib');
 
 const HOOK = 'sweep';
-const HEAVY_SLOTS = 2;
+// bootstrap.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
+const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
@@ -22,6 +23,16 @@ const PROCESS_QUERY = [
   '$os = Get-CimInstance Win32_OperatingSystem',
   '[pscustomobject]@{ procs = @($procs); cpu = $cpu; freeKB = $os.FreePhysicalMemory } | ConvertTo-Json -Compress -Depth 4',
 ].join('; ');
+
+function heavySlotsText() {
+  try {
+    const profile = JSON.parse(fs.readFileSync(path.join(lib.configDir(), 'pc-profile.json'), 'utf8').replace(/^﻿/, ''));
+    if (Number.isInteger(profile.heavySlots) && profile.heavySlots > 0) return String(profile.heavySlots);
+  } catch {
+    // no profile yet: fall through
+  }
+  return `${FALLBACK_HEAVY_SLOTS} (no pc-profile.json: run bootstrap.ps1)`;
+}
 
 function readSystemState() {
   for (const shell of ['pwsh', 'powershell.exe']) {
@@ -159,5 +170,5 @@ lib.main(HOOK, () => {
   if (!report) return;
   const cpu = state && state.cpu !== null && state.cpu !== undefined ? Math.round(state.cpu) : '?';
   const freeGb = state && state.freeKB ? (state.freeKB / BYTES_PER_GB_IN_KB).toFixed(1) : '?';
-  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${HEAVY_SLOTS} | orphans stopped ${stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)\n`);
+  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${heavySlotsText()} | orphans stopped ${stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)\n`);
 });
