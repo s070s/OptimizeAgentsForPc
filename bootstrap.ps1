@@ -5,6 +5,8 @@ Applies this repo's claude/ folder to a PC: toolkit, config tree, settings.json 
 .DESCRIPTION
 Safe to re-run: identical files are skipped, a file that would change is backed up next to itself as
 <file>.bak-<timestamp> first, files that exist only on the PC are never deleted, and secrets are never written.
+A file an earlier run installed that the repo has since removed is moved to such a backup, unless it changed here
+(repo-files.json in the config dir records what was installed).
 Reads this PC's hardware and writes the limits that depend on it (rules/machine.md, pc-profile.json, two env keys).
 Installs the essentials from skills/fresh-pc-setup/inventory.json plus the optional groups or items chosen with
 -Set/-Optional, or in a menu when run in an interactive console; without either, a non-interactive run reuses this
@@ -40,6 +42,9 @@ $MetaFiles = @('settings.json', 'settings.meta.json', 'plugins.json')
 $RetiredAskCommands = @('gh pr merge *', 'git branch --delete *', 'git branch -D *', 'git branch -d *', 'git push *',
     'mise use *', 'npm ci *', 'npm install *', 'rm *', 'Remove-Item *')
 $RetiredAskRules = foreach ($command in $RetiredAskCommands) { "Bash($command)"; "PowerShell($command)" }
+# Former env values: a 10-minute default command timeout and 50,000 chars of command output per call cost time and
+# context; Claude Code's defaults (2 minutes, 30,000 chars) apply instead. Removed only while they hold these values.
+$RetiredEnvValues = @{ BASH_DEFAULT_TIMEOUT_MS = '600000'; BASH_MAX_OUTPUT_LENGTH = '50000' }
 # Load limits derived from this PC: one CPU-heavy job per 3 hardware threads (6 threads -> 2), two subagents per
 # heavy slot, and a free-RAM floor of one eighth of the RAM (32 GB -> 4 GB), never below 2 GB.
 $ThreadsPerHeavySlot = 3
@@ -57,6 +62,7 @@ $InventoryPath = Join-Path $Source 'skills\fresh-pc-setup\inventory.json'
 . (Join-Path $Source 'skills\fresh-pc-setup\scripts\inventory.ps1')
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
 $MachineRulePath = Join-Path $ConfigDir 'rules\machine.md'
+$ManifestPath = Join-Path $ConfigDir 'repo-files.json'
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()
@@ -337,6 +343,31 @@ function Install-ConfigFile {
         $Counts[$state]++
         Write-Output "$state`: $relativePath"
     }
+    Move-RetiredRepoFile @($files | ForEach-Object { $_.FullName.Substring($Source.Length + 1) })
+}
+
+# The manifest records each repo file installed here with its hash. A file the repo has since removed goes too (as a
+# backup copy), unless it was changed on this PC; files that never came from the repo are never touched.
+function Move-RetiredRepoFile([string[]]$RepoPaths) {
+    $previous = Read-JsonFile $ManifestPath
+    $manifest = [ordered]@{}
+    foreach ($relativePath in $RepoPaths) {
+        $targetPath = Join-Path $ConfigDir $relativePath
+        $manifest[$relativePath] = if (Test-Path -LiteralPath $targetPath) { (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash } else { '' }
+    }
+    if ($previous) {
+        foreach ($relativePath in @($previous.Keys | Where-Object { $_ -notin $RepoPaths })) {
+            $targetPath = Join-Path $ConfigDir $relativePath
+            if (-not (Test-Path -LiteralPath $targetPath)) { continue }
+            if ((Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash -ne $previous[$relativePath]) {
+                $ManualSteps.Add("$relativePath was removed from the repo but changed on this PC, so it stayed; delete it if unneeded")
+                continue
+            }
+            if (-not $DryRun) { Move-Item -LiteralPath $targetPath -Destination "$targetPath.bak-$Timestamp" -Force }
+            Write-Output "removed (backed up): $relativePath"
+        }
+    }
+    if (-not $DryRun) { Write-Utf8LfFile $ManifestPath (($manifest | ConvertTo-Json -Depth 5) + "`n") }
 }
 
 # Puts this PC's config-dir path back where sync.ps1 wrote tokens.
@@ -383,6 +414,13 @@ function Select-KeptAskRule($Rules) {
     return , $kept
 }
 
+function Select-CurrentEnvValue($Environment) {
+    foreach ($name in @($RetiredEnvValues.Keys)) {
+        if ($Environment.Contains($name) -and "$($Environment[$name])" -eq $RetiredEnvValues[$name]) { $Environment.Remove($name) }
+    }
+    return $Environment
+}
+
 # The PC's own plugins stay; an inventory plugin left out of this PC's choice goes, even if an earlier run added it.
 function Select-ChosenPlugin($EnabledPlugins) {
     $inventoryPluginIds = @($inventory['plugins'] | ForEach-Object { $_['id'] })
@@ -399,7 +437,7 @@ function Merge-Setting($Existing, $Incoming) {
     foreach ($key in @($Incoming.Keys)) {
         $existingValue = if ($merged.Contains($key)) { $merged[$key] } else { $null }
         switch ($key) {
-            'env' { $merged[$key] = Merge-Dictionary $existingValue $Incoming[$key] }
+            'env' { $merged[$key] = Select-CurrentEnvValue (Merge-Dictionary $existingValue $Incoming[$key]) }
             'enabledPlugins' { $merged[$key] = Select-ChosenPlugin (Merge-Dictionary $existingValue $Incoming[$key]) }
             'permissions' {
                 $permissions = Merge-Dictionary $existingValue $Incoming[$key]
@@ -540,7 +578,7 @@ if (-not $SkipPlugins) { Install-Plugin }
 Write-Output "--- summary: $($Counts.created) created, $($Counts.replaced) replaced (backed up as *.bak-$Timestamp), $($Counts.unchanged) unchanged"
 foreach ($issue in $Issues) { Write-Output "issue: $issue" }
 $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload')
-$ManualSteps.Add('sign in: `claude` then `/login`; `gh auth login`')
+$ManualSteps.Add('sign in: `claude` then `/login`; `gh auth login` then `gh auth setup-git` (so git push uses that login)')
 $ManualSteps.Add("optional antivirus exclusion for $env:TEMP\claude (holds browser-profiles) and the toolchain folders")
 Write-Output '--- steps only you can do'
 foreach ($step in $ManualSteps) { Write-Output "- $step" }

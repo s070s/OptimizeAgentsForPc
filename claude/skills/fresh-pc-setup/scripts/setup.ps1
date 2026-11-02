@@ -147,6 +147,22 @@ function Initialize-GitSetting {
     }
 }
 
+# git push over https needs the GitHub CLI login as git's credential helper; `gh auth login` alone does not set it.
+function Initialize-GitHubCredential {
+    $PSNativeCommandUseErrorActionPreference = $false
+    gh auth status 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output 'skip: git login for GitHub; after `gh auth login` run `gh auth setup-git`'
+        return
+    }
+    $helpers = @(git config --global --get-all 'credential.https://github.com.helper')
+    if ($helpers -match 'gh(\.exe)?"? auth git-credential') { return }
+    Invoke-Step 'gh auth setup-git (git uses the GitHub CLI login)' {
+        gh auth setup-git
+        if ($LASTEXITCODE -ne 0) { throw "gh auth setup-git exit code $LASTEXITCODE" }
+    }
+}
+
 $inventory = Get-Content -LiteralPath $InventoryPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
 $selected = @(Get-SelectedTool -Inventory $inventory -OnlyNames $Only)
 $selectedIds = @($selected | ForEach-Object { $_['id'] })
@@ -177,6 +193,7 @@ Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $
 if ('git' -in $selectedIds) {
     Initialize-GitSetting $GitSettings
     if ('delta' -in $selectedIds) { Initialize-GitSetting $DeltaGitSettings }
+    if ('gh' -in $selectedIds -and -not $IsDryRun) { Initialize-GitHubCredential }
 }
 
 Invoke-Step 'browser-profiles folder' {

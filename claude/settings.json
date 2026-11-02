@@ -2,9 +2,7 @@
   "env": {
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
     "USE_BUILTIN_RIPGREP": "0",
-    "BASH_DEFAULT_TIMEOUT_MS": "600000",
     "BASH_MAX_TIMEOUT_MS": "2400000",
-    "BASH_MAX_OUTPUT_LENGTH": "50000",
     "CI": "true",
     "PAGER": "cat",
     "GIT_PAGER": "cat",
@@ -131,7 +129,7 @@
         ]
       },
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|MultiEdit|Write",
         "hooks": [
           {
             "type": "command",
@@ -143,7 +141,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|MultiEdit|Write",
         "hooks": [
           {
             "type": "command",
@@ -177,18 +175,18 @@
     ]
   },
   "enabledPlugins": {
-    "unity@claude-plugins-official": true,
+    "unity@claude-plugins-official": false,
     "github@claude-plugins-official": false,
     "playwright@claude-plugins-official": false,
-    "superpowers@claude-plugins-official": true,
+    "superpowers@claude-plugins-official": false,
     "superdesign@claude-plugins-official": true,
     "feature-dev@claude-plugins-official": true,
     "frontend-design@claude-plugins-official": true,
     "mcp-apps@claude-plugins-official": true,
     "mcp-server-dev@claude-plugins-official": true,
     "mcp-tunnels@claude-plugins-official": true,
-    "microsoft-docs@claude-plugins-official": true,
-    "modern-web-guidance@claude-plugins-official": true,
+    "microsoft-docs@claude-plugins-official": false,
+    "modern-web-guidance@claude-plugins-official": false,
     "plugin-dev@claude-plugins-official": true,
     "playground@claude-plugins-official": true,
     "skill-creator@claude-plugins-official": true,

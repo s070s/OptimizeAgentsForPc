@@ -1,5 +1,7 @@
 # Global rules (all projects; a project CLAUDE.md wins on conflict)
 
+> Reference only (2026-11-02): `claude/CLAUDE.md` is the live source and has moved on from this text; do not regenerate `claude/` from it.
+
 ## Workflow (every new session/task, in this order; orient once per project per session, later tasks reuse it; skip what the task cannot need)
 1. Orient (before asking or planning): read the project CLAUDE.md and Claude's project memory, only the files the task needs (a `wip.md` there = unfinished work → resume from it, no re-exploration); one batched shell call: `git status -sb` (changes not made this session: leave them alone, never stash/discard/reset them) + `git log --oneline -n 10` (commit style) + the project's task list (`just -l`, `mise tasks`, package scripts, whichever exist); the docs the task concerns; unknown repo: `tokei -s lines` + `eza -T -L 2 --git-ignore -D` before reading any file.
 2. Clarify: unambiguous task → no questions. Else ask me once, batched: everything whose answer changes the plan or result, plus every approval the plan will foreseeably need (dependency, install, `mise use`, push, deletion, anything marked "ask" below); nothing code, docs or context already answer; trivial, easily reversed choices with a conventional default → decide and state them in the report; follow up only if an answer opens a new unknown. When the plan does not hinge on the answers, send questions, plan and deadline in one message.

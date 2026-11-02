@@ -10,8 +10,8 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 | `claude/skills/fresh-pc-setup/inventory.json` | the inventory: ~390 tools and 16 plugins in 36 groups (languages, databases, containers, security…), tagged `essential` (always installed) or `optional` (your choice); items with no Windows package are listed with the reason (`kind: reference`), tools bundled with another are `kind: included` |
 | `bootstrap.ps1` | new or existing PC: reads the PC's hardware, toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
 | `sync.ps1` | source PC: copies the live `~/.claude` back into `claude/`, so `git status` shows the drift |
-| `Final Set Up Prompt.md` | the generator: a Claude Code prompt that builds the tree from the rules text; used only when the rules change |
-| `CLAUDE.md.template` | the rules text the prompt splits into `claude/` |
+| `Final Set Up Prompt.md` | the original generator (a Claude Code prompt that built the tree); reference only, `claude/` has moved on |
+| `CLAUDE.md.template` | the original rules text the generator split into `claude/`; reference only |
 
 ## New PC
 
@@ -31,11 +31,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
 ```
 
-It asks what to install: `1` everything (many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), `2` essentials only (the default), or `3` essentials plus the groups you pick from a numbered list (single tool names work too). Without a console, choose with parameters instead: `-Set All`, `-Set Essentials`, or `-Optional python,hyperfine,unity` (group or item names from `inventory.json`; plugins by their short name). A chosen group or tool brings the runtime it needs (`needs`), e.g. `rust` brings rustup and cargo-binstall. A non-interactive run without either reuses the PC's last choice, else installs the essentials only. Items left out are never uninstalled.
+It asks what to install: `1` everything (many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), `2` essentials only (the default), or `3` essentials plus the groups you pick from a numbered list (single tool names work too). Without a console, choose with parameters instead: `-Set All`, `-Set Essentials`, or `-Optional python,hyperfine,unity` (group or item names from `inventory.json`; plugins by their short name). A chosen group or tool brings the runtime it needs (`needs`), e.g. `rust` brings rustup and cargo-binstall. A non-interactive run without either reuses the PC's last choice, else installs the essentials only. Items left out are never uninstalled. Plugins that add a lot of text to every session (playwright, superpowers, unity, microsoft-docs, modern-web-guidance) install switched off; turn one on in a project that needs it with `claude plugin enable <id> --scope project`.
 
-Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login`), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps.
+Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login` then `gh auth setup-git` so `git push` uses that login), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps.
 
-Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay.
+Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay. A file an earlier run installed that the repo has since removed (for example a deleted skill) is moved to such a backup, unless you changed it on this PC; `~/.claude/repo-files.json` records what was installed.
+
+`sync.ps1` refuses to run while repo files are newer than the live copy or missing from it (changes pulled but not yet applied with `bootstrap.ps1`), so it never reverts them; `-Force` overrides. `-DryRun` lists every file it would copy into the repo or delete from it.
 
 ## Fitted to each PC
 
@@ -53,7 +55,7 @@ Claude Code shows a dialog for every `permissions.ask` rule even in Bypass permi
 
 ## Changing the configuration
 
-1. Edit the rules in `CLAUDE.md.template` and run the prompt (`Final Set Up Prompt.md`, Part A), or edit a file under `~/.claude` directly.
+1. Edit a file under `claude/` (then `bootstrap.ps1` applies it here) or under `~/.claude` directly (then step 2). `claude/` is the only source of the rules: `CLAUDE.md.template` and `Final Set Up Prompt.md` are the original generator, kept for reference; running it again would overwrite later changes.
 2. `pwsh -NoProfile -NonInteractive -File .\sync.ps1`, review `git diff`, commit.
 3. Other PCs: `git pull`, then `bootstrap.ps1`.
 
