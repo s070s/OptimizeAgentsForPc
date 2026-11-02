@@ -383,6 +383,15 @@ function Select-KeptAskRule($Rules) {
     return , $kept
 }
 
+# The PC's own plugins stay; an inventory plugin left out of this PC's choice goes, even if an earlier run added it.
+function Select-ChosenPlugin($EnabledPlugins) {
+    $inventoryPluginIds = @($inventory['plugins'] | ForEach-Object { $_['id'] })
+    foreach ($pluginId in @($EnabledPlugins.Keys)) {
+        if ($pluginId -in $inventoryPluginIds -and $pluginId -notin $SelectedPluginIds) { $EnabledPlugins.Remove($pluginId) }
+    }
+    return $EnabledPlugins
+}
+
 # Existing keys stay; the repo wins per key it defines; permission lists are unioned; the repo's own hook entries
 # replace earlier copies of themselves and leave every other hook entry alone.
 function Merge-Setting($Existing, $Incoming) {
@@ -391,7 +400,7 @@ function Merge-Setting($Existing, $Incoming) {
         $existingValue = if ($merged.Contains($key)) { $merged[$key] } else { $null }
         switch ($key) {
             'env' { $merged[$key] = Merge-Dictionary $existingValue $Incoming[$key] }
-            'enabledPlugins' { $merged[$key] = Merge-Dictionary $existingValue $Incoming[$key] }
+            'enabledPlugins' { $merged[$key] = Select-ChosenPlugin (Merge-Dictionary $existingValue $Incoming[$key]) }
             'permissions' {
                 $permissions = Merge-Dictionary $existingValue $Incoming[$key]
                 foreach ($listName in @('allow', 'ask', 'deny')) {
