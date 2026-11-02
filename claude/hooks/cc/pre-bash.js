@@ -45,6 +45,8 @@ const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'ou
 const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
+const GIT_ALIAS = /^alias\./i;
+const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
 const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn']);
@@ -620,32 +622,62 @@ function pathExists(cwd, candidate) {
   }
 }
 
-// Index of the git subcommand, skipping global flags (-C and -c take a value).
+// Index of the git subcommand, skipping global flags (the ones in GIT_GLOBAL_VALUE_FLAGS take a separate value).
 function gitSubcommandIndex(args) {
   let index = 0;
   while (index < args.length && args[index].startsWith('-')) {
-    index += args[index] === '-C' || args[index] === '-c' ? 2 : 1;
+    index += GIT_GLOBAL_VALUE_FLAGS.has(args[index]) ? 2 : 1;
   }
   return index;
 }
 
-// True when a global -c sets core.hooksPath, which swaps out the repo's hooks.
-function overridesHooksPath(args, subcommandIndex) {
-  return args.slice(0, subcommandIndex).some((arg, index) => args[index - 1] === '-c' && GIT_HOOKS_PATH.test(arg));
+// Config values set by global -c / --config-env flags before the subcommand.
+function globalConfigValues(args, subcommandIndex) {
+  return args.slice(0, subcommandIndex).filter((arg, index) => args[index - 1] === '-c' || args[index - 1] === '--config-env');
 }
 
-// checkout and restore discard changes: restore always, checkout with --force or with a path.
+// True when a global -c sets core.hooksPath, which swaps out the repo's hooks.
+function overridesHooksPath(args, subcommandIndex) {
+  return globalConfigValues(args, subcommandIndex).some(value => GIT_HOOKS_PATH.test(value));
+}
+
+// True when a global -c defines an alias, which can hide any subcommand (git -c alias.r='reset --hard' r).
+function definesAlias(args, subcommandIndex) {
+  return globalConfigValues(args, subcommandIndex).some(value => GIT_ALIAS.test(value));
+}
+
+// True when any argument is the long flag, a prefix git accepts for it (--har for --hard), or a short flag group
+// holding the letter (-SW holds S and W). minimumLength keeps ambiguous prefixes like --m (--mixed/--merge) out.
+function hasGitFlag(args, longFlag, minimumLength, shortLetter) {
+  const shortGroup = shortLetter ? new RegExp(`^-[A-Za-z]*${shortLetter}[A-Za-z]*$`) : null;
+  return args.some(arg => {
+    const name = arg.split('=')[0];
+    if (name.startsWith('--') && name.length >= minimumLength && longFlag.startsWith(name)) return true;
+    return Boolean(shortGroup && shortGroup.test(arg));
+  });
+}
+
+// Unstaging (restore --staged without --worktree) and reset without --hard/--merge keep every file change;
+// the other forms throw changes away. reset --keep stays allowed: it aborts instead of overwriting a changed file.
+function discardsChanges(subcommand, rest) {
+  if (subcommand === 'restore') {
+    return !hasGitFlag(rest, '--staged', 4, 'S') || hasGitFlag(rest, '--worktree', 3, 'W');
+  }
+  if (subcommand === 'reset') return hasGitFlag(rest, '--hard', 3) || hasGitFlag(rest, '--merge', 4);
+  return false;
+}
+
+// restore and reset discard changes in the forms above; checkout with --force or with a path.
 // A path counts when it exists from the followed directory or from the directory the hook was started in.
 function checkGit(args, context) {
   const index = gitSubcommandIndex(args);
   if (overridesHooksPath(args, index)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
+  if (definesAlias(args, index)) stop('a one-off -c alias hides the real subcommand', 'run the git command itself');
   const subcommand = args[index];
-  if (subcommand === 'restore') stop('never discard changes you did not make', 'ask');
-  if (subcommand !== 'checkout') return;
   const rest = args.slice(index + 1);
-  if (rest.some(arg => arg === '--force' || /^-[A-Za-z]*f[A-Za-z]*$/.test(arg))) {
-    stop('never discard changes you did not make', 'ask');
-  }
+  if (discardsChanges(subcommand, rest)) stop('never discard changes you did not make', 'ask');
+  if (subcommand !== 'checkout') return;
+  if (hasGitFlag(rest, '--force', 3, 'f')) stop('never discard changes you did not make', 'ask');
   if (rest.some(arg => GIT_SAFE_FLAGS.has(arg))) return;
   const directories = [context.cwd, context.inputCwd].filter(Boolean).map(toWindowsPath);
   const namesPath = rest.some(arg => !arg.startsWith('-')

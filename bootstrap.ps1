@@ -42,6 +42,10 @@ $MetaFiles = @('settings.json', 'settings.meta.json', 'plugins.json')
 $RetiredAskCommands = @('gh pr merge *', 'git branch --delete *', 'git branch -D *', 'git branch -d *', 'git push *',
     'mise use *', 'npm ci *', 'npm install *', 'rm *', 'Remove-Item *')
 $RetiredAskRules = foreach ($command in $RetiredAskCommands) { "Bash($command)"; "PowerShell($command)" }
+# Former deny rules that also blocked the safe forms (unstaging, reset --soft/--mixed); hooks/cc/pre-bash.js now
+# blocks only the forms that discard changes, and a narrower "git reset --hard*" deny rule stays as a backstop.
+$RetiredDenyRules = @('Bash(git reset *)', 'Bash(git reset:*)', 'Bash(git restore *)', 'Bash(git restore:*)',
+    'PowerShell(git reset *)', 'PowerShell(git restore *)')
 # Former env values: a 10-minute default command timeout and 50,000 chars of command output per call cost time and
 # context; Claude Code's defaults (2 minutes, 30,000 chars) apply instead. Removed only while they hold these values.
 $RetiredEnvValues = @{ BASH_DEFAULT_TIMEOUT_MS = '600000'; BASH_MAX_OUTPUT_LENGTH = '50000' }
@@ -443,6 +447,9 @@ function Merge-Setting($Existing, $Incoming) {
                 $permissions = Merge-Dictionary $existingValue $Incoming[$key]
                 foreach ($listName in @('allow', 'ask', 'deny')) {
                     if ($Incoming[$key].Contains($listName)) { $permissions[$listName] = Merge-UniqueList $(if ($existingValue) { $existingValue[$listName] }) $Incoming[$key][$listName] }
+                }
+                if ($permissions.Contains('deny')) {
+                    $permissions['deny'] = @(@($permissions['deny']) | Where-Object { $_ -notin $RetiredDenyRules })
                 }
                 if ($permissions.Contains('ask')) {
                     $keptAskRules = Select-KeptAskRule $permissions['ask']
