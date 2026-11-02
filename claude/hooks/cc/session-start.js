@@ -27,15 +27,19 @@ lib.main('session-start', input => {
   const now = new Date();
   const lines = [`now ${lib.localIso(now)} local | ${now.toISOString().slice(0, 19)}Z UTC`];
 
-  if (source === 'compact') {
-    lines.push(COMPACT_NOTE);
-  } else {
-    const startFile = lib.startFilePath(lib.field(input, 'session_id'));
-    if (startFile) fs.writeFileSync(startFile, String(Math.floor(now.getTime() / 1000)));
-  }
+  // kept when it exists, so a resumed session keeps its original start
+  const sessionId = lib.field(input, 'session_id');
+  const startFile = lib.startFilePath(sessionId);
+  if (startFile && !fs.existsSync(startFile)) fs.writeFileSync(startFile, String(Math.floor(now.getTime() / 1000)));
+  if (source === 'compact') lines.push(COMPACT_NOTE);
 
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   if (topLevel.status === 0) {
+    // what is already uncommitted now, so the Stop hook only blocks for changes made later
+    const snapshotFile = lib.snapshotFilePath(sessionId);
+    if (source !== 'compact' && snapshotFile && !fs.existsSync(snapshotFile)) {
+      fs.writeFileSync(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, topLevel.stdout.trim())));
+    }
     lines.push('$ git status -sb', ...outputLines(lib.run('git', ['-C', cwd, '-c', 'color.ui=never', 'status', '-sb'])));
     lines.push('$ git log --oneline -n 10', ...outputLines(lib.run('git', ['-C', cwd, 'log', '--oneline', '-n', '10'])));
     const just = lib.resolveCommand('just');

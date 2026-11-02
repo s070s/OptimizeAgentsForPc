@@ -45,8 +45,9 @@ function plannedSteps(root, filePath) {
   if (POWERSHELL_EXTENSIONS.has(extension)) {
     const pwsh = lib.resolveCommand('pwsh');
     const quotedPath = filePath.replace(/'/g, "''");
-    const script = `if (Get-Module -ListAvailable -Name PSScriptAnalyzer) { Invoke-ScriptAnalyzer -Fix -Path '${quotedPath}' | Out-Null }`;
-    if (pwsh) steps.push([pwsh, ['-NoProfile', '-NonInteractive', '-Command', script]]);
+    // report only: -Fix renamed functions without their calls and added a BOM; findings are information (exit 0)
+    const script = `if (Get-Module -ListAvailable -Name PSScriptAnalyzer) { Invoke-ScriptAnalyzer -Path '${quotedPath}' | ForEach-Object { "$($_.Severity) line $($_.Line) $($_.RuleName): $($_.Message)" } }`;
+    if (pwsh) steps.push([pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], true]);
   }
   if (extension === '.rs') {
     const rustfmt = lib.resolveCommand('rustfmt');
@@ -66,7 +67,8 @@ lib.main(HOOK, input => {
   if (topLevel.status !== 0) return;
   const root = topLevel.stdout.trim();
 
-  for (const [executable, args] of plannedSteps(root, filePath)) {
+  const findings = [];
+  for (const [executable, args, reportsFindings] of plannedSteps(root, filePath)) {
     const result = lib.run(executable, args, { cwd: root, timeout: TOOL_TIMEOUT_MS });
     const output = `${result.stdout}${result.stderr}`.trim();
     if (result.status !== 0) {
@@ -74,6 +76,19 @@ lib.main(HOOK, input => {
       lib.writeErr(`hook ${HOOK}: ${path.basename(executable)} failed on ${filePath} (exit ${result.status}):\n${firstLines}\n`);
       process.exit(2);
     }
-    if (output) lib.log(HOOK, `${path.basename(executable)}: ${output.split(/\r?\n/)[0]}`);
+    if (output && reportsFindings) findings.push(...output.split(/\r?\n/));
+    else if (output) lib.log(HOOK, `${path.basename(executable)}: ${output.split(/\r?\n/)[0]}`);
+  }
+
+  // Findings may predate this edit, so they go to the model as context, not as a failure.
+  if (findings.length > 0) {
+    const shown = findings.slice(0, MAX_REPORT_LINES).join('\n');
+    const more = findings.length > MAX_REPORT_LINES ? `\n(+${findings.length - MAX_REPORT_LINES} more)` : '';
+    lib.writeOut(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PostToolUse',
+        additionalContext: `PSScriptAnalyzer findings in ${filePath} (information; may predate this edit):\n${shown}${more}`,
+      },
+    }));
   }
 });

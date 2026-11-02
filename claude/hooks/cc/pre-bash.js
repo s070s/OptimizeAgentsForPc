@@ -10,15 +10,41 @@ const HOOK = 'pre-bash';
 const MAX_NESTING = 5;
 const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')']);
 const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k']);
+const SHELL_PROGRAMS = new Set(['cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'wsl']);
+const POSIX_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
+// bash -lc, sh -ec: a single-dash flag group holding c runs the next word as a command.
+const GROUPED_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+// Words that may come before the command name of a statement: { cd, if cd, ! find, builtin cd, ...
+const STATEMENT_KEYWORDS = new Set(['{', '!', 'if', 'then', 'do', 'while', 'until', 'elif', 'else', 'builtin']);
+// CDPATH can send a relative cd anywhere.
+const CDPATH_MENTION = /\bCDPATH\b/;
+// A shell function (cd() {, function go) may run any cd: no cd of the command line is followed.
+const FUNCTION_DEFINITION = /(^|[\s;&|(){}])(function\s+[^\s(){};&|]+|[^\s(){};&|'"]+\s*\(\s*\)\s*[{(])/;
+const VARIABLE_WORD = /^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
+// source /dev/stdin and . /dev/stdin run their input as a script.
+const STDIN_SCRIPT_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
+const SCRIPT_RUNNERS = new Set(['eval', 'source', '.']);
+// Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
+const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
+const ANSI_ESCAPES = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v' };
+// A `cd` is followed only when it starts a statement (or follows &&) and only && comes after it.
+const CD_FOLLOWABLE_BEFORE = new Set(['start', '&&', ';', '\n']);
+// Commands that change the directory in ways this hook does not follow: the directory becomes unknown.
+const UNKNOWN_DIRECTORY_COMMANDS = new Set(['pushd', 'popd', 'push-location', 'pop-location', 'set-location', 'sl',
+  'chdir', 'eval', 'source', '.']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
-const TEMP_PREFIXES = ['/tmp/claude/', '$tmpc/', '${tmpc}/', '$temp/claude/', '${temp}/claude/', '$env:temp/claude'];
+const TEMP_PREFIXES = ['/tmp/claude/', '$tmpc/', '${tmpc}/', '$temp/claude/', '${temp}/claude/', '$env:temp/claude',
+  '$tmp/claude/', '${tmp}/claude/', '$env:tmp/claude'];
+// The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/claude/), lowercase.
+const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
 const WRITE_COMMANDS = new Set(['tee', 'set-content', 'out-file', 'add-content']);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
 const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
-const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach', '--staged']);
+const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
+const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
 const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn']);
@@ -62,15 +88,115 @@ function withInstallHint(tool) {
   return `${tool} (not installed → skill fresh-pc-setup; meanwhile rg --files -g '<glob>')`;
 }
 
+// Reads the heredoc operator at `index` (`<<`): the whole delimiter word, quotes and backslashes removed.
+// Null when the delimiter cannot be read reliably, so that nothing is skipped.
+function parseHeredocStart(text, index) {
+  let cursor = index + 2;
+  const stripTabs = text[cursor] === '-';
+  if (stripTabs) cursor++;
+  while (text[cursor] === ' ' || text[cursor] === '\t') cursor++;
+  let delimiter = '';
+  let quoted = false;
+  let quote = null;
+  for (; cursor < text.length; cursor++) {
+    const char = text[cursor];
+    if (quote) {
+      if (char === quote) quote = null;
+      else delimiter += char;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+      quoted = true;
+    } else if (char === '\\') {
+      cursor++;
+      if (cursor >= text.length) return null;
+      delimiter += text[cursor];
+      quoted = true;
+    } else if (/[\s;&|<>()]/.test(char)) {
+      break;
+    } else if (char === '$' || char === '`') {
+      return null;
+    } else {
+      delimiter += char;
+    }
+  }
+  if (quote || delimiter === '') return null;
+  return { delimiter, stripTabs, quoted, length: cursor - index, body: '' };
+}
+
+// True when the text at `start` (just after >&) is an fd number or '-' ending the word: >&2, >&-, not >&file.
+function isDuplicationTarget(text, start) {
+  let cursor = start;
+  while (/[\d-]/.test(text[cursor] || '')) cursor++;
+  return cursor > start && (cursor >= text.length || /[\s;&|()<>]/.test(text[cursor]));
+}
+
+// The escape at `index` (a backslash) inside bash $'...': its text and how many characters it spans.
+function decodeAnsiEscape(text, index) {
+  const rest = text.slice(index + 1, index + 4);
+  const hex = /^x([0-9a-fA-F]{1,2})/.exec(rest);
+  if (hex) return { text: String.fromCharCode(Number.parseInt(hex[1], 16)), length: hex[0].length + 1 };
+  const octal = /^[0-7]{1,3}/.exec(rest);
+  if (octal) return { text: String.fromCharCode(Number.parseInt(octal[0], 8)), length: octal[0].length + 1 };
+  const next = text[index + 1];
+  return { text: Object.prototype.hasOwnProperty.call(ANSI_ESCAPES, next) ? ANSI_ESCAPES[next] : next, length: 2 };
+}
+
+// True when `closer` appears between `start` and the end of its line.
+function closesOnLine(text, start, closer) {
+  const lineEnd = text.indexOf('\n', start);
+  return text.slice(start, lineEnd < 0 ? text.length : lineEnd).includes(closer);
+}
+
+// Index just after the bodies of the pending heredocs, which start at `start`; each ends at its delimiter line.
+// Inside $( ) a line `EOF)` also ends the body: the index then points at the `)`.
+// The text of each body is stored on its heredoc.
+function skipHeredocBodies(text, start, pendingHeredocs, insideGroup) {
+  let position = start;
+  while (pendingHeredocs.length > 0) {
+    const heredoc = pendingHeredocs.shift();
+    const bodyStart = position;
+    heredoc.body = text.slice(bodyStart);
+    while (position < text.length) {
+      const lineStart = position;
+      let lineEnd = text.indexOf('\n', position);
+      if (lineEnd < 0) lineEnd = text.length;
+      const line = text.slice(position, lineEnd).replace(/\r$/, '');
+      position = lineEnd;
+      const delimiterLine = heredoc.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (delimiterLine === heredoc.delimiter) {
+        heredoc.body = text.slice(bodyStart, lineStart);
+        break;
+      }
+      if (insideGroup && delimiterLine.startsWith(`${heredoc.delimiter})`)) {
+        heredoc.body = text.slice(bodyStart, lineStart);
+        position = lineStart + (line.length - delimiterLine.length) + heredoc.delimiter.length;
+        break;
+      }
+      position = Math.min(lineEnd + 1, text.length);
+    }
+  }
+  return position;
+}
+
 // Splits a command line into words and operators. Quoted text stays inside its word, so separators and
 // redirections inside quotes are ignored; `masked` is the text with every quoted part blanked out.
-function lex(text) {
+// `dialect` (posix, powershell or cmd) sets the escape character, the quotes, comments and heredocs.
+function lex(text, dialect) {
+  const posix = dialect === 'posix';
+  const escapeChar = ESCAPE_CHARS[dialect];
+  const quoteChars = dialect === 'cmd' ? '"' : '\'"';
   const tokens = [];
   let masked = '';
   let word = '';
   let inWord = false;
   let wordQuoted = false;
   let quote = null;
+  let ansiQuote = false;
+  let dollarIndex = -1;
+  const pendingHeredocs = [];
+  // open (, $( , (( , $(( , $[ and ${ groups: inside arithmetic and ${ } `<<` and `>` are no operators
+  const groups = [];
+  const inExpansion = () => groups.some(group => group !== 'group');
   const pushWord = () => {
     if (inWord) tokens.push({ type: 'word', value: word, quoted: wordQuoted });
     word = '';
@@ -86,9 +212,18 @@ function lex(text) {
     const next = text[index + 1];
     if (quote) {
       masked += char === '\n' ? '\n' : ' ';
+      // bash: \" and \\ inside "..."; PowerShell: the backtick escapes inside "..."
+      const quotedEscape = quote === '"' && (posix ? char === '\\' && (next === '"' || next === '\\')
+        : dialect === 'powershell' && char === '`' && next !== undefined);
       if (char === quote) {
         quote = null;
-      } else if (char === '\\' && quote === '"' && (next === '"' || next === '\\')) {
+        ansiQuote = false;
+      } else if (ansiQuote && char === '\\' && next !== undefined) {
+        const decoded = decodeAnsiEscape(text, index);
+        word += decoded.text;
+        masked += ' '.repeat(decoded.length - 1);
+        index += decoded.length - 1;
+      } else if (quotedEscape) {
         word += next;
         masked += ' ';
         index++;
@@ -97,32 +232,89 @@ function lex(text) {
       }
       continue;
     }
-    masked += char === "'" || char === '"' ? ' ' : char;
-    if (char === "'" || char === '"') {
+    masked += quoteChars.includes(char) ? ' ' : char;
+    const canStartHeredoc = posix && char === '<' && next === '<' && text[index + 2] !== '<' && !inExpansion();
+    const heredocStart = canStartHeredoc ? parseHeredocStart(text, index) : null;
+    const continuesLine = char === escapeChar && (next === '\n' || (next === '\r' && text[index + 2] === '\n'));
+    const escapes = posix ? char === '\\' && /["'\\;&|<>$]/.test(next || '') : char === escapeChar && next !== undefined;
+    if (quoteChars.includes(char)) {
+      // bash $'...' (escapes decoded) and $"...": the $ is not part of the word
+      if (posix && dollarIndex === index - 1 && word.endsWith('$')) {
+        word = word.slice(0, -1);
+        ansiQuote = char === "'";
+      }
       quote = char;
       inWord = true;
       wordQuoted = true;
-    } else if (char === '\\' && next !== undefined && /["'\\;&|<>]/.test(next)) {
+    } else if (continuesLine) {
+      // escape-newline (bash \, PowerShell `, cmd ^) continues the line
+      index += next === '\n' ? 1 : 2;
+    } else if (escapes) {
       word += next;
       masked += next;
       inWord = true;
       index++;
+    } else if (char === '#' && !inWord && dialect !== 'cmd') {
+      // a comment runs to the end of the line
+      let lineEnd = text.indexOf('\n', index);
+      if (lineEnd < 0) lineEnd = text.length;
+      masked += ' '.repeat(lineEnd - index - 1);
+      index = lineEnd - 1;
+    } else if (dialect === 'powershell' && char === '<' && next === '#' && !inWord) {
+      // PowerShell block comment <# ... #>
+      const closer = text.indexOf('#>', index + 2);
+      const commentEnd = closer < 0 ? text.length : closer + 2;
+      masked += text.slice(index + 1, commentEnd).replace(/[^\n]/g, ' ');
+      index = commentEnd - 1;
     } else if (char === ' ' || char === '\t' || char === '\r') {
       pushWord();
     } else if (char === '\n') {
       pushOp('\n');
+      // an unclosed $[ or ${ ends with its line
+      for (let position = groups.length - 1; position >= 0; position--) {
+        if (groups[position] === 'arithmetic-bracket' || groups[position] === 'brace') groups.splice(position, 1);
+      }
+      // the body of a heredoc is data, not commands
+      const bodyEnd = skipHeredocBodies(text, index + 1, pendingHeredocs, groups.includes('group'));
+      masked += text.slice(index + 1, bodyEnd).replace(/[^\n]/g, ' ');
+      index = bodyEnd - 1;
+    } else if (heredocStart) {
+      // cat<<EOF: the word before ends at the operator
+      pushWord();
+      pendingHeredocs.push(heredocStart);
+      tokens.push({ type: 'heredoc', heredoc: heredocStart });
+      masked += ' '.repeat(heredocStart.length - 1);
+      index += heredocStart.length - 1;
+    } else if (posix && char === '<' && next === '<' && text[index + 2] === '<') {
+      // here-string: the next word is fed to the command's input
+      masked += '<<';
+      index += 2;
+      pushOp('herestring');
+    } else if (posix && (char === '<' || char === '>') && next === '(') {
+      // process substitution <( ) and >( ): a command group like $( )
+      groups.push('group');
+      masked += next;
+      index++;
+      pushOp('$(');
     } else if (char === '>') {
-      const fdPrefix = inWord && !wordQuoted && /^(\d|&)$/.test(word);
-      if ((inWord && !fdPrefix) || next === '(') {
+      // inside (( )), $(( )), $[ ] and ${ } > is no redirection
+      if (inExpansion()) {
         word += char;
         inWord = true;
         continue;
       }
-      word = '';
-      inWord = false;
+      // 2>f and &>f: the word before is part of the operator; x>f: the word before is an argument
+      const fdPrefix = inWord && !wordQuoted && /^(\d|&)$/.test(word);
+      if (fdPrefix) {
+        word = '';
+        inWord = false;
+      } else {
+        pushWord();
+      }
       let cursor = index + 1;
-      if (text[cursor] === '>') cursor++;
-      if (text[cursor] === '&') {
+      // >> appends, >| overrides noclobber
+      if (text[cursor] === '>' || text[cursor] === '|') cursor++;
+      if (text[cursor] === '&' && isDuplicationTarget(text, cursor + 1)) {
         // fd duplication such as 2>&1: no file target
         cursor++;
         while (/[\d-]/.test(text[cursor] || '')) cursor++;
@@ -130,6 +322,8 @@ function lex(text) {
         index = cursor - 1;
         pushOp('dup');
       } else {
+        // >&file writes both streams to the file
+        if (text[cursor] === '&') cursor++;
         masked += text.slice(index + 1, cursor);
         index = cursor - 1;
         pushOp('redir');
@@ -156,12 +350,59 @@ function lex(text) {
     } else if (char === ';') {
       pushOp(';');
     } else if (char === '$' && next === '(') {
+      // $(( is bash arithmetic; PowerShell and cmd have none, so their > stays a redirect
+      const opensArithmetic = posix && text[index + 2] === '(';
+      groups.push(opensArithmetic ? 'arithmetic' : 'group');
       masked += next;
       index++;
       pushOp('$(');
-    } else if (char === ')' || (char === '(' && !inWord)) {
+      if (opensArithmetic) {
+        masked += '(';
+        index++;
+        pushOp('(');
+      }
+    } else if (posix && char === '$' && next === '[' && closesOnLine(text, index + 2, ']')) {
+      groups.push('arithmetic-bracket');
+      masked += next;
+      word += '$[';
+      inWord = true;
+      index++;
+    } else if (char === ']' && groups[groups.length - 1] === 'arithmetic-bracket') {
+      groups.pop();
+      word += char;
+      inWord = true;
+    } else if (posix && char === '$' && next === '{' && closesOnLine(text, index + 2, '}')) {
+      // ${x/<</y}: a parameter expansion, no heredoc or redirection inside
+      groups.push('brace');
+      masked += next;
+      word += '${';
+      inWord = true;
+      index++;
+    } else if (char === '}' && groups[groups.length - 1] === 'brace') {
+      groups.pop();
+      word += char;
+      inWord = true;
+    } else if (char === ')') {
+      const closesArithmetic = groups[groups.length - 1] === 'arithmetic' && next === ')';
+      groups.pop();
       pushOp(char);
+      if (closesArithmetic) {
+        masked += next;
+        index++;
+        pushOp(')');
+      }
+    } else if (char === '(' && (!inWord || (posix && next === '('))) {
+      // (( also opens arithmetic when glued to a word: for((i=0; ...)), if((x << y)); bash only
+      const opensArithmetic = posix && next === '(';
+      groups.push(opensArithmetic ? 'arithmetic' : 'group');
+      pushOp(char);
+      if (opensArithmetic) {
+        masked += next;
+        index++;
+        pushOp('(');
+      }
     } else {
+      if (char === '$') dollarIndex = index;
       word += char;
       inWord = true;
     }
@@ -170,27 +411,53 @@ function lex(text) {
   return { tokens, masked };
 }
 
-// Groups tokens into simple commands: words plus redirection targets.
+// Groups tokens into simple commands: words, redirection targets, heredocs and here-strings. `before` and `after`
+// name the separator joining a command to its neighbours: one operator, 'mixed' for several different ones, 'start'/'end'.
 function splitCommands(tokens) {
-  const commands = [];
-  let current = { words: [], redirectTargets: [] };
+  const newCommand = () => ({ words: [], redirectTargets: [], heredocs: [], hereStrings: [], before: 'start', after: 'end' });
+  const all = [];
+  let current = newCommand();
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token.type === 'op' && SEPARATOR_OPS.has(token.value)) {
-      commands.push(current);
-      current = { words: [], redirectTargets: [] };
+      all.push(current, token.value);
+      current = newCommand();
     } else if (token.type === 'op' && token.value === 'redir') {
       const target = tokens[index + 1];
       if (target && target.type === 'word') {
         current.redirectTargets.push(target.value);
         index++;
       }
+    } else if (token.type === 'op' && token.value === 'herestring') {
+      const hereString = tokens[index + 1];
+      if (hereString && hereString.type === 'word') {
+        current.hereStrings.push(hereString.value);
+        index++;
+      }
     } else if (token.type === 'word') {
       current.words.push(token);
+    } else if (token.type === 'heredoc') {
+      current.heredocs.push(token.heredoc);
     }
   }
-  commands.push(current);
-  return commands.filter(command => command.words.length > 0 || command.redirectTargets.length > 0);
+  all.push(current);
+  const commands = [];
+  let operators = [];
+  all.forEach(item => {
+    if (typeof item === 'string') {
+      operators.push(item);
+      return;
+    }
+    if (item.words.length === 0 && item.redirectTargets.length === 0 && item.heredocs.length === 0
+      && item.hereStrings.length === 0) return;
+    const link = operators.length > 0 && operators.every(operator => operator === operators[0]) ? operators[0] : 'mixed';
+    const previous = commands[commands.length - 1];
+    if (previous) previous.after = link;
+    if (previous || operators.length > 0) item.before = link;
+    operators = [];
+    commands.push(item);
+  });
+  return commands;
 }
 
 function skipFlags(words, start, valueFlags) {
@@ -203,13 +470,16 @@ function skipFlags(words, start, valueFlags) {
   return index;
 }
 
-// Skips VAR=value assignments and wrapper words (time, timeout, nice, env, xargs, npx, ...).
+// Skips VAR=value assignments, statement keywords ({, !, if, then, do, ..., builtin) and wrapper words
+// (time, timeout, nice, env, xargs, npx, ...).
 function commandStart(words) {
   let index = 0;
   for (;;) {
     while (index < words.length && ASSIGNMENT.test(words[index])) index++;
     const word = (words[index] || '').toLowerCase();
-    if (['time', 'command', 'exec', 'nohup'].includes(word)) {
+    if (STATEMENT_KEYWORDS.has(word)) {
+      index++;
+    } else if (['time', 'command', 'exec', 'nohup'].includes(word)) {
       index = skipFlags(words, index + 1, []);
     } else if (word === 'timeout') {
       index = skipFlags(words, index + 1, ['-k', '-s', '--kill-after', '--signal']);
@@ -271,12 +541,26 @@ function searchRoots(name, args) {
 }
 
 function isUnderTemp(target, cwd) {
-  const normalized = lib.normalizeSlashes(target).toLowerCase();
-  if (NULL_TARGETS.has(normalized)) return true;
+  const lowered = lib.normalizeSlashes(target).toLowerCase();
+  if (NULL_TARGETS.has(lowered)) return true;
+  // resolve `..` before the prefix test, so /tmp/claude/../../x does not count as temp
+  const normalized = path.posix.normalize(lowered);
   if (TEMP_PREFIXES.some(prefix => normalized.startsWith(prefix))) return true;
-  if (normalized.includes('/temp/claude/')) return true;
-  const isRelative = !/^([a-z]:|\/|~|\$|%)/i.test(normalized);
-  return isRelative && Boolean(cwd) && `${lib.normalizeSlashes(cwd).toLowerCase()}/${normalized}`.includes('/temp/claude/');
+  // only the real temp folder counts (C:/..., /c/..., ~/...), never a temp/claude folder elsewhere
+  if (lib.normalizeSlashes(toWindowsPath(normalized)).toLowerCase().startsWith(TEMP_DIR_PREFIX)) return true;
+  const isRelative = !/^([a-z]:|\/|~|\$|%)/i.test(lowered);
+  if (!isRelative || !cwd) return false;
+  return isUnderTemp(`${lib.normalizeSlashes(cwd)}/${normalized}`, null);
+}
+
+// Git Bash and shell paths as Windows paths: /c/Users/x -> C:/Users/x, ~ and $HOME -> the home folder.
+function toWindowsPath(text) {
+  const normalized = lib.normalizeSlashes(text);
+  if (/^(~|\$home|\$\{home\}|\$env:userprofile)(\/|$)/i.test(normalized)) {
+    return path.join(os.homedir(), normalized.replace(/^[^/]*/, ''));
+  }
+  if (process.platform !== 'win32') return normalized;
+  return normalized.replace(/^\/([a-z])(?=\/|$)/i, (match, drive) => `${drive.toUpperCase()}:`);
 }
 
 function checkReservedName(target) {
@@ -284,9 +568,16 @@ function checkReservedName(target) {
   if (RESERVED_NAME.test(lastSegment)) stop(`"${lastSegment}" is a reserved device name`, '/dev/null');
 }
 
+// Both readings must be safe: a backslash is a path separator for Windows tools and an escape for bash,
+// where /tmp/claude/\.\./x means /tmp/claude/../x.
 function checkWriteTarget(target, cwd) {
+  const bashTarget = target.replace(/\\(.)/g, '$1');
   checkReservedName(target);
-  if (!isUnderTemp(target, cwd)) stop(`shell writes to ${target}`, 'Write/Edit tool, or redirect into <temp>');
+  checkReservedName(bashTarget);
+  const bashClimbs = bashTarget.split('/').includes('..');
+  if (!isUnderTemp(target, cwd) || (bashClimbs && !isUnderTemp(bashTarget, cwd))) {
+    stop(`shell writes to ${target}`, 'Write/Edit tool, or redirect into <temp>');
+  }
 }
 
 function writeCommandTarget(name, args) {
@@ -338,13 +629,27 @@ function gitSubcommandIndex(args) {
   return index;
 }
 
-function checkGit(args, cwd) {
+// True when a global -c sets core.hooksPath, which swaps out the repo's hooks.
+function overridesHooksPath(args, subcommandIndex) {
+  return args.slice(0, subcommandIndex).some((arg, index) => args[index - 1] === '-c' && GIT_HOOKS_PATH.test(arg));
+}
+
+// checkout and restore discard changes: restore always, checkout with --force or with a path.
+// A path counts when it exists from the followed directory or from the directory the hook was started in.
+function checkGit(args, context) {
   const index = gitSubcommandIndex(args);
+  if (overridesHooksPath(args, index)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
   const subcommand = args[index];
-  if (subcommand !== 'checkout' && subcommand !== 'restore') return;
+  if (subcommand === 'restore') stop('never discard changes you did not make', 'ask');
+  if (subcommand !== 'checkout') return;
   const rest = args.slice(index + 1);
+  if (rest.some(arg => arg === '--force' || /^-[A-Za-z]*f[A-Za-z]*$/.test(arg))) {
+    stop('never discard changes you did not make', 'ask');
+  }
   if (rest.some(arg => GIT_SAFE_FLAGS.has(arg))) return;
-  const namesPath = rest.some(arg => !arg.startsWith('-') && pathExists(cwd, arg));
+  const directories = [context.cwd, context.inputCwd].filter(Boolean).map(toWindowsPath);
+  const namesPath = rest.some(arg => !arg.startsWith('-')
+    && directories.some(directory => pathExists(directory, toWindowsPath(arg))));
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
 }
 
@@ -382,7 +687,7 @@ function checkCommand(name, args, context) {
   if (name === 'fzf' && !args.some(arg => arg === '-f' || /^-f./.test(arg) || arg.startsWith('--filter'))) stop('fzf is human-only', "fzf -f '<query>' as a filter, or rg");
   if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', 'the Read tool, or bat -A -pp for invisible characters');
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
-  if (name === 'git') checkGit(args, context.cwd);
+  if (name === 'git') checkGit(args, context);
   const stopsByName = (name === 'taskkill' && lowerArgs.includes('/im'))
     || (['stop-process', 'spps', 'kill'].includes(name) && lowerArgs.some(arg => arg === '-name' || arg === '-processname'))
     || name === 'pkill' || name === 'killall';
@@ -403,42 +708,143 @@ function checkCommand(name, args, context) {
   if (!context.confirmation) context.confirmation = confirmationReason(name, args);
 }
 
-function analyzeCommand(command, context, depth) {
+// True when a word is a shell program, however it is wrapped (sudo bash, wsl bash, mise exec -- bash ...).
+function hasShellWord(command) {
+  return command.words.some(token => SHELL_PROGRAMS.has(commandName(token.value)));
+}
+
+// source /dev/stdin, . /dev/stdin and eval "$(cat)" run what their input holds.
+function runsInputAsScript(command) {
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words);
+  const name = commandName(words[start] || '');
+  if (name === 'eval') return true;
+  return (name === 'source' || name === '.') && STDIN_SCRIPT_PATHS.has(words[start + 1]);
+}
+
+// The command at `index`, or a later command of its pipeline, is a shell: it executes what the heredoc feeds it.
+function feedsShell(commands, index) {
+  for (let position = index; position < commands.length; position++) {
+    if (hasShellWord(commands[position]) || runsInputAsScript(commands[position])) return true;
+    if (commands[position].after !== '|' && commands[position].after !== '|&') return false;
+  }
+  return false;
+}
+
+// eval, source and . : they run text as a script.
+function isScriptRunner(command) {
+  const words = command.words.map(token => token.value);
+  return SCRIPT_RUNNERS.has(commandName(words[commandStart(words)] || ''));
+}
+
+function isNestedCommandFlag(shell, word) {
+  return NESTED_COMMAND_FLAGS.has(word.toLowerCase()) || (POSIX_SHELLS.has(shell) && GROUPED_COMMAND_FLAG.test(word));
+}
+
+function shellDialect(shell) {
+  if (shell === 'cmd') return 'cmd';
+  if (shell === 'pwsh' || shell === 'powershell') return 'powershell';
+  return 'posix';
+}
+
+// bash -c '...', bash -lc '...', cmd /c ..., pwsh -Command ..., "$SHELL" -c ... : the rest after a shell word and
+// its flag is a command of its own, in that shell's syntax. A variable as the command word is taken for a POSIX shell.
+function analyzeNestedShell(words, context, depth) {
+  const start = commandStart(words);
+  for (let shellIndex = 0; shellIndex < words.length; shellIndex++) {
+    const shell = shellIndex === start && VARIABLE_WORD.test(words[shellIndex]) ? 'sh' : commandName(words[shellIndex]);
+    if (!SHELL_PROGRAMS.has(shell)) continue;
+    const flagIndex = words.findIndex((word, index) => index > shellIndex && isNestedCommandFlag(shell, word));
+    if (flagIndex < 0) continue;
+    if (flagIndex + 1 < words.length) analyzeText(words.slice(flagIndex + 1).join(' '), context, depth + 1, shellDialect(shell));
+    return;
+  }
+}
+
+// A heredoc body or here-string is data, unless a shell reads it or (heredoc with unquoted delimiter) it contains
+// command substitutions. Both exist only in POSIX shells, so their text is POSIX too.
+function analyzeHeredocBodies(command, runsAsScript, context, depth) {
+  command.heredocs.forEach(heredoc => {
+    const substitutes = !heredoc.quoted && /\$\(|`/.test(heredoc.body);
+    if (runsAsScript || substitutes) analyzeText(heredoc.body, context, depth + 1, 'posix');
+  });
+  if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
+}
+
+function analyzeCommand(command, runsAsScript, context, depth) {
   command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
   const words = command.words.map(token => token.value);
   const start = commandStart(words);
-  if (start >= words.length) return;
-  const name = commandName(words[start]);
-  const args = words.slice(start + 1);
-  checkCommand(name, args, context);
-  // cmd /c dir /s, pwsh -Command Get-ChildItem ... : the rest is a command of its own
-  const nestedIndex = args.findIndex(arg => NESTED_COMMAND_FLAGS.has(arg.toLowerCase()));
-  const runsNested = ['cmd', 'pwsh', 'powershell', 'bash', 'sh'].includes(name) && nestedIndex >= 0;
-  if (runsNested && nestedIndex + 1 < args.length) analyzeText(args.slice(nestedIndex + 1).join(' '), context, depth + 1);
+  if (start < words.length) {
+    const name = commandName(words[start]);
+    checkCommand(name, words.slice(start + 1), context);
+    analyzeNestedShell(words, context, depth);
+    // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
+    if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
+  }
+  analyzeHeredocBodies(command, runsAsScript, context, depth);
 }
 
-function analyzeText(text, context, depth) {
+// Directory after the command: a path for `cd <dir>`, null when it is unknown, undefined when nothing changes.
+// Only a plain `cd <dir>` is followed: any word before it (if, {, !, builtin, VAR=x, a wrapper) makes it unknown,
+// and so does a shell function defined in the command line, or a relative target when it mentions CDPATH.
+function directoryAfter(command, context) {
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words);
+  const name = commandName(words[start] || '');
+  if (UNKNOWN_DIRECTORY_COMMANDS.has(name)) return null;
+  if (name !== 'cd') return undefined;
+  if (start > 0 || context.definesFunction) return null;
+  const target = words.slice(start + 1).find(arg => !arg.startsWith('-'));
+  if (!target) return null;
+  const normalized = lib.normalizeSlashes(target);
+  if (/^([a-z]:|\/|~|\$|%)/i.test(normalized)) return normalized;
+  const cwd = context.cwd;
+  if (!cwd || CDPATH_MENTION.test(context.raw)) return null;
+  return path.posix.normalize(`${lib.normalizeSlashes(cwd)}/${normalized}`);
+}
+
+// `dialect`: posix, powershell or cmd. `inputsRunAsScript`: every heredoc and here-string in the text is executed
+// (text that eval runs).
+function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (depth > MAX_NESTING) return;
-  const { tokens, masked } = lex(text);
+  const { tokens, masked } = lex(text, dialect);
+  // stays set for the rest of the command line, nested shells included
+  if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);
   }
-  // a quoted argument after -c/-Command//c is a command line of its own
-  tokens.forEach((token, index) => {
-    const previous = tokens[index - 1];
-    if (token.type === 'word' && token.quoted && previous && previous.type === 'word' && NESTED_COMMAND_FLAGS.has(previous.value.toLowerCase())) {
-      analyzeText(token.value, context, depth + 1);
+  // A relative redirect is judged against the directory of a `cd <dir> &&` before it. Any other way of reaching
+  // the redirect (||, ;, |, &, newline, subshell, $( ), a failed cd or another directory command leaves it unknown.
+  const startCwd = context.cwd;
+  const commands = splitCommands(tokens);
+  let followedCd = false;
+  // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
+  let insideScriptGroup = false;
+  commands.forEach((command, index) => {
+    if (command.before !== '&&' && followedCd) {
+      context.cwd = null;
+      followedCd = false;
     }
+    const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShell(commands, index);
+    analyzeCommand(command, runsAsScript, context, depth);
+    if (isScriptRunner(command) && command.after === '$(') insideScriptGroup = true;
+    const changed = directoryAfter(command, context);
+    if (changed === undefined) return;
+    followedCd = changed !== null && CD_FOLLOWABLE_BEFORE.has(command.before) && command.after === '&&';
+    context.cwd = followedCd ? changed : null;
   });
-  splitCommands(tokens).forEach(command => analyzeCommand(command, context, depth));
+  context.cwd = startCwd;
 }
 
 lib.main(HOOK, input => {
   const command = lib.field(lib.field(input, 'tool_input'), 'command');
   if (typeof command !== 'string' || command.trim() === '') return;
   const cwd = lib.field(input, 'cwd');
-  const context = { raw: command, cwd: typeof cwd === 'string' ? cwd : process.cwd(), confirmation: null };
-  analyzeText(command, context, 0);
+  const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
+  const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false };
+  const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
+  analyzeText(command, context, 0, dialect);
   if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;
   const decision = {
     hookSpecificOutput: {

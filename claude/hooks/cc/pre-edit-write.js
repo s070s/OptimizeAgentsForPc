@@ -17,9 +17,45 @@ const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/
 const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
 const IGNORED_BUT_EDITABLE = /^(CLAUDE\.local\.md|settings\.local\.json)$|\.local\./i;
 const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt']);
-const SUPPRESSION = /(\/\/|\/\*|#)[^\n]*?(@ts-ignore|eslint-disable)/;
-const FOCUSED_OR_SKIPPED = /\b(it|test|describe|suite|context)\.(only|skip)\(|\bx(it|describe|test)\(/;
+// Counted per pattern, so that swapping one silencer for another is still an addition.
+// .skip counts when unconditional: skip(), skip(true, ...), a title string first, or a title then a function
+// (anything but a string). Playwright's conditional skip(condition, 'reason') stays allowed.
+const SILENCING_PATTERNS = [
+  /(\/\/|\/\*|#)[^\n]*?@ts-(ignore)/,
+  /(\/\/|\/\*|#)[^\n]*?@ts-(nocheck)/,
+  /(\/\/|\/\*|#)[^\n]*?eslint-disable/,
+  /\b(it|test|describe|suite|context)\.only\(/,
+  /\b(it|test|describe|suite|context)\.skip\(\s*(\)|['"`]|true\b|[\w$.]+\s*,\s*[\w$(])/,
+  /\bx(it|describe|test)\(/,
+];
 const MARKER_LINES = 5;
+
+function countMatches(pattern, text) {
+  return (text.match(new RegExp(pattern.source, 'g')) || []).length;
+}
+
+function addsSilencing(before, after) {
+  return SILENCING_PATTERNS.some(pattern => countMatches(pattern, after) > countMatches(pattern, before));
+}
+
+function readCurrentContent(filePath) {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+// [old, new] text pairs of this tool call: only silencing code that is added counts, an Edit may keep existing one.
+function changedTexts(toolInput, filePath) {
+  const asText = value => (typeof value === 'string' ? value : '');
+  const edits = Array.isArray(toolInput.edits) ? toolInput.edits : [toolInput];
+  // a null or non-object edit carries no text
+  const pairs = edits.filter(edit => edit && typeof edit === 'object')
+    .map(edit => [asText(edit.old_string), asText(edit.new_string)]);
+  if (typeof toolInput.content === 'string') pairs.push([readCurrentContent(filePath), toolInput.content]);
+  return pairs;
+}
 
 function nearestExistingDir(filePath) {
   let directory = path.dirname(filePath);
@@ -91,10 +127,7 @@ lib.main(HOOK, input => {
   if (isGenerated(filePath, name)) stop('generated or ignored file', 'regenerate instead');
 
   if (!CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return;
-  const content = lib.field(toolInput, 'content');
-  const newString = lib.field(toolInput, 'new_string');
-  const text = [content, newString].filter(value => typeof value === 'string').join('\n');
-  if (SUPPRESSION.test(text) || FOCUSED_OR_SKIPPED.test(text)) {
+  if (changedTexts(toolInput, filePath).some(([before, after]) => addsSilencing(before, after))) {
     stop('code silences a check or focuses/skips tests', 'fix the root cause or ask');
   }
 });

@@ -11,6 +11,9 @@ const HOOK = 'sweep';
 // bootstrap.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
+const PERSISTENT_FOLDER = 'persistent';
+const SESSION_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
 const QUERY_TIMEOUT_MS = 20000;
@@ -125,9 +128,29 @@ function profileFolders() {
       // root missing: nothing to sweep there
     }
   };
-  addChildren(profileRoot, () => true);
+  // browser-profiles/persistent/<project>-<purpose> holds the profiles CLAUDE.md says to reuse
+  addChildren(profileRoot, name => name.toLowerCase() !== PERSISTENT_FOLDER);
   addChildren(os.tmpdir(), name => TEMP_PROFILE_PATTERNS.some(pattern => pattern.test(name)));
   return folders;
+}
+
+function deleteOldSessionFiles() {
+  const folder = process.env.CLAUDE_SWEEP_SESSION_DIR || lib.TEMP_DIR;
+  let names = [];
+  try {
+    names = fs.readdirSync(folder).filter(fileName => SESSION_FILE_PATTERN.test(fileName));
+  } catch (error) {
+    lib.log(HOOK, `session files: ${error.code || error.message}`);
+  }
+  // one file that cannot be read or deleted must not stop the others
+  for (const name of names) {
+    const file = path.join(folder, name);
+    try {
+      if (Date.now() - fs.statSync(file).mtimeMs > SESSION_FILE_MAX_AGE_MS) fs.rmSync(file, { force: true });
+    } catch (error) {
+      lib.log(HOOK, `session file ${name}: ${error.code || error.message}`);
+    }
+  }
 }
 
 function deleteStaleProfiles(processes, deadline) {
@@ -158,6 +181,7 @@ function deleteStaleProfiles(processes, deadline) {
 lib.main(HOOK, () => {
   const report = process.argv.includes('--report');
   const deadline = Date.now() + (report ? REPORT_BUDGET_MS : END_BUDGET_MS);
+  deleteOldSessionFiles();
   const state = readSystemState();
   const processes = state && Array.isArray(state.procs) ? state.procs : null;
   let stopped = 0;

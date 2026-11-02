@@ -111,6 +111,45 @@ function startFilePath(sessionId) {
   return safeId ? path.join(TEMP_DIR, `session-${safeId}.start`) : null;
 }
 
+function snapshotFilePath(sessionId) {
+  const startFile = startFilePath(sessionId);
+  return startFile ? startFile.replace(/\.start$/, '.snapshot') : null;
+}
+
+// Parses `git status --porcelain -z` output: NUL-separated "XY path" entries, unquoted;
+// a rename or copy is followed by one extra entry holding the old path, which is skipped.
+function parsePorcelainZ(text) {
+  const entries = text.split('\0');
+  const parsed = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry.length < 4) continue;
+    const state = entry.slice(0, 2);
+    parsed.push({ state, filePath: entry.slice(3) });
+    if (/[RC]/.test(state)) index++;
+  }
+  return parsed;
+}
+
+// Dirty paths of the repo below cwd: status plus size and mtime, so a re-edited file differs from its snapshot.
+// -uall lists each untracked file, so an edit inside an untracked folder is seen too.
+function dirtySignatures(cwd, topLevel) {
+  const status = run('git', ['-C', cwd, 'status', '--porcelain', '-z', '-uall', '--', '.']);
+  const signatures = {};
+  if (status.status !== 0) return signatures;
+  for (const { state, filePath } of parsePorcelainZ(status.stdout)) {
+    let fileState = '';
+    try {
+      const stats = fs.statSync(path.join(topLevel, filePath.replace(/\/$/, '')));
+      fileState = `${stats.size}:${stats.mtimeMs}`;
+    } catch {
+      // deleted or unreadable: the status alone identifies it
+    }
+    signatures[filePath] = `${state}|${fileState}`;
+  }
+  return signatures;
+}
+
 // The start file holds epoch seconds; an older run stored a date text, which is parsed as a fallback.
 function readStartSeconds(startFile) {
   const content = fs.readFileSync(startFile, 'utf8').trim();
@@ -150,6 +189,7 @@ module.exports = {
   TEMP_DIR,
   block,
   configDir,
+  dirtySignatures,
   field,
   formatDuration,
   localIso,
@@ -159,6 +199,7 @@ module.exports = {
   readStartSeconds,
   resolveCommand,
   run,
+  snapshotFilePath,
   startFilePath,
   writeErr,
   writeOut,
