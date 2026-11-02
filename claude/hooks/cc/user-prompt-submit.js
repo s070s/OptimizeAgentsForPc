@@ -20,5 +20,5 @@ lib.main('user-prompt-submit', input => {
     }
   }
   const elapsedSeconds = Math.max(0, nowSeconds - startSeconds);
-  lib.writeOut(`now ${lib.localIso(now)} | elapsed ${lib.formatDuration(elapsedSeconds)}\n`);
+  lib.writeOut(`now ${lib.localIso(now)} | session elapsed (wall clock, incl. idle) ${lib.formatDuration(elapsedSeconds)}\n`);
 });
