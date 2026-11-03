@@ -1,0 +1,272 @@
+// Runs one CPU-heavy job (build, test suite, browser, benchmark) the way the rules ask, with no reasoning needed:
+// waits for a free heavy slot and a calm PC, runs at below-normal priority, writes the full output to a log in
+// <temp>/claude/logs and prints only a short summary. Usage:
+//   node ~/.claude/scripts/heavy.mjs [--pwsh] -- <command>
+// --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, or
+// 75 when no slot came free within the wait limit.
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const lib = require(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'cc', 'lib.js'));
+
+// Without a PC profile, assume the safest values bootstrap.ps1 would ever pick.
+const FALLBACK_HEAVY_SLOTS = 1;
+const FALLBACK_RAM_FLOOR_GB = 2;
+const CPU_SAMPLE_MS = 1000;
+// Overridable so tests need not wait minutes, nor depend on how busy the test machine is.
+const CPU_BUSY_LIMIT_PERCENT = Number(process.env.HEAVY_CPU_LIMIT_PERCENT) || 70;
+const POLL_MS = Number(process.env.HEAVY_POLL_MS) || 30 * 1000;
+const MAX_WAIT_MS = Number(process.env.HEAVY_MAX_WAIT_MS) || 5 * 60 * 1000;
+const NO_SLOT_EXIT_CODE = 75;
+const TAIL_LINES = 20;
+const BYTES_PER_GB = 1024 ** 3;
+const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
+const LOG_DIR = path.join(lib.TEMP_DIR, 'logs');
+const DURATIONS_FILE = path.join(lib.TEMP_DIR, 'durations.jsonl');
+const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+
+// Quotes one word for the target shell, so `-- printf '%s' "a  b"` keeps its words as they were passed.
+function quoteWord(word, usePwsh) {
+  if (/^[A-Za-z0-9_\/.:=@%+,-]+$/.test(word)) return word;
+  return usePwsh ? `'${word.replace(/'/g, "''")}'` : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+// One word after -- is a whole command line, used as is; several words are quoted one by one.
+function parseArguments(argv) {
+  const separator = argv.indexOf('--');
+  const options = separator === -1 ? [] : argv.slice(0, separator);
+  const words = separator === -1 ? argv : argv.slice(separator + 1);
+  const usePwsh = options.includes('--pwsh');
+  const command = words.length === 1 ? words[0].trim() : words.map(word => quoteWord(word, usePwsh)).join(' ');
+  return { usePwsh, command };
+}
+
+function readLimits() {
+  const profile = lib.readPcProfile();
+  if (!profile) console.log('heavy: no pc-profile.json, using 1 slot and a 2 GB RAM floor (run bootstrap.ps1)');
+  const slots = Number.isInteger(profile?.heavySlots) && profile.heavySlots > 0 ? profile.heavySlots : FALLBACK_HEAVY_SLOTS;
+  const ramFloorGb = typeof profile?.freeRamFloorGb === 'number' ? profile.freeRamFloorGb : FALLBACK_RAM_FLOOR_GB;
+  return { slots, ramFloorGb, gitBash: profile?.gitBash };
+}
+
+// Image name (lower case) of every running process, by PID: one tasklist call per check.
+function runningImages() {
+  const result = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+  const images = new Map();
+  for (const line of (result.stdout || '').split(/\r?\n/)) {
+    const fields = line.match(/^"([^"]*)","(\d+)"/);
+    if (fields) images.set(Number(fields[2]), fields[1].toLowerCase());
+  }
+  return images;
+}
+
+function readLock(lockPath) {
+  try {
+    return JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// A lock holds while its heavy.mjs still runs. Checking the image (node.exe), not only the PID, keeps a PID
+// Windows reused for another program from holding a slot. A job whose heavy.mjs was killed hard runs on outside
+// any slot (Git Bash's launcher exits, so its real shell cannot be followed); the CPU check still waits for it.
+function lockHolds(lock, images) {
+  return Boolean(lock && images.get(lock.ownerPid) === 'node.exe');
+}
+
+// Live locks, oldest first; locks of jobs that died without cleaning up are removed.
+function liveLocks() {
+  const images = runningImages();
+  const locks = [];
+  for (const name of fs.readdirSync(LOCK_DIR)) {
+    const lockPath = path.join(LOCK_DIR, name);
+    const lock = readLock(lockPath);
+    if (lock && lock.ownerPid === process.pid) {
+      locks.push(lock);
+    } else if (lockHolds(lock, images)) {
+      locks.push(lock);
+    } else {
+      fs.rmSync(lockPath, { force: true });
+    }
+  }
+  return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
+}
+
+function writeLock(lockPath, fields) {
+  fs.writeFileSync(lockPath, JSON.stringify(fields));
+}
+
+function cpuTotals() {
+  let idle = 0;
+  let total = 0;
+  for (const cpu of os.cpus()) {
+    idle += cpu.times.idle;
+    total += Object.values(cpu.times).reduce((sum, value) => sum + value, 0);
+  }
+  return { idle, total };
+}
+
+async function cpuBusyPercent() {
+  const before = cpuTotals();
+  await new Promise(resolve => setTimeout(resolve, CPU_SAMPLE_MS));
+  const after = cpuTotals();
+  const total = after.total - before.total;
+  return total > 0 ? Math.round(100 * (1 - (after.idle - before.idle) / total)) : 0;
+}
+
+// Why the job cannot start now, or null when it can. Takes the lock first, then checks its place in line,
+// so two jobs starting together cannot both take the last slot.
+function slotReason(limits) {
+  const place = liveLocks().findIndex(lock => lock.ownerPid === process.pid);
+  return place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
+}
+
+async function waitReason(limits) {
+  const slotBusy = slotReason(limits);
+  if (slotBusy) return slotBusy;
+  const busy = await cpuBusyPercent();
+  if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
+  const freeGb = os.freemem() / BYTES_PER_GB;
+  if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
+  // checked again: another job may have taken the slot during the CPU sample
+  return slotReason(limits);
+}
+
+async function takeSlot(lockPath, limits) {
+  writeLock(lockPath, { ownerPid: process.pid, takenAt: Date.now() });
+  const deadline = Date.now() + MAX_WAIT_MS;
+  let reason = await waitReason(limits);
+  while (reason) {
+    if (Date.now() + POLL_MS > deadline) return reason;
+    console.log(`heavy: waiting (${reason})`);
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    reason = await waitReason(limits);
+  }
+  return null;
+}
+
+function shellFor(usePwsh, command, gitBash) {
+  if (usePwsh) return { program: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', command] };
+  // a bare `bash` can resolve to WSL's bash.exe in System32, so prefer a known Git Bash path
+  const candidates = [gitBash, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  const bash = candidates.find(candidate => candidate && fs.existsSync(candidate)) || 'bash';
+  return { program: bash, args: ['-c', command] };
+}
+
+function logPathFor(command) {
+  const firstWord = path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+  const stamp = lib.localIso(new Date()).replace(/[:]/g, '').replace('T', '-');
+  return path.join(LOG_DIR, `${stamp}-${firstWord}.log`);
+}
+
+// Below-normal priority for this process before the job starts: the job and all its children inherit it,
+// with no gap between start and a later priority change.
+function lowerOwnPriority() {
+  try {
+    os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {
+    // not allowed here: the job runs at normal priority
+  }
+}
+
+// Ends the job and its children by its exact PID.
+function stopJob(child) {
+  if (!child || child.exitCode !== null) return;
+  spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+}
+
+// Collects the last lines of one output stream; a decoder per stream keeps lines and UTF-8 characters whole.
+function tailCollector(tail) {
+  const decoder = new StringDecoder('utf8');
+  let partial = '';
+  return {
+    add(chunk) {
+      const lines = (partial + decoder.write(chunk)).split(/\r?\n/);
+      partial = lines.pop();
+      tail.push(...lines);
+      tail.splice(0, Math.max(0, tail.length - TAIL_LINES));
+    },
+    finish() {
+      const rest = partial + decoder.end();
+      if (rest) tail.push(rest);
+    },
+  };
+}
+
+function runJob(shell, logPath, onStart) {
+  return new Promise(resolve => {
+    const log = fs.createWriteStream(logPath);
+    const tail = [];
+    const output = tailCollector(tail);
+    const errors = tailCollector(tail);
+    const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    onStart(child);
+    child.stdout.on('data', chunk => { log.write(chunk); output.add(chunk); });
+    child.stderr.on('data', chunk => { log.write(chunk); errors.add(chunk); });
+    child.on('error', error => {
+      errors.add(Buffer.from(`heavy: could not start ${shell.program}: ${error.message}\n`));
+    });
+    child.on('close', (code, signal) => {
+      output.finish();
+      errors.finish();
+      // a job ended by a signal has no exit code; report it the way shells do (128 + signal number)
+      const signalNumber = signal ? os.constants.signals[signal] || 0 : 0;
+      const exitCode = code ?? (signalNumber ? 128 + signalNumber : 1);
+      log.end(() => resolve({ code: exitCode, signal, tail: tail.slice(-TAIL_LINES) }));
+    });
+  });
+}
+
+function recordDuration(command, seconds, code) {
+  const entry = { at: new Date().toISOString(), command, seconds, exitCode: code };
+  fs.appendFileSync(DURATIONS_FILE, JSON.stringify(entry) + '\n');
+}
+
+async function main() {
+  const { usePwsh, command } = parseArguments(process.argv.slice(2));
+  if (!command) {
+    console.error('usage: node heavy.mjs [--pwsh] -- <command>');
+    return 2;
+  }
+  for (const directory of [LOCK_DIR, LOG_DIR]) fs.mkdirSync(directory, { recursive: true });
+  const limits = readLimits();
+  const lockPath = path.join(LOCK_DIR, `${process.pid}.lock`);
+  let job = null;
+  // Ctrl+C while waiting or running: stop the job by PID and free the slot before exiting
+  process.once('SIGINT', () => {
+    stopJob(job);
+    fs.rmSync(lockPath, { force: true });
+    process.exit(130);
+  });
+  try {
+    const reason = await takeSlot(lockPath, limits);
+    if (reason) {
+      console.log(`heavy: not started after ${Math.round(MAX_WAIT_MS / 1000)} s (${reason}); ask before running it anyway`);
+      return NO_SLOT_EXIT_CODE;
+    }
+    const logPath = logPathFor(command);
+    const shell = shellFor(usePwsh, command, limits.gitBash);
+    const startedAt = Date.now();
+    lowerOwnPriority();
+    const result = await runJob(shell, logPath, child => {
+      job = child;
+    });
+    const seconds = Math.round((Date.now() - startedAt) / 100) / 10;
+    recordDuration(command, seconds, result.code);
+    const signalText = result.signal ? ` (${result.signal})` : '';
+    console.log(`heavy: exit ${result.code}${signalText} after ${seconds} s | log ${logPath}`);
+    if (result.tail.length > 0) console.log(result.tail.join('\n'));
+    return result.code;
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
+process.exitCode = await main();

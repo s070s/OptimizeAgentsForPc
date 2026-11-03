@@ -6,7 +6,10 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 
 | path | what it is |
 |---|---|
-| `claude/` | the config tree as it runs: `CLAUDE.md`, `settings.json` (no secrets, config-dir path as `<CFG>`/`<CFGW>` tokens), `settings.meta.json` (names of the env keys left out), `plugins.json`, `skills/`, `agents/`, `rules/`, `hooks/cc/` |
+| `claude/` | the config tree as it runs: `CLAUDE.md`, `settings.json` (no secrets, config-dir path as `<CFG>`/`<CFGW>` tokens), `settings.meta.json` (names of the env keys left out), `plugins.json`, `skills/`, `agents/`, `rules/`, `hooks/cc/`, `scripts/` |
+| `claude/scripts/heavy.mjs` | runs a CPU-heavy job the way the rules ask: waits for a free heavy slot and a calm PC, below-normal priority, full output to `%TEMP%\claude\logs`, a short summary, durations to `%TEMP%\claude\durations.jsonl` |
+| `tests/` | `node --test "tests/*.test.mjs"`: the hooks' block/pass cases, the Stop hook, `heavy.mjs`, a scratch-folder bootstrap and sync run, static checks of the JSON, skills and inventory; `.github/workflows/test.yml` runs the same on every push |
+| `CLAUDE.md` | rules for working on this repo itself (run the tests, add a case per bug) |
 | `claude/skills/fresh-pc-setup/inventory.json` | the inventory: ~390 tools and 16 plugins in 36 groups (languages, databases, containers, security…), tagged `essential` (always installed) or `optional` (your choice); items with no Windows package are listed with the reason (`kind: reference`), tools bundled with another are `kind: included` |
 | `bootstrap.ps1` | new or existing PC: reads the PC's hardware, toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
 | `sync.ps1` | source PC: copies the live `~/.claude` back into `claude/`, so `git status` shows the drift |

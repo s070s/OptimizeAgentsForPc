@@ -22,7 +22,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$TreeFolders = @('skills', 'agents', 'commands', 'rules', 'hooks')
+$TreeFolders = @('skills', 'agents', 'commands', 'rules', 'hooks', 'scripts')
 $ExcludedFolderNames = @('synced', '.trash', 'node_modules', '__pycache__')
 # machine.md: bootstrap.ps1 writes it per PC from that PC's hardware.
 $ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp', 'machine.md')

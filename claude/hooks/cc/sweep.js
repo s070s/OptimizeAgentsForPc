@@ -12,8 +12,9 @@ const HOOK = 'sweep';
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
 const PERSISTENT_FOLDER = 'persistent';
-const SESSION_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
+const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
 const QUERY_TIMEOUT_MS = 20000;
@@ -28,12 +29,8 @@ const PROCESS_QUERY = [
 ].join('; ');
 
 function heavySlotsText() {
-  try {
-    const profile = JSON.parse(fs.readFileSync(path.join(lib.configDir(), 'pc-profile.json'), 'utf8').replace(/^﻿/, ''));
-    if (Number.isInteger(profile.heavySlots) && profile.heavySlots > 0) return String(profile.heavySlots);
-  } catch {
-    // no profile yet: fall through
-  }
+  const profile = lib.readPcProfile();
+  if (profile && Number.isInteger(profile.heavySlots) && profile.heavySlots > 0) return String(profile.heavySlots);
   return `${FALLBACK_HEAVY_SLOTS} (no pc-profile.json: run bootstrap.ps1)`;
 }
 
@@ -134,23 +131,28 @@ function profileFolders() {
   return folders;
 }
 
-function deleteOldSessionFiles() {
-  const folder = process.env.CLAUDE_SWEEP_SESSION_DIR || lib.TEMP_DIR;
+function deleteOldFiles(folder, pattern, label) {
   let names = [];
   try {
-    names = fs.readdirSync(folder).filter(fileName => SESSION_FILE_PATTERN.test(fileName));
+    names = fs.readdirSync(folder).filter(fileName => pattern.test(fileName));
   } catch (error) {
-    lib.log(HOOK, `session files: ${error.code || error.message}`);
+    if (error.code !== 'ENOENT') lib.log(HOOK, `${label}: ${error.code || error.message}`);
   }
   // one file that cannot be read or deleted must not stop the others
   for (const name of names) {
     const file = path.join(folder, name);
     try {
-      if (Date.now() - fs.statSync(file).mtimeMs > SESSION_FILE_MAX_AGE_MS) fs.rmSync(file, { force: true });
+      if (Date.now() - fs.statSync(file).mtimeMs > OLD_FILE_MAX_AGE_MS) fs.rmSync(file, { force: true });
     } catch (error) {
-      lib.log(HOOK, `session file ${name}: ${error.code || error.message}`);
+      lib.log(HOOK, `${label} ${name}: ${error.code || error.message}`);
     }
   }
+}
+
+// Session start/snapshot files and the logs of scripts/heavy.mjs.
+function deleteOldSessionFiles() {
+  deleteOldFiles(process.env.CLAUDE_SWEEP_SESSION_DIR || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
+  deleteOldFiles(path.join(lib.TEMP_DIR, 'logs'), HEAVY_LOG_PATTERN, 'heavy log');
 }
 
 function deleteStaleProfiles(processes, deadline) {

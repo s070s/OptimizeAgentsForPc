@@ -102,6 +102,17 @@ function configDir() {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
+// The PC profile bootstrap.ps1 writes (hardware, heavy slots, RAM floor); null when missing or unreadable.
+function readPcProfile() {
+  try {
+    const text = fs.readFileSync(path.join(configDir(), 'pc-profile.json'), 'utf8').replace(/^﻿/, '');
+    const profile = JSON.parse(text);
+    return profile && typeof profile === 'object' ? profile : null;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeSlashes(text) {
   return String(text).replace(/\\/g, '/');
 }
@@ -196,6 +207,7 @@ module.exports = {
   log,
   main,
   normalizeSlashes,
+  readPcProfile,
   readStartSeconds,
   resolveCommand,
   run,

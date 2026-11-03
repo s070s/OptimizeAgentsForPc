@@ -1,0 +1,139 @@
+// Checks claude/scripts/heavy.mjs and the hardware notice of claude/hooks/cc/session-start.js. Everything lives in
+// <tmp>/claude/test-<random>: TEMP/TMP (locks, logs, durations) and CLAUDE_CONFIG_DIR (pc-profile.json) point
+// there, so the real ~/.claude and %TEMP%\claude are never touched.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HEAVY = path.join(REPO_DIR, 'claude', 'scripts', 'heavy.mjs');
+const SESSION_START = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'session-start.js');
+const RUN_TIMEOUT_MS = 60000;
+const NO_SLOT_EXIT_CODE = 75;
+const DEAD_PID = 999991;
+
+let testDir;
+let tempDir;
+let configDir;
+
+before(() => {
+  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  tempDir = path.join(testDir, 'tmp');
+  configDir = path.join(testDir, 'config');
+  fs.mkdirSync(path.join(tempDir, 'claude'), { recursive: true });
+  fs.mkdirSync(configDir, { recursive: true });
+});
+
+after(() => {
+  fs.rmSync(testDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+});
+
+function writeProfile(fields) {
+  fs.writeFileSync(path.join(configDir, 'pc-profile.json'), JSON.stringify(fields));
+}
+
+// a 0 GB RAM floor and a CPU limit above 100 % so the load of the other test files never blocks a test
+function testEnvironment(extra = {}) {
+  return {
+    ...process.env,
+    TEMP: tempDir,
+    TMP: tempDir,
+    CLAUDE_CONFIG_DIR: configDir,
+    HEAVY_POLL_MS: '500',
+    HEAVY_MAX_WAIT_MS: '5000',
+    HEAVY_CPU_LIMIT_PERCENT: '101',
+    ...extra,
+  };
+}
+
+function runHeavy(args, extra) {
+  return spawnSync(process.execPath, [HEAVY, ...args], { env: testEnvironment(extra), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+}
+
+function lockDir() {
+  return path.join(tempDir, 'claude', 'heavy');
+}
+
+test('heavy: passes the exit code through and prints only the tail', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const result = runHeavy(['--', 'for i in $(seq 1 30); do echo line$i; done; exit 3']);
+  assert.equal(result.status, 3, result.stdout + result.stderr);
+  assert.match(result.stdout, /heavy: exit 3 after/);
+  assert.match(result.stdout, /line30/);
+  assert.doesNotMatch(result.stdout, /line10\b/);
+  const logPath = result.stdout.match(/log (.+\.log)/)[1];
+  assert.match(fs.readFileSync(logPath, 'utf8'), /line1\b/);
+  const durations = fs.readFileSync(path.join(tempDir, 'claude', 'durations.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(JSON.parse(durations.at(-1)).exitCode, 3);
+});
+
+test('heavy: runs PowerShell with --pwsh', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const result = runHeavy(['--pwsh', '--', 'Write-Output ok-from-pwsh']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /ok-from-pwsh/);
+});
+
+test('heavy: keeps quoted words as passed', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const result = runHeavy(['--', 'printf', '[%s]\\n', 'a  b', 'c;d', "it's"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /\[a {2}b\]\n\[c;d\]\n\[it's\]/);
+});
+
+test('heavy: removes stale locks and leaves none behind', async () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  fs.writeFileSync(path.join(lockDir(), `${DEAD_PID}.lock`), JSON.stringify({ ownerPid: DEAD_PID, takenAt: 1 }));
+  // a PID Windows reused for an unrelated program (here cmd.exe) must not hold the slot
+  const unrelated = spawn('cmd', ['/c', 'ping -n 6 127.0.0.1 > nul'], { stdio: 'ignore', windowsHide: true });
+  const unrelatedDone = new Promise(resolve => unrelated.on('close', resolve));
+  try {
+    fs.writeFileSync(path.join(lockDir(), `${unrelated.pid}.lock`), JSON.stringify({ ownerPid: unrelated.pid, takenAt: 2 }));
+    const result = runHeavy(['--', 'echo ran'], { HEAVY_MAX_WAIT_MS: '3000' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(fs.readdirSync(lockDir()), []);
+  } finally {
+    spawnSync('taskkill', ['/PID', String(unrelated.pid), '/T', '/F'], { stdio: 'ignore' });
+    await unrelatedDone;
+  }
+});
+
+test('heavy: a second job waits for the only slot, and gives up with 75 after the wait limit', async () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const first = spawn(process.execPath, [HEAVY, '--', 'sleep 8'], { env: testEnvironment(), stdio: 'ignore' });
+  const firstDone = new Promise(resolve => first.on('close', resolve));
+  try {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const second = runHeavy(['--', 'echo never'], { HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(second.status, NO_SLOT_EXIT_CODE, second.stdout + second.stderr);
+    assert.match(second.stdout, /heavy slot\(s\) in use/);
+  } finally {
+    assert.equal(await firstDone, 0);
+  }
+});
+
+function runSessionStart() {
+  const input = JSON.stringify({ source: 'startup', cwd: testDir });
+  return spawnSync(process.execPath, [SESSION_START], { input, env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+}
+
+test('session-start: says when the hardware differs from pc-profile.json', () => {
+  writeProfile({ threads: os.cpus().length + 4, ramGb: 1 });
+  assert.match(runSessionStart().stdout, /hardware changed since bootstrap/);
+});
+
+test('session-start: silent when the hardware matches', () => {
+  writeProfile({ threads: os.cpus().length, ramGb: Math.round(os.totalmem() / 1024 ** 3) });
+  assert.doesNotMatch(runSessionStart().stdout, /hardware changed|pc-profile/);
+});
+
+test('session-start: says when pc-profile.json is missing', () => {
+  fs.rmSync(path.join(configDir, 'pc-profile.json'), { force: true });
+  assert.match(runSessionStart().stdout, /no pc-profile\.json/);
+});

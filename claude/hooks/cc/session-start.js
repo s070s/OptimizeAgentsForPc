@@ -10,6 +10,9 @@ const MAX_LINES = 60;
 const COMPACT_NOTE = "Context was compacted: read wip.md in Claude's project memory folder before continuing.";
 const JUSTFILE_NAMES = ['justfile', 'Justfile', '.justfile'];
 const MISE_FILE_NAMES = ['mise.toml', '.mise.toml'];
+const BYTES_PER_GB = 1024 ** 3;
+// bootstrap rounds the RAM it reads; allow for that rounding
+const RAM_TOLERANCE_GB = 1;
 
 function outputLines(result) {
   if (result.status !== 0) return [];
@@ -18,6 +21,19 @@ function outputLines(result) {
 
 function hasAnyFile(directory, names) {
   return names.some(name => fs.existsSync(path.join(directory, name)));
+}
+
+// One line when the CPU threads or RAM differ from what bootstrap.ps1 recorded, so its limits get refreshed.
+function hardwareNotice() {
+  const profile = lib.readPcProfile();
+  if (!profile) return 'no pc-profile.json: run bootstrap.ps1 so limits fit this PC';
+  const threads = os.cpus().length;
+  const ramGb = Math.round(os.totalmem() / BYTES_PER_GB);
+  const threadsChanged = Number.isInteger(profile.threads) && profile.threads !== threads;
+  const ramChanged = typeof profile.ramGb === 'number' && Math.abs(profile.ramGb - ramGb) > RAM_TOLERANCE_GB;
+  if (!threadsChanged && !ramChanged) return null;
+  return `hardware changed since bootstrap (${profile.threads} -> ${threads} threads, ${profile.ramGb} -> ${ramGb} GB): `
+    + 'run bootstrap.ps1 -SkipToolkit -SkipPlugins';
 }
 
 lib.main('session-start', input => {
@@ -32,6 +48,8 @@ lib.main('session-start', input => {
   const startFile = lib.startFilePath(sessionId);
   if (startFile && !fs.existsSync(startFile)) fs.writeFileSync(startFile, String(Math.floor(now.getTime() / 1000)));
   if (source === 'compact') lines.push(COMPACT_NOTE);
+  const notice = hardwareNotice();
+  if (notice) lines.push(notice);
 
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   if (topLevel.status === 0) {
