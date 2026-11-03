@@ -1,0 +1,122 @@
+// Static checks of the repo: JSON files parse, skills have frontmatter within the description budget, the
+// inventory is consistent, settings.json has no ask rules, and every hook script compiles.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLAUDE_DIR = path.join(REPO_DIR, 'claude');
+const SKILLS_DIR = path.join(CLAUDE_DIR, 'skills');
+const HOOKS_DIR = path.join(CLAUDE_DIR, 'hooks');
+const INVENTORY_PATH = path.join(SKILLS_DIR, 'fresh-pc-setup', 'inventory.json');
+const SKIPPED_FOLDERS = new Set(['node_modules', '.git']);
+// Claude Code lists every skill description in context; the sum stays within this budget.
+const DESCRIPTION_BUDGET_CHARS = 8000;
+const CHECK_TIMEOUT_MS = 30000;
+
+function filesUnder(directory, extension) {
+  const found = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory() && !SKIPPED_FOLDERS.has(entry.name)) found.push(...filesUnder(fullPath, extension));
+    else if (entry.isFile() && entry.name.endsWith(extension)) found.push(fullPath);
+  }
+  return found;
+}
+
+function readJson(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^﻿/, ''));
+}
+
+// name and description from the YAML frontmatter; a quoted value is unquoted, a block value (>, |) joined.
+function readFrontmatter(filePath) {
+  const text = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---(\n|$)/.exec(text);
+  if (!match) return null;
+  const fields = {};
+  const lines = match[1].split('\n');
+  for (let index = 0; index < lines.length; index++) {
+    const field = /^([A-Za-z_-]+):\s*(.*)$/.exec(lines[index]);
+    if (!field) continue;
+    let value = field[2].trim();
+    if (/^[>|][+-]?$/.test(value)) {
+      const blockLines = [];
+      while (index + 1 < lines.length && /^\s+\S/.test(lines[index + 1])) blockLines.push(lines[++index].trim());
+      value = blockLines.join(' ');
+    } else if (value.startsWith('"')) {
+      value = JSON.parse(value);
+    } else if (value.startsWith("'")) {
+      value = value.slice(1, -1).replace(/''/g, "'");
+    }
+    fields[field[1]] = value;
+  }
+  return fields;
+}
+
+function skillFiles() {
+  return fs.readdirSync(SKILLS_DIR, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => path.join(SKILLS_DIR, entry.name, 'SKILL.md'))
+    .filter(filePath => fs.existsSync(filePath));
+}
+
+test('every JSON file under claude/ and in the repo root parses', () => {
+  const rootJson = fs.readdirSync(REPO_DIR).filter(name => name.endsWith('.json')).map(name => path.join(REPO_DIR, name));
+  const files = [...filesUnder(CLAUDE_DIR, '.json'), ...rootJson];
+  assert.ok(files.length > 0);
+  for (const filePath of files) {
+    assert.doesNotThrow(() => readJson(filePath), `${path.relative(REPO_DIR, filePath)} does not parse`);
+  }
+});
+
+test('every skill has frontmatter with a name and a description', () => {
+  const files = skillFiles();
+  assert.ok(files.length > 0);
+  for (const filePath of files) {
+    const fields = readFrontmatter(filePath);
+    const label = path.relative(REPO_DIR, filePath);
+    assert.ok(fields, `${label} has no frontmatter`);
+    assert.ok(fields.name, `${label} has no name`);
+    assert.ok(fields.description, `${label} has no description`);
+  }
+});
+
+test(`skill descriptions together stay within ${DESCRIPTION_BUDGET_CHARS} characters`, () => {
+  const total = skillFiles().reduce((sum, filePath) => sum + ((readFrontmatter(filePath) || {}).description || '').length, 0);
+  assert.ok(total <= DESCRIPTION_BUDGET_CHARS, `descriptions total ${total} characters`);
+});
+
+test('inventory.json: unique ids, and every needs, with and group reference exists', () => {
+  const inventory = readJson(INVENTORY_PATH);
+  const items = [...inventory.tools, ...inventory.plugins];
+  const ids = items.map(item => item.id);
+  assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), [], 'duplicate item ids');
+  const groupIds = inventory.groups.map(group => group.id);
+  assert.deepEqual(groupIds.filter((id, index) => groupIds.indexOf(id) !== index), [], 'duplicate group ids');
+  // items are referenced by id, plugins by their short name (the part before @), as inventory.ps1 does;
+  // needs is one name or a list of names
+  const names = new Set(items.map(item => item.id.split('@')[0]));
+  for (const item of items) {
+    for (const needed of [].concat(item.needs || [], item.with || [])) {
+      assert.ok(names.has(needed), `${item.id} needs unknown item ${needed}`);
+    }
+    for (const group of item.groups || []) assert.ok(groupIds.includes(group), `${item.id} names unknown group ${group}`);
+  }
+});
+
+test('claude/settings.json has no permissions.ask (pre-bash.js asks instead)', () => {
+  const settings = readJson(path.join(CLAUDE_DIR, 'settings.json'));
+  assert.equal(Object.prototype.hasOwnProperty.call(settings.permissions || {}, 'ask'), false);
+});
+
+test('every hook script passes node --check', () => {
+  const files = filesUnder(HOOKS_DIR, '.js');
+  assert.ok(files.length > 0);
+  for (const filePath of files) {
+    const result = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
+    assert.equal(result.status, 0, `${path.relative(REPO_DIR, filePath)}: ${result.stderr}`);
+  }
+});

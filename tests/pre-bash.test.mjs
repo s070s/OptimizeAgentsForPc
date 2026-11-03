@@ -1,0 +1,117 @@
+// Runs every case in pre-bash.cases.json through claude/hooks/cc/pre-bash.js and checks its exit code and output.
+// expect: 0 = allowed, 2 = blocked, "ask" = allowed with a confirmation request, "silent" = allowed with no output.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
+const CASES = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.cases.json'), 'utf8'));
+const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
+const HOOK_TIMEOUT_MS = 10000;
+const TIMING_RUNS = 5;
+// whole node start-up is timed; a shared CI runner gets more room than this PC
+const TIMING_LIMIT_MS = process.env.GITHUB_ACTIONS ? 1000 : 200;
+const TIMING_COMMAND_BYTES = 5000;
+
+const toForwardSlashes = text => text.replace(/\\/g, '/');
+// C:/x -> /c/x, the Git Bash spelling
+const toGitBashPath = text => toForwardSlashes(text).replace(/^([A-Za-z]):/, (match, drive) => `/${drive.toLowerCase()}`);
+
+// Machine-specific paths: the real temp folder in each spelling the hook accepts, and the repo in Git Bash form.
+function placeholderValues() {
+  const tempDir = path.join(os.tmpdir(), 'claude');
+  const values = {
+    '@@TEMP_WIN@@': toForwardSlashes(tempDir),
+    '@@TEMP_GITBASH@@': toGitBashPath(tempDir),
+    '@@REPO_GITBASH@@': toGitBashPath(REPO_DIR),
+  };
+  // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)
+  const relativeToHome = path.relative(os.homedir(), tempDir);
+  if (!relativeToHome.startsWith('..') && !path.isAbsolute(relativeToHome)) values['@@TEMP_HOME@@'] = `~/${toForwardSlashes(relativeToHome)}`;
+  return values;
+}
+
+const PLACEHOLDERS = placeholderValues();
+
+// The command with its @@NAME@@ placeholders filled in; null when one has no value on this machine.
+function resolveCommand(command) {
+  let resolved = command;
+  for (const token of command.match(/@@[A-Z_]+@@/g) || []) {
+    if (!(token in PLACEHOLDERS)) return null;
+    resolved = resolved.split(token).join(PLACEHOLDERS[token]);
+  }
+  return resolved;
+}
+
+function runHook(command, options = {}) {
+  const input = {
+    tool_name: options.tool || 'Bash',
+    tool_input: { command },
+    cwd: options.cwd || DEFAULT_CWD,
+    permission_mode: options.mode || 'default',
+  };
+  const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
+}
+
+function permissionDecision(stdout) {
+  if (stdout.trim() === '') return null;
+  return JSON.parse(stdout).hookSpecificOutput.permissionDecision;
+}
+
+function checkResult(result, expect) {
+  const details = `stderr: ${result.stderr || '(none)'}; stdout: ${result.stdout || '(none)'}`;
+  if (expect === 'ask') {
+    assert.equal(result.status, 0, details);
+    assert.equal(permissionDecision(result.stdout), 'ask', details);
+  } else if (expect === 'silent') {
+    assert.equal(result.status, 0, details);
+    assert.equal(result.stdout, '', details);
+    assert.equal(result.stderr, '', details);
+  } else {
+    assert.equal(result.status, expect, details);
+    if (expect === 0) assert.notEqual(permissionDecision(result.stdout), 'ask', details);
+  }
+}
+
+for (const testCase of CASES) {
+  const command = resolveCommand(testCase.command);
+  const mode = testCase.mode ? ` [${testCase.mode}]` : '';
+  const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`;
+  const skip = command === null ? 'a placeholder has no value on this machine' : false;
+  test(name, { skip }, () => {
+    checkResult(runHook(command, testCase), testCase.expect);
+  });
+}
+
+// A realistic multi-line command of about 5 KB: cd chains, pipes, heredocs into temp, git and search calls.
+function timingCommand() {
+  const lines = [];
+  for (let index = 0; lines.join('\n').length < TIMING_COMMAND_BYTES; index++) {
+    lines.push(`cd /tmp/claude/build-${index} && npm run build -- --mode production 2>&1 | head -n 40`);
+    lines.push(`rg -n --glob '*.ts' "export function step${index}" src/ | head -n 20`);
+    lines.push(`cat > /tmp/claude/notes-${index}.md <<'EOF'\n# Step ${index}\nconst value = a > b ? "x" : 'y';\nEOF`);
+    lines.push(`git -C "${DEFAULT_CWD}" log --oneline -n 5 -- src/step${index}.ts`);
+    lines.push(`node scripts/check.js --input "data/${index}.json" > /tmp/claude/check-${index}.txt 2>&1 || echo "failed ${index}"`);
+  }
+  return lines.join('\n');
+}
+
+test(`a ~${TIMING_COMMAND_BYTES / 1000} KB command takes under ${TIMING_LIMIT_MS} ms (median of ${TIMING_RUNS})`, () => {
+  const command = timingCommand();
+  const durations = [];
+  for (let run = 0; run < TIMING_RUNS; run++) {
+    const start = process.hrtime.bigint();
+    const result = runHook(command);
+    durations.push(Number(process.hrtime.bigint() - start) / 1e6);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  durations.sort((left, right) => left - right);
+  const median = durations[Math.floor(TIMING_RUNS / 2)];
+  assert.ok(median < TIMING_LIMIT_MS, `median ${median.toFixed(0)} ms over ${command.length} bytes`);
+});

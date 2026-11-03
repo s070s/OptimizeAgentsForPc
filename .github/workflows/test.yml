@@ -1,0 +1,25 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          # the version the hooks are developed on; lts/* would move to a new major unannounced
+          node-version: 24
+      - name: Install PSScriptAnalyzer when missing
+        shell: pwsh
+        run: if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Install-Module PSScriptAnalyzer -Force -Scope CurrentUser }
+      - name: Run the tests
+        # a folder argument (node --test tests/) is read as a module path; the glob selects the test files
+        run: node --test "tests/*.test.mjs"
