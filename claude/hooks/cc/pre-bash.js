@@ -142,7 +142,7 @@ const AWK_SYNTAX = {
   patternFlags: new Set(),
   fileFlags: new Set(['-f', '--file']),
 };
-// How rg, grep, sed and awk take their pattern or script (see secretReadCandidates).
+// How rg, grep, sed, awk and jq take their pattern, script or filter (see secretReadCandidates).
 const PATTERN_FIRST_COMMANDS = new Map([
   ['rg', { valueFlags: RG_VALUE_FLAGS, patternFlags: new Set(['-e', '--regexp']), fileFlags: new Set(['-f', '--file']) }],
   ['grep', GREP_SYNTAX],
@@ -152,6 +152,9 @@ const PATTERN_FIRST_COMMANDS = new Map([
     fileFlags: new Set(['-f', '--file']) }],
   ['awk', AWK_SYNTAX],
   ['gawk', AWK_SYNTAX],
+  // jq's first positional is the filter (jq '.env' settings.json reads settings.json, not .env)
+  ['jq', { valueFlags: new Set(['-f', '--from-file', '-L', '--indent']), patternFlags: new Set(),
+    fileFlags: new Set(['-f', '--from-file']) }],
 ]);
 const PROFILE_TEMP_ASSIGNMENT = /(^|[\s;&|(])(export\s+)?TEMP=("[^"]*browser-profiles[^"]*"|'[^']*browser-profiles[^']*'|[^\s;&|]*browser-profiles)/i;
 const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
