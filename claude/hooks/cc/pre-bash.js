@@ -250,14 +250,58 @@ function skipHeredocBodies(text, start, pendingHeredocs, insideGroup) {
   return position;
 }
 
+// Index of the backtick closing the one at `start`; the text length when it is not closed.
+function closingBacktick(text, start) {
+  for (let index = start + 1; index < text.length; index++) {
+    if (text[index] === '\\') index++;
+    else if (text[index] === '`') return index;
+  }
+  return text.length;
+}
+
+// Index of the ) closing the ( at `start`, past quoted text and nested ( ); the text length when it is not closed.
+function closingParen(text, start, escapeChar) {
+  let depth = 0;
+  let quote = null;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index];
+    if (char === escapeChar && quote !== "'") {
+      index++;
+    } else if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === '(') {
+      depth++;
+    } else if (char === ')') {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  return text.length;
+}
+
+// The command substitution starting at `index` (bash `...`, or $( ) inside double quotes): its end index and the
+// command text it runs. Inside backticks a backslash before $, ` or \ only escapes that character.
+function readSubstitution(text, index, escapeChar) {
+  if (text[index] === '`') {
+    const end = closingBacktick(text, index);
+    return { end, body: text.slice(index + 1, end).replace(/\\([$`\\])/g, '$1') };
+  }
+  const end = closingParen(text, index + 1, escapeChar);
+  return { end, body: text.slice(index + 2, end) };
+}
+
 // Splits a command line into words and operators. Quoted text stays inside its word, so separators and
 // redirections inside quotes are ignored; `masked` is the text with every quoted part blanked out.
 // `dialect` (posix, powershell or cmd) sets the escape character, the quotes, comments and heredocs.
+// `substitutions` holds the command text of each `...` and of each $( ) inside double quotes: it runs too.
 function lex(text, dialect) {
   const posix = dialect === 'posix';
   const escapeChar = ESCAPE_CHARS[dialect];
   const quoteChars = dialect === 'cmd' ? '"' : '\'"';
   const tokens = [];
+  const substitutions = [];
   let masked = '';
   let word = '';
   let inWord = false;
@@ -279,6 +323,15 @@ function lex(text, dialect) {
     pushWord();
     tokens.push({ type: 'op', value });
   };
+  // The substitution stays in its word as written; its command text goes to `substitutions`, blanked in `masked`.
+  const takeSubstitution = index => {
+    const { end, body } = readSubstitution(text, index, escapeChar);
+    substitutions.push(body);
+    word += text.slice(index, end + 1);
+    inWord = true;
+    masked += text.slice(index + 1, end + 1).replace(/[^\n]/g, ' ');
+    return end;
+  };
   for (let index = 0; index < text.length; index++) {
     const char = text[index];
     const next = text[index + 1];
@@ -299,6 +352,8 @@ function lex(text, dialect) {
         word += next;
         masked += ' ';
         index++;
+      } else if (quote === '"' && opensQuotedSubstitution(text, index, dialect)) {
+        index = takeSubstitution(index);
       } else {
         word += char;
       }
@@ -328,6 +383,9 @@ function lex(text, dialect) {
       masked = masked.slice(0, -1) + next;
       inWord = true;
       index++;
+    } else if (posix && char === '`') {
+      masked = `${masked.slice(0, -1)} `;
+      index = takeSubstitution(index);
     } else if (char === '#' && !inWord && dialect !== 'cmd') {
       // a comment runs to the end of the line
       let lineEnd = text.indexOf('\n', index);
@@ -482,7 +540,15 @@ function lex(text, dialect) {
     }
   }
   pushWord();
-  return { tokens, masked };
+  return { tokens, masked, substitutions };
+}
+
+// Inside "...": bash runs `...` and $( ) (not $(( arithmetic)), PowerShell runs $( ); cmd has neither.
+function opensQuotedSubstitution(text, index, dialect) {
+  const char = text[index];
+  if (dialect === 'posix' && char === '`') return true;
+  if (dialect === 'cmd' || char !== '$' || text[index + 1] !== '(') return false;
+  return !(dialect === 'posix' && text[index + 2] === '(');
 }
 
 // Groups tokens into simple commands: words, redirection targets, heredocs and here-strings. `before` and `after`
@@ -1149,12 +1215,13 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (depth > MAX_NESTING) stop(`the command nests more than ${MAX_NESTING} levels deep to check`, 'run the inner command directly');
   const startDialect = context.dialect;
   context.dialect = dialect;
-  const { tokens, masked } = lex(text, dialect);
+  const { tokens, masked, substitutions } = lex(text, dialect);
   // stays set for the rest of the command line, nested shells included
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);
   }
+  substitutions.forEach(body => analyzeText(body, context, depth + 1, dialect));
   // A relative redirect is judged against the directory of a `cd <dir> &&` before it. Any other way of reaching
   // the redirect (||, ;, |, &, newline, subshell, $( ), a failed cd or another directory command leaves it unknown.
   const startCwd = context.cwd;
