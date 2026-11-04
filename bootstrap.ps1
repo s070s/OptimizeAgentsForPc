@@ -510,16 +510,6 @@ function Install-Setting {
     }
 }
 
-function Invoke-ClaudeJson([string[]]$Arguments) {
-    $PSNativeCommandUseErrorActionPreference = $false
-    # The JSON spans several lines; anything printed before it (notices) is skipped.
-    $lines = @(& claude @Arguments 2>$null | ForEach-Object { "$_" })
-    $start = 0
-    while ($start -lt $lines.Count -and -not ($lines[$start].TrimStart().StartsWith('{') -or $lines[$start].TrimStart().StartsWith('['))) { $start++ }
-    if ($start -ge $lines.Count) { return $null }
-    return ($lines[$start..($lines.Count - 1)] -join "`n") | ConvertFrom-Json -AsHashtable -Depth 10
-}
-
 function Install-Plugin {
     Write-Output '--- plugins'
     if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $ManualSteps.Add('install Claude Code, sign in (`claude`, then `/login`), then run bootstrap.ps1 again for the plugins'); return }

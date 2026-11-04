@@ -1,0 +1,75 @@
+// Runs sync.ps1 from a scratch live config dir into a scratch repo, both in <tmp>/claude/test-<random>; the real
+// ~/.claude and this repo's claude/ folder are never read or written. A fake `claude` (a .cmd first on PATH) prints
+// the plugin lists, with a notice line before the JSON as the real CLI sometimes does.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SYNC = path.join(REPO_DIR, 'sync.ps1');
+const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
+const SCRIPT_TIMEOUT_MS = 3 * 60 * 1000;
+const NOTICE_LINE = 'Update available: claude 9.9.9 (run claude update)';
+const FAKE_PLUGINS = [{ id: 'tool-a@market', scope: 'user', enabled: true }];
+const FAKE_MARKETPLACES = [{ name: 'market', source: 'github', repo: 'owner/market' }];
+const FAKE_CLAUDE = ['@echo off', 'if "%2"=="marketplace" (type "%~dp0marketplaces.txt") else (type "%~dp0plugins.txt")', ''];
+
+const pwshAvailable = spawnSync('pwsh', [...PWSH_ARGS, '-Command', 'exit 0'], { timeout: SCRIPT_TIMEOUT_MS }).status === 0;
+const noPwsh = pwshAvailable ? false : 'pwsh is not installed';
+
+let scratchDir;
+let binDir;
+let tempDir;
+let caseNumber = 0;
+
+before(() => {
+  scratchDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  binDir = path.join(scratchDir, 'bin');
+  tempDir = path.join(scratchDir, 'tmp');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'claude.cmd'), FAKE_CLAUDE.join('\r\n'));
+  fs.writeFileSync(path.join(binDir, 'plugins.txt'), `${NOTICE_LINE}\n${JSON.stringify(FAKE_PLUGINS, null, 2)}\n`);
+  fs.writeFileSync(path.join(binDir, 'marketplaces.txt'), `${JSON.stringify(FAKE_MARKETPLACES, null, 2)}\n`);
+});
+
+after(() => {
+  fs.rmSync(scratchDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+});
+
+// A fresh live config dir and a fresh git repo (sync ends with `git status`) per test.
+function newCase() {
+  caseNumber += 1;
+  const caseDir = path.join(scratchDir, `case-${caseNumber}`);
+  const configDir = path.join(caseDir, 'config');
+  const repoDir = path.join(caseDir, 'repo');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'claude'), { recursive: true });
+  spawnSync('git', ['init', '-q', repoDir], { timeout: SCRIPT_TIMEOUT_MS });
+  return { configDir, repoDir, repoClaude: path.join(repoDir, 'claude') };
+}
+
+function runSync(scratch, extraArgs = []) {
+  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, CLAUDE_CONFIG_DIR: scratch.configDir, PATH: `${binDir};${process.env.PATH}` };
+  const args = [...PWSH_ARGS, '-File', SYNC, '-ConfigDir', scratch.configDir, '-RepoDir', scratch.repoDir, ...extraArgs];
+  const result = spawnSync('pwsh', args, { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS });
+  return { status: result.status, output: `${result.stdout || ''}${result.stderr || ''}` };
+}
+
+function readJson(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+test('sync: the plugin export skips a notice line printed before the JSON', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const plugins = readJson(path.join(scratch.repoClaude, 'plugins.json'));
+  assert.deepEqual(plugins.plugins.map(plugin => plugin.id), ['tool-a@market']);
+  assert.deepEqual(plugins.marketplaces.map(marketplace => marketplace.name), ['market']);
+});

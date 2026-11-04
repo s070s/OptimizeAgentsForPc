@@ -40,6 +40,8 @@ $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Target = Join-Path $RepoDir 'claude'
 $ForwardConfigDir = $ConfigDir.Replace('\', '/')
 $BackslashConfigDir = $ConfigDir.Replace('/', '\')
+# The script's own copy, not -RepoDir's: a scratch -RepoDir need not hold the scripts.
+. (Join-Path $PSScriptRoot 'claude\skills\fresh-pc-setup\scripts\shared.ps1')
 
 function Write-Utf8LfFile([string]$Path, [string]$Text) {
     if ($DryRun) { Write-Output "dry-run: write $Path"; return }
@@ -150,8 +152,8 @@ function Get-UninstalledInventoryPlugin([string[]]$InstalledIds) {
 
 function Export-Plugin {
     if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Output 'skip: plugins.json (claude not on PATH)'; return }
-    $marketplaces = @(claude plugin marketplace list --json | ConvertFrom-Json -AsHashtable -Depth 10)
-    $plugins = @(claude plugin list --json | ConvertFrom-Json -AsHashtable -Depth 10)
+    $marketplaces = @(Invoke-ClaudeJson -Arguments @('plugin', 'marketplace', 'list', '--json') -Required)
+    $plugins = @(Invoke-ClaudeJson -Arguments @('plugin', 'list', '--json') -Required)
     $portableMarketplaces = foreach ($marketplace in $marketplaces) {
         $entry = [ordered]@{}
         foreach ($key in @('name', 'source', 'repo', 'url', 'path', 'ref')) { if ($marketplace.Contains($key)) { $entry[$key] = $marketplace[$key] } }
