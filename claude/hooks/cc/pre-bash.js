@@ -79,6 +79,10 @@ const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
+// git -c include.path=<file> / includeIf.<cond>.path=<file> pulls in a config file that can set hooks or aliases.
+const GIT_INCLUDE_PATH = /^include(if\.[^=]*)?\.path(=|$)/i;
+// GIT_CONFIG, GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM point git at a whole config file (not GIT_CONFIG_COUNT/KEY/VALUE).
+const GIT_CONFIG_FILE_ENV = /\bGIT_CONFIG(_GLOBAL|_SYSTEM)?\s*=/;
 const CONFIG_ENV_PREFIX = '--config-env=';
 // clean.requireForce set to anything but true (a --config-env variable name included): git clean then deletes
 const CLEAN_FORCE_KEY = /^clean\.requireforce$/i;
@@ -1167,6 +1171,9 @@ function checkGit(args, context) {
   const index = gitSubcommandIndex(args);
   if (overridesHooksPath(args, index)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
   if (definesAlias(args, index)) stop('a one-off -c alias hides the real subcommand', 'run the git command itself');
+  if (globalConfigValues(args, index).some(value => GIT_INCLUDE_PATH.test(value))) {
+    stop('git -c include.path pulls in a config file the hook cannot see', 'run the git command itself');
+  }
   const subcommand = args[index];
   const rest = args.slice(index + 1);
   const flagWords = withoutFlagValues(rest, GIT_MESSAGE_VALUE_FLAGS);
@@ -1717,9 +1724,14 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);
   }
-  // tested on the text itself: the key is usually quoted
-  if (GIT_CONFIG_ENVIRONMENT.test(text)) {
+  // tested on the word values with quotes removed, so core.hooks'P'ath and "ali"as.r are read as the real keys
+  const dequoted = tokens.map(token => token.value || '').join(' ');
+  if (GIT_CONFIG_ENVIRONMENT.test(dequoted)) {
     stop('GIT_CONFIG_* variables would set core.hooksPath, an alias or clean.requireForce', 'run the git command itself');
+  }
+  if (GIT_CONFIG_FILE_ENV.test(dequoted) && /(^|[\s;&|(])git\b/i.test(dequoted)) {
+    stop('GIT_CONFIG, GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM points git at a config file the hook cannot see',
+      'run the git command itself');
   }
   substitutions.forEach(body => analyzeText(body, context, depth + 1, dialect));
   // A relative redirect is judged against the directory of a `cd <dir> &&` before it. Any other way of reaching

@@ -571,5 +571,16 @@
   { "tool": "PowerShell", "command": "pwsh -NoProfile –Command 'git stash'", "expect": 2 },
   { "tool": "PowerShell", "command": "dir", "expect": 0 },
   { "tool": "PowerShell", "command": "Get-ChildItem -Name", "expect": 0 },
-  { "tool": "Bash", "command": "ls -r", "expect": 0 }
+  { "tool": "Bash", "command": "ls -r", "expect": 0 },
+
+  { "tool": "Bash", "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooks'P'ath GIT_CONFIG_VALUE_0=/dev/null git commit -m x", "expect": 2 },
+  { "tool": "Bash", "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"ali\"as.r GIT_CONFIG_VALUE_0='reset --hard' git r", "expect": 2 },
+  { "tool": "Bash", "command": "git -c include.path=/tmp/evil.cfg status", "expect": 2 },
+  { "tool": "Bash", "command": "git --config-env=include.path=VAR commit", "expect": 2 },
+  { "tool": "Bash", "command": "git -c includeIf.onbranch:main.path=/tmp/x status", "expect": 2 },
+  { "tool": "Bash", "command": "GIT_CONFIG_GLOBAL=/tmp/x git commit -m x", "expect": 2 },
+  { "tool": "Bash", "command": "GIT_CONFIG=/tmp/x git status", "expect": 2 },
+  { "tool": "PowerShell", "command": "$env:GIT_CONFIG_SYSTEM = '/tmp/x'; git commit", "expect": 2 },
+  { "tool": "Bash", "command": "GIT_CONFIG_GLOBAL=/tmp/x node a.js", "expect": 0 },
+  { "tool": "Bash", "command": "git -c core.editor=vim status", "expect": 0 }
 ]
