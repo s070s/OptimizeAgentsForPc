@@ -1,9 +1,11 @@
-// Checks claude/hooks/cc/lib.js: run() keeps child processes inside the hook's own timeout from settings.json.
+// Checks claude/hooks/cc/lib.js: run() keeps child processes inside the hook's own timeout from settings.json and
+// passes arguments to .cmd tools unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +36,21 @@ test('every hook in settings.json has a time budget in lib.js equal to its timeo
   assert.ok(lib.HOOK_TIME_BUDGETS_MS, 'lib.js names the time budget of each hook');
   for (const [key, timeoutMs] of settingsHookTimeouts()) {
     assert.equal(lib.HOOK_TIME_BUDGETS_MS[key], timeoutMs, key);
+  }
+});
+
+test('run() hands a .cmd tool its arguments unchanged, % and spaces included', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-lib-test-'));
+  try {
+    const tool = path.join(folder, 'echo-args.cmd');
+    fs.writeFileSync(tool, `@"${process.execPath}" -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n`);
+    // PATH is always set, so an unescaped %PATH% would be replaced by its value
+    const args = ['plain', 'a%PATH%b', '100%', 'with space', '%%', 'x&y'];
+    const result = lib.run(tool, args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), args);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
   }
 });
 

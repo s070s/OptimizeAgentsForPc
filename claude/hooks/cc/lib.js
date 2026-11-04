@@ -95,8 +95,11 @@ function block(hookName, rule, replacement) {
   process.exit(2);
 }
 
+// cmd expands %NAME% even inside quotes; a % outside them, escaped with ^, reaches the program as a plain %
+// ("100"^%"" is 100%), and the % never pairs with another into a variable name.
 function quoteForCmd(argument) {
-  return /[\s"&|<>^()]/.test(argument) ? `"${argument.replace(/"/g, '""')}"` : argument;
+  if (!/[\s"&|<>^()%]/.test(argument)) return argument;
+  return `"${argument.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
 // Runs a program without a shell; .cmd/.bat files need one, so they get shell: true and quoted arguments.

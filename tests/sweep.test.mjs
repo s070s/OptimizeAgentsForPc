@@ -215,6 +215,20 @@ test('sweep: the session-start line names busy orphans instead of queueing them'
   assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')));
 });
 
+test('sweep: hooks.log names a busy orphan by its path with secrets in its command line masked', () => {
+  resetReports();
+  const age = 5 * MINUTE_MS;
+  const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+  const commandLine = `tool.exe --token tk-one --password=pw-two -H "Authorization: Bearer bearer-three" ${token} --name visible`;
+  writeState([processInfo(204, MISSING_PARENT, 'tool.exe', age, { p: 'C:\\Tools\\tool.exe', c: commandLine, ...busyFor(age) })]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  const logLine = fs.readFileSync(claudeFile('hooks.log'), 'utf8').split('\n').filter(line => line.includes('204 tool.exe')).pop();
+  assert.match(logLine, /C:\\Tools\\tool\.exe/);
+  assert.match(logLine, /--name visible/);
+  for (const secret of ['tk-one', 'pw-two', 'bearer-three', token]) assert.ok(!logLine.includes(secret), `${secret} in: ${logLine}`);
+});
+
 test('prompt: a queue too old to show is dropped, and its processes can be reported again', () => {
   fs.writeFileSync(claudeFile('busy-orphans.json'), JSON.stringify(['204 game.exe 90 % of a core (C:\\Games\\game.exe)']));
   fs.writeFileSync(claudeFile('busy-orphans.seen'), '204:1');

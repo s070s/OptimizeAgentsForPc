@@ -22,6 +22,9 @@ const STALE_AFTER_MS = 60 * 60 * 1000;
 const QUICK_INTERVAL_MS = 5 * 60 * 1000;
 const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
 const LOGGED_COMMAND_CHARS = 200;
+const SECRET_VALUE_PATTERN = /((?:^|\s)(?:-p|--password|--passwd|--token|--api-key|--secret)(?:=|\s+)|authorization[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|\S+)/gi;
+const LONG_WORD_PATTERN = /[A-Za-z0-9+=_-]{32,}/g;
+const MASK = '***';
 // busy = at least a minute of CPU time, averaging a quarter of one core or more since it started
 const BUSY_MIN_CPU_MS = 60 * 1000;
 const BUSY_CORE_SHARE = 0.25;
@@ -217,9 +220,17 @@ function isSweepTarget(processInfo, temps) {
   return false;
 }
 
-// Path and command line in the log show which program started it, so the source can be fixed.
+// hooks.log stays on disk: the value after a password or token flag or an Authorization header is masked, and so is
+// any long word mixing letters and digits (a token, key or hash).
+function redactCommandLine(commandLine) {
+  return commandLine.replace(/\s+/g, ' ')
+    .replace(SECRET_VALUE_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(LONG_WORD_PATTERN, word => (/\d/.test(word) && /[A-Za-z]/.test(word) ? MASK : word));
+}
+
+// Path and the start of the command line in the log show which program started it, so the source can be fixed.
 function describe(target) {
-  const commandLine = String(target.c || '').replace(/\s+/g, ' ').slice(0, LOGGED_COMMAND_CHARS);
+  const commandLine = redactCommandLine(String(target.c || '')).slice(0, LOGGED_COMMAND_CHARS);
   return `${target.i} ${target.n} (${target.p || 'path unknown'}) ${commandLine}`;
 }
 
