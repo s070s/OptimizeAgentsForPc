@@ -53,16 +53,21 @@ $NonPortableTopLevelKeys = @('autoMode')
 # env keys bootstrap.ps1 derives from each PC's hardware and Git install.
 $PcDerivedEnvKeys = @('CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS', 'CLAUDE_CODE_GIT_BASH_PATH')
 
+$ConfigDirAsGiven = $ConfigDir.TrimEnd('\', '/')
 $ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
 $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Target = Join-Path $RepoDir 'claude'
-$ForwardConfigDir = $ConfigDir.Replace('\', '/')
-$BackslashConfigDir = $ConfigDir.Replace('/', '\')
 # The config dir only as a whole path: followed by a separator, the end, or a character that does not continue a
 # folder name (space, quote, bracket, wildcard), so a sibling such as .claude-other or .claude.json keeps its path.
 $WholePathEnd = '(?=$|[\\/\s"''`;,|()<>\[\]{}*?:])'
-$ForwardConfigDirPattern = '(?i)' + [regex]::Escape($ForwardConfigDir) + $WholePathEnd
-$BackslashConfigDirPattern = '(?i)' + [regex]::Escape($BackslashConfigDir) + $WholePathEnd
+# GetFullPath expands an 8.3 short name (C:\Users\RUNNER~1), while settings may hold the form the caller gave: both count.
+$ConfigDirForms = @(@($ConfigDir, $ConfigDirAsGiven) | Where-Object { [IO.Path]::IsPathRooted($_) } | Select-Object -Unique)
+function Get-ConfigDirPattern([string]$Separator) {
+    $alternatives = @($ConfigDirForms | ForEach-Object { [regex]::Escape($_.Replace('\', '/').Replace('/', $Separator)) })
+    return '(?i)(?:' + ($alternatives -join '|') + ')' + $WholePathEnd
+}
+$ForwardConfigDirPattern = Get-ConfigDirPattern '/'
+$BackslashConfigDirPattern = Get-ConfigDirPattern '\'
 $LiveSettingsPath = Join-Path $ConfigDir 'settings.json'
 # Where Claude Code keeps what plugins.json is rebuilt from: enabledPlugins, installed plugins, marketplaces.
 $LivePluginStatePaths = @($LiveSettingsPath, (Join-Path $ConfigDir 'plugins\installed_plugins.json'), (Join-Path $ConfigDir 'plugins\known_marketplaces.json'))

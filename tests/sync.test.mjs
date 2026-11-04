@@ -109,8 +109,11 @@ test('sync: replaces the config dir by tokens only as a whole path, not inside a
   const scratch = newCase();
   const forward = scratch.configDir.replace(/\\/g, '/');
   const backslash = scratch.configDir.replace(/\//g, '\\');
+  // the long form of the path: differs from os.tmpdir()'s where TEMP holds an 8.3 short name (CI's RUNNER~1)
+  const longForward = fs.realpathSync.native(scratch.configDir).replace(/\\/g, '/');
   writeLiveSettings(scratch, {
-    env: { OWN_HOOK: `${forward}/hooks/x.js`, OWN_DIR: backslash, SIBLING: `${forward}-other/x.js`, SIBLING_FILE: `${backslash}.json` },
+    env: { OWN_HOOK: `${forward}/hooks/x.js`, OWN_DIR: backslash, SIBLING: `${forward}-other/x.js`, SIBLING_FILE: `${backslash}.json`,
+      OWN_LONG: `${longForward}/rules` },
     hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${forward}/hooks/stop.js"` }] }] },
   });
   const result = runSync(scratch);
@@ -118,6 +121,7 @@ test('sync: replaces the config dir by tokens only as a whole path, not inside a
   const settings = readJson(path.join(scratch.repoClaude, 'settings.json'));
   assert.equal(settings.env.OWN_HOOK, '<CFG>/hooks/x.js');
   assert.equal(settings.env.OWN_DIR, '<CFGW>');
+  assert.equal(settings.env.OWN_LONG, '<CFG>/rules');
   assert.equal(settings.env.SIBLING, `${forward}-other/x.js`);
   assert.equal(settings.env.SIBLING_FILE, `${backslash}.json`);
   assert.equal(settings.hooks.Stop[0].hooks[0].command, 'node "<CFG>/hooks/stop.js"');
