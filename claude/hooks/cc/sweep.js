@@ -40,6 +40,8 @@ const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && 
 const MSYS_INIT_PID = 1;
 const SIGHUP_IGNORED_BIT = 1;
 const MAX_ANCESTOR_STEPS = 64;
+// both start times come from the same Windows value; the margin only absorbs rounding
+const START_TIME_TOLERANCE_MS = 100;
 const PERSISTENT_FOLDER = 'persistent';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
@@ -88,7 +90,7 @@ function parseMsysTable(text) {
     if (!Number.isInteger(windowsPid) || windowsPid <= 0) continue;
     // only the lowest bit (SIGHUP) matters, and the full 64-bit mask does not fit a JavaScript number
     const ignoresHangup = (parseInt(String(fields[4] || '0').slice(-1), 16) & SIGHUP_IGNORED_BIT) !== 0;
-    const entry = { pid, parentPid, sessionPid, ignoresHangup };
+    const entry = { pid, windowsPid, parentPid, sessionPid, ignoresHangup };
     byWindowsPid.set(windowsPid, entry);
     byPid.set(pid, entry);
   }
@@ -139,41 +141,68 @@ function windowsParentGone(processInfo, processesById) {
   return Boolean(parent.t && processInfo.t && parent.t > processInfo.t);
 }
 
-// A Git Bash program is orphaned when its session leader, the shell that ran the command, is gone. A force-killed
-// shell leaves its children with the dead shell as parent (taskkill /T misses them: their Windows parent has already
-// exited), and a program under a surviving middle one (timeout, xargs) shares the leader too. A shell started by a
-// Windows program is its own leader, so a live shell (or the program it replaced itself with) never counts; neither
-// does a program missing from the table (unreadable, or another Git install).
 function msysEntryOf(processInfo, msysTable) {
   return msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
 }
 
+// A Git Bash program started by a Windows program (Claude Code, pwsh, node, another agent) leads its own session.
+// Its Windows parent can be a Git Bash stub that is not in the table (the shell that replaced itself with the
+// program): look past those to the Windows program that started it.
+function launcherGone(processInfo, processesById, msysTable) {
+  let current = processInfo;
+  for (let step = 0; step < MAX_ANCESTOR_STEPS; step++) {
+    if (windowsParentGone(current, processesById)) return true;
+    const parent = processesById.get(current.pp);
+    const isStub = executablePath(parent).includes(MSYS_PATH_PATTERN) && !msysEntryOf(parent, msysTable);
+    if (!isStub) return false;
+    current = parent;
+  }
+  return false;
+}
+
+// A Git Bash program is orphaned when the shell that ran the command (its session leader) is gone. A force-killed
+// shell leaves its children with the dead shell as parent (taskkill /T misses them: their Windows parent has already
+// exited), and a program under a surviving middle one (timeout, xargs) shares the leader too. A session leader is
+// orphaned when the Windows program that started it is gone. A Git Bash program missing from the table (unreadable,
+// or another Git install) never counts.
 function isOrphan(processInfo, processesById, msysTable) {
   const msysEntry = msysEntryOf(processInfo, msysTable);
-  if (msysEntry) return msysEntry.sessionPid !== msysEntry.pid && !msysTable.livePids.has(msysEntry.sessionPid);
+  if (msysEntry) {
+    if (msysEntry.sessionPid !== msysEntry.pid) return !msysTable.livePids.has(msysEntry.sessionPid);
+    if (msysEntry.parentPid !== MSYS_INIT_PID) return !msysTable.livePids.has(msysEntry.parentPid);
+    return launcherGone(processInfo, processesById, msysTable);
+  }
   if (executablePath(processInfo).includes(MSYS_PATH_PATTERN)) return false;
   return windowsParentGone(processInfo, processesById);
 }
 
-// Left behind by a killed shell, not started to outlive it: the first ancestor whose parent is gone still points at
-// that dead parent (a normal exit hands it to init), and it does not ignore hang-ups (nohup). A job started with a
-// trailing & or nohup is the caller's on purpose: reported, never stopped.
-function leftByKilledShell(processInfo, msysTable) {
+// Left behind by a killed shell or crashed launcher, not started to outlive it: walking up, the first ancestor whose
+// parent is gone still points at that dead parent (a shell that exits normally hands its jobs to init), or is a
+// session leader whose Windows launcher is gone; and nothing on the way ignores hang-ups (nohup). A job started with
+// a trailing & or nohup is the caller's on purpose: reported, never stopped.
+function leftByKilledShell(processInfo, processesById, msysTable) {
   let entry = msysEntryOf(processInfo, msysTable);
-  if (!entry || entry.ignoresHangup) return false;
-  for (let step = 0; step < MAX_ANCESTOR_STEPS; step++) {
+  for (let step = 0; entry && step < MAX_ANCESTOR_STEPS; step++) {
+    if (entry.ignoresHangup) return false;
+    if (entry.parentPid === MSYS_INIT_PID) {
+      const leader = entry.sessionPid === entry.pid && processesById.get(entry.windowsPid);
+      return Boolean(leader) && launcherGone(leader, processesById, msysTable);
+    }
     const parent = msysTable.byPid.get(entry.parentPid);
-    if (!parent || entry.parentPid === MSYS_INIT_PID) return entry.parentPid !== MSYS_INIT_PID;
-    if (parent.ignoresHangup) return false;
+    if (!parent) return true;
     entry = parent;
   }
   return false;
 }
 
+function isFind(processInfo) {
+  return String(processInfo.n || '').toLowerCase() === 'find.exe';
+}
+
 function isSweepTarget(processInfo, temps) {
   const name = String(processInfo.n || '').toLowerCase();
   const commandLine = String(processInfo.c || '').toLowerCase();
-  if (name === 'find.exe') return true;
+  if (isFind(processInfo)) return true;
   if (BROWSER_NAMES.has(name)) {
     const profile = /--user-data-dir[= ]"?([^"]+?)"?(\s--|$)/.exec(commandLine);
     const profileUnderTemp = profile && temps.some(temp => profile[1].startsWith(temp));
@@ -198,8 +227,10 @@ function isBusy(processInfo) {
   return (Number(processInfo.k) || 0) >= BUSY_MIN_CPU_MS && coreSharePercent(processInfo) >= BUSY_CORE_SHARE * 100;
 }
 
+// Normalized: Windows lists the shells Git's launcher starts as ...\Git\bin\..\usr\bin\bash.exe.
 function executablePath(processInfo) {
-  return String(processInfo.p || '').replace(/\//g, '\\').toLowerCase();
+  const executable = String(processInfo.p || '');
+  return executable === '' ? '' : path.win32.normalize(executable).toLowerCase();
 }
 
 function isLeftoverTool(processInfo) {
@@ -215,12 +246,36 @@ function isReportable(processInfo) {
 }
 
 // 'stop', 'report' or null.
+// Git Bash programs: a find or busy Unix tool a killed shell left behind is stopped; one started on purpose, or
+// any other busy one, is reported. Other programs: the known leftovers are stopped, other busy ones reported.
 function verdict(processInfo, processesById, msysTable, temps) {
-  const orphan = isOrphan(processInfo, processesById, msysTable);
-  if (isSweepTarget(processInfo, temps)) return orphan ? 'stop' : null;
-  if (!orphan || !isBusy(processInfo)) return null;
-  if (isLeftoverTool(processInfo) && leftByKilledShell(processInfo, msysTable)) return 'stop';
-  return isReportable(processInfo) ? 'report' : null;
+  if (!isOrphan(processInfo, processesById, msysTable)) return null;
+  const busy = isBusy(processInfo);
+  if (msysEntryOf(processInfo, msysTable)) {
+    const leftover = leftByKilledShell(processInfo, processesById, msysTable);
+    if (leftover && (isFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
+    return busy && isReportable(processInfo) ? 'report' : null;
+  }
+  if (isSweepTarget(processInfo, temps)) return 'stop';
+  return busy && isReportable(processInfo) ? 'report' : null;
+}
+
+// The process list is a few seconds old by now: a target that exited may have handed its PID to a new program, so
+// each is stopped only while its start time still matches. Returns the IDs stopped, or null when PowerShell failed.
+function stopIfUnchanged(targets) {
+  const pairs = targets.map(target => `'${Number(target.i)}:${Number(target.t)}'`).join(',');
+  const script = [
+    `@(${pairs}) | ForEach-Object {`,
+    '$id, $start = $_ -split ":"',
+    '$p = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue',
+    `if ($p -and [Math]::Abs(([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() - [long]$start) -le ${START_TIME_TOLERANCE_MS}) {`,
+    'try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; "stopped $id" } catch { "failed $id" } } }',
+  ].join('; ');
+  for (const shell of ['pwsh', 'powershell.exe']) {
+    const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: QUERY_TIMEOUT_MS });
+    if (result.status === 0) return new Set([...result.stdout.matchAll(/stopped (\d+)/g)].map(match => Number(match[1])));
+  }
+  return null;
 }
 
 // PID plus start time, so a reused PID counts as a new process.
@@ -268,21 +323,21 @@ function stopStaleProcesses(processes, dryRun) {
   const targets = candidates.filter(processInfo => verdicts.get(processInfo) === 'stop');
   const busyOthers = candidates.filter(processInfo => verdicts.get(processInfo) === 'report');
   const reports = firstReports(busyOthers, processes);
-  let stopped = 0;
-  for (const target of targets) {
-    if (dryRun) {
-      lib.writeOut(`would stop ${target.i} ${target.n}\n`);
-      continue;
-    }
-    try {
-      process.kill(target.i);
-      stopped++;
-      lib.log(HOOK, `stopped ${describe(target)}`);
-    } catch (error) {
-      lib.log(HOOK, `could not stop ${target.i} ${target.n}: ${error.code || error.message}`);
-    }
+  if (dryRun) {
+    for (const target of targets) lib.writeOut(`would stop ${target.i} ${target.n}\n`);
+    return { stopped: 0, reports };
   }
-  return { stopped, reports };
+  if (targets.length === 0) return { stopped: 0, reports };
+  const stoppedIds = stopIfUnchanged(targets);
+  if (!stoppedIds) {
+    lib.log(HOOK, `could not run PowerShell to stop ${targets.length} process(es)`);
+    return { stopped: 0, reports };
+  }
+  for (const target of targets) {
+    const outcome = stoppedIds.has(target.i) ? 'stopped' : 'not stopped (exited, PID reused, or access denied)';
+    lib.log(HOOK, `${outcome} ${describe(target)}`);
+  }
+  return { stopped: stoppedIds.size, reports };
 }
 
 function profileFolders() {
@@ -393,6 +448,8 @@ function busyText(reports) {
 // Returns at once: the process query takes a second or two, which no tool call should wait for.
 function startQuickSweep() {
   if (!claimQuickRun()) return;
+  // tests check the throttle without a detached run that could outlive their temp folder
+  if (process.env.CLAUDE_SWEEP_NO_CHILD === '1') return;
   const child = childProcess.spawn(process.execPath, [__filename, '--orphans'], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
 }
