@@ -99,7 +99,7 @@ Applies to: PowerShell 7.6 (Microsoft Learn `view=powershell-7.6`), with Windows
 - Encoding: `$OutputEncoding` governs data sent to external programs, not what files get written. [about_Character_Encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)
 - Encoding: UTF-8 files with a BOM can trouble Unix tools; use BOM-less UTF-8 for files shared with them. [about_Character_Encoding](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)
 - Non-functional (portability): on non-Windows platforms the execution policy is `Unrestricted` and cannot be changed. [about_Execution_Policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
-- Non-functional (reliability): `~` expands to the home directory only for PowerShell commands, not for native commands (an experimental feature added 7.5-preview.2). [about_Parsing](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing)
+- Non-functional (reliability): in PowerShell 7.6 `~` expands to the home directory for native commands too (mainstream feature, `PSNativeWindowsTildeExpansion`); earlier versions pass it literally. [What's New in PowerShell 7.6](https://learn.microsoft.com/en-us/powershell/scripting/whats-new/what-s-new-in-powershell-76)
 - Architecture: `$input` is an enumerator consumed on first use; assign it to a variable to reuse it. [about_Automatic_Variables](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_automatic_variables)
 
 ## Verify

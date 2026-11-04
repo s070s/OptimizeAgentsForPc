@@ -10,7 +10,7 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 | `claude/scripts/heavy.mjs` | runs a CPU-heavy job the way the rules ask: waits for a free heavy slot and a calm PC, below-normal priority, full output to `%TEMP%\claude\logs`, a short summary, durations to `%TEMP%\claude\durations.jsonl` |
 | `tests/` | `node --test "tests/*.test.mjs"`: the hooks' block/pass cases, the Stop hook, `heavy.mjs`, a scratch-folder bootstrap and sync run, the optimize-performance planner, static checks of the JSON, skills, tech guides and inventory; `.github/workflows/test.yml` runs the same on every push |
 | `CLAUDE.md` | rules for working on this repo itself (run the tests, add a case per bug) |
-| `claude/skills/fresh-pc-setup/inventory.json` | the inventory: ~390 tools and 16 plugins in 36 groups (languages, databases, containers, security…), tagged `essential` (always installed) or `optional` (your choice); items with no Windows package are listed with the reason (`kind: reference`), tools bundled with another are `kind: included` |
+| `claude/skills/fresh-pc-setup/inventory.json` | the inventory: ~390 tools and 16 plugins in 37 groups (languages, databases, containers, security…), tagged `essential` (always installed) or `optional` (your choice); items with no Windows package are listed with the reason (`kind: reference`), tools bundled with another are `kind: included` |
 | `claude/skills/tech-guides/` | objective rules per tech (correctness, performance, security, errors by severity, bad practices, edge cases), each sourced from official docs; `SKILL.md` indexes the guides, `guide-format.md` is the format the tests check |
 | `claude/skills/optimize-performance/` | test, analyze, profile and speed up an app: `scripts/plan.mjs` reads the project's files and `stacks.json` (per-stack tools from the inventory) and prints the ready command per role and the tools still missing |
 | `bootstrap.ps1` | new or existing PC: reads the PC's hardware, toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
@@ -56,12 +56,12 @@ Run it again after a hardware change.
 
 ## Bypass permissions mode
 
-Claude Code shows a dialog for every `permissions.ask` rule even in Bypass permissions mode, so the config has none. The confirmations for `git push`, branch deletes, `gh pr merge`, `mise use`, `npm install`/`ci`, `rm` and `Remove-Item` come from the `pre-bash` hook instead: a dialog in the other modes, none in Bypass. `bootstrap.ps1` removes those old ask rules from a PC and names any other ask rule it finds.
+Claude Code shows a dialog for every `permissions.ask` rule even in Bypass permissions mode, so the config has none. The confirmations for `git push`, branch deletes, `gh pr merge`, `mise use`; installs (`npm install`/`ci`/`add`, `pnpm add`/`install`, `yarn add`/`install`, `bun add`/`install`, `pip install`, `uv add`, `uv pip install`); `rm` and `Remove-Item` with its PowerShell aliases (`del`, `erase`, `rd`, `ri`, `rm`, `rmdir`); and commands that run other commands or write files from a read-only tool (`fd -x`/`-X`/`--exec`/`--exec-batch`, `rg --pre`, `git diff|log|show|format-patch --output`) come from the `pre-bash` hook instead: a dialog in the other modes, none in Bypass. `bootstrap.ps1` removes those old ask rules from a PC and names any other ask rule it finds.
 
 ## Changing the configuration
 
 1. Edit a file under `claude/` (then `bootstrap.ps1` applies it here) or under `~/.claude` directly (then step 2). `claude/` is the only source of the rules: `CLAUDE.md.template` and `Final Set Up Prompt.md` are the original generator, kept for reference; running it again would overwrite later changes.
-2. `pwsh -NoProfile -NonInteractive -File .\sync.ps1`, review `git diff`, commit.
+2. `pwsh -NoProfile -NonInteractive -File .\sync.ps1`, review `git status` (new untracked files) and `git diff`, commit.
 3. Other PCs: `git pull`, then `bootstrap.ps1`.
 
 ## Never in the repo
