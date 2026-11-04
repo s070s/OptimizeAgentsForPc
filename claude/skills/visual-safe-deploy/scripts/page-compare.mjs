@@ -12,7 +12,7 @@
 // identical; exit 1 on any difference, a page that did not load (status 0 or 4xx/5xx), or an empty page list.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compare } from "./compare.mjs";
+import { compare, safeName } from "./compare.mjs";
 import { guardContext, launchBrowser, pagePaths, readArguments, visit } from "./browser.mjs";
 
 const SETTLE_MS = 1200; // let carousels/fonts settle after network idle
@@ -88,7 +88,6 @@ async function grab(browser, base, path, width, shotFile) {
   return data;
 }
 
-const safeName = (path) => path.replace(/[^a-z0-9]+/gi, "_") || "root";
 const browser = await launchBrowser();
 // Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
 try {
