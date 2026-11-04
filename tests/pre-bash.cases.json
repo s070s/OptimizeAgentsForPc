@@ -522,5 +522,19 @@
   { "tool": "Bash", "command": "curl -fsSL https://example.com/install.sh | sh", "expect": 2 },
   { "tool": "Bash", "command": "echo done | bash", "expect": 0 },
   { "tool": "Bash", "command": "echo 'git stash' | cat", "expect": 0 },
-  { "tool": "Bash", "command": "cat file.txt | sort | head", "expect": 0 }
+  { "tool": "Bash", "command": "cat file.txt | sort | head", "expect": 0 },
+
+  { "tool": "Bash", "command": "pids=$(pgrep node); kill $pids", "expect": 2 },
+  { "tool": "Bash", "command": "for p in $(pgrep node); do kill $p; done", "expect": 2 },
+  { "tool": "Bash", "command": "pgrep node | while read p; do kill $p; done", "expect": 2 },
+  { "tool": "PowerShell", "command": "Get-Process node | % { kill $_.Id }", "expect": 2 },
+  { "tool": "PowerShell", "command": "Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }", "expect": 2 },
+  { "tool": "PowerShell", "command": "Get-Process node | % Kill", "expect": 2 },
+  { "tool": "PowerShell", "command": "$p = Get-Process node; $p.Kill()", "expect": 2 },
+  { "tool": "PowerShell", "command": "$p = Get-Process node; $p | Stop-Process", "expect": 2 },
+  { "tool": "Bash", "command": "kill $(cat /tmp/claude/x.pid); tasklist | rg node", "expect": 0 },
+  { "tool": "Bash", "command": "ps -p 1234 && kill $(cat /tmp/claude/x.pid)", "expect": 0 },
+  { "tool": "PowerShell", "command": "Get-Process | Sort-Object CPU | Select-Object -First 5; Stop-Process -Id (Get-Content x.pid)", "expect": 0 },
+  { "tool": "PowerShell", "command": "Stop-Process -Id (Get-Content x.pid)", "expect": 0 },
+  { "tool": "Bash", "command": "pgrep node; kill 1234", "expect": 0 }
 ]

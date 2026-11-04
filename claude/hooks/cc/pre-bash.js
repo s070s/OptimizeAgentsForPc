@@ -184,6 +184,12 @@ const TASKKILL_PID_FILTER = /^pid\s+eq\s+\d+$/i;
 const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
 // a PID, a comma list of PIDs, a variable ($pid, $process.Id) or a bash job spec (%1)
 const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
+// Only numeric PIDs (a comma list included): a kill whose targets are all numbers is a literal, safe kill.
+const NUMERIC_PIDS = /^(\d+,?)+$/;
+// ForEach-Object (and its % and foreach aliases): `Get-Process node | % Kill` calls .Kill() on each process.
+const FOREACH_COMMANDS = new Set(['foreach-object', 'foreach', '%']);
+// Commands that read a file's contents: kill $(cat x.pid) and Stop-Process -Id (Get-Content x.pid) read a PID file.
+const FILE_READ_COMMANDS = new Set(['cat', 'get-content', 'gc', 'type', 'more']);
 const SUBSTITUTION_TEXT = /\$\(|`/;
 
 // The watch flag as a whole argument word, quoted or not (--watch=false stays allowed, as below).
@@ -1566,28 +1572,71 @@ function continuesPipeline(command) {
   return command.before === '|' || command.before === '|&';
 }
 
-// A kill fed by a process lookup stops processes by name: pgrep node | xargs kill, Get-Process node | Stop-Process,
-// kill $(pgrep node), Stop-Process -Id (Get-Process -Name node).Id, (Get-Process node).Kill().
-// A kill that reads a ( ) or $( ) group and a lookup anywhere in the same text count together.
+// True when a command enumerates processes by name: pgrep/pidof always, Get-Process/ps (PowerShell) only with a name.
+// A bare ps, tasklist or Get-Process (no name) and a lookup by -Id are not by-name lookups.
+function isByNameLookup(name, args, dialect) {
+  if (name === 'pgrep' || name === 'pidof') return true;
+  if (GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell')) return hasProcessName(args);
+  return false;
+}
+
+// True when a Get-Process/Stop-Process argument list names a process: a positional, or -Name/-ProcessName;
+// -Id and -InputObject (and their values) do not name one.
+function hasProcessName(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg.length === 1) return true;
+    if (namesProcessParameter(arg)) return true;
+    if (takesProcessValue(arg)) index++;
+  }
+  return false;
+}
+
+// True when the group the stop command reads ($( ) or ( ) right after it) is a file read (cat/Get-Content of a .pid),
+// which is a safe source of PIDs; the group's first command is the next command in the list.
+function readsFileGroup(commands, index, dialect) {
+  const inner = commands[index + 1];
+  if (!inner) return false;
+  const words = inner.words.map(token => token.value);
+  return FILE_READ_COMMANDS.has(commandName(words[commandStart(words, null, dialect)] || ''));
+}
+
+// True when a command kills processes with PIDs that are not plainly safe (not only numeric literals or a file read):
+// a variable, a .Kill() method, a ForEach-Object Kill, a stop reading a lookup group, or a bare piped stop.
+function isUnsafeKill(command, commands, index, dialect) {
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words, null, dialect);
+  const name = commandName(words[start] || '');
+  const args = words.slice(start + 1);
+  if (words.some(word => KILL_METHOD.test(word))) return true;
+  if (FOREACH_COMMANDS.has(name) && args.some(arg => arg.toLowerCase() === 'kill')) return true;
+  if (!STOP_PROCESS_COMMANDS.has(name)) return false;
+  if (command.after === '$(' || command.after === '(') return !readsFileGroup(commands, index, dialect);
+  const targets = stopTargets(args, name !== 'kill' || dialect === 'powershell');
+  return targets.length === 0 || targets.some(target => !NUMERIC_PIDS.test(target));
+}
+
+// A kill fed by a process lookup stops processes by name. Two shapes block:
+// a pipeline lookup reaching a stop (pgrep node | xargs kill, Get-Process node | Stop-Process), and a by-name lookup
+// co-occurring with an unsafe kill (kill $(pgrep node), $p = Get-Process node; $p.Kill(), pids=$(pgrep node); kill $pids).
+// A kill whose PIDs are literals or a file read, and a bare listing without a name, do not count.
 function checkStopsByLookup(commands, dialect) {
   let pipelineLooksUp = false;
-  let looksUp = false;
-  let stopsFromGroup = false;
-  commands.forEach(command => {
+  let byNameLookup = false;
+  let unsafeKill = false;
+  commands.forEach((command, index) => {
     const words = command.words.map(token => token.value);
     const start = commandStart(words, null, dialect);
     const name = commandName(words[start] || '');
+    const args = words.slice(start + 1);
     const callsKillMethod = words.some(word => KILL_METHOD.test(word));
     if (!continuesPipeline(command)) pipelineLooksUp = false;
     if (pipelineLooksUp && (STOP_PROCESS_COMMANDS.has(name) || callsKillMethod)) stopByNameBlocked();
-    if (looksUpProcessesByName(name, words.slice(start + 1), dialect)) {
-      pipelineLooksUp = true;
-      looksUp = true;
-    }
-    const stopReadsGroup = STOP_PROCESS_COMMANDS.has(name) && (command.after === '$(' || command.after === '(');
-    if (stopReadsGroup || callsKillMethod) stopsFromGroup = true;
+    if (looksUpProcessesByName(name, args, dialect)) pipelineLooksUp = true;
+    if (isByNameLookup(name, args, dialect)) byNameLookup = true;
+    if (isUnsafeKill(command, commands, index, dialect)) unsafeKill = true;
   });
-  if (looksUp && stopsFromGroup) stopByNameBlocked();
+  if (byNameLookup && unsafeKill) stopByNameBlocked();
 }
 
 // Directory after the command: a path for `cd <dir>`, null when it is unknown, undefined when nothing changes.
