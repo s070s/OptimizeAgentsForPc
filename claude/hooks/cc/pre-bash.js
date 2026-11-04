@@ -75,6 +75,13 @@ const GIT_CONFIG_READ_SUBCOMMANDS = new Set(['get', 'list', 'unset']);
 const GIT_COMMIT_VALUE_LETTERS = 'mFCctSu';
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+// Package manager flags that take the next word as their value (pnpm --filter web add react).
+const PACKAGE_VALUE_FLAGS = new Map([
+  ['npm', new Set(['--prefix', '-C', '-w', '--workspace'])],
+  ['pnpm', new Set(['--filter', '-F', '--filter-prod', '-C', '--dir'])],
+  ['yarn', new Set(['--cwd'])],
+  ['bun', new Set(['--cwd', '--filter', '-F'])],
+]);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
 const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn']);
 const RG_VALUE_FLAGS = new Set(['-e', '-f', '-g', '-t', '-T', '-m', '-M', '-C', '-A', '-B', '-j', '-d', '-r', '-E',
@@ -852,11 +859,19 @@ function writeCommandTarget(name, args) {
   return args.find(arg => !arg.startsWith('-')) || null;
 }
 
+// The words of a package manager command from its subcommand on: flag values are skipped and
+// yarn workspace <name> is dropped, so pnpm --filter web add react and yarn workspace web add react read as add.
+function packageWords(name, args) {
+  const words = positionals(args, PACKAGE_VALUE_FLAGS.get(name));
+  return name === 'yarn' && words[0] === 'workspace' ? words.slice(2) : words;
+}
+
 function isDevServer(name, args) {
   const words = args.filter(arg => !arg.startsWith('-'));
   if (PACKAGE_RUNNERS.has(name)) {
-    const scriptIndex = words[0] === 'run' || words[0] === 'run-script' ? 1 : 0;
-    return DEV_SCRIPTS.has(words[scriptIndex]);
+    const scriptWords = packageWords(name, args);
+    const scriptIndex = scriptWords[0] === 'run' || scriptWords[0] === 'run-script' ? 1 : 0;
+    return DEV_SCRIPTS.has(scriptWords[scriptIndex]);
   }
   if (name === 'vite') return words.length === 0 || ['dev', 'serve', 'preview'].includes(words[0]);
   if (['next', 'nuxt', 'astro'].includes(name)) return words[0] === 'dev';
@@ -1142,7 +1157,7 @@ function runsFdExec(args) {
 
 // Commands that need your confirmation outside bypassPermissions mode; null when none is needed.
 function confirmationReason(name, args) {
-  const words = args.filter(arg => !arg.startsWith('-'));
+  const words = PACKAGE_RUNNERS.has(name) ? packageWords(name, args) : args.filter(arg => !arg.startsWith('-'));
   if (name === 'git') return gitConfirmationReason(args);
   if (name === 'gh' && words[0] === 'pr' && words[1] === 'merge') return 'gh pr merge';
   if (name === 'mise' && words[0] === 'use') return 'mise use';
