@@ -10,7 +10,7 @@ const HOOK = 'pre-bash';
 const MAX_NESTING = 5;
 // A command longer than this is blocked rather than risk the 10 s hook timeout analysing it.
 const MAX_COMMAND_BYTES = 64 * 1024;
-const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')']);
+const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')', '{', '}']);
 // cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
 const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k', '//c', '//k']);
 const SHELL_PROGRAMS = new Set(['cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'wsl']);
@@ -358,9 +358,10 @@ function lex(text, dialect) {
   let ansiQuote = false;
   let dollarIndex = -1;
   const pendingHeredocs = [];
-  // open (, $( , (( , $(( , $[ and ${ groups: inside arithmetic and ${ } `<<` and `>` are no operators
+  // open (, $( , (( , $(( , $[ , ${ and { groups: inside arithmetic and ${ } `<<` and `>` are no operators.
+  // A command group or script block ('block') is like a subshell ('group'): redirections inside it are real.
   const groups = [];
-  const inExpansion = () => groups.some(group => group !== 'group');
+  const inExpansion = () => groups.some(group => group !== 'group' && group !== 'block');
   const pushWord = () => {
     if (inWord) tokens.push({ type: 'word', value: word, quoted: wordQuoted });
     word = '';
@@ -580,6 +581,16 @@ function lex(text, dialect) {
       groups.pop();
       word += char;
       inWord = true;
+    } else if (char === '{' && !inWord && !inExpansion()
+      && (dialect === 'powershell' || next === undefined || /\s/.test(next))) {
+      // a command group or script block: { git stash; } in bash, ForEach-Object { git stash } in PowerShell.
+      // A glued { (brace expansion {a,b}, a PowerShell @{ } hashtable) stays part of the word.
+      groups.push('block');
+      pushOp('{');
+    } else if (char === '}' && groups[groups.length - 1] === 'block') {
+      // pushOp first flushes the pending word, so git stash} closes the block after the stash word
+      groups.pop();
+      pushOp('}');
     } else if (char === ')') {
       const closesArithmetic = groups[groups.length - 1] === 'arithmetic' && next === ')';
       groups.pop();

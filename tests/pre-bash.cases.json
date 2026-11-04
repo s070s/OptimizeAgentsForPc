@@ -462,5 +462,19 @@
   { "tool": "PowerShell", "command": "$out = git status", "expect": 0 },
   { "tool": "PowerShell", "command": "$x = 1 + 2", "expect": 0 },
   { "tool": "PowerShell", "command": "$x = @(1,2); $x | Select-Object -First 1", "expect": 0 },
-  { "tool": "Bash", "command": "x=$(git stash)", "expect": 2 }
+  { "tool": "Bash", "command": "x=$(git stash)", "expect": 2 },
+
+  { "tool": "PowerShell", "command": "try { git stash } catch { }", "expect": 2 },
+  { "tool": "PowerShell", "command": "1 | ForEach-Object { git stash }", "expect": 2 },
+  { "tool": "PowerShell", "command": "Invoke-Command { git stash }", "expect": 2 },
+  { "tool": "PowerShell", "command": "Measure-Command { git reset --hard }", "expect": 2 },
+  { "tool": "PowerShell", "command": "function f { git stash }; f", "expect": 2 },
+  { "tool": "PowerShell", "command": "$sb = { git stash }; & $sb", "expect": 2 },
+  { "tool": "PowerShell", "command": "if ($true) { git reset --hard }", "expect": 2 },
+  { "tool": "PowerShell", "command": "foreach ($x in $y) { git stash }", "expect": 2 },
+  { "tool": "Bash", "command": "function f { git stash; }; f", "expect": 2 },
+  { "tool": "Bash", "command": "f() { git reset --hard; }; f", "expect": 2 },
+  { "tool": "PowerShell", "command": "1..3 | ForEach-Object { $_ * 2 }", "expect": 0 },
+  { "tool": "PowerShell", "command": "if ($x) { Get-Date } else { Get-Location }", "expect": 0 },
+  { "tool": "Bash", "command": "echo a{b,c} | cat", "expect": 0 }
 ]
