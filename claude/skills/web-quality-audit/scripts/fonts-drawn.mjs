@@ -36,31 +36,35 @@ function markSamples({ selectors, perSelector }) {
 }
 
 const browser = await launchBrowser();
-const failed = [];
-if (options.shot) mkdirSync(String(options.shot), { recursive: true });
-for (const url of urls) {
-  const context = await browser.newContext({ viewport: { width: Number(options.width ?? 1280), height: 900 }, serviceWorkers: "block" });
-  await guardContext(context, url, ["*"]);
-  const page = await context.newPage();
-  const answer = await visit(page, url);
-  if (!answer.ok) { failed.push(`${url}: ${answer.status || answer.error}`); await context.close(); continue; }
-  await page.evaluate(() => document.fonts.ready);
-  const samples = await page.evaluate(markSamples, { selectors, perSelector: PER_SELECTOR });
-  const loaded = await page.evaluate(() => [...new Set([...document.fonts].filter((font) => font.status === "loaded").map((font) => `${font.family.replace(/"/g, "")} ${font.weight}`))]);
-  const devtools = await page.context().newCDPSession(page);
-  await devtools.send("DOM.enable"); await devtools.send("CSS.enable");
-  const { root } = await devtools.send("DOM.getDocument", { depth: -1 });
-  console.log(`== ${url}\nweb fonts loaded: ${loaded.join(", ") || "none"}`);
-  for (const sample of samples) {
-    const { nodeId } = await devtools.send("DOM.querySelector", { nodeId: root.nodeId, selector: `[data-fonts-drawn="${sample.id}"]` });
-    const { fonts } = await devtools.send("CSS.getPlatformFontsForNode", { nodeId });
-    const drawn = fonts.map((font) => `${font.familyName}${font.isCustomFont ? "" : " (system)"} ×${font.glyphCount}`).join(", ");
-    console.log(`${sample.selector.padEnd(6)} "${sample.text}"  css=${sample.family} w${sample.weight} ${sample.size} ${sample.transform}  drawn=${drawn}`);
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const failed = [];
+  if (options.shot) mkdirSync(String(options.shot), { recursive: true });
+  for (const url of urls) {
+    const context = await browser.newContext({ viewport: { width: Number(options.width ?? 1280), height: 900 }, serviceWorkers: "block" });
+    await guardContext(context, url, ["*"]);
+    const page = await context.newPage();
+    const answer = await visit(page, url);
+    if (!answer.ok) { failed.push(`${url}: ${answer.status || answer.error}`); await context.close(); continue; }
+    await page.evaluate(() => document.fonts.ready);
+    const samples = await page.evaluate(markSamples, { selectors, perSelector: PER_SELECTOR });
+    const loaded = await page.evaluate(() => [...new Set([...document.fonts].filter((font) => font.status === "loaded").map((font) => `${font.family.replace(/"/g, "")} ${font.weight}`))]);
+    const devtools = await page.context().newCDPSession(page);
+    await devtools.send("DOM.enable"); await devtools.send("CSS.enable");
+    const { root } = await devtools.send("DOM.getDocument", { depth: -1 });
+    console.log(`== ${url}\nweb fonts loaded: ${loaded.join(", ") || "none"}`);
+    for (const sample of samples) {
+      const { nodeId } = await devtools.send("DOM.querySelector", { nodeId: root.nodeId, selector: `[data-fonts-drawn="${sample.id}"]` });
+      const { fonts } = await devtools.send("CSS.getPlatformFontsForNode", { nodeId });
+      const drawn = fonts.map((font) => `${font.familyName}${font.isCustomFont ? "" : " (system)"} ×${font.glyphCount}`).join(", ");
+      console.log(`${sample.selector.padEnd(6)} "${sample.text}"  css=${sample.family} w${sample.weight} ${sample.size} ${sample.transform}  drawn=${drawn}`);
+    }
+    const shotName = (new URL(url).hostname + new URL(url).pathname).replace(/\W+/g, "-").replace(/-+$/, ""); // one file per page, not per host
+    if (options.shot) await page.screenshot({ path: join(String(options.shot), shotName + ".png") });
+    await context.close();
   }
-  const shotName = (new URL(url).hostname + new URL(url).pathname).replace(/\W+/g, "-").replace(/-+$/, ""); // one file per page, not per host
-  if (options.shot) await page.screenshot({ path: join(String(options.shot), shotName + ".png") });
-  await context.close();
+  if (failed.length) console.log(`NOT LOADED (${failed.length}): ${failed.join("; ")}`);
+  process.exitCode = failed.length ? 1 : 0;
+} finally {
+  await browser.close();
 }
-await browser.close();
-if (failed.length) console.log(`NOT LOADED (${failed.length}): ${failed.join("; ")}`);
-process.exitCode = failed.length ? 1 : 0;

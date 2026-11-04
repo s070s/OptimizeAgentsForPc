@@ -20,33 +20,37 @@ const maxHeight = Number(options["max-height"] ?? 1800);
 const escapeHtml = (text) => text.replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character]);
 
 const browser = await launchBrowser();
-const columns = [];
-for (const item of items) {
-  let picture; let mime = "image/png";
-  if (/^https?:/.test(item.target)) {
-    const context = await browser.newContext({ viewport: { width, height: Number(options.height ?? 900) }, reducedMotion: "reduce", serviceWorkers: "block" });
-    await guardContext(context, item.target, ["*"]);
-    const page = await context.newPage();
-    const answer = await visit(page, item.target);
-    if (!answer.ok) { console.error(`FAIL: ${item.target} did not load (${answer.status || answer.error})`); await browser.close(); process.exit(1); }
-    const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
-    picture = await page.screenshot({ clip: { x: 0, y: 0, width, height: Math.min(pageHeight, maxHeight) } });
-    await context.close();
-  } else {
-    picture = readFileSync(item.target); mime = MIME[extname(item.target).toLowerCase()];
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const columns = [];
+  for (const item of items) {
+    let picture; let mime = "image/png";
+    if (/^https?:/.test(item.target)) {
+      const context = await browser.newContext({ viewport: { width, height: Number(options.height ?? 900) }, reducedMotion: "reduce", serviceWorkers: "block" });
+      await guardContext(context, item.target, ["*"]);
+      const page = await context.newPage();
+      const answer = await visit(page, item.target);
+      if (!answer.ok) { console.error(`FAIL: ${item.target} did not load (${answer.status || answer.error})`); await browser.close(); process.exit(1); }
+      const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+      picture = await page.screenshot({ clip: { x: 0, y: 0, width, height: Math.min(pageHeight, maxHeight) } });
+      await context.close();
+    } else {
+      picture = readFileSync(item.target); mime = MIME[extname(item.target).toLowerCase()];
+    }
+    columns.push(`<figure><figcaption>${escapeHtml(item.label)}</figcaption><img src="data:${mime};base64,${picture.toString("base64")}"></figure>`);
   }
-  columns.push(`<figure><figcaption>${escapeHtml(item.label)}</figcaption><img src="data:${mime};base64,${picture.toString("base64")}"></figure>`);
+  const title = options.title ? `<h1>${escapeHtml(String(options.title))}</h1>` : "";
+  const sheet = await browser.newPage({ viewport: { width: COLUMN_WIDTH * items.length + 40 * (items.length + 1), height: 400 } });
+  await sheet.setContent(`<!doctype html><meta charset="utf-8"><style>
+    body { margin: 0; padding: 20px 40px; background: #fff; font: 16px system-ui, sans-serif; color: #111; }
+    h1 { font-size: 20px; margin: 0 0 16px; }
+    main { display: flex; gap: 40px; align-items: flex-start; }
+    figure { margin: 0; width: ${COLUMN_WIDTH}px; }
+    figcaption { font-weight: 700; margin-bottom: 8px; }
+    img { width: 100%; border: 1px solid #ccc; display: block; }
+  </style>${title}<main>${columns.join("")}</main>`);
+  await sheet.screenshot({ path: String(options.out), fullPage: true });
+  console.log(`sheet: ${options.out} (${items.length} columns)`);
+} finally {
+  await browser.close();
 }
-const title = options.title ? `<h1>${escapeHtml(String(options.title))}</h1>` : "";
-const sheet = await browser.newPage({ viewport: { width: COLUMN_WIDTH * items.length + 40 * (items.length + 1), height: 400 } });
-await sheet.setContent(`<!doctype html><meta charset="utf-8"><style>
-  body { margin: 0; padding: 20px 40px; background: #fff; font: 16px system-ui, sans-serif; color: #111; }
-  h1 { font-size: 20px; margin: 0 0 16px; }
-  main { display: flex; gap: 40px; align-items: flex-start; }
-  figure { margin: 0; width: ${COLUMN_WIDTH}px; }
-  figcaption { font-weight: 700; margin-bottom: 8px; }
-  img { width: 100%; border: 1px solid #ccc; display: block; }
-</style>${title}<main>${columns.join("")}</main>`);
-await sheet.screenshot({ path: String(options.out), fullPage: true });
-await browser.close();
-console.log(`sheet: ${options.out} (${items.length} columns)`);

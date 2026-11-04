@@ -39,24 +39,28 @@ function outlineProblems(outline) {
 }
 
 const browser = await launchBrowser();
-const context = await browser.newContext({ viewport: { width: Number(options.width ?? 1280), height: 900 }, serviceWorkers: "block" });
-await guardContext(context, base);
-const page = await context.newPage();
-const report = []; let pagesWithProblems = 0; const failed = [];
-for (const path of paths) {
-  const answer = await visit(page, base + path);
-  if (!answer.ok) { failed.push(`${path}: ${answer.status || answer.error}`); continue; }
-  const outline = await page.evaluate(readOutline);
-  const problems = outlineProblems(outline);
-  if (problems.length) pagesWithProblems++;
-  report.push({ path, problems, outline });
-  if (problems.length || options["show-all"]) {
-    console.log(`${path}  ${problems.length ? "PROBLEMS: " + problems.join("; ") : "ok"}`);
-    if (options["show-all"]) for (const heading of outline.headings) console.log(`   ${"  ".repeat(Math.max(0, heading.level - 1))}h${heading.level}${heading.visible ? "" : " (hidden)"} ${heading.text}`);
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const context = await browser.newContext({ viewport: { width: Number(options.width ?? 1280), height: 900 }, serviceWorkers: "block" });
+  await guardContext(context, base);
+  const page = await context.newPage();
+  const report = []; let pagesWithProblems = 0; const failed = [];
+  for (const path of paths) {
+    const answer = await visit(page, base + path);
+    if (!answer.ok) { failed.push(`${path}: ${answer.status || answer.error}`); continue; }
+    const outline = await page.evaluate(readOutline);
+    const problems = outlineProblems(outline);
+    if (problems.length) pagesWithProblems++;
+    report.push({ path, problems, outline });
+    if (problems.length || options["show-all"]) {
+      console.log(`${path}  ${problems.length ? "PROBLEMS: " + problems.join("; ") : "ok"}`);
+      if (options["show-all"]) for (const heading of outline.headings) console.log(`   ${"  ".repeat(Math.max(0, heading.level - 1))}h${heading.level}${heading.visible ? "" : " (hidden)"} ${heading.text}`);
+    }
   }
+  console.log(`pages ${paths.length}; checked ${report.length}; with heading problems ${pagesWithProblems}`);
+  if (failed.length) console.log(`NOT LOADED (not checked, ${failed.length}): ${failed.join("; ")}`);
+  if (options.json) writeFileSync(String(options.json), JSON.stringify({ failed, report }, null, 1));
+  process.exitCode = failed.length ? 1 : 0;
+} finally {
+  await browser.close();
 }
-await browser.close();
-console.log(`pages ${paths.length}; checked ${report.length}; with heading problems ${pagesWithProblems}`);
-if (failed.length) console.log(`NOT LOADED (not checked, ${failed.length}): ${failed.join("; ")}`);
-if (options.json) writeFileSync(String(options.json), JSON.stringify({ failed, report }, null, 1));
-process.exitCode = failed.length ? 1 : 0;
