@@ -566,7 +566,8 @@ Write-Output "bootstrap $Source -> $ConfigDir$(if ($DryRun) { ' (dry run)' })"
 $inventory = Read-JsonFile $InventoryPath
 if (-not $inventory) { throw "No inventory at $InventoryPath" }
 $pluginsDocument = Read-JsonFile (Join-Path $Source 'plugins.json')
-$pluginList = if ($pluginsDocument) { @($pluginsDocument['plugins']) } else { @() }
+# Without plugins.json an empty list, not $null: `if (...) { } else { @() }` yields $null, and indexing it throws.
+$pluginList = @(if ($pluginsDocument) { $pluginsDocument['plugins'] })
 Add-UnlistedPlugin $inventory $pluginList
 $menuEntries = Get-MenuEntry $inventory
 $ChosenNames = @(Resolve-Selection -Inventory $inventory -MenuEntries $menuEntries -PreviousProfile (Read-JsonFile $PcProfilePath) -SetChoice $Set -OptionalChoice $Optional)

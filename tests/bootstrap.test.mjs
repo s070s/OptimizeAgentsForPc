@@ -204,6 +204,31 @@ test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile'
   assert.equal(fs.readFileSync(profilePath, 'utf8'), 'export EXISTING=1\neval one\neval two\n');
 });
 
+// A scratch repo with only the files bootstrap.ps1 needs (no plugins.json) and a settings.meta.json naming the
+// given secret env keys.
+function newMinimalRepo(name, secretEnvKeys = []) {
+  const repoDir = newConfigDir(name);
+  const scriptsPart = path.join('claude', 'skills', 'fresh-pc-setup');
+  for (const part of ['inventory.json', path.join('scripts', 'inventory.ps1'), path.join('scripts', 'shared.ps1')]) {
+    fs.mkdirSync(path.dirname(path.join(repoDir, scriptsPart, part)), { recursive: true });
+    fs.copyFileSync(path.join(REPO_DIR, scriptsPart, part), path.join(repoDir, scriptsPart, part));
+  }
+  fs.writeFileSync(path.join(repoDir, 'claude', 'settings.json'), '{ "env": { "CI": "true" } }\n');
+  fs.writeFileSync(path.join(repoDir, 'claude', 'settings.meta.json'), `${JSON.stringify({ secretEnvKeys })}\n`);
+  return repoDir;
+}
+
+function runBootstrapFrom(repoDir, targetConfigDir) {
+  return runPwsh(['-File', path.join(REPO_DIR, 'bootstrap.ps1'), '-ConfigDir', targetConfigDir, '-RepoDir', repoDir,
+    '-Set', 'Essentials', '-SkipToolkit', '-SkipPlugins'], targetConfigDir);
+}
+
+test('bootstrap runs from a repo without plugins.json', { skip: noPwsh }, () => {
+  const result = runBootstrapFrom(newMinimalRepo('no-plugins-repo'), newConfigDir('no-plugins-config'));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /summary: /);
+});
+
 // Optional installable items a group brings, with the runtimes and tools its members need, computed here from
 // inventory.json on its own, to check the menu count against.
 function groupInstallCount(inventory, groupId) {
