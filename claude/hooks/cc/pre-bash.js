@@ -40,7 +40,10 @@ const HEAVY_SCRIPT = 'heavy.mjs';
 const MISE_EXEC_WORDS = new Set(['x', 'exec']);
 const SUDO_VALUE_FLAGS = ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir',
   '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout'];
-const XARGS_VALUE_FLAGS = ['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg-file', '--delimiter', '--max-args',
+// env: the short flags that take a value (-u NAME, -C DIR, -S TEXT) and the long ones that take the next word
+const ENV_VALUE_LETTERS = 'uCS';
+const ENV_LONG_VALUE_FLAGS = new Set(['--unset', '--chdir']);
+const XARGS_VALUE_FLAGS =['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg-file', '--delimiter', '--max-args',
   '--max-lines', '--max-procs', '--max-chars', '--process-slot-var'];
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
@@ -638,17 +641,38 @@ function heavyCommandStart(words, index, wrapped) {
   return start;
 }
 
-// The text of env -S <text> / -S<text> / --split-string[=]<text> with the words after it, which env splits
-// into a command line; null when `flag` is no split-string flag.
+// The env short flag in a group (-iS, -vu NAME) that takes a value: the first of -u, -C and -S; the rest of the
+// group is its value, or the next word when nothing follows. Null when the group holds none.
+function envValueFlag(flag) {
+  if (!/^-[^-]/.test(flag)) return null;
+  for (let position = 1; position < flag.length; position++) {
+    if (ENV_VALUE_LETTERS.includes(flag[position])) {
+      return { letter: flag[position], gluedValue: flag.slice(position + 1) };
+    }
+  }
+  return null;
+}
+
+// The text of env -S <text> / -S<text> / -iS <text> / --split-string[=]<text> with the words after it, which env
+// splits into a command line; null when `flag` is no split-string flag.
 function envSplitText(words, flagIndex) {
   const flag = words[flagIndex];
-  const separate = flag === '-S' || flag === '--split-string';
+  const valueFlag = envValueFlag(flag);
   let text = null;
-  if (separate) text = words[flagIndex + 1] === undefined ? '' : words[flagIndex + 1];
-  else if (flag.startsWith('-S')) text = flag.slice(2);
+  if (valueFlag && valueFlag.letter === 'S') text = valueFlag.gluedValue;
+  else if (flag === '--split-string') text = '';
   else if (flag.startsWith('--split-string=')) text = flag.slice('--split-string='.length);
   if (text === null) return null;
+  const separate = text === '' && !flag.startsWith('--split-string=');
+  if (separate) text = words[flagIndex + 1] === undefined ? '' : words[flagIndex + 1];
   return [text, ...words.slice(flagIndex + (separate ? 2 : 1))].join(' ');
+}
+
+// True when an env flag takes the next word as its value: -u NAME, -C DIR (alone or ending a group), --unset, --chdir.
+function envFlagTakesNextWord(flag) {
+  if (ENV_LONG_VALUE_FLAGS.has(flag)) return true;
+  const valueFlag = envValueFlag(flag);
+  return Boolean(valueFlag) && valueFlag.gluedValue === '';
 }
 
 // Skips VAR=value assignments, statement keywords ({, !, if, then, do, ..., builtin) and wrapper words
@@ -687,7 +711,7 @@ function commandStart(words, wrapped = null) {
         }
         const flag = words[index];
         index++;
-        if (flag === '-u' || flag === '-C') index++;
+        if (envFlagTakesNextWord(flag)) index++;
       }
     } else if (word === 'xargs') {
       index = skipFlags(words, index + 1, XARGS_VALUE_FLAGS);
