@@ -48,7 +48,8 @@ function runHook(script, args) {
   return spawnSync(process.execPath, [script, ...args], { input: '{}', env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
 }
 
-// procs: Windows processes; msysRows: [gitBashPid, windowsPid, parentPid, sessionPid] of Git Bash's table
+// procs: Windows processes; msysRows: [gitBashPid, windowsPid, parentPid, sessionPid, ignoredSignalsHex?] of Git
+// Bash's table (an ignored-signals mask ending in 1 = started with nohup)
 function writeState(procs, msysRows = []) {
   fs.writeFileSync(stateFile, JSON.stringify({ procs, cpu: 5, freeKB: 1 }));
   fs.writeFileSync(msysFile, msysRows.map(row => row.join(' ')).join('\n'));
@@ -123,7 +124,7 @@ test('sweep: judges Git Bash programs by Git Bash\'s table, not by their exited 
   assert.deepEqual(stoppedIds(result.stdout), [403, 406, 407]);
 });
 
-test('sweep: stops busy orphaned Git tools, reports other busy orphans once, and the next prompt shows them once', () => {
+test('sweep: stops busy Git tools a killed shell left behind, reports other busy orphans once, and the next prompt shows them once', () => {
   resetReports();
   const age = 5 * MINUTE_MS;
   writeState([
@@ -137,20 +138,37 @@ test('sweep: stops busy orphaned Git tools, reports other busy orphans once, and
     processInfo(206, MISSING_PARENT, 'svc.exe', age, { p: `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\svc.exe`, ...busyFor(age) }),
     processInfo(207, 300, 'busy-child.exe', age, { p: 'C:\\Games\\busy-child.exe', ...busyFor(age) }),
     processInfo(208, MISSING_PARENT, 'brief.exe', 30 * 1000, { p: 'C:\\Games\\brief.exe', ...busyFor(30 * 1000) }),
+    gitTool(210, 'grep.exe', age, busyFor(age)),
+    gitTool(211, 'sort.exe', age, busyFor(age)),
+    gitTool(212, 'gzip.exe', age, busyFor(age)),
+    gitTool(213, 'timeout.exe', age),
+    gitTool(214, 'tar.exe', age, busyFor(age)),
+    gitTool(215, 'timeout.exe', age),
   ], [
-    [21, 201, MSYS_INIT, DEAD_LEADER],
-    [22, 202, MSYS_INIT, DEAD_LEADER],
-    [23, 203, MSYS_INIT, DEAD_LEADER],
-    [29, 209, MSYS_INIT, DEAD_LEADER],
+    // shells killed under them: the parent stays the dead shell
+    [21, 201, DEAD_LEADER, DEAD_LEADER],
+    [22, 202, DEAD_LEADER, DEAD_LEADER],
+    [23, 203, DEAD_LEADER, DEAD_LEADER],
+    [29, 209, DEAD_LEADER, DEAD_LEADER],
+    // started with a trailing & by a shell that then exited normally: handed to init
+    [30, 210, MSYS_INIT, DEAD_LEADER],
+    // started with nohup by a shell that was then killed
+    [31, 211, DEAD_LEADER, DEAD_LEADER, '0000000000000001'],
+    // under a middle program of a killed shell
+    [33, 213, DEAD_LEADER, DEAD_LEADER],
+    [32, 212, 33, DEAD_LEADER],
+    // under a middle program started with nohup
+    [35, 215, DEAD_LEADER, DEAD_LEADER, '0000000000000001'],
+    [34, 214, 35, DEAD_LEADER],
   ]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(stoppedIds(result.stdout), [201]);
+  assert.deepEqual(stoppedIds(result.stdout), [201, 212]);
   const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
-  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [202, 203, 204, 205]);
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [202, 203, 204, 205, 210, 211, 214]);
 
   runHook(SWEEP, ['--orphans']);
-  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 4, 'a second run queues nothing new');
+  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 7, 'a second run queues nothing new');
 
   const prompt = runHook(USER_PROMPT_SUBMIT, []);
   assert.equal(prompt.status, 0, prompt.stderr);

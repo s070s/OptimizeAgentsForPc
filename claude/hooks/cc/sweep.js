@@ -3,8 +3,9 @@
 // closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
 // PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
 // stale find.exe from killed commands or other agents (OpenCode, scripts) are stopped during a long session too.
-// Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin),
-// only reported otherwise (it may be the user's own program); the next prompt shows each reported one once.
+// Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin)
+// left behind by a killed shell, only reported otherwise (the user's own program, or a job started with & or nohup
+// on purpose); the next prompt shows each reported one once.
 // Git Bash programs are judged from Git Bash's own process table: Windows lists a program started by a live Git
 // Bash with a parent that has already exited.
 const childProcess = require('child_process');
@@ -32,9 +33,13 @@ const NEVER_STOPPED_NAMES = new Set(['mintty.exe', 'ssh-agent.exe', 'gpg-agent.e
 const REPORTED_IN_LINE = 3;
 const MSYS_PATH_PATTERN = '\\usr\\bin\\';
 const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
-// one line per Git Bash process: its Git Bash PID, Windows PID, parent and session leader (bash builtins only, fast);
-// the parent is not used, but keeps the table readable in a debug dump
-const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && read -r p < "$d/ppid" && read -r s < "$d/sid" && echo "${d#/proc/} $w $p $s"; done 2>/dev/null; true';
+// one line per Git Bash process: its Git Bash PID, Windows PID, parent, session leader and ignored-signal mask (hex),
+// read with bash builtins only (fast)
+const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && read -r p < "$d/ppid" && read -r s < "$d/sid" || continue; g=0; while read -r k v; do [ "$k" = "SigIgn:" ] && { g=$v; break; }; done < "$d/status"; echo "${d#/proc/} $w $p $s $g"; done 2>/dev/null; true';
+// a shell that exits normally hands its jobs to init; a force-killed one leaves them pointing at itself
+const MSYS_INIT_PID = 1;
+const SIGHUP_IGNORED_BIT = 1;
+const MAX_ANCESTOR_STEPS = 64;
 const PERSISTENT_FOLDER = 'persistent';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
@@ -76,11 +81,18 @@ function gitBashPath() {
 
 function parseMsysTable(text) {
   const byWindowsPid = new Map();
+  const byPid = new Map();
   for (const line of text.split(/\r?\n/)) {
-    const [pid, windowsPid, parentPid, sessionPid] = line.trim().split(/\s+/).map(Number);
-    if (Number.isInteger(windowsPid) && windowsPid > 0) byWindowsPid.set(windowsPid, { pid, parentPid, sessionPid });
+    const fields = line.trim().split(/\s+/);
+    const [pid, windowsPid, parentPid, sessionPid] = fields.slice(0, 4).map(Number);
+    if (!Number.isInteger(windowsPid) || windowsPid <= 0) continue;
+    // only the lowest bit (SIGHUP) matters, and the full 64-bit mask does not fit a JavaScript number
+    const ignoresHangup = (parseInt(String(fields[4] || '0').slice(-1), 16) & SIGHUP_IGNORED_BIT) !== 0;
+    const entry = { pid, parentPid, sessionPid, ignoresHangup };
+    byWindowsPid.set(windowsPid, entry);
+    byPid.set(pid, entry);
   }
-  return { byWindowsPid, livePids: new Set([...byWindowsPid.values()].map(entry => entry.pid)) };
+  return { byWindowsPid, byPid, livePids: new Set(byPid.keys()) };
 }
 
 // null when it cannot be read; then no Git Bash program counts as orphaned.
@@ -132,11 +144,30 @@ function windowsParentGone(processInfo, processesById) {
 // exited), and a program under a surviving middle one (timeout, xargs) shares the leader too. A shell started by a
 // Windows program is its own leader, so a live shell (or the program it replaced itself with) never counts; neither
 // does a program missing from the table (unreadable, or another Git install).
+function msysEntryOf(processInfo, msysTable) {
+  return msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
+}
+
 function isOrphan(processInfo, processesById, msysTable) {
-  const msysEntry = msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
+  const msysEntry = msysEntryOf(processInfo, msysTable);
   if (msysEntry) return msysEntry.sessionPid !== msysEntry.pid && !msysTable.livePids.has(msysEntry.sessionPid);
   if (executablePath(processInfo).includes(MSYS_PATH_PATTERN)) return false;
   return windowsParentGone(processInfo, processesById);
+}
+
+// Left behind by a killed shell, not started to outlive it: the first ancestor whose parent is gone still points at
+// that dead parent (a normal exit hands it to init), and it does not ignore hang-ups (nohup). A job started with a
+// trailing & or nohup is the caller's on purpose: reported, never stopped.
+function leftByKilledShell(processInfo, msysTable) {
+  let entry = msysEntryOf(processInfo, msysTable);
+  if (!entry || entry.ignoresHangup) return false;
+  for (let step = 0; step < MAX_ANCESTOR_STEPS; step++) {
+    const parent = msysTable.byPid.get(entry.parentPid);
+    if (!parent || entry.parentPid === MSYS_INIT_PID) return entry.parentPid !== MSYS_INIT_PID;
+    if (parent.ignoresHangup) return false;
+    entry = parent;
+  }
+  return false;
 }
 
 function isSweepTarget(processInfo, temps) {
@@ -188,7 +219,7 @@ function verdict(processInfo, processesById, msysTable, temps) {
   const orphan = isOrphan(processInfo, processesById, msysTable);
   if (isSweepTarget(processInfo, temps)) return orphan ? 'stop' : null;
   if (!orphan || !isBusy(processInfo)) return null;
-  if (isLeftoverTool(processInfo)) return 'stop';
+  if (isLeftoverTool(processInfo) && leftByKilledShell(processInfo, msysTable)) return 'stop';
   return isReportable(processInfo) ? 'report' : null;
 }
 
