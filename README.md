@@ -42,7 +42,7 @@ Then do the printed "steps only you can do": sign in (`claude` then `/login`, `g
 
 Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay. A file an earlier run installed that the repo has since removed (for example a deleted skill) is moved to such a backup, unless you changed it on this PC; `~/.claude/repo-files.json` records what was installed.
 
-`sync.ps1` refuses to run while repo files are newer than the live copy or missing from it (changes pulled but not yet applied with `bootstrap.ps1`), so it never reverts them, and refuses to overwrite a repo `settings.json` or `plugins.json` that differs from what it would write and is newer than every live file it is built from; `-Force` overrides. `-DryRun` lists every file it would copy into the repo or delete from it.
+`sync.ps1` refuses to run while repo files are newer than the live copy or missing from it (changes pulled but not yet applied with `bootstrap.ps1`), so it never reverts them, and refuses to overwrite a repo `settings.json` or `plugins.json` that differs from what it would write and is newer than every live file it is built from; `-Force` overrides. Inventory plugins this PC did not install keep their repo entries in `plugins.json` and `settings.json`, and permission rules keep the repo's order, so a sync from a PC with fewer plugins changes nothing it does not have to. `-DryRun` lists every file it would copy into the repo or delete from it.
 
 ## Fitted to each PC
 
