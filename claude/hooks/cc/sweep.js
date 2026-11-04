@@ -3,6 +3,10 @@
 // closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
 // PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
 // stale find.exe from killed commands or other agents (OpenCode, scripts) are stopped during a long session too.
+// Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin),
+// only reported otherwise (it may be the user's own program); the next prompt shows each reported one once.
+// Git Bash programs are judged from Git Bash's own process table: Windows lists a program started by a live Git
+// Bash with a parent that has already exited.
 const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -14,11 +18,23 @@ const HOOK = 'sweep';
 // bootstrap.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
-// a find that runs this long scans a huge tree or hangs on a pipe; no real search here takes that long
-const FIND_MAX_AGE_MS = 30 * 60 * 1000;
 const QUICK_INTERVAL_MS = 5 * 60 * 1000;
 const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
 const LOGGED_COMMAND_CHARS = 200;
+// busy = at least a minute of CPU time, averaging a quarter of one core or more since it started
+const BUSY_MIN_CPU_MS = 60 * 1000;
+const BUSY_CORE_SHARE = 0.25;
+// Git's Unix tools (bash, find, grep, sed, xargs, ...) only ever run under a shell, so an orphan there is a leftover.
+// Not mise or WinGet: their node.exe or claude.exe may be the user's dev server or session; not mingw64 (git gc).
+const TOOL_FOLDER_PATTERNS = ['\\git\\usr\\bin\\'];
+// the user's terminal windows and key agents, which outlive their launcher on purpose
+const NEVER_STOPPED_NAMES = new Set(['mintty.exe', 'ssh-agent.exe', 'gpg-agent.exe']);
+const REPORTED_IN_LINE = 3;
+const MSYS_PATH_PATTERN = '\\usr\\bin\\';
+const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+// one line per Git Bash process: its Git Bash PID, Windows PID, parent and session leader (bash builtins only, fast);
+// the parent is not used, but keeps the table readable in a debug dump
+const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && read -r p < "$d/ppid" && read -r s < "$d/sid" && echo "${d#/proc/} $w $p $s"; done 2>/dev/null; true';
 const PERSISTENT_FOLDER = 'persistent';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
@@ -30,7 +46,7 @@ const BYTES_PER_GB_IN_KB = 1024 * 1024;
 const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
 const TEMP_PROFILE_PATTERNS = [/^playwright_chromiumdev_profile-/i, /^lighthouse\./i, /^HeadlessChrome/i];
 const PROCESS_QUERY = [
-  '$procs = Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; p = $_.ExecutablePath; c = $_.CommandLine; t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } }',
+  '$procs = Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; p = $_.ExecutablePath; c = $_.CommandLine; k = [long](($_.KernelModeTime + $_.UserModeTime) / 10000); t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } }',
   '$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average',
   '$os = Get-CimInstance Win32_OperatingSystem',
   '[pscustomobject]@{ procs = @($procs); cpu = $cpu; freeKB = $os.FreePhysicalMemory } | ConvertTo-Json -Compress -Depth 4',
@@ -50,6 +66,30 @@ function readSystemState() {
     if (result.status === 0 && result.stdout.trim() !== '') return JSON.parse(result.stdout);
   }
   return null;
+}
+
+function gitBashPath() {
+  const profile = lib.readPcProfile();
+  const candidates = [profile && profile.gitBash, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
+}
+
+function parseMsysTable(text) {
+  const byWindowsPid = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const [pid, windowsPid, parentPid, sessionPid] = line.trim().split(/\s+/).map(Number);
+    if (Number.isInteger(windowsPid) && windowsPid > 0) byWindowsPid.set(windowsPid, { pid, parentPid, sessionPid });
+  }
+  return { byWindowsPid, livePids: new Set([...byWindowsPid.values()].map(entry => entry.pid)) };
+}
+
+// null when it cannot be read; then no Git Bash program counts as orphaned.
+function readMsysTable() {
+  if (process.env.CLAUDE_SWEEP_MSYS_FILE) return parseMsysTable(fs.readFileSync(process.env.CLAUDE_SWEEP_MSYS_FILE, 'utf8'));
+  const bash = gitBashPath();
+  if (!bash) return null;
+  const result = lib.run(bash, ['--noprofile', '--norc', '-c', MSYS_TABLE_SCRIPT], { timeout: QUERY_TIMEOUT_MS });
+  return result.status === 0 ? parseMsysTable(result.stdout) : null;
 }
 
 // Every spelling of %TEMP% a command line may contain: long and 8.3 form, either slash, lower case.
@@ -80,11 +120,23 @@ function ownAncestors(processesById) {
   return ancestors;
 }
 
-function isOrphan(processInfo, processesById) {
+function windowsParentGone(processInfo, processesById) {
   const parent = processesById.get(processInfo.pp);
   if (!parent) return true;
   // a parent created after its child means the parent PID was reused
   return Boolean(parent.t && processInfo.t && parent.t > processInfo.t);
+}
+
+// A Git Bash program is orphaned when its session leader, the shell that ran the command, is gone. A force-killed
+// shell leaves its children with the dead shell as parent (taskkill /T misses them: their Windows parent has already
+// exited), and a program under a surviving middle one (timeout, xargs) shares the leader too. A shell started by a
+// Windows program is its own leader, so a live shell (or the program it replaced itself with) never counts; neither
+// does a program missing from the table (unreadable, or another Git install).
+function isOrphan(processInfo, processesById, msysTable) {
+  const msysEntry = msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
+  if (msysEntry) return msysEntry.sessionPid !== msysEntry.pid && !msysTable.livePids.has(msysEntry.sessionPid);
+  if (executablePath(processInfo).includes(MSYS_PATH_PATTERN)) return false;
+  return windowsParentGone(processInfo, processesById);
 }
 
 function isSweepTarget(processInfo, temps) {
@@ -100,24 +152,91 @@ function isSweepTarget(processInfo, temps) {
   return false;
 }
 
-// A find.exe whose parent is still alive is stale too once it has run too long (a hung shell keeps the parent).
-function isOverdueFind(processInfo) {
-  const isFind = String(processInfo.n || '').toLowerCase() === 'find.exe';
-  return isFind && processInfo.t > 0 && Date.now() - processInfo.t > FIND_MAX_AGE_MS;
-}
-
 // Path and command line in the log show which program started it, so the source can be fixed.
 function describe(target) {
   const commandLine = String(target.c || '').replace(/\s+/g, ' ').slice(0, LOGGED_COMMAND_CHARS);
   return `${target.i} ${target.n} (${target.p || 'path unknown'}) ${commandLine}`;
 }
 
+function coreSharePercent(processInfo) {
+  const ageMs = processInfo.t > 0 ? Date.now() - processInfo.t : 0;
+  return ageMs > 0 ? Math.round(((Number(processInfo.k) || 0) / ageMs) * 100) : 0;
+}
+
+function isBusy(processInfo) {
+  return (Number(processInfo.k) || 0) >= BUSY_MIN_CPU_MS && coreSharePercent(processInfo) >= BUSY_CORE_SHARE * 100;
+}
+
+function executablePath(processInfo) {
+  return String(processInfo.p || '').replace(/\//g, '\\').toLowerCase();
+}
+
+function isLeftoverTool(processInfo) {
+  const name = String(processInfo.n || '').toLowerCase();
+  return !NEVER_STOPPED_NAMES.has(name) && TOOL_FOLDER_PATTERNS.some(pattern => executablePath(processInfo).includes(pattern));
+}
+
+// Windows' own programs, and ones whose path cannot be read (system, other users), are never reported.
+function isReportable(processInfo) {
+  const windowsFolder = `${(process.env.SystemRoot || 'C:\\Windows').toLowerCase()}\\`;
+  const executable = executablePath(processInfo);
+  return executable !== '' && !executable.startsWith(windowsFolder);
+}
+
+// 'stop', 'report' or null.
+function verdict(processInfo, processesById, msysTable, temps) {
+  const orphan = isOrphan(processInfo, processesById, msysTable);
+  if (isSweepTarget(processInfo, temps)) return orphan ? 'stop' : null;
+  if (!orphan || !isBusy(processInfo)) return null;
+  if (isLeftoverTool(processInfo)) return 'stop';
+  return isReportable(processInfo) ? 'report' : null;
+}
+
+// PID plus start time, so a reused PID counts as a new process.
+function processKey(processInfo) {
+  return `${processInfo.i}:${processInfo.t}`;
+}
+
+// Each busy orphan is reported (and logged) once; keys of processes that have exited are dropped so the file stays
+// small. user-prompt-submit.js deletes this file with a queue too old to show, so those get reported again.
+function firstReports(candidates, processes) {
+  let seen = [];
+  try {
+    seen = fs.readFileSync(lib.SEEN_BUSY_FILE, 'utf8').split('\n').filter(Boolean);
+  } catch {
+    // nothing reported yet
+  }
+  const seenKeys = new Set(seen);
+  const liveKeys = new Set(processes.map(processKey));
+  const fresh = candidates.filter(candidate => !seenKeys.has(processKey(candidate)));
+  const kept = seen.filter(key => liveKeys.has(key));
+  fs.writeFileSync(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
+  for (const candidate of fresh) lib.log(HOOK, `busy orphan left running ${describe(candidate)}`);
+  return fresh.map(candidate => `${candidate.i} ${candidate.n} ${coreSharePercent(candidate)} % of a core (${candidate.p})`);
+}
+
+// The next prompt shows them (user-prompt-submit.js); entries it has not shown yet are kept, duplicates dropped.
+function queueReports(reports) {
+  let queued = [];
+  try {
+    queued = JSON.parse(fs.readFileSync(lib.BUSY_ORPHANS_FILE, 'utf8'));
+  } catch {
+    // no queue yet
+  }
+  if (!Array.isArray(queued)) queued = [];
+  fs.writeFileSync(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
+}
+
 function stopStaleProcesses(processes, dryRun) {
   const processesById = new Map(processes.map(processInfo => [processInfo.i, processInfo]));
   const protectedIds = ownAncestors(processesById);
   const temps = tempSpellings();
-  const targets = processes.filter(processInfo => !protectedIds.has(processInfo.i)
-    && isSweepTarget(processInfo, temps) && (isOrphan(processInfo, processesById) || isOverdueFind(processInfo)));
+  const msysTable = readMsysTable();
+  const candidates = processes.filter(processInfo => !protectedIds.has(processInfo.i));
+  const verdicts = new Map(candidates.map(processInfo => [processInfo, verdict(processInfo, processesById, msysTable, temps)]));
+  const targets = candidates.filter(processInfo => verdicts.get(processInfo) === 'stop');
+  const busyOthers = candidates.filter(processInfo => verdicts.get(processInfo) === 'report');
+  const reports = firstReports(busyOthers, processes);
   let stopped = 0;
   for (const target of targets) {
     if (dryRun) {
@@ -132,7 +251,7 @@ function stopStaleProcesses(processes, dryRun) {
       lib.log(HOOK, `could not stop ${target.i} ${target.n}: ${error.code || error.message}`);
     }
   }
-  return stopped;
+  return { stopped, reports };
 }
 
 function profileFolders() {
@@ -210,10 +329,39 @@ function sweptRecently() {
   }
 }
 
+function createMarker() {
+  try {
+    fs.writeFileSync(LAST_QUICK_FILE, '', { flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Parallel shell calls run this hook at the same moment: only the one that creates the marker file starts a run.
+// An outdated marker goes to whoever renames it away first.
+function claimQuickRun() {
+  if (createMarker()) return true;
+  if (sweptRecently()) return false;
+  const claimed = `${LAST_QUICK_FILE}.${process.pid}`;
+  try {
+    fs.renameSync(LAST_QUICK_FILE, claimed);
+  } catch {
+    return false;
+  }
+  fs.rmSync(claimed, { force: true });
+  return createMarker();
+}
+
+function busyText(reports) {
+  if (reports.length === 0) return '';
+  const more = reports.length > REPORTED_IN_LINE ? `; ${reports.length - REPORTED_IN_LINE} more in hooks.log` : '';
+  return ` | ${lib.BUSY_ORPHANS_NOTE}: ${reports.slice(0, REPORTED_IN_LINE).join('; ')}${more}`;
+}
+
 // Returns at once: the process query takes a second or two, which no tool call should wait for.
 function startQuickSweep() {
-  if (sweptRecently()) return;
-  fs.writeFileSync(LAST_QUICK_FILE, '');
+  if (!claimQuickRun()) return;
   const child = childProcess.spawn(process.execPath, [__filename, '--orphans'], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
 }
@@ -229,15 +377,18 @@ lib.main(HOOK, () => {
   if (!orphansOnly) deleteOldSessionFiles();
   const state = readSystemState();
   const processes = state && Array.isArray(state.procs) ? state.procs : null;
-  let stopped = 0;
+  let swept = { stopped: 0, reports: [] };
   let profiles = { deleted: 0, locked: 0 };
   // without a process list nothing is provably orphaned or unused: do nothing
   if (processes) {
-    stopped = stopStaleProcesses(processes, process.env.CLAUDE_SWEEP_DRY === '1');
+    swept = stopStaleProcesses(processes, process.env.CLAUDE_SWEEP_DRY === '1');
     if (!orphansOnly) profiles = deleteStaleProfiles(processes, deadline);
   }
-  if (!report) return;
+  if (!report) {
+    if (swept.reports.length > 0) queueReports(swept.reports);
+    return;
+  }
   const cpu = state && state.cpu !== null && state.cpu !== undefined ? Math.round(state.cpu) : '?';
   const freeGb = state && state.freeKB ? (state.freeKB / BYTES_PER_GB_IN_KB).toFixed(1) : '?';
-  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${heavySlotsText()} | stale processes stopped ${stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)\n`);
+  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${heavySlotsText()} | stale processes stopped ${swept.stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)${busyText(swept.reports)}\n`);
 });

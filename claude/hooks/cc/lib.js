@@ -7,6 +7,10 @@ const childProcess = require('child_process');
 
 const TEMP_DIR = path.join(os.tmpdir(), 'claude');
 const LOG_FILE = path.join(TEMP_DIR, 'hooks.log');
+// sweep.js queues busy orphans it may not stop here; user-prompt-submit.js shows them once
+const BUSY_ORPHANS_FILE = path.join(TEMP_DIR, 'busy-orphans.json');
+const SEEN_BUSY_FILE = path.join(TEMP_DIR, 'busy-orphans.seen');
+const BUSY_ORPHANS_NOTE = 'busy orphaned processes left running (not a known leftover, so not stopped; tell the user their PID and name)';
 const DEFAULT_RUN_TIMEOUT_MS = 30000;
 
 function ensureTempDir() {
@@ -197,6 +201,9 @@ function main(hookName, handler) {
 }
 
 module.exports = {
+  BUSY_ORPHANS_FILE,
+  BUSY_ORPHANS_NOTE,
+  SEEN_BUSY_FILE,
   TEMP_DIR,
   block,
   configDir,

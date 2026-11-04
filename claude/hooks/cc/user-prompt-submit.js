@@ -1,10 +1,28 @@
 'use strict';
-// UserPromptSubmit: one line with the local time and the time since the session started.
+// UserPromptSubmit: one line with the local time and the time since the session started, plus the busy orphans
+// sweep.js queued since the last prompt.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
 const lib = require('./lib');
+
+// older entries may name processes that have exited (or PIDs reused) since
+const BUSY_REPORT_MAX_AGE_MS = 60 * 60 * 1000;
+
+function takeBusyReports() {
+  let reports = [];
+  try {
+    const fresh = Date.now() - fs.statSync(lib.BUSY_ORPHANS_FILE).mtimeMs < BUSY_REPORT_MAX_AGE_MS;
+    if (fresh) reports = JSON.parse(fs.readFileSync(lib.BUSY_ORPHANS_FILE, 'utf8'));
+    // an unshown queue must not leave its processes marked as reported: the next sweep reports them again
+    else fs.rmSync(lib.SEEN_BUSY_FILE, { force: true });
+    fs.rmSync(lib.BUSY_ORPHANS_FILE, { force: true });
+  } catch {
+    // nothing queued
+  }
+  return Array.isArray(reports) ? reports : [];
+}
 
 lib.main('user-prompt-submit', input => {
   const now = new Date();
@@ -21,4 +39,6 @@ lib.main('user-prompt-submit', input => {
   }
   const elapsedSeconds = Math.max(0, nowSeconds - startSeconds);
   lib.writeOut(`now ${lib.localIso(now)} | session elapsed (wall clock, incl. idle) ${lib.formatDuration(elapsedSeconds)}\n`);
+  const reports = takeBusyReports();
+  if (reports.length > 0) lib.writeOut(`${lib.BUSY_ORPHANS_NOTE}: ${reports.join('; ')}\n`);
 });
