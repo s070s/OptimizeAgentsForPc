@@ -52,8 +52,10 @@ const SILENCING_PATTERNS = [
 ];
 const MARKER_LINES = 5;
 
+// The pattern's own flags stay (m lets ^ match at every line start), plus g to count every match.
 function countMatches(pattern, text) {
-  return (text.match(new RegExp(pattern.source, 'g')) || []).length;
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  return (text.match(new RegExp(pattern.source, flags)) || []).length;
 }
 
 function addsSilencing(before, after) {

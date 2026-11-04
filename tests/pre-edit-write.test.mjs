@@ -79,6 +79,7 @@ const LANGUAGE_WRITES = [
   ['.py', UNITTEST_SKIP, 2],
   ['.py', 'message = "please ignore this noqa-free line"\nx = f()  # type: int\n', 0],
   ['.cs', PRAGMA_OFF, 2],
+  ['.cs', `using System;\n${PRAGMA_OFF}\n`, 2],
   ['.cs', FACT_SKIP, 2],
   ['.cs', THEORY_SKIP, 2],
   ['.cs', CS_IGNORE, 2],
