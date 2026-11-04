@@ -1,0 +1,138 @@
+// Replays the Bash and PowerShell commands of this PC's Claude Code transcripts through two versions of the pre-bash
+// hook (a git ref, default HEAD, and the working tree) and lists every command whose verdict changed. Run it after a
+// pre-bash change, before committing: new blocks are likely false blocks of real work, new allows are weakened rules.
+// Local only, never in CI: it reads the transcripts under <config dir>/projects (CLAUDE_CONFIG_DIR or ~/.claude).
+//
+// usage: node tests/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]
+// Exit 0 = no new blocks; 1 = new blocks found; 2 = bad arguments or the base hook could not be read.
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HOOK_FILES = ['pre-bash.js', 'lib.js'];
+const CURRENT_HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
+const DEFAULT_LIMIT = 2000;
+const CONCURRENCY = 4;
+const SHOWN_COMMAND_CHARS = 200;
+const SHOWN_REASON_CHARS = 160;
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+
+function parseArguments(argv) {
+  const options = { base: 'HEAD', limit: DEFAULT_LIMIT };
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === '--base' && argv[index + 1]) options.base = argv[++index];
+    else if (arg === '--limit' && Number(argv[index + 1]) > 0) options.limit = Number(argv[++index]);
+    else {
+      console.error('usage: node tests/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]');
+      process.exit(2);
+    }
+  }
+  return options;
+}
+
+// The base hook (and the lib.js it requires) written to a fresh temp folder.
+function extractBaseHook(ref, folder) {
+  for (const file of HOOK_FILES) {
+    const text = execFileSync('git', ['-C', REPO_DIR, 'show', `${ref}:claude/hooks/cc/${file}`], { encoding: 'utf8' });
+    fs.writeFileSync(path.join(folder, file), text);
+  }
+  return path.join(folder, 'pre-bash.js');
+}
+
+// Unique shell commands from the transcripts, newest transcript first.
+function collectCommands(limit) {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const projectsDir = path.join(configDir, 'projects');
+  const seen = new Map();
+  for (const project of fs.existsSync(projectsDir) ? fs.readdirSync(projectsDir) : []) {
+    const folder = path.join(projectsDir, project);
+    if (!fs.statSync(folder).isDirectory()) continue;
+    for (const file of fs.readdirSync(folder).filter(name => name.endsWith('.jsonl'))) {
+      const fullPath = path.join(folder, file);
+      collectFromTranscript(fullPath, fs.statSync(fullPath).mtimeMs, seen);
+    }
+  }
+  return [...seen.values()].sort((left, right) => right.time - left.time).slice(0, limit);
+}
+
+function collectFromTranscript(filePath, time, seen) {
+  for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
+    if (!line.includes('"tool_use"')) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    const content = entry?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const item of content) {
+      const command = item?.input?.command;
+      if (item?.type !== 'tool_use' || !SHELL_TOOLS.has(item.name) || typeof command !== 'string') continue;
+      const key = `${item.name}\u0000${command}`;
+      if (!seen.has(key) || seen.get(key).time < time) seen.set(key, { tool: item.name, command, time });
+    }
+  }
+}
+
+// One hook run: exit code, whether it asked, and its first stderr line (the rule).
+function runHook(hookPath, tool, command) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [hookPath], { cwd: REPO_DIR });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('close', code => resolve({ code, asks: stdout.includes('"ask"'), reason: stderr.trim().split('\n')[0] || '' }));
+    child.stdin.end(JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: REPO_DIR, permission_mode: 'default' }));
+  });
+}
+
+function verdict(result) {
+  if (result.code === 2) return 'block';
+  return result.asks ? 'ask' : 'allow';
+}
+
+async function compareAll(cases, baseHook) {
+  const changes = { 'new blocks': [], 'new asks': [], 'new allows': [] };
+  let next = 0;
+  const worker = async () => {
+    while (next < cases.length) {
+      const current = cases[next++];
+      const [before, after] = await Promise.all([runHook(baseHook, current.tool, current.command),
+        runHook(CURRENT_HOOK, current.tool, current.command)]);
+      const was = verdict(before);
+      const now = verdict(after);
+      if (was === now) continue;
+      const shown = `${current.tool} | ${current.command.replace(/\s+/g, ' ').slice(0, SHOWN_COMMAND_CHARS)}`;
+      if (now === 'block') changes['new blocks'].push(`${shown}\n    -> ${after.reason.slice(0, SHOWN_REASON_CHARS)}`);
+      else if (now === 'ask') changes['new asks'].push(`${shown} (was ${was})`);
+      else changes['new allows'].push(`${shown} (was ${was}: ${before.reason.slice(0, SHOWN_REASON_CHARS)})`);
+    }
+  };
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  return changes;
+}
+
+const options = parseArguments(process.argv.slice(2));
+const tempFolder = path.join(os.tmpdir(), 'claude', `replay-${crypto.randomBytes(6).toString('hex')}`);
+fs.mkdirSync(tempFolder, { recursive: true });
+try {
+  let baseHook;
+  try {
+    baseHook = extractBaseHook(options.base, tempFolder);
+  } catch (error) {
+    console.error(`cannot read the pre-bash hook at ${options.base}: ${error.message.split('\n')[0]}`);
+    process.exitCode = 2;
+  }
+  if (baseHook) {
+    const cases = collectCommands(options.limit);
+    const changes = await compareAll(cases, baseHook);
+    console.log(`replayed ${cases.length} unique commands: ${options.base} hook vs working tree`);
+    for (const [label, lines] of Object.entries(changes)) console.log(`\n${label.toUpperCase()} (${lines.length})${lines.length ? `:\n${lines.join('\n')}` : ''}`);
+    process.exitCode = changes['new blocks'].length > 0 ? 1 : 0;
+  }
+} finally {
+  fs.rmSync(tempFolder, { recursive: true, force: true });
+}
