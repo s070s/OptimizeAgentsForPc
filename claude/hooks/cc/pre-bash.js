@@ -57,6 +57,13 @@ const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
+const CONFIG_ENV_PREFIX = '--config-env=';
+// clean.requireForce set to anything but true (a --config-env variable name included): git clean then deletes
+const CLEAN_FORCE_KEY = /^clean\.requireforce$/i;
+const CLEAN_FORCE_OFF = /^clean\.requireforce=(?!(true|yes|on|1)$)/i;
+const GIT_TRUE_VALUE = /^(true|yes|on|1)$/i;
+// One-off config from the environment (GIT_CONFIG_KEY_<n>, GIT_CONFIG_PARAMETERS) naming a key that -c may not set.
+const GIT_CONFIG_ENVIRONMENT = /\bGIT_CONFIG_(KEY_\d+|PARAMETERS)\b[^\n;&|]*?(core\.hookspath|alias\.|clean\.requireforce)/i;
 // git config words that read or remove a key: the word after the key is then no value being set.
 const GIT_CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--unset', '--unset-all',
   '-l', '--list']);
@@ -818,9 +825,19 @@ function gitSubcommandIndex(args) {
   return index;
 }
 
-// Config values set by global -c / --config-env flags before the subcommand.
+// Config values set by global -c / --config-env flags before the subcommand (--config-env=<value> too).
 function globalConfigValues(args, subcommandIndex) {
-  return args.slice(0, subcommandIndex).filter((arg, index) => args[index - 1] === '-c' || args[index - 1] === '--config-env');
+  const values = [];
+  args.slice(0, subcommandIndex).forEach((arg, index) => {
+    if (args[index - 1] === '-c' || args[index - 1] === '--config-env') values.push(arg);
+    else if (arg.startsWith(CONFIG_ENV_PREFIX)) values.push(arg.slice(CONFIG_ENV_PREFIX.length));
+  });
+  return values;
+}
+
+// True when a global -c / --config-env turns clean.requireForce off, so git clean deletes without --force.
+function dropsCleanForce(args, subcommandIndex) {
+  return globalConfigValues(args, subcommandIndex).some(value => CLEAN_FORCE_OFF.test(value));
 }
 
 // True when a global -c sets core.hooksPath, which swaps out the repo's hooks.
@@ -846,14 +863,17 @@ function hasGitFlag(args, longFlag, minimumLength, shortLetter) {
 
 // Unstaging (restore --staged without --worktree) and reset without --hard/--merge keep every file change;
 // the other forms throw changes away. reset --keep stays allowed: it aborts instead of overwriting a changed file.
-// clean deletes only with --force; switch throws changes away with --force or --discard-changes
+// clean deletes only with --force, or when clean.requireForce is off and it is no --dry-run;
+// switch throws changes away with --force or --discard-changes
 // (--force needs its full spelling there: --forc could also be --force-create).
-function discardsChanges(subcommand, rest) {
+function discardsChanges(subcommand, rest, cleanForceOff) {
   if (subcommand === 'restore') {
     return !hasGitFlag(rest, '--staged', 4, 'S') || hasGitFlag(rest, '--worktree', 3, 'W');
   }
   if (subcommand === 'reset') return hasGitFlag(rest, '--hard', 3) || hasGitFlag(rest, '--merge', 4);
-  if (subcommand === 'clean') return hasGitFlag(rest, '--force', 3, 'f');
+  if (subcommand === 'clean') {
+    return hasGitFlag(rest, '--force', 3, 'f') || (cleanForceOff && !hasGitFlag(rest, '--dry-run', 3, 'n'));
+  }
   if (subcommand === 'switch') return hasGitFlag(rest, '--force', 7, 'f') || hasGitFlag(rest, '--discard-changes', 4);
   return false;
 }
@@ -887,12 +907,16 @@ function checkGitAliasValue(key, value, context) {
 function checkGitConfig(rest, context) {
   const firstWord = rest.find(arg => !arg.startsWith('-'));
   if (rest.some(arg => GIT_CONFIG_READ_FLAGS.has(arg)) || GIT_CONFIG_READ_SUBCOMMANDS.has(firstWord)) return;
-  const keyIndex = rest.findIndex(word => GIT_HOOKS_PATH.test(word) || GIT_ALIAS.test(word));
+  const keyIndex = rest.findIndex(word => GIT_HOOKS_PATH.test(word) || GIT_ALIAS.test(word) || CLEAN_FORCE_KEY.test(word));
   if (keyIndex < 0) return;
   const key = rest[keyIndex];
   const value = rest[keyIndex + 1];
   if (value === undefined) return;
   if (GIT_HOOKS_PATH.test(key)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
+  if (CLEAN_FORCE_KEY.test(key)) {
+    if (!GIT_TRUE_VALUE.test(value)) stop('clean.requireForce off lets git clean delete without --force', 'ask');
+    return;
+  }
   checkGitAliasValue(key, value, context);
 }
 
@@ -908,7 +932,7 @@ function checkGit(args, context) {
     stop('--no-verify skips the hooks', 'fix the hook failure');
   }
   if (subcommand === 'config') checkGitConfig(rest, context);
-  if (discardsChanges(subcommand, rest)) stop('never discard changes you did not make', 'ask');
+  if (discardsChanges(subcommand, rest, dropsCleanForce(args, index))) stop('never discard changes you did not make', 'ask');
   if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
     stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
   }
@@ -1237,6 +1261,10 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);
+  }
+  // tested on the text itself: the key is usually quoted
+  if (GIT_CONFIG_ENVIRONMENT.test(text)) {
+    stop('GIT_CONFIG_* variables would set core.hooksPath, an alias or clean.requireForce', 'run the git command itself');
   }
   substitutions.forEach(body => analyzeText(body, context, depth + 1, dialect));
   // A relative redirect is judged against the directory of a `cd <dir> &&` before it. Any other way of reaching
