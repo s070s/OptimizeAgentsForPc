@@ -30,7 +30,8 @@ $ExcludedFolderNames = @('synced', '.trash', 'node_modules', '__pycache__', '.ve
 $ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp', 'machine.md', '.env', '.env.*', '.envrc', 'mise.local.toml',
     '*.pem', '*.key', 'id_rsa*', 'credentials.json', 'settings.local.json')
 # An env value stays on this PC (only its name goes to settings.meta.json) when its name or its value looks secret.
-$SecretNamePattern = '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PAT|CRED|AUTH|HEADER|COOKIE|SESSION|DSN|CONN)'
+# Short words count only as a whole _-separated part of the name (NODE_PATH, PYTHONPATH and AUTO_CONNECT are not secrets).
+$SecretNamePattern = '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|HEADER|COOKIE|SESSION)|(^|_)(PAT|PWD|DSN|CONN|CONNSTR|CONNECTION)(_|$)'
 # Matched case-sensitively; (?i) marks the patterns that ignore case.
 $SecretValuePatterns = @(
     # an Authorization value, alone or inside a header list
@@ -41,8 +42,8 @@ $SecretValuePatterns = @(
     '(?<![A-Za-z0-9])(ghp_|gho_|ghs_|github_pat_|sk-|xox[abpsr]-|AKIA|AIza|glpat-|npm_)[A-Za-z0-9_-]{8,}'
     # a JWT
     'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.'
-    # one long random-looking word
-    '^[A-Za-z0-9+/=_.-]{32,}$'
+    # one long random-looking word: letters and digits mixed, no dot (dotted model or host ids are not secrets)
+    '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$'
 )
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'

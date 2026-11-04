@@ -79,9 +79,15 @@ const SECRET_ENV = {
   RELEASE_ID: `ghp${'_'}${'a'.repeat(36)}`,
   MODEL_GATEWAY: `sk${'-'}ant-${'b'.repeat(24)}`,
   ID_THING: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJl'].join('.'),
-  BUILD_VALUE: 'f'.repeat(40),
+  BUILD_VALUE: 'f3a9'.repeat(10),
+  DB_CONN: 'server=db;user=app',
 };
-const PLAIN_ENV = { CI: 'true', PAGER: 'cat', NODE_OPTIONS: '--max-old-space-size=4096', HOME_HINT: 'C:/Users/someone/projects' };
+// Harmless names that contain a short secret word (PAT, CONN) and a long dotted id must stay.
+const PLAIN_ENV = {
+  CI: 'true', PAGER: 'cat', NODE_OPTIONS: '--max-old-space-size=4096', HOME_HINT: 'C:/Users/someone/projects',
+  NODE_PATH: 'C:/node/lib', PYTHONPATH: 'C:/py/lib', CLAUDE_CODE_AUTO_CONNECT_IDE: 'false',
+  MODEL_ID: 'global.anthropic.claude-opus-4-5-20251101-v1',
+};
 
 test('sync: leaves out env values whose name or value looks secret and records their names', { skip: noPwsh }, () => {
   const scratch = newCase();
