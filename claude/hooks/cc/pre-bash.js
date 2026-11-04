@@ -91,10 +91,13 @@ const FD_VALUE_LETTERS = 'eEtdjcS';
 const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern', '--lang', '--rewrite', '--config',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
-// Shell commands that read or copy a file; secret files are never read from the shell.
+// Shell commands that read, encode, dump or copy a file; secret files are never read from the shell.
 const SECRET_READ_COMMANDS = new Set(['cat', 'type', 'get-content', 'gc', 'more', 'less', 'head', 'tail', 'bat', 'rg',
-  'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi']);
-const SECRET_FILE = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_rsa.*)$/;
+  'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi', 'base64',
+  'base32', 'xxd', 'od', 'hexdump', 'format-hex', 'strings', 'nl', 'tac', 'rev', 'cut', 'sort', 'uniq', 'paste',
+  'fold', 'diff', 'cmp', 'certutil', 'scp', 'rsync']);
+// SSH private keys: id_rsa, id_dsa, id_ecdsa, id_ed25519 and their -sk and suffixed forms; the .pub halves are public.
+const SECRET_FILE = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.pub$).*)$/;
 const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/;
 const GREP_SYNTAX = {
   valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
@@ -453,6 +456,24 @@ function lex(text, dialect) {
       masked += next;
       index++;
       pushOp('$(');
+    } else if (opensInputRedirect(text, index, dialect) && !inExpansion()) {
+      // <file and 0<file feed the file to the command's input; <&3 duplicates a descriptor
+      const fdPrefix = inWord && !wordQuoted && /^\d$/.test(word);
+      if (fdPrefix) {
+        word = '';
+        inWord = false;
+      } else {
+        pushWord();
+      }
+      if (next === '&' && isDuplicationTarget(text, index + 2)) {
+        let cursor = index + 2;
+        while (/[\d-]/.test(text[cursor] || '')) cursor++;
+        masked += text.slice(index + 1, cursor);
+        index = cursor - 1;
+        pushOp('dup');
+      } else {
+        pushOp('input');
+      }
     } else if (char === '>') {
       // inside (( )), $(( )), $[ ] and ${ } > is no redirection
       if (inExpansion()) {
@@ -568,6 +589,12 @@ function lex(text, dialect) {
   return { tokens, masked, substitutions };
 }
 
+// A single < (no heredoc or here-string <<) is input redirection in bash and cmd; PowerShell has none.
+function opensInputRedirect(text, index, dialect) {
+  if (dialect === 'powershell' || text[index] !== '<') return false;
+  return text[index + 1] !== '<' && text[index - 1] !== '<';
+}
+
 // Inside "...": bash runs `...` and $( ) (not $(( arithmetic)), PowerShell runs $( ); cmd has neither.
 function opensQuotedSubstitution(text, index, dialect) {
   const char = text[index];
@@ -579,7 +606,8 @@ function opensQuotedSubstitution(text, index, dialect) {
 // Groups tokens into simple commands: words, redirection targets, heredocs and here-strings. `before` and `after`
 // name the separator joining a command to its neighbours: one operator, 'mixed' for several different ones, 'start'/'end'.
 function splitCommands(tokens) {
-  const newCommand = () => ({ words: [], redirectTargets: [], heredocs: [], hereStrings: [], before: 'start', after: 'end' });
+  const newCommand = () => ({ words: [], redirectTargets: [], inputs: [], heredocs: [], hereStrings: [], before: 'start',
+    after: 'end' });
   const all = [];
   let current = newCommand();
   for (let index = 0; index < tokens.length; index++) {
@@ -591,6 +619,12 @@ function splitCommands(tokens) {
       const target = tokens[index + 1];
       if (target && target.type === 'word') {
         current.redirectTargets.push(target.value);
+        index++;
+      }
+    } else if (token.type === 'op' && token.value === 'input') {
+      const source = tokens[index + 1];
+      if (source && source.type === 'word') {
+        current.inputs.push(source.value);
         index++;
       }
     } else if (token.type === 'op' && token.value === 'herestring') {
@@ -613,8 +647,8 @@ function splitCommands(tokens) {
       operators.push(item);
       return;
     }
-    if (item.words.length === 0 && item.redirectTargets.length === 0 && item.heredocs.length === 0
-      && item.hereStrings.length === 0) return;
+    if (item.words.length === 0 && item.redirectTargets.length === 0 && item.inputs.length === 0
+      && item.heredocs.length === 0 && item.hereStrings.length === 0) return;
     const link = operators.length > 0 && operators.every(operator => operator === operators[0]) ? operators[0] : 'mixed';
     const previous = commands[commands.length - 1];
     if (previous) previous.after = link;
@@ -992,6 +1026,8 @@ function isSecretFile(word) {
 // The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first
 // positional unless -e/-f gives it, and every -e value), so rg id_rsa src only searches for the text.
 function secretReadCandidates(name, args) {
+  // rg --files lists file names and reads no content
+  if (name === 'rg' && args.includes('--files')) return [];
   const syntax = PATTERN_FIRST_COMMANDS.get(name);
   if (!syntax) return args;
   let patternGiven = args.some(arg => syntax.patternFlags.has(arg) || syntax.fileFlags.has(arg)
@@ -1011,6 +1047,10 @@ function secretReadCandidates(name, args) {
     }
   }
   return candidates;
+}
+
+function secretReadBlocked() {
+  stop('never read secrets from the shell', 'leave secret files to me ("Steps only I can do")');
 }
 
 function stopByNameBlocked() {
@@ -1135,9 +1175,7 @@ function checkCommand(name, args, context) {
   // the anywhere rules see only unquoted text; a quoted "--no-verify" or "--watch" reaches the program all the same
   if (args.some(arg => NO_VERIFY_WORD.test(arg))) stop('--no-verify skips the hooks', 'fix the hook failure');
   if (args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
-  if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) {
-    stop('never read secrets from the shell', 'leave secret files to me ("Steps only I can do")');
-  }
+  if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
@@ -1221,6 +1259,8 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
 
 function analyzeCommand(command, runsAsScript, context, depth) {
   command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
+  // < .env feeds the secret to any command
+  if (command.inputs.some(isSecretFile)) secretReadBlocked();
   const words = command.words.map(token => token.value);
   const wrapped = { text: null, dialect: null };
   const start = commandStart(words, wrapped);
@@ -1228,7 +1268,8 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
     if (name === '.' && context.dialect === 'powershell' && start + 1 < words.length) {
-      const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], heredocs: [], hereStrings: [] };
+      const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], inputs: [], heredocs: [],
+        hereStrings: [] };
       analyzeCommand(dotSourced, runsAsScript, context, depth);
       return;
     }
