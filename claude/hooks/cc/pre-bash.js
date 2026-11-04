@@ -1396,6 +1396,21 @@ function isNestedCommandFlag(shell, word) {
   return NESTED_COMMAND_FLAGS.has(word.toLowerCase()) || (POSIX_SHELLS.has(shell) && GROUPED_COMMAND_FLAG.test(word));
 }
 
+// pwsh/powershell take any unambiguous prefix of -Command (-c, -com, ...) and of -EncodedCommand (-e, -ec, -enc, ...).
+// -Command is followed by the command text; -EncodedCommand by base64 (UTF-16LE) that decodes to it.
+function powershellCommandFlag(word) {
+  const flag = word.toLowerCase();
+  if (flag.length >= 2 && '-command'.startsWith(flag)) return 'command';
+  if (flag.length >= 2 && '-encodedcommand'.startsWith(flag)) return 'encoded';
+  return null;
+}
+
+// Decodes a -EncodedCommand base64 (UTF-16LE) argument and analyses it as PowerShell.
+function analyzeEncodedCommand(word, context, depth) {
+  const decoded = Buffer.from(word, 'base64').toString('utf16le');
+  if (decoded) analyzeText(decoded, context, depth + 1, 'powershell');
+}
+
 function shellDialect(shell) {
   if (shell === 'cmd') return 'cmd';
   if (shell === 'pwsh' || shell === 'powershell') return 'powershell';
@@ -1405,13 +1420,23 @@ function shellDialect(shell) {
 // bash -c '...', bash -lc '...', cmd /c ..., pwsh -Command ..., "$SHELL" -c ... : the rest after a shell word and
 // its flag is a command of its own, in that shell's syntax. A variable as the command word is taken for a POSIX shell.
 function analyzeNestedShell(words, context, depth) {
-  const start = commandStart(words);
+  const start = commandStart(words, null, context.dialect);
   for (let shellIndex = 0; shellIndex < words.length; shellIndex++) {
     const shell = shellIndex === start && VARIABLE_WORD.test(words[shellIndex]) ? 'sh' : commandName(words[shellIndex]);
     if (!SHELL_PROGRAMS.has(shell)) continue;
-    const flagIndex = words.findIndex((word, index) => index > shellIndex && isNestedCommandFlag(shell, word));
+    const isPowershell = shell === 'pwsh' || shell === 'powershell';
+    let flagIndex = -1;
+    let encoded = false;
+    for (let index = shellIndex + 1; index < words.length; index++) {
+      const powershellFlag = isPowershell ? powershellCommandFlag(words[index]) : null;
+      if (powershellFlag === 'encoded') { flagIndex = index; encoded = true; break; }
+      if (powershellFlag === 'command' || isNestedCommandFlag(shell, words[index])) { flagIndex = index; break; }
+    }
     if (flagIndex < 0) continue;
-    if (flagIndex + 1 < words.length) analyzeText(words.slice(flagIndex + 1).join(' '), context, depth + 1, shellDialect(shell));
+    if (flagIndex + 1 < words.length) {
+      if (encoded) analyzeEncodedCommand(words[flagIndex + 1], context, depth);
+      else analyzeText(words.slice(flagIndex + 1).join(' '), context, depth + 1, shellDialect(shell));
+    }
     return;
   }
 }

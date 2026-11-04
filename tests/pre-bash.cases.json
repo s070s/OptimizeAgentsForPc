@@ -494,5 +494,15 @@
   { "tool": "PowerShell", "command": "echo ‘x’; git reset --hard", "expect": 2 },
   { "tool": "PowerShell", "command": "echo ‘git stash’", "expect": 0 },
   { "tool": "PowerShell", "command": "echo “git stash”", "expect": 0 },
-  { "tool": "Bash", "command": "echo “git stash”", "expect": 0 }
+  { "tool": "Bash", "command": "echo “git stash”", "expect": 0 },
+
+  { "tool": "Bash", "command": "pwsh -NoProfile -comm 'git stash'", "expect": 2 },
+  { "tool": "Bash", "command": "pwsh -com 'git reset --hard'", "expect": 2 },
+  { "tool": "PowerShell", "command": "powershell -Comman 'git stash'", "expect": 2 },
+  { "tool": "Bash", "command": "pwsh -EncodedCommand ZwBpAHQAIABzAHQAYQBzAGgA", "expect": 2 },
+  { "tool": "Bash", "command": "pwsh -enc ZwBpAHQAIAByAGUAcwBlAHQAIAAtAC0AaABhAHIAZAA=", "expect": 2 },
+  { "tool": "Bash", "command": "pwsh -e ZwBpAHQAIABzAHQAYQBzAGgA", "expect": 2 },
+  { "tool": "PowerShell", "command": "pwsh -EncodedCommand RwBlAHQALQBEAGEAdABlAA==", "expect": 0 },
+  { "tool": "Bash", "command": "pwsh -com 'Get-Date'", "expect": 0 },
+  { "tool": "Bash", "command": "pwsh -File script.ps1", "expect": 0 }
 ]
