@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # usage: MAIN=<main checkout> par_run.sh <worktree> <P> <outfile> '<command template with {}>' key [key...]
-# Runs the template once per key ({} replaced by the key), P at a time, inside <worktree>.
+# Runs the template once per key ({} becomes "$1", the key as one quoted argument; write {} unquoted in the template),
+# P at a time, inside <worktree>.
 #   example: par_run.sh "$WT" 3 /tmp/item7.txt 'npx tsx --test {}' src/lib/a.test.ts src/lib/b.test.ts
 # A per-key lock ($TMPDIR/par_run_locks/<key>) stops two worktrees running the SAME test at once when tests
 # share on-disk state (save files, ports, a dev DB). Refuses the main checkout (stale caches there made
@@ -19,16 +20,18 @@ logd=$tmp/par_run_logs/$(basename "$wt"); mkdir -p "$logd" "$tmp/par_run_locks"
 jobs=$(mktemp); printf '%s\n' "$@" > "$jobs"
 run_one() {
   key=$1; wt=$2; out=$3; logd=$4; tmpl=$5; tmp=$6
-  name=$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_')
+  # The checksum of the full key keeps "a b" and "a_b" (same sanitized text) in different log and lock names.
+  name=$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_')-$(printf '%s' "$key" | cksum | cut -d' ' -f1)
   lock=$tmp/par_run_locks/$name
   while ! mkdir "$lock" 2>/dev/null; do
     age=$(( $(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s) ))
     [ "$age" -gt 900 ] && rmdir "$lock" 2>/dev/null
     sleep 3
   done
-  cmd=${tmpl//\{\}/$key}
+  # The key travels as $1, never inside the code string: spaces and shell metacharacters in it stay plain text.
+  cmd=${tmpl//\{\}/\"\$1\"}
   t0=$(date +%s)
-  (cd "$wt" && timeout --kill-after=10 "${RUN_TIMEOUT:-300}" bash -c "$cmd" < /dev/null > "$logd/$name.log" 2>&1)
+  (cd "$wt" && timeout --kill-after=10 "${RUN_TIMEOUT:-300}" bash -c "$cmd" _ "$key" < /dev/null > "$logd/$name.log" 2>&1)
   rc=$?
   rmdir "$lock" 2>/dev/null
   err=0
