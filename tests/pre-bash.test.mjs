@@ -164,8 +164,35 @@ for (const [label, joiner] of [['|', ' | '], [';', ' ; '], ['&&', ' && ']]) {
 }
 
 test('a command over the size cap is blocked rather than risk a timeout', () => {
-  const command = `${'echo x | '.repeat(8000)}git stash`;
+  // harmless commands only, so the block can come from the cap alone
+  const command = 'echo x; '.repeat(9000);
   assert.ok(command.length > 64 * 1024);
   const result = runHook(command);
   assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /too large to check/);
+});
+
+// Inputs that once hung the hook (a timed-out hook lets the command run): each must end quickly, blocked or not.
+const HANG_INPUTS = [
+  ['PowerShell', "$a = @'\ntext\n'@\n$b = @'"],
+  ['PowerShell', '"@ #"\n@"'],
+  ['Bash', `cat ${'*'.repeat(30)}b`],
+  ['Bash', Array.from({ length: 2000 }, () => `${'*'.repeat(30)}b`).join(' ').replace(/^/, 'cat ')],
+  ['PowerShell', '{'.repeat(65000)],
+  ['PowerShell', '{\n'.repeat(32000)],
+  ['Bash', '{ '.repeat(32000)],
+];
+for (const [tool, command] of HANG_INPUTS) {
+  test(`ends within 2 s: ${tool} ${JSON.stringify(command.slice(0, 40))}`, () => {
+    const started = performance.now();
+    const result = runHook(command, { tool });
+    assert.ok(performance.now() - started < 2000, `took ${(performance.now() - started).toFixed(0)} ms`);
+    assert.notEqual(result.status, null, 'the hook was killed');
+  });
+}
+
+test('a bracket nest deeper than the cap is blocked', () => {
+  const result = runHook(`echo ${'('.repeat(150)}`);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /too deep to check/);
 });

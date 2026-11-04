@@ -10,6 +10,19 @@ const HOOK = 'pre-bash';
 const MAX_NESTING = 5;
 // A command longer than this is blocked rather than risk the 10 s hook timeout analysing it.
 const MAX_COMMAND_BYTES = 64 * 1024;
+// The lexer's cost grows with the square of the bracket depth; real commands stay far below this.
+const MAX_BRACKET_DEPTH = 100;
+
+// The deepest run of open ( { [ in the raw text (quotes ignored: only an extreme depth matters).
+function bracketDepth(text) {
+  let depth = 0;
+  let deepest = 0;
+  for (const char of text) {
+    if (char === '(' || char === '{' || char === '[') deepest = Math.max(deepest, ++depth);
+    else if ((char === ')' || char === '}' || char === ']') && depth > 0) depth--;
+  }
+  return deepest;
+}
 const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')', '{', '}']);
 // cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
 const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k', '//c', '//k']);
@@ -84,7 +97,7 @@ const GIT_ALIAS = /^alias\./i;
 // git -c include.path=<file> / includeIf.<cond>.path=<file> pulls in a config file that can set hooks or aliases.
 const GIT_INCLUDE_PATH = /^include(if\.[^=]*)?\.path(=|$)/i;
 // GIT_CONFIG, GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM point git at a whole config file (not GIT_CONFIG_COUNT/KEY/VALUE).
-const GIT_CONFIG_FILE_ENV = /\bGIT_CONFIG(_GLOBAL|_SYSTEM)?\s*=/;
+const GIT_CONFIG_FILE_ENV = /^(GIT_CONFIG(_GLOBAL|_SYSTEM)?=|\$env:GIT_CONFIG(_GLOBAL|_SYSTEM)?(=|$))/i;
 const CONFIG_ENV_PREFIX = '--config-env=';
 // clean.requireForce set to anything but true (a --config-env variable name included): git clean then deletes
 const CLEAN_FORCE_KEY = /^clean\.requireforce$/i;
@@ -284,7 +297,10 @@ function hereStringStartsLine(text, pos) {
 function parsePowershellHereString(text, index) {
   const quoteChar = text[index + 1];
   const terminator = `${quoteChar}@`;
-  const bodyStart = text.indexOf('\n', index + 2) + 1;
+  const openerLineEnd = text.indexOf('\n', index + 2);
+  // an opener on the last line has no body; without this guard the body would start at 0 and the scan run backwards
+  if (openerLineEnd < 0) return { interpolated: quoteChar === '"', bodyStart: text.length, bodyEnd: text.length, end: text.length };
+  const bodyStart = openerLineEnd + 1;
   let bodyEnd = text.length;
   let end = text.length;
   for (let lineStart = bodyStart; lineStart <= text.length;) {
@@ -1213,26 +1229,44 @@ function checkGit(args, context) {
 const SECRET_NAME_SAMPLES = ['.env', '.env.local', '.env.production', '.envrc', 'mise.local.toml', 'cert.pem',
   'server.key', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
 const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.json', 'notes.txt', 'config.yaml',
-  'styles.css', 'app.ts'];
+  'styles.css', 'app.ts', 'cargo.toml', 'pyproject.toml', 'mise.toml', '.bashrc', '.npmrc', 'settings.local',
+  'a-very-long-file-name.txt'];
 
-// A shell glob (* any run, ? one character) as a case-insensitive regex anchored to the whole name.
-function globToRegExp(glob) {
-  let pattern = '';
-  for (const char of glob) {
-    if (char === '*') pattern += '[^/]*';
-    else if (char === '?') pattern += '[^/]';
-    else pattern += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+// Shell glob match (* any run, ? one character), case-insensitive, over the whole name. A two-pointer match that
+// backtracks only to the last *, so a word of many stars stays linear instead of the exponential cost of a regex.
+function globMatches(glob, name) {
+  const pattern = glob.toLowerCase();
+  const text = name.toLowerCase();
+  let patternIndex = 0;
+  let textIndex = 0;
+  let starIndex = -1;
+  let starTextIndex = 0;
+  while (textIndex < text.length) {
+    const char = pattern[patternIndex];
+    if (char === '?' || (char !== undefined && char !== '*' && char === text[textIndex])) {
+      patternIndex++;
+      textIndex++;
+    } else if (char === '*') {
+      starIndex = patternIndex++;
+      starTextIndex = textIndex;
+    } else if (starIndex >= 0) {
+      patternIndex = starIndex + 1;
+      textIndex = ++starTextIndex;
+    } else {
+      return false;
+    }
   }
-  return new RegExp(`^${pattern}$`, 'i');
+  while (pattern[patternIndex] === '*') patternIndex++;
+  return patternIndex === pattern.length;
 }
 
 // True when a glob word (cat .e*, cat ~/.ssh/id_*, cat *.pem) could match a secret name but no everyday file, so a
-// catch-all such as * or .* is not treated as a secret read.
+// catch-all such as * or .* is not treated as a secret read. Only the last path part is matched.
 function globCouldMatchSecret(name) {
   if (!/[*?]/.test(name)) return false;
-  const regex = globToRegExp(name);
-  return SECRET_NAME_SAMPLES.some(sample => regex.test(sample))
-    && !NON_SECRET_NAME_SAMPLES.some(sample => regex.test(sample));
+  const lastPart = name.split(/[\\/]/).pop();
+  return SECRET_NAME_SAMPLES.some(sample => globMatches(lastPart, sample))
+    && !NON_SECRET_NAME_SAMPLES.some(sample => globMatches(lastPart, sample));
 }
 
 // A file name that holds secrets: .env and .env.* (not the templates), .envrc, mise.local.toml, *.pem, *.key,
@@ -1305,6 +1339,11 @@ function stopTargets(args, powershell) {
     const arg = args[index];
     if (!arg.startsWith('-') || arg.length === 1) {
       targets.push(arg);
+      continue;
+    }
+    // Stop-Process -Id <n>: the value is the target PID, not a skipped option value
+    if (powershell && /^-id$/i.test(arg) && index + 1 < args.length) {
+      targets.push(args[++index]);
       continue;
     }
     const takesValue = powershell ? takesProcessValue(arg) : KILL_VALUE_FLAGS.has(arg);
@@ -1742,7 +1781,12 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (GIT_CONFIG_ENVIRONMENT.test(dequoted)) {
     stop('GIT_CONFIG_* variables would set core.hooksPath, an alias or clean.requireForce', 'run the git command itself');
   }
-  if (GIT_CONFIG_FILE_ENV.test(dequoted) && /(^|[\s;&|(])git\b/i.test(dequoted)) {
+  // only an assignment word (GIT_CONFIG_GLOBAL=x, PowerShell $env:GIT_CONFIG_GLOBAL), not the same text inside a
+  // commit message or a search pattern
+  // that a git command after it would read (git log -S "GIT_CONFIG_GLOBAL=" has the text after git)
+  const setsConfigFile = tokens.some((token, index) => GIT_CONFIG_FILE_ENV.test(token.value || '')
+    && tokens.slice(index + 1).some(later => /^git(\.exe)?$/i.test(later.value || '')));
+  if (setsConfigFile) {
     stop('GIT_CONFIG, GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM points git at a config file the hook cannot see',
       'run the git command itself');
   }
@@ -1781,6 +1825,10 @@ lib.main(HOOK, input => {
   if (typeof command !== 'string' || command.trim() === '') return;
   if (command.length > MAX_COMMAND_BYTES) {
     lib.block(HOOK, `the command is over ${MAX_COMMAND_BYTES / 1024} KB, too large to check before the hook times out`,
+      'split it into smaller commands');
+  }
+  if (bracketDepth(command) > MAX_BRACKET_DEPTH) {
+    lib.block(HOOK, `the command nests brackets more than ${MAX_BRACKET_DEPTH} deep, too deep to check before the hook times out`,
       'split it into smaller commands');
   }
   const cwd = lib.field(input, 'cwd');
