@@ -3,7 +3,7 @@
 # Moves the main checkout's BASE branch to <branch> under a short global lock (seconds: never run tests inside it).
 # Optimistic protocol: the caller rebases and tests OUTSIDE the lock; here we only check that <branch> already
 # contains BASE and move the pointer. If someone merged meanwhile -> exit 12 (rebase, retest, retry).
-# LOCAL_FILES: files with UNCOMMITTED machine-local edits in the main checkout (e.g. editor plugin hunks) that a
+# LOCAL_FILES: one path per line (newline-separated, so names with spaces work; a single path needs no newline): files with UNCOMMITTED machine-local edits in the main checkout (e.g. editor plugin hunks) that a
 # fast-forward touching them would refuse to overwrite: their diff is saved, the file restored, the merge done,
 # and the diff re-applied and unstaged.
 # Exit: 0 "MERGED <tip>" | 10 merge failed | 11 MISSING_REF (branch or base does not exist) or MERGE_BASE_FAILED |
@@ -35,12 +35,14 @@ git merge-base --is-ancestor "$base" "$br"; ancestor=$?
 [ "$ancestor" -ne 0 ] && { echo "MERGE_BASE_FAILED: git merge-base could not compare $base and $br"; exit 11; }
 
 saved=()
-for f in ${LOCAL_FILES:-}; do
-  if git diff --name-only "$base" "$br" | grep -qxF "$f" && ! git diff --quiet -- "$f"; then
-    p=$tmp/merge_item_${key}_$(printf '%s' "$f" | tr '/ ' '__').patch
+# One file per line, so a name with spaces stays whole; blank lines are skipped.
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if git diff --name-only "$base" "$br" | grep -qxF -- "$f" && ! git diff --quiet -- "$f"; then
+    p=$tmp/merge_item_${key}_$(printf '%s' "$f" | tr -c 'A-Za-z0-9._-' '_')_$(printf '%s' "$f" | cksum | cut -d' ' -f1).patch
     git diff -- "$f" > "$p" && git checkout -- "$f" && saved+=("$f|$p")
   fi
-done
+done <<< "${LOCAL_FILES:-}"
 restore() {
   local rc=0 e f p
   for e in "${saved[@]}"; do
