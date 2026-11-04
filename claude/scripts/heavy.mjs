@@ -163,7 +163,8 @@ function shellFor(usePwsh, command, gitBash) {
 function logPathFor(command) {
   const firstWord = path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
   const stamp = lib.localIso(new Date()).replace(/[:]/g, '').replace('T', '-');
-  return path.join(LOG_DIR, `${stamp}-${firstWord}.log`);
+  // the PID keeps two jobs started in the same second with the same first word from sharing one log
+  return path.join(LOG_DIR, `${stamp}-${process.pid}-${firstWord}.log`);
 }
 
 // Below-normal priority for this process before the job starts: the job and all its children inherit it,
