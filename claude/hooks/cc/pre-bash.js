@@ -52,6 +52,8 @@ const POWERSHELL_CAST_WORD = /^\[[\w.]+\]$/;
 // Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
 const HEAVY_SCRIPT = 'heavy.mjs';
 const MISE_EXEC_WORDS = new Set(['x', 'exec']);
+// wsl [flags] <command>: wsl runs the rest as a command; these flags take a value before it.
+const WSL_VALUE_FLAGS = ['-d', '--distribution', '-u', '--user', '--cd', '--shell-type'];
 // Start-Process git -ArgumentList 'stash' runs git stash; saps and start are its PowerShell aliases.
 const START_PROCESS_COMMANDS = new Set(['start-process', 'saps', 'start']);
 // Start-Process parameters that take a value, so the value is not mistaken for the file or an argument.
@@ -859,6 +861,8 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
       const separator = words.indexOf('--', index + 2);
       if (separator < 0) return index;
       index = separator + 1;
+    } else if (word === 'wsl') {
+      index = skipFlags(words, index + 1, WSL_VALUE_FLAGS);
     } else if (['time', 'command', 'exec', 'nohup', 'winpty'].includes(word)) {
       index = skipFlags(words, index + 1, []);
     } else if (word === 'sudo') {
@@ -1110,6 +1114,9 @@ function discardsChanges(subcommand, rest, cleanForceOff) {
     return hasGitFlag(rest, '--force', 3, 'f') || (cleanForceOff && !hasGitFlag(rest, '--dry-run', 3, 'n'));
   }
   if (subcommand === 'switch') return hasGitFlag(rest, '--force', 7, 'f') || hasGitFlag(rest, '--discard-changes', 4);
+  // checkout-index -a/-f and read-tree -u --reset overwrite working-tree files
+  if (subcommand === 'checkout-index') return hasGitFlag(rest, '--force', 3, 'f') || hasGitFlag(rest, '--all', 3, 'a');
+  if (subcommand === 'read-tree') return rest.includes('-u') && hasGitFlag(rest, '--reset', 4);
   return false;
 }
 
@@ -1385,7 +1392,9 @@ function checkCommand(name, args, context) {
     stop('Get-ChildItem -Recurse is blocked', withInstallHint('fd'));
   }
   if (['grep', 'egrep', 'fgrep'].includes(name)
-    && (shortFlags.some(flag => /[rR]/.test(flag)) || lowerArgs.some(arg => arg === '--recursive' || arg === '--dereference-recursive'))) {
+    && (shortFlags.some(flag => /[rR]/.test(flag))
+      || lowerArgs.some((arg, index) => arg === '--recursive' || arg === '--dereference-recursive'
+        || arg === '--directories=recurse' || (arg === '-d' && lowerArgs[index + 1] === 'recurse')))) {
     stop('recursive grep is blocked', 'rg');
   }
   if (name === 'wc') stop('wc is blocked', withInstallHint('rg -c or tokei'));
@@ -1397,6 +1406,7 @@ function checkCommand(name, args, context) {
   // the anywhere rules see only unquoted text; a quoted "--watch" reaches the program all the same
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
+  if (name === 'tsc' && args.includes('-w')) stop('watch mode never ends', 'tsc once (no -w)');
   if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();

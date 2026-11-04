@@ -582,5 +582,17 @@
   { "tool": "Bash", "command": "GIT_CONFIG=/tmp/x git status", "expect": 2 },
   { "tool": "PowerShell", "command": "$env:GIT_CONFIG_SYSTEM = '/tmp/x'; git commit", "expect": 2 },
   { "tool": "Bash", "command": "GIT_CONFIG_GLOBAL=/tmp/x node a.js", "expect": 0 },
-  { "tool": "Bash", "command": "git -c core.editor=vim status", "expect": 0 }
+  { "tool": "Bash", "command": "git -c core.editor=vim status", "expect": 0 },
+
+  { "tool": "Bash", "command": "wsl git stash", "expect": 2 },
+  { "tool": "Bash", "command": "wsl -e git reset --hard", "expect": 2 },
+  { "tool": "Bash", "command": "wsl -d Ubuntu find /", "expect": 2 },
+  { "tool": "Bash", "command": "wsl -u root node a.js", "expect": 0 },
+  { "tool": "Bash", "command": "git checkout-index -a -f", "expect": 2 },
+  { "tool": "Bash", "command": "git read-tree -u --reset HEAD", "expect": 2 },
+  { "tool": "Bash", "command": "git read-tree HEAD", "expect": 0 },
+  { "tool": "Bash", "command": "grep -d recurse foo .", "expect": 2 },
+  { "tool": "Bash", "command": "grep --directories=recurse foo .", "expect": 2 },
+  { "tool": "Bash", "command": "tsc -w", "expect": 2 },
+  { "tool": "Bash", "command": "tsc --noEmit", "expect": 0 }
 ]
