@@ -1433,10 +1433,14 @@ function analyzeNestedShell(words, context, depth) {
       if (powershellFlag === 'command' || isNestedCommandFlag(shell, words[index])) { flagIndex = index; break; }
     }
     if (flagIndex < 0) continue;
-    if (flagIndex + 1 < words.length) {
-      if (encoded) analyzeEncodedCommand(words[flagIndex + 1], context, depth);
-      else analyzeText(words.slice(flagIndex + 1).join(' '), context, depth + 1, shellDialect(shell));
+    if (encoded) {
+      if (flagIndex + 1 < words.length) analyzeEncodedCommand(words[flagIndex + 1], context, depth);
+      return;
     }
+    // bash -c -- 'git stash': a -- ends the options, so the command is the word after it, not the -- itself.
+    let commandIndex = flagIndex + 1;
+    if (words[commandIndex] === '--') commandIndex++;
+    if (commandIndex < words.length) analyzeText(words.slice(commandIndex).join(' '), context, depth + 1, shellDialect(shell));
     return;
   }
 }

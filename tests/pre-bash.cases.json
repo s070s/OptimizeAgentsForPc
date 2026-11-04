@@ -504,5 +504,11 @@
   { "tool": "Bash", "command": "pwsh -e ZwBpAHQAIABzAHQAYQBzAGgA", "expect": 2 },
   { "tool": "PowerShell", "command": "pwsh -EncodedCommand RwBlAHQALQBEAGEAdABlAA==", "expect": 0 },
   { "tool": "Bash", "command": "pwsh -com 'Get-Date'", "expect": 0 },
-  { "tool": "Bash", "command": "pwsh -File script.ps1", "expect": 0 }
+  { "tool": "Bash", "command": "pwsh -File script.ps1", "expect": 0 },
+
+  { "tool": "Bash", "command": "bash -c -- 'git stash'", "expect": 2 },
+  { "tool": "Bash", "command": "sh -c -- 'git reset --hard'", "expect": 2 },
+  { "tool": "Bash", "command": "zsh -c -- 'find /'", "expect": 2 },
+  { "tool": "Bash", "command": "bash -lc -- 'git stash'", "expect": 2 },
+  { "tool": "Bash", "command": "bash -c -- 'echo ok'", "expect": 0 }
 ]
