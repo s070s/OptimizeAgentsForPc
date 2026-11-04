@@ -78,8 +78,9 @@ def main():
     if staged:
         for f in staged_files():
             shown = subprocess.run(["git", "show", f":{f}"], capture_output=True)
-            if shown.returncode != 0 or not shown.stdout:
-                print(f"BAD  {f}: git show :{f} returned nothing (cannot check the staged version)")
+            # An empty stdout with exit 0 is a legitimately empty file (.gitkeep); only a git failure is an error.
+            if shown.returncode != 0:
+                print(f"BAD  {f}: git show :{f} failed (cannot check the staged version)")
                 ok = False
                 continue
             ok &= check(f"(index) {f}", shown.stdout)

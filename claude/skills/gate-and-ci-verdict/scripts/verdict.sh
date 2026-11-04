@@ -9,8 +9,9 @@
 # Defaults: -t ${VERDICT_TIMEOUT:-300}, -e "${VERDICT_ERROR_RE}" (empty = no marker check).
 set -uo pipefail
 t=${VERDICT_TIMEOUT:-300}; err=${VERDICT_ERROR_RE:-}; pass=""; log=""; allow_zero=0
-# Totals that mean "nothing ran" in common runners. "0 passed;" is left out: cargo prints it for every target without tests.
-ZERO_TESTS_RE='^# tests 0$|Tests:[[:space:]]+0 total|^Ran 0 tests|collected 0 items|no tests? (found|ran|to run|are available|is available)|no test files found|(^|[^0-9.])0 (tests? )?(passing|passed)([^;]|$)'
+# Totals that mean "nothing ran" in common runners. "0 passed;" is left out: cargo prints it for every target without
+# tests; so is "no tests to run": go test prints it for every package a -run filter does not match.
+ZERO_TESTS_RE='^# tests 0$|Tests:[[:space:]]+0 total|^Ran 0 tests|collected 0 items|no tests? (found|ran|are available|is available)|no test files found|(^|[^0-9.])0 (tests? )?(passing|passed)([^;]|$)'
 while [ $# -gt 0 ]; do
   case $1 in
     -t) t=$2; shift 2 ;;

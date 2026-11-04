@@ -180,8 +180,8 @@ test('text_health --staged checks staged names with spaces and non-ASCII, and fa
   assert.equal(git('reset', '-q').status, 0);
   assert.equal(git('add', '--', 'empty.md').status, 0);
   const emptyResult = runPython([TEXT_HEALTH, '--staged'], { cwd: repo });
-  assert.equal(emptyResult.status, 1, 'an empty git show is an error, not ok');
-  assert.match(emptyResult.stdout, /BAD .*empty\.md/);
+  assert.equal(emptyResult.status, 0, `an empty staged file (.gitkeep) is ok: ${emptyResult.stdout}`);
+  assert.doesNotMatch(emptyResult.stdout, /BAD/);
 });
 
 // ---- gdrive_tree.py ---------------------------------------------------------------------------------------------
@@ -235,6 +235,8 @@ test('verdict.sh keeps passing runs that ran tests and keeps -p and -e working',
   assert.equal(passing.status, 0, passing.stdout);
   assert.equal(verdict(t, ['--', 'echo', '10 passed in 1s']).status, 0, '10 is not 0');
   assert.equal(verdict(t, ['--', 'echo', 'test result: ok. 0 passed; 0 failed']).status, 0, 'cargo targets without tests');
+  const goPackages = 'ok  example.com/a 0.2s\nok  example.com/b 0.01s [no tests to run]';
+  assert.equal(verdict(t, ['--', 'printf', '%s\\n', goPackages]).status, 0, 'go test -run: packages without a match');
   assert.equal(verdict(t, ['-p', '^ok$', '--', 'echo', 'ok']).status, 0);
   assert.equal(verdict(t, ['-p', '^ok$', '--', 'echo', 'nope']).status, 1);
   assert.equal(verdict(t, ['-e', 'boom', '--', 'echo', 'boom']).status, 1);
