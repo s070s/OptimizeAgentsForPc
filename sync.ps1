@@ -58,6 +58,11 @@ $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Target = Join-Path $RepoDir 'claude'
 $ForwardConfigDir = $ConfigDir.Replace('\', '/')
 $BackslashConfigDir = $ConfigDir.Replace('/', '\')
+# The config dir only as a whole path: followed by a separator, the end, or a character that does not continue a
+# folder name (space, quote, bracket, wildcard), so a sibling such as .claude-other or .claude.json keeps its path.
+$WholePathEnd = '(?=$|[\\/\s"''`;,|()<>\[\]{}*?:])'
+$ForwardConfigDirPattern = '(?i)' + [regex]::Escape($ForwardConfigDir) + $WholePathEnd
+$BackslashConfigDirPattern = '(?i)' + [regex]::Escape($BackslashConfigDir) + $WholePathEnd
 $LiveSettingsPath = Join-Path $ConfigDir 'settings.json'
 # Where Claude Code keeps what plugins.json is rebuilt from: enabledPlugins, installed plugins, marketplaces.
 $LivePluginStatePaths = @($LiveSettingsPath, (Join-Path $ConfigDir 'plugins\installed_plugins.json'), (Join-Path $ConfigDir 'plugins\known_marketplaces.json'))
@@ -129,7 +134,7 @@ function Sync-Folder([string]$Source, [string]$Destination) {
 # Replaces this PC's config-dir path by tokens in every string of a parsed JSON tree.
 function ConvertTo-PortableNode($Node) {
     if ($Node -is [string]) {
-        return $Node.Replace($ForwardConfigDir, $ForwardToken, [StringComparison]::OrdinalIgnoreCase).Replace($BackslashConfigDir, $BackslashToken, [StringComparison]::OrdinalIgnoreCase)
+        return [regex]::Replace([regex]::Replace($Node, $ForwardConfigDirPattern, $ForwardToken), $BackslashConfigDirPattern, $BackslashToken)
     }
     if ($Node -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
