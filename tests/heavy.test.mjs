@@ -18,6 +18,7 @@ const NO_SLOT_EXIT_CODE = 75;
 const DEAD_PID = 999991;
 const USAGE_EXIT_CODE = 2;
 const START_FAILED_EXIT_CODE = 127;
+const MAX_DURATION_LINES = 2000;
 
 let testDir;
 let tempDir;
@@ -165,6 +166,25 @@ test('heavy: a shell that cannot start gives exit 127 and says why', () => {
   const result = spawnSync(process.execPath, [HEAVY, '--pwsh', '--', 'Write-Output never'], { env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
   assert.equal(result.status, START_FAILED_EXIT_CODE, result.stdout + result.stderr);
   assert.match(result.stdout, /could not start pwsh/);
+});
+
+test('heavy: durations.jsonl keeps the last lines and no command line', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const durationsPath = path.join(tempDir, 'claude', 'durations.jsonl');
+  // lines as an older heavy.mjs wrote them, with the whole command line
+  const olderLine = JSON.stringify({ at: '2026-01-01T00:00:00.000Z', command: 'deploy --token=older-secret-value', seconds: 1, exitCode: 0 });
+  fs.writeFileSync(durationsPath, `${olderLine}\n`.repeat(MAX_DURATION_LINES + 5));
+  const result = runHeavy(['--', 'echo', 'newer-secret-value']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const text = fs.readFileSync(durationsPath, 'utf8');
+  assert.doesNotMatch(text, /secret-value/);
+  const lines = text.trim().split('\n');
+  assert.equal(lines.length, MAX_DURATION_LINES);
+  assert.equal(JSON.parse(lines[0]).program, 'deploy');
+  const newest = JSON.parse(lines.at(-1));
+  assert.equal(newest.program, 'echo');
+  assert.match(newest.commandHash, /^[0-9a-f]{12}$/);
+  assert.equal(newest.exitCode, 0);
 });
 
 test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {

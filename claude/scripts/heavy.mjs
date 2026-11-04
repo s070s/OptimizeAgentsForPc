@@ -6,6 +6,7 @@
 // slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
 // not be started.
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,6 +41,9 @@ const RENAME_RETRY_MS = 50;
 const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
 const LOG_DIR = path.join(lib.TEMP_DIR, 'logs');
 const DURATIONS_FILE = path.join(lib.TEMP_DIR, 'durations.jsonl');
+// durations.jsonl keeps the last lines only; each names the program and a short hash of the command line.
+const MAX_DURATION_LINES = 2000;
+const COMMAND_HASH_LENGTH = 12;
 const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 
 // Quotes one word for the target shell, so `-- printf '%s' "a  b"` keeps its words as they were passed.
@@ -189,8 +193,13 @@ function shellFor(usePwsh, command, gitBash) {
   return { program: bash, args: ['-c', command] };
 }
 
+// The program name of a command line, safe for a file name.
+function firstWordOf(command) {
+  return path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+}
+
 function logPathFor(command) {
-  const firstWord = path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+  const firstWord = firstWordOf(command);
   const stamp = lib.localIso(new Date()).replace(/[:]/g, '').replace('T', '-');
   // the PID keeps two jobs started in the same second with the same first word from sharing one log
   return path.join(LOG_DIR, `${stamp}-${process.pid}-${firstWord}.log`);
@@ -259,9 +268,36 @@ function runJob(shell, logPath, onStart) {
   });
 }
 
+function commandHash(command) {
+  return crypto.createHash('sha256').update(command).digest('hex').slice(0, COMMAND_HASH_LENGTH);
+}
+
+// A line from an older heavy.mjs holds the whole command line, which can carry a token or a password: it keeps only
+// the program and the hash. A broken line is dropped.
+function redactedDurationLine(line) {
+  try {
+    const { command, ...rest } = JSON.parse(line);
+    if (typeof command !== 'string') return line;
+    return JSON.stringify({ at: rest.at, program: firstWordOf(command), commandHash: commandHash(command), ...rest });
+  } catch {
+    return null;
+  }
+}
+
+// Keeps the last MAX_DURATION_LINES lines, with older full command lines redacted; rewrites the file only then.
+function trimDurations() {
+  const lines = fs.readFileSync(DURATIONS_FILE, 'utf8').split('\n').filter(Boolean);
+  const hasCommandLines = lines.some(line => line.includes('"command":'));
+  if (lines.length <= MAX_DURATION_LINES && !hasCommandLines) return;
+  const kept = lines.slice(-MAX_DURATION_LINES).map(redactedDurationLine).filter(Boolean);
+  fs.writeFileSync(DURATIONS_FILE, kept.join('\n') + '\n');
+}
+
+// One line per run: the program and a short hash tell repeated runs of one command apart without storing it.
 function recordDuration(command, seconds, code) {
-  const entry = { at: new Date().toISOString(), command, seconds, exitCode: code };
+  const entry = { at: new Date().toISOString(), program: firstWordOf(command), commandHash: commandHash(command), seconds, exitCode: code };
   fs.appendFileSync(DURATIONS_FILE, JSON.stringify(entry) + '\n');
+  trimDurations();
 }
 
 async function main() {
