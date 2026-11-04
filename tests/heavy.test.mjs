@@ -18,6 +18,7 @@ const NO_SLOT_EXIT_CODE = 75;
 const DEAD_PID = 999991;
 const USAGE_EXIT_CODE = 2;
 const START_FAILED_EXIT_CODE = 127;
+const HOUR_MS = 60 * 60 * 1000;
 const MAX_DURATION_LINES = 2000;
 
 let testDir;
@@ -104,6 +105,30 @@ test('heavy: removes stale locks and leaves none behind', async () => {
   } finally {
     spawnSync('taskkill', ['/PID', String(unrelated.pid), '/T', '/F'], { stdio: 'ignore' });
     await unrelatedDone;
+  }
+});
+
+// A node process that only waits, standing in for an unrelated node program that got a dead job's PID.
+function startIdleNode(seconds) {
+  const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${seconds * 1000})`], { stdio: 'ignore', windowsHide: true });
+  const done = new Promise(resolve => child.on('close', resolve));
+  return { child, done };
+}
+
+test('heavy: a lock whose PID now belongs to another node process does not hold the slot', async () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  const idle = startIdleNode(30);
+  try {
+    // the dead owner started long before this node process did
+    const lockPath = path.join(lockDir(), `${idle.child.pid}.lock`);
+    fs.writeFileSync(lockPath, JSON.stringify({ ownerPid: idle.child.pid, startedAt: Date.now() - HOUR_MS, takenAt: 1, running: true }));
+    const result = runHeavy(['--', 'echo ran'], { HEAVY_MAX_WAIT_MS: '3000' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(!fs.existsSync(lockPath), 'the stale lock should be removed');
+  } finally {
+    idle.child.kill();
+    await idle.done;
   }
 });
 

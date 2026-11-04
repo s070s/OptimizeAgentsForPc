@@ -31,6 +31,9 @@ const USAGE_EXIT_CODE = 2;
 const START_FAILED_EXIT_CODE = 127;
 const KNOWN_OPTIONS = ['--pwsh'];
 const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] -- <command>';
+// A lock's stored owner start time and the one Windows reports differ by the moment node needs to start up.
+const START_TIME_TOLERANCE_MS = 3000;
+const START_TIME_TIMEOUT_MS = 15000;
 const TAIL_LINES = 20;
 const BYTES_PER_GB = 1024 ** 3;
 const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
@@ -94,28 +97,55 @@ function readLock(lockPath) {
   }
 }
 
-// A lock holds while its heavy.mjs still runs. Checking the image (node.exe), not only the PID, keeps a PID
-// Windows reused for another program from holding a slot. A job whose heavy.mjs was killed hard runs on outside
-// any slot (Git Bash's launcher exits, so its real shell cannot be followed); the CPU check still waits for it.
-function lockHolds(lock, images) {
-  return Boolean(lock && images.get(lock.ownerPid) === 'node.exe');
+// This process's start time in ms since 1970, on the clock Windows reports for every process.
+function ownStartTime() {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+// Start time (ms since 1970) of each running process among the PIDs, in one PowerShell call. A PID missing from the
+// result is unknown (the call failed, or the process just ended).
+function startTimes(pids) {
+  const times = new Map();
+  if (pids.length === 0) return times;
+  const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f $_.Id, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true, timeout: START_TIME_TIMEOUT_MS });
+  for (const line of (result.stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().match(/^(\d+) (\d+)$/);
+    if (fields) times.set(Number(fields[1]), Number(fields[2]));
+  }
+  return times;
+}
+
+// A lock holds while its heavy.mjs still runs. Checking the image (node.exe) and the start time, not only the PID,
+// keeps a PID Windows reused for another program, or for another node process, from holding a slot. An unknown
+// start time (a lock from an older heavy.mjs, or the check failed) keeps the lock: a needless wait beats two jobs in
+// one slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real
+// shell cannot be followed); the CPU check still waits for it.
+function lockHolds(lock, images, times) {
+  if (!lock || images.get(lock.ownerPid) !== 'node.exe') return false;
+  if (typeof lock.startedAt !== 'number' || !times.has(lock.ownerPid)) return true;
+  return Math.abs(times.get(lock.ownerPid) - lock.startedAt) <= START_TIME_TOLERANCE_MS;
 }
 
 // Live locks, oldest first; locks of jobs that died without cleaning up are removed.
 function liveLocks() {
   const images = runningImages();
   const locks = [];
+  const others = [];
   for (const name of fs.readdirSync(LOCK_DIR)) {
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
-    if (lock && lock.ownerPid === process.pid) {
-      locks.push(lock);
-    } else if (lockHolds(lock, images)) {
-      locks.push(lock);
-    } else {
-      fs.rmSync(lockPath, { force: true });
-    }
+    if (lock && lock.ownerPid === process.pid) locks.push(lock);
+    else others.push({ lockPath, lock });
+  }
+  // start times only for locks whose PID still runs node.exe: usually none, or the other heavy jobs
+  const nodePids = others.filter(({ lock }) => lock && images.get(lock.ownerPid) === 'node.exe').map(({ lock }) => lock.ownerPid);
+  const times = startTimes(nodePids);
+  for (const { lockPath, lock } of others) {
+    if (lockHolds(lock, images, times)) locks.push(lock);
+    else fs.rmSync(lockPath, { force: true });
   }
   return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
 }
@@ -173,7 +203,7 @@ async function waitReason(limits) {
 }
 
 async function takeSlot(lockPath, limits) {
-  await writeLock(lockPath, { ownerPid: process.pid, takenAt: Date.now() });
+  await writeLock(lockPath, { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now() });
   const deadline = Date.now() + MAX_WAIT_MS;
   let reason = await waitReason(limits);
   while (reason) {
