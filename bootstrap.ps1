@@ -434,8 +434,24 @@ function Select-ChosenPlugin($EnabledPlugins) {
     return $EnabledPlugins
 }
 
-# Existing keys stay; the repo wins per key it defines; permission lists are unioned; the repo's own hook entries
-# replace earlier copies of themselves and leave every other hook entry alone.
+# The repo's own hook entries replace earlier copies of themselves, also in events the repo no longer defines (they
+# would run a retired or moved hook file); every other hook entry stays.
+function Merge-HookSetting($Existing, $Incoming) {
+    $hooks = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($eventName in @($hooks.Keys | Where-Object { -not $Incoming.Contains($_) })) {
+        $entries = @($hooks[$eventName])
+        $kept = @($entries | Where-Object { -not (Test-OwnHookEntry $_) })
+        if ($kept.Count -eq $entries.Count) { continue }
+        if ($kept.Count -eq 0) { $hooks.Remove($eventName) } else { $hooks[$eventName] = $kept }
+    }
+    foreach ($eventName in @($Incoming.Keys)) {
+        $kept = @(@($(if ($hooks.Contains($eventName)) { $hooks[$eventName] })) | Where-Object { -not (Test-OwnHookEntry $_) })
+        $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
+    }
+    return $hooks
+}
+
+# Existing keys stay; the repo wins per key it defines; permission lists are unioned; hooks as Merge-HookSetting says.
 function Merge-Setting($Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($key in @($Incoming.Keys)) {
@@ -457,14 +473,7 @@ function Merge-Setting($Existing, $Incoming) {
                 }
                 $merged[$key] = $permissions
             }
-            'hooks' {
-                $hooks = Merge-Dictionary $existingValue ([ordered]@{})
-                foreach ($eventName in @($Incoming[$key].Keys)) {
-                    $kept = @(@($(if ($hooks.Contains($eventName)) { $hooks[$eventName] })) | Where-Object { -not (Test-OwnHookEntry $_) })
-                    $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$key][$eventName]
-                }
-                $merged[$key] = $hooks
-            }
+            'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
             default { $merged[$key] = $Incoming[$key] }
         }
     }
