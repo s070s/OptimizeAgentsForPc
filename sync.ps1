@@ -174,7 +174,8 @@ function Get-PortableSetting {
     }
     foreach ($key in $NonPortableTopLevelKeys) { $settings.Remove($key) }
     $portable = ConvertTo-PortableNode $settings
-    $text = (($portable | ConvertTo-Json -Depth 50) + "`n") -replace "`r`n", "`n"
+    Merge-RepoSetting $portable
+    $text =(($portable | ConvertTo-Json -Depth 50) + "`n") -replace "`r`n", "`n"
     return [ordered]@{ text = $text; secretNames = $secretNames }
 }
 
@@ -186,16 +187,70 @@ function Export-Setting($Export) {
     Write-Output "settings.json exported ($($Export['secretNames'].Count) secret env key(s) left out)"
 }
 
-# Inventory plugins this PC did not install stay in plugins.json, so a sync from a lean PC does not drop them.
-function Get-UninstalledInventoryPlugin([string[]]$InstalledIds) {
-    $previousPath = Join-Path $Target 'plugins.json'
-    # the live inventory: the folder mirror copies it into the repo only after plugins.json is built
+# The repo copy of a file sync rebuilds (what the last sync wrote, or a pull); $null when there is none.
+function Read-RepoJson([string]$Name) {
+    $path = Join-Path $Target $Name
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    return Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+}
+
+function Get-InventoryPluginId {
+    # the live inventory: the folder mirror copies it into the repo only after the exports are built
     $inventoryPath = Join-Path $ConfigDir 'skills\fresh-pc-setup\inventory.json'
     if (-not (Test-Path -LiteralPath $inventoryPath)) { $inventoryPath = Join-Path $Target 'skills\fresh-pc-setup\inventory.json' }
-    if (-not (Test-Path -LiteralPath $previousPath) -or -not (Test-Path -LiteralPath $inventoryPath)) { return @() }
-    $previousPlugins = @((Get-Content -LiteralPath $previousPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10)['plugins'])
-    $inventoryIds = @((Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10)['plugins'] | ForEach-Object { $_['id'] })
-    return @($previousPlugins | Where-Object { $_['id'] -in $inventoryIds -and $_['id'] -notin $InstalledIds })
+    if (-not (Test-Path -LiteralPath $inventoryPath)) { return @() }
+    return @((Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10)['plugins'] | ForEach-Object { $_['id'] })
+}
+
+# Inventory plugins this PC did not install stay in plugins.json, so a sync from a lean PC does not drop them.
+function Get-UninstalledInventoryPlugin([string[]]$InstalledIds) {
+    $previous = Read-RepoJson 'plugins.json'
+    if ($previous -isnot [System.Collections.IDictionary]) { return @() }
+    $inventoryIds = Get-InventoryPluginId
+    return @(@($previous['plugins']) | Where-Object { $_ -and $_['id'] -in $inventoryIds -and $_['id'] -notin $InstalledIds })
+}
+
+# enabledPlugins in the repo's order: the live values, the repo's entries for inventory plugins this PC did not
+# install (bootstrap leaves unchosen ones out here, but other PCs that chose them need the entry), then live entries
+# the repo lacks.
+function Merge-RepoEnabledPlugin($Live, $Repo) {
+    $inventoryIds = Get-InventoryPluginId
+    $merged = [ordered]@{}
+    foreach ($pluginId in @($Repo.Keys)) {
+        if ($Live.Contains($pluginId)) { $merged[$pluginId] = $Live[$pluginId] }
+        elseif ($pluginId -in $inventoryIds) { $merged[$pluginId] = $Repo[$pluginId] }
+    }
+    foreach ($pluginId in @($Live.Keys)) { if (-not $merged.Contains($pluginId)) { $merged[$pluginId] = $Live[$pluginId] } }
+    return $merged
+}
+
+# A live list in the repo's order, entries the repo lacks at the end: bootstrap's union puts this PC's own rules
+# first, which would reorder the repo copy on every sync. Rules are compared case-sensitively.
+function Select-RepoOrder($Live, $Repo) {
+    $liveItems = @($Live)
+    $ordered = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in @($Repo)) { if ($item -cin $liveItems -and $item -cnotin $ordered) { $ordered.Add($item) } }
+    foreach ($item in $liveItems) { if ($item -cnotin $ordered) { $ordered.Add($item) } }
+    return , $ordered.ToArray()
+}
+
+# The parts of the portable settings whose order or lean-PC gaps would otherwise churn the repo copy.
+function Merge-RepoSetting($Portable) {
+    $repo = Read-RepoJson 'settings.json'
+    if ($repo -isnot [System.Collections.IDictionary]) { return }
+    if ($repo['enabledPlugins'] -is [System.Collections.IDictionary]) {
+        $live = if ($Portable['enabledPlugins'] -is [System.Collections.IDictionary]) { $Portable['enabledPlugins'] } else { [ordered]@{} }
+        $merged = Merge-RepoEnabledPlugin $live $repo['enabledPlugins']
+        if ($merged.Count -gt 0) { $Portable['enabledPlugins'] = $merged }
+    }
+    $livePermissions = $Portable['permissions']
+    $repoPermissions = $repo['permissions']
+    if ($livePermissions -isnot [System.Collections.IDictionary] -or $repoPermissions -isnot [System.Collections.IDictionary]) { return }
+    foreach ($key in @($livePermissions.Keys)) {
+        if ($livePermissions[$key] -is [System.Collections.IList] -and $repoPermissions[$key] -is [System.Collections.IList]) {
+            $livePermissions[$key] = Select-RepoOrder $livePermissions[$key] $repoPermissions[$key]
+        }
+    }
 }
 
 # The plugins.json text sync writes; $null when claude is not on PATH.
@@ -213,6 +268,9 @@ function Get-PortablePlugin {
         [ordered]@{ id = $plugin['id']; scope = $plugin['scope']; enabled = [bool]$plugin['enabled'] }
     }
     $portablePlugins = @($portablePlugins) + @(Get-UninstalledInventoryPlugin @($portablePlugins | ForEach-Object { $_['id'] }))
+    # by id (ordinal), so installed plugins and the ones kept from the repo copy do not trade places between PCs
+    $pluginIds = [string[]]@($portablePlugins | ForEach-Object { $_['id'] })
+    [Array]::Sort($pluginIds, $portablePlugins, [StringComparer]::Ordinal)
     $document = [ordered]@{ marketplaces = @($portableMarketplaces); plugins = @($portablePlugins) }
     $text = (($document | ConvertTo-Json -Depth 10) + "`n") -replace "`r`n", "`n"
     return [ordered]@{ text = $text; summary = "$($document.marketplaces.Count) marketplace(s), $($document.plugins.Count) plugin(s)" }

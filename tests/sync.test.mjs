@@ -184,3 +184,48 @@ test('sync: the plugin export skips a notice line printed before the JSON', { sk
   assert.deepEqual(plugins.plugins.map(plugin => plugin.id), ['tool-a@market']);
   assert.deepEqual(plugins.marketplaces.map(marketplace => marketplace.name), ['market']);
 });
+
+// A lean PC: an inventory with plugins this PC did not install, and a repo copy synced earlier from a fuller PC.
+function writeLeanPcCase(scratch, repoSettings, repoPlugins) {
+  const inventoryDir = path.join(scratch.configDir, 'skills', 'fresh-pc-setup');
+  fs.mkdirSync(inventoryDir, { recursive: true });
+  const inventory = { plugins: ['aaa@market', 'tool-a@market', 'tool-b@market'].map(id => ({ id, tier: 'optional' })) };
+  fs.writeFileSync(path.join(inventoryDir, 'inventory.json'), `${JSON.stringify(inventory, null, 2)}\n`);
+  for (const [name, document] of [['settings.json', repoSettings], ['plugins.json', repoPlugins]]) {
+    const repoPath = path.join(scratch.repoClaude, name);
+    fs.writeFileSync(repoPath, `${JSON.stringify(document, null, 2)}\n`);
+    setModifiedTime(repoPath, 2 * HOUR_MS);
+  }
+}
+
+test('sync: keeps the repo\'s enabledPlugins entries for inventory plugins this PC did not install, in the repo\'s order', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeLeanPcCase(scratch, { enabledPlugins: { 'tool-b@market': true, 'tool-a@market': true, 'gone@elsewhere': true } }, { plugins: [] });
+  writeLiveSettings(scratch, { enabledPlugins: { 'new@elsewhere': true, 'tool-a@market': false } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(scratch.repoClaude, 'settings.json'));
+  assert.deepEqual(Object.entries(settings.enabledPlugins),
+    [['tool-b@market', true], ['tool-a@market', false], ['new@elsewhere', true]]);
+});
+
+test('sync: keeps the repo\'s order of permission rules and adds new ones at the end', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeLeanPcCase(scratch, { permissions: { deny: ['Read(a)', 'Read(b)', 'Read(c)'] } }, { plugins: [] });
+  writeLiveSettings(scratch, { permissions: { deny: ['Read(c)', 'Read(new)', 'Read(a)'] } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(scratch.repoClaude, 'settings.json'));
+  assert.deepEqual(settings.permissions.deny, ['Read(a)', 'Read(c)', 'Read(new)']);
+});
+
+test('sync: lists the plugins in plugins.json by id, installed or kept from the repo copy', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const kept = { id: 'aaa@market', scope: 'user', enabled: true };
+  writeLeanPcCase(scratch, {}, { plugins: [{ id: 'tool-a@market', scope: 'user', enabled: true }, kept] });
+  writeLiveSettings(scratch, {});
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const plugins = readJson(path.join(scratch.repoClaude, 'plugins.json'));
+  assert.deepEqual(plugins.plugins.map(plugin => plugin.id), ['aaa@market', 'tool-a@market']);
+});
