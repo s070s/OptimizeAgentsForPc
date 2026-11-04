@@ -34,7 +34,7 @@ A part that must change such a repo is not merged or pushed here; finish the res
    shows each worktree's branch, commits ahead of main, changed files and node_modules kind. Resume a worktree that
    belongs to this job (tell its helper to continue); never touch a worktree with work you did not start — list it, ask.
 2. Write a short resumable plan `plans/<n>-<name>/PLAN.md` (or the profile's plan location) from `reference.md` →
-   "Plan": goal; a table **helper | worktree path | branch | model | files owned**, filled for every helper before
+   "Plan": goal; a table **helper | worktree path | branch | model + effort | files owned**, filled for every helper before
    launch; the merge order; the contract (if any); the **Drift** line; what the lead checks. A PLAN.md already
    there: extend it. Every plan or launch message you write restates the table and pastes this Drift line word for
    word — never "as in scenario N" or "as above" (a helper without its own named worktree and branch ends up in a
@@ -51,8 +51,10 @@ A part that must change such a repo is not merged or pushed here; finish the res
    Why: a producer started on a guessed default bakes it in, and the consumer codes against a different one.
    Helpers code against it and must not change it. With a fixed contract, dependent helpers start **in parallel**
    (mock the other side); only the merge order waits. Template: `reference.md` → "Contract".
-5. Pick the model per part: **Opus** for design, refactors and unclear work; **Sonnet** for clearly specified fixes,
-   sweeps and tests. At most the profile's helper limit (default 6) at once.
+5. Pick model **and effort** per part, and set both on every Agent call: **Opus + high** for design, refactors and
+   unclear work; **Sonnet + medium** for clearly specified fixes, sweeps and tests. A reviewer or verifier agent, and
+   any agent that merges into main, never runs below Opus + high. At most the profile's helper limit (default 6) at
+   once.
 
 ## 2. Write the rules file
 One file all helpers read (`plans/<n>/HELPER-RULES.md`), from `reference.md` → "Rules file" (or the profile's

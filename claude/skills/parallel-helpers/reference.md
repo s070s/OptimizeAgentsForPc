@@ -11,9 +11,9 @@ rules, Reports, Bookkeeping. Unknown values: write `(unknown — ask)`.
 # Plan <n> — <job> (<date>)
 Goal: <one line>. Repo `<repo>`, base `main` <sha>. Rules: `plans/<n>/HELPER-RULES.md`.
 
-| helper | worktree path | branch | model | files owned |
+| helper | worktree path | branch | model + effort | files owned |
 |---|---|---|---|---|
-| <id> | `<workspace>\<Repo>-wt-p<n>-<id>` | `feat/p<n>-<id>` | opus/sonnet | <files/areas> |
+| <id> | `<workspace>\<Repo>-wt-p<n>-<id>` | `feat/p<n>-<id>` | opus high / sonnet medium | <files/areas> |
 
 Merge order: <id> → <id> → <id> (producers before consumers).
 Contract: <the "Contract" section below, every value fixed — or "none: the parts share nothing">.
@@ -72,9 +72,10 @@ Worktree: <path> on branch <branch> (create it as the rules say if it does not e
 Your part: <2–6 lines: what to change, which files you own, what not to touch>.
 Done when: <acceptance checks>. Keep your final report short (≤ 40 lines) in the rules-file format.
 ```
-Agent call: `subagent_type` general-purpose (or the project's implementer agent), `model` `opus` for design/refactors
-and `sonnet` for specified fixes, `name` per helper so you can SendMessage it. No `isolation` — the worktree above
-is the helper's isolation.
+Agent call: `subagent_type` general-purpose (or the project's implementer agent), always both `model` and `effort`:
+`opus` + `high` for design/refactors, `sonnet` + `medium` for specified fixes; a reviewer or verifier agent `opus` +
+`high` at least. `name` per helper so you can SendMessage it. No `isolation` — the worktree above is the helper's
+isolation.
 
 ## Merge order heuristics
 - Producers before consumers (back end → editor/UI → provisioning/docs).

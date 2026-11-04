@@ -26,6 +26,8 @@ Spec location (one block, not the whole plan) and "verify every claim against cu
 
 **Implement** (isolated worktree): report branch and path; `git merge --ff-only main` first (worktrees can be created from a stale commit) and verify `HEAD == main`; rebuild caches; write the regression test first and record the red run (real producer into real consumer: see `wired-one-end-hunter`); fix at the root; green in every mode; run every test that references a changed file or class; atomic commits with explicit `git add` paths. Return a structured report: branch, path, status `done|stale|wrong|blocked`, commits, red runs, green runs, tests to rerun, deviations, open concerns.
 
+Every agent call sets model and effort (the template's `MODELS`): implement and fix Sonnet + medium, review and integrate never below Opus + high.
+
 **Review** (fresh agent, no edits, no commits): read `git diff main...HEAD` and the spec; hunt for masked symptoms and missed sibling sites, unmet requirements, one-ended wiring, caller regressions, lifecycle/order bugs, tests that would pass without the fix, missing red evidence, new warnings, duplication, staged machine-local files, missing docs. **Re-run the key tests itself.** Approve only when correct and complete. Not approved -> a fix round in the same worktree (new commits, no history rewrite), then re-review; after round 3 the item stops as `not_approved`. A non-approval after 3 rounds is usually a design fork: decide it (D-row) and relaunch with one more fix round.
 
 **Integrate** (one agent per approved item; full protocol in `references/integrator-protocol.md`):

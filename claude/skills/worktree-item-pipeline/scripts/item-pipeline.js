@@ -32,6 +32,14 @@ const ADAPTER = {
 }
 const A = ADAPTER
 
+// Every agent() call sets model and effort (CLAUDE.md Agents rule): the cheapest pair that reliably does the stage.
+// The reviewer and the integrator, which merges into main, never run below Opus + high.
+const MODELS = {
+  implement: { model: 'sonnet', effort: 'medium' },
+  review: { model: 'opus', effort: 'high' },
+  integrate: { model: 'opus', effort: 'high' },
+}
+
 const RULES = `PROJECT: ${A.PROJECT}. Main checkout ${A.MAIN} (branch main).
 SPEC: ${A.SPEC} VERIFY every claim against the current code before editing; if it is already fixed or false, report status stale or wrong with evidence instead of building it. Fix at the ROOT cause: no suppressed errors, arbitrary delays, disabled checks or weakened assertions.
 TESTS: one test = ${A.TEST_ONE}. ${A.VERDICT}. Modes: ${A.MODES}. A test that calls the consumer directly proves nothing: drive the REAL producer into the REAL consumer. Never kill processes you did not start.
@@ -109,19 +117,19 @@ const results = await pipeline(
   it => it.pre
     ? Promise.resolve({ worktree_path: it.pre.worktree_path, branch: it.pre.branch, status: 'done', commits: [], red_runs: [], green_runs: [], tests_to_rerun: it.pre.tests || [], deviations: '', open_concerns: '', preapproved: true })
     : it.resume
-    ? agent(fixPrompt(it, it.resume.impl, it.resume.review), { phase: 'Fix', label: `fix:${it.id}:resume`, schema: IMPL, ...withAgent(it) })
-    : agent(implPrompt(it), { phase: 'Implement', label: `impl:${it.id}`, schema: IMPL, isolation: 'worktree', ...withAgent(it) }),
+    ? agent(fixPrompt(it, it.resume.impl, it.resume.review), { phase: 'Fix', label: `fix:${it.id}:resume`, schema: IMPL, ...MODELS.implement, ...withAgent(it) })
+    : agent(implPrompt(it), { phase: 'Implement', label: `impl:${it.id}`, schema: IMPL, isolation: 'worktree', ...MODELS.implement, ...withAgent(it) }),
   async (impl, it) => {
     if (!impl) return { item: it, status: 'impl_failed' }
     if (impl.status !== 'done') return { item: it, status: impl.status, impl }
     if (impl.preapproved) return { item: it, status: 'approved', impl, rounds: 0 }
     let cur = impl, rev = null
     for (let round = 1; round <= 3; round++) {
-      rev = await agent(reviewPrompt(it, cur, round), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, effort: 'high' })
+      rev = await agent(reviewPrompt(it, cur, round), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, ...MODELS.review })
       if (!rev) break
       if (rev.approve) return { item: it, status: 'approved', impl: cur, review: rev, rounds: round }
       if (round === 3) break
-      const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...withAgent(it) })
+      const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...MODELS.implement, ...withAgent(it) })
       if (!fixed) break
       cur = fixed
     }
@@ -129,7 +137,7 @@ const results = await pipeline(
   },
   async (r, it) => {
     if (!r || r.status !== 'approved') return compact(r, it, null)
-    const integ = await agent(integratePrompt(it, r.impl), { phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG })
+    const integ = await agent(integratePrompt(it, r.impl), { phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG, ...MODELS.integrate })
     return compact(r, it, integ)
   },
 )

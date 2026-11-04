@@ -1,7 +1,8 @@
 // Checks claude/skills/parallel-helpers/scripts/worktree.mjs (add, list, remove and its refusals) and the exit codes
 // of claude/skills/worktree-item-pipeline/scripts/merge_item.sh. Every repo, worktree and lock lives in
 // <tmp>/claude/test-<random>; git reads an empty global config there, so the user's git config and repos play no part.
-// Static checks keep the pipeline and helper templates free of AI-attribution trailers.
+// Static checks keep the pipeline and helper templates free of AI-attribution trailers and make every agent call set
+// model and effort.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -213,6 +214,27 @@ test('no skill tells agents to add a Co-Authored-By trailer', () => {
     assert.doesNotMatch(text, /Co-Authored-By:/i, `${path.relative(REPO_DIR, filePath)} asks for an attribution trailer`);
   }
   assert.doesNotMatch(fs.readFileSync(ITEM_PIPELINE, 'utf8'), /TRAILER/);
+});
+
+// The CLAUDE.md Agents rule: every agent call sets model and effort; whoever reviews or merges into main runs on
+// Opus + high at least.
+test('every agent() call in item-pipeline.js sets model and effort, review and integrate on Opus + high', () => {
+  const text = fs.readFileSync(ITEM_PIPELINE, 'utf8');
+  const literal = /const MODELS = (\{[\s\S]*?\n\})/.exec(text);
+  assert.ok(literal, 'item-pipeline.js has no MODELS table');
+  const models = new Function(`return ${literal[1]}`)();
+  for (const [stage, choice] of Object.entries(models)) {
+    assert.ok(choice.model && choice.effort, `MODELS.${stage} needs both model and effort`);
+  }
+  for (const stage of ['review', 'integrate']) assert.deepEqual(models[stage], { model: 'opus', effort: 'high' });
+  const calls = text.split('\n').filter(line => /\bagent\(/.test(line) && !line.trimStart().startsWith('//'));
+  assert.equal(calls.length, 5, 'expected the impl, resume, review, fix and integrate calls');
+  for (const call of calls) {
+    const stage = /\.\.\.MODELS\.(\w+)/.exec(call);
+    assert.ok(stage && models[stage[1]], `agent() call without a MODELS entry: ${call.trim()}`);
+  }
+  const reference = fs.readFileSync(path.join(SKILLS_DIR, 'parallel-helpers', 'reference.md'), 'utf8');
+  assert.match(reference, /Agent call:[^\n]*both `model` and `effort`/);
 });
 
 // merge_item.sh with MAIN at a scratch repo; its lock folder goes to TMPDIR in the scratch folder.
