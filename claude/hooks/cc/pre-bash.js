@@ -25,6 +25,7 @@ const VARIABLE_WORD = /^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
 // source /dev/stdin and . /dev/stdin run their input as a script.
 const STDIN_SCRIPT_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 const SCRIPT_RUNNERS = new Set(['eval', 'source', '.']);
+const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
 const ANSI_ESCAPES = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v' };
@@ -929,10 +930,34 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
+    // PowerShell's eval: Invoke-Expression [-Command] "<text>"
+    if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
+      const textWords = words.slice(start + 1).filter(word => !isCommandParameter(word));
+      analyzeText(textWords.join(' '), context, depth + 1, 'powershell');
+    }
   }
   if (wrapped.text !== null) analyzeText(wrapped.text, context, depth + 1, wrapped.dialect);
   analyzeHeredocBodies(command, runsAsScript, context, depth);
   return name;
+}
+
+// -C, -Co, ..., -Command: the parameter of Invoke-Expression that holds the text
+function isCommandParameter(word) {
+  const parameter = word.toLowerCase();
+  return parameter.length >= 2 && '-command'.startsWith(parameter);
+}
+
+function commandNameOf(command) {
+  const words = command.words.map(token => token.value);
+  return commandName(words[commandStart(words)] || '');
+}
+
+// "<text>" | iex: the words of the command before the pipe are the text Invoke-Expression runs.
+function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
+  const command = commands[index];
+  const next = commands[index + 1];
+  if (command.after !== '|' || !next || !INVOKE_EXPRESSION_COMMANDS.has(commandNameOf(next))) return;
+  analyzeText(command.words.map(token => token.value).join(' '), context, depth + 1, 'powershell');
 }
 
 function getsProcesses(name, dialect) {
@@ -990,6 +1015,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShell(commands, index);
     const name = analyzeCommand(command, runsAsScript, context, depth);
+    analyzeTextPipedToInvokeExpression(commands, index, context, depth);
     if (!continuesPipeline(command)) pipelineGetsProcesses = false;
     if (pipelineGetsProcesses && STOP_PROCESS_COMMANDS.has(name)) stopByNameBlocked();
     if (getsProcesses(name, dialect)) pipelineGetsProcesses = true;
