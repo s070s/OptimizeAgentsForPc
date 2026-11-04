@@ -483,5 +483,10 @@
   { "tool": "PowerShell", "command": "saps git -ArgumentList @('stash')", "expect": 2 },
   { "tool": "PowerShell", "command": "Start-Process git stash", "expect": 2 },
   { "tool": "PowerShell", "command": "Start-Process git -ArgumentList 'status' -WorkingDirectory C:\\x", "expect": 0 },
-  { "tool": "PowerShell", "command": "Start-Process notepad", "expect": 0 }
+  { "tool": "PowerShell", "command": "Start-Process notepad", "expect": 0 },
+
+  { "tool": "PowerShell", "command": "$m = @'\nit's done\n'@\ngit stash", "expect": 2 },
+  { "tool": "PowerShell", "command": "$x = @\"\nvalue $(git stash)\n\"@\necho done", "expect": 2 },
+  { "tool": "PowerShell", "command": "$t = @'\ngit stash is only text\n'@\necho ok", "expect": 0 },
+  { "tool": "PowerShell", "command": "$t = @\"\nplain text, no command\n\"@", "expect": 0 }
 ]

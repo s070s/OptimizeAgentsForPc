@@ -248,6 +248,35 @@ function parseHeredocStart(text, index) {
   return { delimiter, stripTabs, quoted, length: cursor - index, body: '' };
 }
 
+// True when only whitespace follows `pos` up to the end of its line: a PowerShell here-string opener (@' or @")
+// must stand at the end of its line, so @'foo'@ on one line is not a here-string.
+function hereStringStartsLine(text, pos) {
+  let cursor = pos;
+  while (text[cursor] === ' ' || text[cursor] === '\t' || text[cursor] === '\r') cursor++;
+  return cursor >= text.length || text[cursor] === '\n';
+}
+
+// The PowerShell here-string starting at `index` (@' or @"): its literal body and the index past the closing '@/"@.
+// The body ends at a line that begins with the matching terminator. @" interpolates, so $( ) in it runs.
+function parsePowershellHereString(text, index) {
+  const quoteChar = text[index + 1];
+  const terminator = `${quoteChar}@`;
+  const bodyStart = text.indexOf('\n', index + 2) + 1;
+  let bodyEnd = text.length;
+  let end = text.length;
+  for (let lineStart = bodyStart; lineStart <= text.length;) {
+    if (text.startsWith(terminator, lineStart)) {
+      bodyEnd = lineStart;
+      end = lineStart + terminator.length;
+      break;
+    }
+    const nextNewline = text.indexOf('\n', lineStart);
+    if (nextNewline < 0) break;
+    lineStart = nextNewline + 1;
+  }
+  return { interpolated: quoteChar === '"', bodyStart, bodyEnd, end };
+}
+
 // True when the text at `start` (just after >&) is an fd number or '-' ending the word: >&2, >&-, not >&file.
 function isDuplicationTarget(text, start) {
   let cursor = start;
@@ -440,6 +469,25 @@ function lex(text, dialect) {
     } else if (posix && char === '`') {
       masked = `${masked.slice(0, -1)} `;
       index = takeSubstitution(index);
+    } else if (dialect === 'powershell' && char === '@' && (next === "'" || next === '"') && !inWord
+      && hereStringStartsLine(text, index + 2)) {
+      // PowerShell here-string @'...'@ / @"..."@: its body is literal text (no quote inside it desyncs the lexer);
+      // @" interpolates, so each $( ) in the body is analysed as a command.
+      const here = parsePowershellHereString(text, index);
+      if (here.interpolated) {
+        for (let scan = here.bodyStart; scan < here.bodyEnd; scan++) {
+          if (text[scan] === '$' && text[scan + 1] === '(') {
+            const close = closingParen(text, scan + 1, escapeChar);
+            substitutions.push(text.slice(scan + 2, close));
+            scan = close;
+          }
+        }
+      }
+      word += text.slice(index, here.end);
+      inWord = true;
+      wordQuoted = true;
+      masked += text.slice(index + 1, here.end).replace(/[^\n]/g, ' ');
+      index = here.end - 1;
     } else if (char === '#' && !inWord && dialect !== 'cmd') {
       // a comment runs to the end of the line
       let lineEnd = text.indexOf('\n', index);
