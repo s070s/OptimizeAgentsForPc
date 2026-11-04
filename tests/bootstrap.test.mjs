@@ -97,9 +97,13 @@ test('bootstrap drops retired rules and env values and keeps the PC\'s own rules
 });
 
 test('bootstrap moves an unchanged file the repo no longer has to a .bak-* copy', { skip: noPwsh }, () => {
-  const manifestPath = path.join(configDir, 'repo-files.json');
+  const targetConfigDir = newConfigDir('retired-file-config');
+  // a first run of its own writes repo-files.json, so this test does not depend on another one
+  const first = runBootstrap(targetConfigDir);
+  assert.equal(first.status, 0, first.output);
+  const manifestPath = path.join(targetConfigDir, 'repo-files.json');
   assert.ok(fs.existsSync(manifestPath), 'the first run should have written repo-files.json');
-  const retiredPath = path.join(configDir, ...RETIRED_REPO_FILE.split('/'));
+  const retiredPath = path.join(targetConfigDir, ...RETIRED_REPO_FILE.split('/'));
   const content = '---\nname: retired-example\ndescription: "gone from the repo"\n---\n';
   fs.mkdirSync(path.dirname(retiredPath), { recursive: true });
   fs.writeFileSync(retiredPath, content);
@@ -107,7 +111,7 @@ test('bootstrap moves an unchanged file the repo no longer has to a .bak-* copy'
   // bootstrap.ps1 keys the manifest by the Windows relative path and stores Get-FileHash's upper-case SHA256
   manifest[RETIRED_REPO_FILE.split('/').join('\\')] = crypto.createHash('sha256').update(content).digest('hex').toUpperCase();
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-  const result = runBootstrap();
+  const result = runBootstrap(targetConfigDir);
   assert.equal(result.status, 0, result.output);
   assert.ok(!fs.existsSync(retiredPath), 'the retired file should be moved away');
   const backups = fs.readdirSync(path.dirname(retiredPath)).filter(name => name.startsWith('SKILL.md.bak-'));
