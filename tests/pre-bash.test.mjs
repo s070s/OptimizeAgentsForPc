@@ -137,3 +137,35 @@ test(`a ~${TIMING_COMMAND_BYTES / 1000} KB command takes under ${TIMING_LIMIT_MS
   const median = durations[Math.floor(TIMING_RUNS / 2)];
   assert.ok(median < TIMING_LIMIT_MS, `median ${median.toFixed(0)} ms over ${command.length} bytes`);
 });
+
+// A ~10 KB pipeline is the shape that was quadratic (feedsShell rescanned the rest per command);
+// the ;-chain and &&-chain are the other long shapes. Each must stay well under the hook timeout.
+const LONG_CHAIN_BYTES = 10000;
+function longChain(joiner) {
+  const parts = [];
+  while (parts.join(joiner).length < LONG_CHAIN_BYTES) parts.push('echo x');
+  return parts.join(joiner);
+}
+
+for (const [label, joiner] of [['|', ' | '], [';', ' ; '], ['&&', ' && ']]) {
+  test(`a ~${LONG_CHAIN_BYTES / 1000} KB ${label}-chain takes under ${TIMING_LIMIT_MS} ms (median of ${TIMING_RUNS})`, () => {
+    const command = longChain(joiner);
+    const durations = [];
+    for (let run = 0; run < TIMING_RUNS; run++) {
+      const start = process.hrtime.bigint();
+      const result = runHook(command);
+      durations.push(Number(process.hrtime.bigint() - start) / 1e6);
+      assert.equal(result.status, 0, result.stderr);
+    }
+    durations.sort((left, right) => left - right);
+    const median = durations[Math.floor(TIMING_RUNS / 2)];
+    assert.ok(median < TIMING_LIMIT_MS, `median ${median.toFixed(0)} ms over ${command.length} bytes`);
+  });
+}
+
+test('a command over the size cap is blocked rather than risk a timeout', () => {
+  const command = `${'echo x | '.repeat(8000)}git stash`;
+  assert.ok(command.length > 64 * 1024);
+  const result = runHook(command);
+  assert.equal(result.status, 2, result.stderr);
+});
