@@ -1,8 +1,10 @@
 // Checks that claude/hooks/cc/pre-edit-write.js blocks edits that add check-silencing code or skip/focus tests.
 // The silencer texts are built from parts, so this file itself contains none of them.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -45,6 +47,79 @@ const EDITS = [
   ['multiedit with edits: null', { edits: null, old_string: 'a', new_string: 'b' }, 0],
 ];
 
+// Silencers per language: [file extension, text, expected exit code]. Blocked ones first, clean counterpart after.
+const NOQA = '# no' + 'qa';
+const TYPE_IGNORE = 'x = f()  # type: ' + 'ignore';
+const PYLINT_OFF = '# pylint: ' + 'disable=C0114';
+const PYTEST_SKIP = '@pytest.mark.' + 'skip(reason="r")';
+const PYTEST_SKIPIF = '@pytest.mark.' + 'skipif(sys.platform == "win32", reason="r")';
+const UNITTEST_SKIP = '@unittest.' + 'skip("r")';
+const PRAGMA_OFF = '#pragma warning ' + 'disable CS0168';
+const FACT_SKIP = '[Fact(Ski' + 'p = "r")]';
+const THEORY_SKIP = '[Theory(Ski' + 'p = "r")]';
+const CS_IGNORE = '[Ig' + 'nore]';
+const RUST_IGNORE = '#[ig' + 'nore]';
+const RUST_ALLOW = '#[al' + 'low(dead_code)]';
+const GO_NOLINT = 'x := f() // no' + 'lint:errcheck';
+const GO_SKIP = 't.Sk' + 'ip("r")';
+const JAVA_DISABLED = '@Dis' + 'abled\nvoid t() {}';
+const JAVA_IGNORE = '@Ig' + 'nore\nvoid t() {}';
+const JAVA_SUPPRESS = '@Suppress' + 'Warnings("unchecked")\nvoid t() {}';
+const TS_EXPECT_ERROR = '// @ts-expect-' + 'error';
+const BIOME_OFF = '// biome-' + 'ignore lint/suspicious/noExplicitAny: r';
+const FIXME_TEST = 'test.fix' + 'me(\'t\', fn);';
+const FIXME_IT = 'it.fix' + 'me(\'t\', fn);';
+
+const LANGUAGE_WRITES = [
+  ['.py', NOQA, 2],
+  ['.py', TYPE_IGNORE, 2],
+  ['.py', PYLINT_OFF, 2],
+  ['.py', PYTEST_SKIP, 2],
+  ['.py', PYTEST_SKIPIF, 2],
+  ['.py', UNITTEST_SKIP, 2],
+  ['.py', 'message = "please ignore this noqa-free line"\nx = f()  # type: int\n', 0],
+  ['.cs', PRAGMA_OFF, 2],
+  ['.cs', FACT_SKIP, 2],
+  ['.cs', THEORY_SKIP, 2],
+  ['.cs', CS_IGNORE, 2],
+  ['.cs', '#pragma warning restore CS0168\n[Fact]\npublic void T() { var s = "ignore"; }\n', 0],
+  ['.rs', RUST_IGNORE, 2],
+  ['.rs', RUST_ALLOW, 2],
+  ['.rs', '#[test]\nfn t() { let s = "ignore"; }\n', 0],
+  ['.go', GO_NOLINT, 2],
+  ['.go', GO_SKIP, 2],
+  ['.go', 'x := f() // plain comment\nt.Run("a", fn)\n', 0],
+  ['.java', JAVA_DISABLED, 2],
+  ['.java', JAVA_IGNORE, 2],
+  ['.java', JAVA_SUPPRESS, 2],
+  ['.kt', JAVA_DISABLED, 2],
+  ['.java', '@Test\nvoid t() { String s = "ignore"; mail("a@Disabled.example"); }\n', 0],
+  ['.ts', TS_EXPECT_ERROR, 2],
+  ['.ts', BIOME_OFF, 2],
+  ['.ts', FIXME_TEST, 2],
+  ['.ts', FIXME_IT, 2],
+  ['.ts', 'const note = "ignore this";\ntest("t", fn);\n', 0],
+];
+
+// Path cases: [name, file path, expected exit code]. Content is a plain line, so only the path decides.
+const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pre-edit-write-test-'));
+const MARKED_FILE = path.join(TEMP_ROOT, 'marked.txt');
+fs.writeFileSync(MARKED_FILE, '// @gener' + 'ated by a tool\nconst a = 1;\n');
+const PATH_CASES = [
+  ['lockfile', path.join(REPO_DIR, 'tests', 'package-lock.json'), 2],
+  ['lockfile in any case', path.join(REPO_DIR, 'tests', 'Cargo.lock'), 2],
+  ['secret .env file', path.join(REPO_DIR, 'tests', '.env'), 2],
+  ['secret .env.local file', path.join(REPO_DIR, 'tests', '.env.local'), 2],
+  ['env template stays editable', path.join(REPO_DIR, 'tests', '.env.example'), 0],
+  ['secret mise.local.toml', path.join(REPO_DIR, 'tests', 'mise.local.toml'), 2],
+  ['generated node_modules folder', path.join(REPO_DIR, 'tests', 'node_modules', 'x', 'index.js'), 2],
+  ['generated minified file', path.join(REPO_DIR, 'tests', 'bundle.min.js'), 2],
+  ['generated Designer.cs file', path.join(REPO_DIR, 'tests', 'Form.Designer.cs'), 2],
+  ['generated marker in the first lines', MARKED_FILE, 2],
+  ['ordinary file', path.join(REPO_DIR, 'tests', 'never-created.example.md'), 0],
+  ['exempt temp claude/new folder holds even a lockfile', path.join(os.tmpdir(), 'claude', 'new', 'package-lock.json'), 0],
+];
+
 function runHook(toolInput) {
   const input = { tool_name: 'Edit', tool_input: { file_path: CODE_FILE, ...toolInput }, cwd: REPO_DIR };
   const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
@@ -57,6 +132,23 @@ for (const [text, expect] of WRITES) {
     assert.equal(result.status, expect, result.stderr || '(no stderr)');
   });
 }
+
+for (const [extension, text, expect] of LANGUAGE_WRITES) {
+  test(`write ${extension} ${JSON.stringify(text)} -> ${expect}`, () => {
+    const filePath = CODE_FILE.replace(/\.js$/, extension);
+    const result = runHook({ file_path: filePath, content: text });
+    assert.equal(result.status, expect, result.stderr || '(no stderr)');
+  });
+}
+
+for (const [name, filePath, expect] of PATH_CASES) {
+  test(`path: ${name} -> ${expect}`, () => {
+    const result = runHook({ file_path: filePath, content: 'const a = 1;\n' });
+    assert.equal(result.status, expect, result.stderr || '(no stderr)');
+  });
+}
+
+after(() => fs.rmSync(TEMP_ROOT, { recursive: true, force: true }));
 
 for (const [name, toolInput, expect] of EDITS) {
   test(`${name} -> ${expect}`, () => {

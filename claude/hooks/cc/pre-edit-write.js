@@ -27,6 +27,28 @@ const SILENCING_PATTERNS = [
   /\b(it|test|describe|suite|context)\.only\(/,
   /\b(it|test|describe|suite|context)\.skip\(\s*(\)|['"`]|true\b|[\w$.]+\s*,\s*[\w$(])/,
   /\bx(it|describe|test)\(/,
+  // JS/TS: more silencers and Playwright's fixme
+  /(\/\/|\/\*|#)[^\n]*?@ts-expect-error/,
+  /(\/\/|\/\*)[^\n]*?biome-ignore/,
+  /\b(it|test)\.fixme\(/,
+  // Python: comment pragmas and test-skipping decorators
+  /#\s*noqa\b/,
+  /#\s*type:\s*ignore\b/,
+  /#\s*pylint:\s*disable\b/,
+  /\bpytest\.mark\.skip(if)?\b/,
+  /@unittest\.skip(If|Unless)?\b/,
+  // C#: pragma at the line start, skipped xUnit tests, NUnit/MSTest [Ignore]
+  /^[ \t]*#pragma\s+warning\s+disable\b/m,
+  /\[(Fact|Theory)\s*\([^\])\n]*\bSkip\s*=/,
+  /\[Ignore\b/,
+  // Rust: attributes only (#[...] / #![...])
+  /#\[ignore\b/,
+  /#!?\[allow\(/,
+  // Go: nolint comments and unconditional t.Skip
+  /\/\/\s*nolint\b/,
+  /\bt\.Skip\(/,
+  // Java/Kotlin: annotations at a word start, so e-mail-like text and plain words do not trip
+  /(?:^|\s)@(Disabled|Ignore|SuppressWarnings)\b/m,
 ];
 const MARKER_LINES = 5;
 
