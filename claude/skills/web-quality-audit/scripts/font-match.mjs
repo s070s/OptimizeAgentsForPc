@@ -77,15 +77,19 @@ async function rankInPage({ fonts, weights, lines, imageUrl, pick }) {
 }
 
 const browser = await launchBrowser();
-const page = await browser.newPage();
-await page.setContent(`<!doctype html><meta charset="utf-8">${links}`);
-await page.waitForLoadState("networkidle");
-const ranking = await page.evaluate(rankInPage, { fonts, weights, lines, imageUrl, pick: options.pick ?? "last" });
-await browser.close();
-if (ranking.error) { console.error(ranking.error); process.exit(1); }
-const best = new Map();
-for (const result of ranking.results) if (!best.has(result.family) || best.get(result.family).score < result.score) best.set(result.family, result);
-const sorted = [...best.values()].sort((a, b) => b.score - a.score);
-console.log(`scored ${sorted.length}/${fonts.length} families (best weight each); 1.000 = same shapes`);
-if (ranking.uncovered.length) console.log(`skipped, missing glyphs for the text: ${ranking.uncovered.join(", ")}`);
-for (const result of sorted.slice(0, Number(options.top ?? 15))) console.log(`${result.score.toFixed(3)}  ${result.family} ${result.weight}`);
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const page = await browser.newPage();
+  await page.setContent(`<!doctype html><meta charset="utf-8">${links}`);
+  await page.waitForLoadState("networkidle");
+  const ranking = await page.evaluate(rankInPage, { fonts, weights, lines, imageUrl, pick: options.pick ?? "last" });
+  if (ranking.error) { console.error(ranking.error); process.exit(1); }
+  const best = new Map();
+  for (const result of ranking.results) if (!best.has(result.family) || best.get(result.family).score < result.score) best.set(result.family, result);
+  const sorted = [...best.values()].sort((a, b) => b.score - a.score);
+  console.log(`scored ${sorted.length}/${fonts.length} families (best weight each); 1.000 = same shapes`);
+  if (ranking.uncovered.length) console.log(`skipped, missing glyphs for the text: ${ranking.uncovered.join(", ")}`);
+  for (const result of sorted.slice(0, Number(options.top ?? 15))) console.log(`${result.score.toFixed(3)}  ${result.family} ${result.weight}`);
+} finally {
+  await browser.close();
+}

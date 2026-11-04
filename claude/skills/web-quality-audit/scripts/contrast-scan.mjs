@@ -44,31 +44,35 @@ function scanPage({ lightWeight, lightTarget }) {
 }
 
 const browser = await launchBrowser();
-const groups = new Map(); let checked = 0; let notJudged = 0; const failed = [];
-for (const width of widths) {
-  const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", colorScheme: options["color-scheme"] ?? "light", serviceWorkers: "block" });
-  await guardContext(context, base);
-  await context.addInitScript(colourTools);
-  const page = await context.newPage();
-  for (const path of paths) {
-    const answer = await visit(page, base + path);
-    if (!answer.ok) { failed.push(`${path}@${width}: ${answer.status || answer.error}`); continue; }
-    const result = await page.evaluate(scanPage, { lightWeight, lightTarget });
-    checked += result.checked; notJudged += result.notJudged;
-    for (const problem of result.problems) {
-      const key = `${problem.pair} ${problem.ratio}<${problem.need}`;
-      const group = groups.get(key) ?? { ...problem, places: [] };
-      group.places.push(`${path}@${width}`);
-      groups.set(key, group);
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const groups = new Map(); let checked = 0; let notJudged = 0; const failed = [];
+  for (const width of widths) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce", colorScheme: options["color-scheme"] ?? "light", serviceWorkers: "block" });
+    await guardContext(context, base);
+    await context.addInitScript(colourTools);
+    const page = await context.newPage();
+    for (const path of paths) {
+      const answer = await visit(page, base + path);
+      if (!answer.ok) { failed.push(`${path}@${width}: ${answer.status || answer.error}`); continue; }
+      const result = await page.evaluate(scanPage, { lightWeight, lightTarget });
+      checked += result.checked; notJudged += result.notJudged;
+      for (const problem of result.problems) {
+        const key = `${problem.pair} ${problem.ratio}<${problem.need}`;
+        const group = groups.get(key) ?? { ...problem, places: [] };
+        group.places.push(`${path}@${width}`);
+        groups.set(key, group);
+      }
     }
+    await context.close();
   }
-  await context.close();
+  const sorted = [...groups.values()].sort((a, b) => b.wcagFail - a.wcagFail || b.places.length - a.places.length);
+  const wcagGroups = sorted.filter((group) => group.wcagFail).length;
+  console.log(`pages ${paths.length} × widths ${widths.join(",")}; text elements checked ${checked}; on photos/gradients (not judged) ${notJudged}; colour pairs failing WCAG AA ${wcagGroups}${lightWeight ? `; failing only the house rule (${lightTarget}:1 for Light ≤${lightWeight}) ${sorted.length - wcagGroups}` : ""}`);
+  for (const group of sorted.slice(0, 40)) console.log(`${group.pair}  ${group.ratio}:1 < ${group.rule}  w${group.weight} ${group.size}px  css ${group.css}  "${group.text}"  — ${group.places.length} places, e.g. ${group.places[0]}`);
+  if (failed.length) console.log(`NOT LOADED (not scanned, ${failed.length}): ${failed.join("; ")}`);
+  if (options.json) writeFileSync(String(options.json), JSON.stringify({ failed, groups: sorted }, null, 1));
+  process.exitCode = failed.length ? 1 : 0;
+} finally {
+  await browser.close();
 }
-await browser.close();
-const sorted = [...groups.values()].sort((a, b) => b.wcagFail - a.wcagFail || b.places.length - a.places.length);
-const wcagGroups = sorted.filter((group) => group.wcagFail).length;
-console.log(`pages ${paths.length} × widths ${widths.join(",")}; text elements checked ${checked}; on photos/gradients (not judged) ${notJudged}; colour pairs failing WCAG AA ${wcagGroups}${lightWeight ? `; failing only the house rule (${lightTarget}:1 for Light ≤${lightWeight}) ${sorted.length - wcagGroups}` : ""}`);
-for (const group of sorted.slice(0, 40)) console.log(`${group.pair}  ${group.ratio}:1 < ${group.rule}  w${group.weight} ${group.size}px  css ${group.css}  "${group.text}"  — ${group.places.length} places, e.g. ${group.places[0]}`);
-if (failed.length) console.log(`NOT LOADED (not scanned, ${failed.length}): ${failed.join("; ")}`);
-if (options.json) writeFileSync(String(options.json), JSON.stringify({ failed, groups: sorted }, null, 1));
-process.exitCode = failed.length ? 1 : 0;

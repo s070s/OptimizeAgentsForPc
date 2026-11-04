@@ -44,32 +44,36 @@ function sample({ focus }) {
 
 const describe = (state) => `"${state.text}" ${state.colour} (css ${state.css}) on ${state.background} = ${state.contrast === null ? "not judged" : state.contrast + ":1"}; font ${state.font}`;
 const browser = await launchBrowser();
-const context = await browser.newContext({ viewport: { width: Number(options.width ?? 390), height: 844 }, serviceWorkers: "block", reducedMotion: "no-preference", colorScheme });
-await guardContext(context, String(options.url), allowHosts); // read-only: nothing can be submitted, booked or tracked
-await context.addInitScript(colourTools);
-const page = await context.newPage();
-const separator = String(options.url).includes("?") ? "&" : "?";
-const answer = await visit(page, `${options.url}${separator}x=${Date.now()}`);
-if (!answer.ok) { console.error(`FAIL: ${options.url} did not load (${answer.status || answer.error})`); await browser.close(); process.exit(1); }
-await page.evaluate(() => document.fonts.ready);
-const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
-for (let top = 0; top < pageHeight; top += 400) { await page.evaluate((y) => window.scrollTo(0, y), top); await page.waitForTimeout(120); }
-const before = await page.evaluate(sample, { focus });
-if (!before) { console.error(`no visible element matches ${focus}`); await browser.close(); process.exit(1); }
-await page.evaluate((y) => window.scrollTo(0, Math.max(0, y - 120)), before.top);
-await page.waitForTimeout(SETTLE_MS);
-await page.screenshot({ path: join(String(options.out), `before${suffix}.png`) });
-console.log(`[${colorScheme}] before: ${describe(before)}${options["find-variable"] ? `; variables with this colour: ${before.variables.join(", ") || "none"}` : ""}`);
-if (css) {
-  // A style tag fails as a whole when an @import cannot load (host not allowed, offline): say so, keep going.
-  await page.addStyleTag({ content: css }).catch(() => console.log("note: an @import in the CSS did not load (host not in --allow-hosts, or offline); the rest of the CSS still applies"));
-  await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const context = await browser.newContext({ viewport: { width: Number(options.width ?? 390), height: 844 }, serviceWorkers: "block", reducedMotion: "no-preference", colorScheme });
+  await guardContext(context, String(options.url), allowHosts); // read-only: nothing can be submitted, booked or tracked
+  await context.addInitScript(colourTools);
+  const page = await context.newPage();
+  const separator = String(options.url).includes("?") ? "&" : "?";
+  const answer = await visit(page, `${options.url}${separator}x=${Date.now()}`);
+  if (!answer.ok) { console.error(`FAIL: ${options.url} did not load (${answer.status || answer.error})`); await browser.close(); process.exit(1); }
   await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(300);
-  const after = await page.evaluate(sample, { focus });
-  await page.screenshot({ path: join(String(options.out), `after${suffix}.png`) });
-  if (!after) console.log(`[${colorScheme}] after: the sample is not visible any more (the CSS hides it); see after${suffix}.png`);
-  else console.log(`[${colorScheme}] after:  ${describe(after)}`);
+  const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+  for (let top = 0; top < pageHeight; top += 400) { await page.evaluate((y) => window.scrollTo(0, y), top); await page.waitForTimeout(120); }
+  const before = await page.evaluate(sample, { focus });
+  if (!before) { console.error(`no visible element matches ${focus}`); await browser.close(); process.exit(1); }
+  await page.evaluate((y) => window.scrollTo(0, Math.max(0, y - 120)), before.top);
+  await page.waitForTimeout(SETTLE_MS);
+  await page.screenshot({ path: join(String(options.out), `before${suffix}.png`) });
+  console.log(`[${colorScheme}] before: ${describe(before)}${options["find-variable"] ? `; variables with this colour: ${before.variables.join(", ") || "none"}` : ""}`);
+  if (css) {
+    // A style tag fails as a whole when an @import cannot load (host not allowed, offline): say so, keep going.
+    await page.addStyleTag({ content: css }).catch(() => console.log("note: an @import in the CSS did not load (host not in --allow-hosts, or offline); the rest of the CSS still applies"));
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(300);
+    const after = await page.evaluate(sample, { focus });
+    await page.screenshot({ path: join(String(options.out), `after${suffix}.png`) });
+    if (!after) console.log(`[${colorScheme}] after: the sample is not visible any more (the CSS hides it); see after${suffix}.png`);
+    else console.log(`[${colorScheme}] after:  ${describe(after)}`);
+  }
+  console.log(`shots in ${options.out} (nothing was saved to the site or repo)`);
+} finally {
+  await browser.close();
 }
-await browser.close();
-console.log(`shots in ${options.out} (nothing was saved to the site or repo)`);

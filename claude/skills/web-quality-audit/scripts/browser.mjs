@@ -5,8 +5,8 @@
 // (Identical copy in the web-quality-audit and visual-safe-deploy skills, so each skill works on its own:
 // after editing one copy, copy it over the other and check that `diff` prints nothing.)
 import { createRequire } from "node:module";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const CHROME_CANDIDATES = [
@@ -51,9 +51,19 @@ export function chromePath() {
   return found;
 }
 
+// The browser's own TEMP and TMP point at one shared folder, so its profile folders are easy to find and sweep
+// (this process's TEMP stays as it is). Callers close the browser in a finally block.
+export function browserProfilesFolder() { return join(tmpdir(), "claude", "browser-profiles"); }
+
+export function browserLaunchOptions(baseEnv = process.env) {
+  const profiles = browserProfilesFolder();
+  mkdirSync(profiles, { recursive: true });
+  return { executablePath: chromePath(), env: { ...baseEnv, TEMP: profiles, TMP: profiles } };
+}
+
 export async function launchBrowser() {
   const { chromium } = loadPlaywright();
-  return chromium.launch({ executablePath: chromePath() });
+  return chromium.launch(browserLaunchOptions());
 }
 
 // Analytics, tag managers and tracking pixels: never loaded, even when other hosts are allowed, so an audit or a
