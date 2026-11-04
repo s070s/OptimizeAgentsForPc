@@ -53,8 +53,8 @@ function testEnvironment() {
   };
 }
 
-function runHook(script, args) {
-  return spawnSync(process.execPath, [script, ...args], { input: '{}', env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+function runHook(script, args, input = {}) {
+  return spawnSync(process.execPath, [script, ...args], { input: JSON.stringify(input), env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
 }
 
 // procs: Windows processes; msysRows: [gitBashPid, windowsPid, parentPid, sessionPid, ignoredSignalsHex?] of Git
@@ -246,6 +246,43 @@ test('sweep: hooks.log names a busy orphan by its path with secrets in its comma
   assert.match(logLine, /C:\\Tools\\tool\.exe/);
   assert.match(logLine, /--name visible/);
   for (const secret of ['tk-one', 'pw-two', 'bearer-three', token]) assert.ok(!logLine.includes(secret), `${secret} in: ${logLine}`);
+});
+
+test('sweep: replaces the busy-orphan files instead of rewriting them in place, so a reader never sees half a file', () => {
+  resetReports();
+  const age = 5 * MINUTE_MS;
+  fs.writeFileSync(claudeFile('busy-orphans.seen'), 'old');
+  fs.writeFileSync(claudeFile('busy-orphans.json'), '["old"]');
+  // a hard link keeps the old file's content once the name points at a new file; an in-place write changes both
+  const seenLink = claudeFile('seen.link');
+  const queueLink = claudeFile('queue.link');
+  for (const link of [seenLink, queueLink]) fs.rmSync(link, { force: true });
+  fs.linkSync(claudeFile('busy-orphans.seen'), seenLink);
+  fs.linkSync(claudeFile('busy-orphans.json'), queueLink);
+  writeState([processInfo(204, MISSING_PARENT, 'game.exe', age, { p: 'C:\\Games\\game.exe', ...busyFor(age) })]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(fs.readFileSync(claudeFile('busy-orphans.seen'), 'utf8'), /^204:/);
+  assert.equal(fs.readFileSync(seenLink, 'utf8'), 'old');
+  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 2);
+  assert.equal(fs.readFileSync(queueLink, 'utf8'), '["old"]');
+  assert.deepEqual(fs.readdirSync(path.join(testDir, 'claude')).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('sweep: the 7-day cleanup keeps the files of a session that is still in use', () => {
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+  const names = ['session-live.start', 'session-live.snapshot', 'session-gone.start', 'session-gone.snapshot'];
+  for (const name of names) {
+    fs.writeFileSync(claudeFile(name), name.endsWith('.start') ? '1700000000' : '{}');
+    fs.utimesSync(claudeFile(name), eightDaysAgo, eightDaysAgo);
+  }
+  writeState([]);
+  const prompt = runHook(USER_PROMPT_SUBMIT, [], { session_id: 'live' });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  const end = runHook(SWEEP, []);
+  assert.equal(end.status, 0, end.stderr);
+  assert.deepEqual(names.map(name => fs.existsSync(claudeFile(name))), [true, true, false, false]);
+  assert.equal(fs.readFileSync(claudeFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
 });
 
 test('prompt: a queue too old to show is dropped, and its processes can be reported again', () => {

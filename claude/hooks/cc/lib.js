@@ -175,6 +175,31 @@ function snapshotFilePath(sessionId) {
   return startFile ? startFile.replace(/\.start$/, '.snapshot') : null;
 }
 
+// For files other hooks may read or write at the same moment: the new content goes to a file of its own first and
+// then replaces the old one, so a reader sees the old or the new content, never a part.
+function writeFileAtomic(file, text) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, text);
+  try {
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+// Marks a live session's start and snapshot files as in use: the sweep deletes them only after 7 days untouched.
+function touchSessionFiles(sessionId) {
+  const now = new Date();
+  for (const file of [startFilePath(sessionId), snapshotFilePath(sessionId)]) {
+    try {
+      if (file) fs.utimesSync(file, now, now);
+    } catch {
+      // not written yet
+    }
+  }
+}
+
 // Parses `git status --porcelain -z` output: NUL-separated "XY path" entries, unquoted;
 // a rename or copy is followed by one extra entry holding the old path, which is skipped.
 function parsePorcelainZ(text) {
@@ -269,6 +294,8 @@ module.exports = {
   snapshotFilePath,
   startFilePath,
   startTimeBudget,
+  touchSessionFiles,
+  writeFileAtomic,
   writeErr,
   writeOut,
 };

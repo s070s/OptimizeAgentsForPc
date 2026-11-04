@@ -27,14 +27,17 @@ function takeBusyReports() {
 lib.main('user-prompt-submit', input => {
   const now = new Date();
   const nowSeconds = Math.floor(now.getTime() / 1000);
-  const startFile = lib.startFilePath(lib.field(input, 'session_id'));
+  const sessionId = lib.field(input, 'session_id');
+  const startFile = lib.startFilePath(sessionId);
   let startSeconds = nowSeconds;
+  // a session in use keeps its files from the sweep's cleanup of files untouched for 7 days
+  lib.touchSessionFiles(sessionId);
   if (startFile) {
     if (fs.existsSync(startFile)) {
       const stored = lib.readStartSeconds(startFile);
       if (stored !== null) startSeconds = stored;
     } else {
-      fs.writeFileSync(startFile, String(nowSeconds));
+      lib.writeFileAtomic(startFile, String(nowSeconds));
     }
   }
   const elapsedSeconds = Math.max(0, nowSeconds - startSeconds);

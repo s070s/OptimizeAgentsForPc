@@ -43,10 +43,11 @@ lib.main('session-start', input => {
   const now = new Date();
   const lines = [`now ${lib.localIso(now)} local | ${now.toISOString().slice(0, 19)}Z UTC`];
 
-  // kept when it exists, so a resumed session keeps its original start
+  // kept when it exists, so a resumed session keeps its original start; touched, so the sweep keeps it
   const sessionId = lib.field(input, 'session_id');
   const startFile = lib.startFilePath(sessionId);
-  if (startFile && !fs.existsSync(startFile)) fs.writeFileSync(startFile, String(Math.floor(now.getTime() / 1000)));
+  lib.touchSessionFiles(sessionId);
+  if (startFile && !fs.existsSync(startFile)) lib.writeFileAtomic(startFile, String(Math.floor(now.getTime() / 1000)));
   if (source === 'compact') lines.push(COMPACT_NOTE);
   const notice = hardwareNotice();
   if (notice) lines.push(notice);
@@ -56,7 +57,7 @@ lib.main('session-start', input => {
     // what is already uncommitted now, so the Stop hook only blocks for changes made later
     const snapshotFile = lib.snapshotFilePath(sessionId);
     if (source !== 'compact' && snapshotFile && !fs.existsSync(snapshotFile)) {
-      fs.writeFileSync(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, topLevel.stdout.trim())));
+      lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, topLevel.stdout.trim())));
     }
     lines.push('$ git status -sb', ...outputLines(lib.run('git', ['-C', cwd, '-c', 'color.ui=never', 'status', '-sb'])));
     lines.push('$ git log --oneline -n 10', ...outputLines(lib.run('git', ['-C', cwd, 'log', '--oneline', '-n', '10'])));

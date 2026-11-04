@@ -48,7 +48,8 @@ const START_TIME_TOLERANCE_MS = 100;
 const PERSISTENT_FOLDER = 'persistent';
 const PROFILE_ROOT_NAME = 'browser-profiles';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
+// with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind
+const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)(\.\d+\.tmp)?$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
@@ -333,7 +334,7 @@ function firstReports(candidates, processes) {
   const liveKeys = new Set(processes.map(processKey));
   const fresh = candidates.filter(candidate => !seenKeys.has(processKey(candidate)));
   const kept = seen.filter(key => liveKeys.has(key));
-  fs.writeFileSync(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
+  lib.writeFileAtomic(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
   for (const candidate of fresh) lib.log(HOOK, `busy orphan left running ${describe(candidate)}`);
   return fresh.map(candidate => `${candidate.i} ${candidate.n} ${coreSharePercent(candidate)} % of a core (${candidate.p})`);
 }
@@ -347,7 +348,7 @@ function queueReports(reports) {
     // no queue yet
   }
   if (!Array.isArray(queued)) queued = [];
-  fs.writeFileSync(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
+  lib.writeFileAtomic(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
 }
 
 function stopStaleProcesses(processes, dryRun) {
