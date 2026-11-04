@@ -65,6 +65,37 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+function writeLiveSettings(scratch, settings) {
+  fs.writeFileSync(path.join(scratch.configDir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+// Fake secrets, built from parts so no file holds a token-shaped literal.
+const SECRET_ENV = {
+  MY_API_KEY: 'plain-by-name',
+  GH_PAT: 'by-name-only',
+  ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer abc123',
+  PROXY_LOGIN: `Basic ${Buffer.from('user:pass').toString('base64')}`,
+  DATABASE_URL: 'postgres://app:hunter2@db.example/app',
+  RELEASE_ID: `ghp${'_'}${'a'.repeat(36)}`,
+  MODEL_GATEWAY: `sk${'-'}ant-${'b'.repeat(24)}`,
+  ID_THING: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJl'].join('.'),
+  BUILD_VALUE: 'f'.repeat(40),
+};
+const PLAIN_ENV = { CI: 'true', PAGER: 'cat', NODE_OPTIONS: '--max-old-space-size=4096', HOME_HINT: 'C:/Users/someone/projects' };
+
+test('sync: leaves out env values whose name or value looks secret and records their names', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeLiveSettings(scratch, { env: { ...SECRET_ENV, ...PLAIN_ENV } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settingsText = fs.readFileSync(path.join(scratch.repoClaude, 'settings.json'), 'utf8');
+  assert.deepEqual(Object.keys(JSON.parse(settingsText).env).sort(), Object.keys(PLAIN_ENV).sort());
+  for (const value of Object.values(SECRET_ENV)) assert.ok(!settingsText.includes(value), `${value} reached the repo`);
+  const meta = readJson(path.join(scratch.repoClaude, 'settings.meta.json'));
+  assert.deepEqual(meta.secretEnvKeys, Object.keys(SECRET_ENV).sort());
+  assert.match(result.output, new RegExp(`${Object.keys(SECRET_ENV).length} secret env key\\(s\\) left out`));
+});
+
 test('sync: the plugin export skips a notice line printed before the JSON', { skip: noPwsh }, () => {
   const scratch = newCase();
   const result = runSync(scratch);

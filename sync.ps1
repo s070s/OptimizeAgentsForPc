@@ -4,8 +4,8 @@
 Copies the live Claude Code config (~/.claude) into this repo's claude/ folder, so git shows what changed.
 .DESCRIPTION
 Run it on the PC whose config is the source of truth, then review `git status` and commit.
-No secret reaches the repo: settings.json env keys whose names look secret are left out (their names go to
-claude/settings.meta.json), and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>.
+No secret reaches the repo: settings.json env values whose name or value looks secret are left out (their names go
+to claude/settings.meta.json), and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>.
 Never copied: .claude.json, credentials, projects/, history, todos, shell snapshots, plugin caches, *.bak-* files.
 .EXAMPLE
 pwsh -NoProfile -NonInteractive -File .\sync.ps1 -DryRun
@@ -26,7 +26,21 @@ $TreeFolders = @('skills', 'agents', 'commands', 'rules', 'hooks', 'scripts')
 $ExcludedFolderNames = @('synced', '.trash', 'node_modules', '__pycache__')
 # machine.md: bootstrap.ps1 writes it per PC from that PC's hardware.
 $ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp', 'machine.md')
-$SecretKeyPattern = '(?i)(key|token|secret|passw|pwd|auth|bearer|cookie|session)'
+# An env value stays on this PC (only its name goes to settings.meta.json) when its name or its value looks secret.
+$SecretNamePattern = '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PAT|CRED|AUTH|HEADER|COOKIE|SESSION|DSN|CONN)'
+# Matched case-sensitively; (?i) marks the patterns that ignore case.
+$SecretValuePatterns = @(
+    # an Authorization value, alone or inside a header list
+    '(?i)\b(Bearer|Basic)\s+\S'
+    # a URL with user:password@
+    '(?i)[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@'
+    # a known token prefix (sk- also covers sk-ant-)
+    '(?<![A-Za-z0-9])(ghp_|gho_|ghs_|github_pat_|sk-|xox[abpsr]-|AKIA|AIza|glpat-|npm_)[A-Za-z0-9_-]{8,}'
+    # a JWT
+    'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.'
+    # one long random-looking word
+    '^[A-Za-z0-9+/=_.-]{32,}$'
+)
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
 $PluginIdsNotPortable = '@synced$|@inline$|@skills-dir$'
@@ -123,13 +137,26 @@ function ConvertTo-PortableNode($Node) {
     return $Node
 }
 
+function Test-SecretValue([string]$Value) {
+    $trimmed = $Value.Trim()
+    return @($SecretValuePatterns | Where-Object { $trimmed -cmatch $_ }).Count -gt 0
+}
+
+# Names of the env entries the repo copy leaves out, sorted.
+function Get-SecretEnvName([System.Collections.IDictionary]$Environment) {
+    $names = foreach ($name in @($Environment.Keys)) {
+        if ($name -match $SecretNamePattern -or (Test-SecretValue "$($Environment[$name])")) { $name }
+    }
+    return @($names | Sort-Object)
+}
+
 function Export-Setting {
     $sourcePath = Join-Path $ConfigDir 'settings.json'
     if (-not (Test-Path -LiteralPath $sourcePath)) { Write-Output 'absent: settings.json'; return }
     $settings = Get-Content -LiteralPath $sourcePath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
     $secretNames = @()
     if ($settings.Contains('env') -and $settings['env'] -is [System.Collections.IDictionary]) {
-        $secretNames = @($settings['env'].Keys | Where-Object { $_ -match $SecretKeyPattern } | Sort-Object)
+        $secretNames = @(Get-SecretEnvName $settings['env'])
         foreach ($name in $secretNames + $PcDerivedEnvKeys) { $settings['env'].Remove($name) }
     }
     foreach ($key in $NonPortableTopLevelKeys) { $settings.Remove($key) }
