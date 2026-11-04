@@ -15,7 +15,8 @@ const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'
 const SCRIPT_TIMEOUT_MS = 5 * 60 * 1000;
 const PS_SCRIPTS = ['bootstrap.ps1', 'sync.ps1', 'claude/skills/fresh-pc-setup/scripts/setup.ps1',
   'claude/skills/fresh-pc-setup/scripts/inventory.ps1', 'claude/skills/fresh-pc-setup/scripts/shared.ps1'];
-const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)'];
+const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)',
+  'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)'];
 const RETIRED_ASK_RULE = 'Bash(git push *)';
 const OWN_DENY_RULE = 'Bash(my-own-tool --wipe *)';
 const HARD_RESET_RULE = 'Bash(git reset --hard*)';

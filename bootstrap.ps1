@@ -47,6 +47,11 @@ $RetiredAskRules = foreach ($command in $RetiredAskCommands) { "Bash($command)";
 # blocks only the forms that discard changes, and a narrower "git reset --hard*" deny rule stays as a backstop.
 $RetiredDenyRules = @('Bash(git reset *)', 'Bash(git reset:*)', 'Bash(git restore *)', 'Bash(git restore:*)',
     'PowerShell(git reset *)', 'PowerShell(git restore *)')
+# Former git stash deny rules: they also caught `git stash list` and `git stash show` in some forms; pre-bash.js now
+# blocks every git stash except list and show.
+$RetiredStashForms = @('git stash', 'git stash *', 'git stash -*', 'git stash:*', 'git stash apply *', 'git stash branch *',
+    'git stash clear *', 'git stash drop *', 'git stash pop *', 'git stash push *', 'git stash save *')
+$RetiredDenyRules += foreach ($form in $RetiredStashForms) { "Bash($form)"; "PowerShell($form)" }
 # Former env values: a 10-minute default command timeout and 50,000 chars of command output per call cost time and
 # context; Claude Code's defaults (2 minutes, 30,000 chars) apply instead. Removed only while they hold these values.
 $RetiredEnvValues = @{ BASH_DEFAULT_TIMEOUT_MS = '600000'; BASH_MAX_OUTPUT_LENGTH = '50000' }
