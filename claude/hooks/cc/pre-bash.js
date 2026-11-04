@@ -175,8 +175,14 @@ const PATTERN_FIRST_COMMANDS = new Map([
   ['jq', { valueFlags: new Set(['-f', '--from-file', '-L', '--indent']), patternFlags: new Set(),
     fileFlags: new Set(['-f', '--from-file']) }],
 ]);
-const PROFILE_TEMP_ASSIGNMENT = /(^|[\s;&|(])(export\s+)?TEMP=("[^"]*browser-profiles[^"]*"|'[^']*browser-profiles[^']*'|[^\s;&|]*browser-profiles)/i;
-const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
+// A browser test run needs both of these pointed at <temp>/browser-profiles, by an assignment before it.
+const PROFILE_VARIABLES = ['TEMP', 'TMP'];
+const PROFILE_FOLDER = /browser-profiles/i;
+// NAME=value (bash, env, export, cmd's set) and PowerShell's $env:NAME=value as one word
+const VARIABLE_ASSIGNMENT = /^(?:\$env:)?([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/i;
+const POWERSHELL_ENV_TARGET = /^\$env:([A-Za-z_][A-Za-z0-9_]*)$/i;
+// Commands whose NAME=value arguments set variables for the rest of the command line
+const EXPORT_COMMANDS = new Set(['export', 'declare', 'typeset']);
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
 const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
@@ -1503,9 +1509,6 @@ function checkCommand(name, args, context) {
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
     stop('search root is a drive root or home', 'scope the search to the project folder');
   }
-  if (isBrowserTestRun(name, args) && !PROFILE_TEMP_ASSIGNMENT.test(context.raw) && !PROFILE_TEMP_POWERSHELL.test(context.raw)) {
-    stop('browser run without the profile folder', 'run with TEMP and TMP set to <temp>/browser-profiles');
-  }
   if (isDevServer(name, args)) stop('dev servers are not started from a shell', '.claude/launch.json or preview tools');
   if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
@@ -1609,6 +1612,56 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
   if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
 }
 
+// The value names the profile folder, or a variable already set to it ($TEMP, ${TEMP}, $env:TEMP). cmd's %TEMP% is
+// not followed: cmd expands it when the whole line is read, before an earlier set on that line has run.
+function namesProfileFolder(value, profileVariables) {
+  if (PROFILE_FOLDER.test(value)) return true;
+  const reference = /^\$\{?(?:env:)?([A-Za-z_]\w*)\}?$/i.exec(value);
+  return Boolean(reference) && profileVariables.has(reference[1].toUpperCase());
+}
+
+// Records in `profileVariables` whether each NAME=value assignment sets TEMP or TMP to the profile folder.
+// `known` is what references in the values see: the same set for TEMP=x TMP=$TEMP (bash assigns these one by one),
+// a copy from before the statement for export, whose arguments are all expanded before it runs.
+function recordAssignments(assignments, profileVariables, known = profileVariables) {
+  for (const word of assignments) {
+    const match = VARIABLE_ASSIGNMENT.exec(word);
+    if (!match) continue;
+    const name = match[1].toUpperCase();
+    if (!PROFILE_VARIABLES.includes(name)) continue;
+    if (namesProfileFolder(match[2], known)) profileVariables.add(name);
+    else profileVariables.delete(name);
+  }
+}
+
+// A statement that sets variables for the commands after it: TEMP=x alone, export/declare TEMP=x, cmd's set TEMP=x,
+// PowerShell's $env:TEMP = x.
+function recordStatementAssignments(command, context) {
+  const words = command.words.map(token => token.value);
+  if (words.length === 0) return;
+  const powershellTarget = POWERSHELL_ENV_TARGET.exec(words[0]);
+  if (context.dialect === 'powershell' && powershellTarget && words[1] === '=' && words.length === 3) {
+    recordAssignments([`${powershellTarget[1]}=${words[2]}`], context.profileVariables);
+    return;
+  }
+  const name = commandName(words[0]);
+  if (words.every(word => VARIABLE_ASSIGNMENT.test(word))) {
+    recordAssignments(words, context.profileVariables);
+  } else if (EXPORT_COMMANDS.has(name) || (context.dialect === 'cmd' && name === 'set')) {
+    recordAssignments(words.slice(1), context.profileVariables, new Set(context.profileVariables));
+  }
+}
+
+// A browser test run needs TEMP and TMP set to the profile folder: by an earlier statement of the command line, or
+// by NAME=value words before the command (TEMP=x TMP=y npx playwright test, env TEMP=x ..., heavy.mjs after them).
+function checkBrowserProfile(prefixWords, context) {
+  const profileVariables = new Set(context.profileVariables);
+  recordAssignments(prefixWords, profileVariables);
+  if (!PROFILE_VARIABLES.every(name => profileVariables.has(name))) {
+    stop('browser run without the profile folder', 'run with TEMP and TMP set to <temp>/browser-profiles');
+  }
+}
+
 function isCmdNullDevice(target, dialect) {
   return dialect === 'cmd' && target.toLowerCase() === CMD_NULL_DEVICE;
 }
@@ -1631,6 +1684,7 @@ function analyzeCommand(command, runsAsScript, context, depth) {
       return;
     }
     checkCommand(name, words.slice(start + 1), context);
+    if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
@@ -1865,6 +1919,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShellAt[index];
     analyzeCommand(command, runsAsScript, context, depth);
+    recordStatementAssignments(command, context);
     analyzeTextPipedToInvokeExpression(commands, index, context, depth);
     checkTextPipedToShell(commands, index, context, depth);
     if (isScriptRunner(command, dialect) && command.after === '$(') insideScriptGroup = true;
@@ -1891,8 +1946,9 @@ lib.main(HOOK, input => {
   }
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
+  // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
-    dialect: null, depth: 0 };
+    dialect: null, depth: 0, profileVariables: new Set() };
   const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;
