@@ -9,7 +9,8 @@ const lib = require('./lib');
 const HOOK = 'pre-bash';
 const MAX_NESTING = 5;
 const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')']);
-const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k']);
+// cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
+const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k', '//c', '//k']);
 const SHELL_PROGRAMS = new Set(['cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'wsl']);
 const POSIX_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 // bash -lc, sh -ec: a single-dash flag group holding c runs the next word as a command.
@@ -24,6 +25,7 @@ const VARIABLE_WORD = /^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
 // source /dev/stdin and . /dev/stdin run their input as a script.
 const STDIN_SCRIPT_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 const SCRIPT_RUNNERS = new Set(['eval', 'source', '.']);
+const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
 const ANSI_ESCAPES = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v' };
@@ -33,6 +35,13 @@ const CD_FOLLOWABLE_BEFORE = new Set(['start', '&&', ';', '\n']);
 const UNKNOWN_DIRECTORY_COMMANDS = new Set(['pushd', 'popd', 'push-location', 'pop-location', 'set-location', 'sl',
   'chdir', 'eval', 'source', '.']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
+const HEAVY_SCRIPT = 'heavy.mjs';
+const MISE_EXEC_WORDS = new Set(['x', 'exec']);
+const SUDO_VALUE_FLAGS = ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir',
+  '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout'];
+const XARGS_VALUE_FLAGS = ['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg-file', '--delimiter', '--max-args',
+  '--max-lines', '--max-procs', '--max-chars', '--process-slot-var'];
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
@@ -44,8 +53,14 @@ const WRITE_COMMANDS = new Set(['tee', 'set-content', 'out-file', 'add-content']
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
 const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
+// git stash subcommands that only read; every other form (bare git stash included) moves changes away.
+const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
+// An alias value that runs reset --hard, restore, clean, checkout -- or stash.
+const DISCARDING_ALIAS_VALUE = /\breset\b.*--hard|\brestore\b|\bclean\b|\bcheckout\b.*\s--(\s|$)|\bstash\b/i;
+// git commit -n is --no-verify; these short flags take a value, so letters after them are that value
+const GIT_COMMIT_VALUE_LETTERS = 'mFCctSu';
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
@@ -59,15 +74,70 @@ const FD_VALUE_FLAGS = new Set(['-e', '-E', '-t', '-d', '-j', '-c', '-S', '--ext
   '--color', '--size', '--owner', '--format', '--ignore-file']);
 const FD_ROOT_FLAGS = new Set(['--search-path', '--base-directory']);
 const FD_STOP_FLAGS = new Set(['-x', '-X', '--exec', '--exec-batch']);
+// fd short flags that take a value (from FD_VALUE_FLAGS): in -tx the x is the type, not --exec
+const FD_VALUE_LETTERS = 'eEtdjcS';
 const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern', '--lang', '--rewrite', '--config',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
+// Shell commands that read or copy a file; secret files are never read from the shell.
+const SECRET_READ_COMMANDS = new Set(['cat', 'type', 'get-content', 'gc', 'more', 'less', 'head', 'tail', 'bat', 'rg',
+  'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi']);
+const SECRET_FILE = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_rsa.*)$/;
+const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/;
+const GREP_SYNTAX = {
+  valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
+    '--after-context', '--before-context']),
+  patternFlags: new Set(['-e', '--regexp']),
+  fileFlags: new Set(['-f', '--file']),
+};
+const AWK_SYNTAX = {
+  valueFlags: new Set(['-f', '-v', '-F', '--file', '--assign', '--field-separator']),
+  patternFlags: new Set(),
+  fileFlags: new Set(['-f', '--file']),
+};
+// How rg, grep, sed and awk take their pattern or script (see secretReadCandidates).
+const PATTERN_FIRST_COMMANDS = new Map([
+  ['rg', { valueFlags: RG_VALUE_FLAGS, patternFlags: new Set(['-e', '--regexp']), fileFlags: new Set(['-f', '--file']) }],
+  ['grep', GREP_SYNTAX],
+  ['egrep', GREP_SYNTAX],
+  ['fgrep', GREP_SYNTAX],
+  ['sed', { valueFlags: new Set(['-f', '-l', '--file', '--line-length']), patternFlags: new Set(['-e', '--expression']),
+    fileFlags: new Set(['-f', '--file']) }],
+  ['awk', AWK_SYNTAX],
+  ['gawk', AWK_SYNTAX],
+]);
 const PROFILE_TEMP_ASSIGNMENT = /(^|[\s;&|(])(export\s+)?TEMP=("[^"]*browser-profiles[^"]*"|'[^']*browser-profiles[^']*'|[^\s;&|]*browser-profiles)/i;
 const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
 const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
-const NPM_INSTALL_WORDS = new Set(['install', 'i', 'ci']);
+// npm install, ci and add with the aliases npm itself accepts
+const NPM_INSTALL_WORDS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal',
+  'isntall', 'add', 'ci', 'clean-install', 'ic', 'install-clean', 'isntall-clean', 'install-test', 'it',
+  'install-ci-test', 'cit']);
+// a Map, so a command named like an Object property (constructor) finds nothing
+const PACKAGE_INSTALL_WORDS = new Map([
+  ['pnpm', new Set(['add', 'install', 'i'])],
+  ['yarn', new Set(['add', 'install'])],
+  ['bun', new Set(['add', 'a', 'install', 'i'])],
+]);
+const PIP_COMMANDS = new Set(['pip', 'pip3']);
+const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
+// Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
+const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
+const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
+const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
+// ps is Get-Process only in PowerShell; in bash it lists processes and reads no names from a pipe.
+const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
+const TASKKILL_NAME_FLAGS = new Set(['/im', '//im', '-im']);
+// bash kill: -s and -n take the signal
+const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
+// a PID, a comma list of PIDs, a variable ($pid, $process.Id) or a bash job spec (%1)
+const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
+
+// The same flags as whole argument words, quoted or not (--watch=false stays allowed, as below).
+const NO_VERIFY_WORD = /^--no-verify$/i;
+const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
@@ -238,7 +308,8 @@ function lex(text, dialect) {
     const canStartHeredoc = posix && char === '<' && next === '<' && text[index + 2] !== '<' && !inExpansion();
     const heredocStart = canStartHeredoc ? parseHeredocStart(text, index) : null;
     const continuesLine = char === escapeChar && (next === '\n' || (next === '\r' && text[index + 2] === '\n'));
-    const escapes = posix ? char === '\\' && /["'\\;&|<>$]/.test(next || '') : char === escapeChar && next !== undefined;
+    // bash drops an unquoted backslash before any character (g\it runs git); PowerShell and cmd drop their escape
+    const escapes = char === escapeChar && next !== undefined;
     if (quoteChars.includes(char)) {
       // bash $'...' (escapes decoded) and $"...": the $ is not part of the word
       if (posix && dollarIndex === index - 1 && word.endsWith('$')) {
@@ -252,8 +323,9 @@ function lex(text, dialect) {
       // escape-newline (bash \, PowerShell `, cmd ^) continues the line
       index += next === '\n' ? 1 : 2;
     } else if (escapes) {
+      // the escape character leaves the masked text too, so --no-ver\ify still reads --no-verify
       word += next;
-      masked += next;
+      masked = masked.slice(0, -1) + next;
       inWord = true;
       index++;
     } else if (char === '#' && !inWord && dialect !== 'cmd') {
@@ -472,17 +544,56 @@ function skipFlags(words, start, valueFlags) {
   return index;
 }
 
+// node [node flags] <...>/heavy.mjs [--pwsh] -- <command>: index of the command (every word after the script when
+// there is no --, as heavy.mjs reads it); -1 when the script is not heavy.mjs. A single word after it is a whole
+// command line in Git Bash or, with --pwsh, PowerShell syntax: it goes to `wrapped`.
+function heavyCommandStart(words, index, wrapped) {
+  let scriptIndex = index + 1;
+  while (scriptIndex < words.length && words[scriptIndex].startsWith('-')) scriptIndex++;
+  if (commandName(words[scriptIndex] || '') !== HEAVY_SCRIPT) return -1;
+  const separator = words.indexOf('--', scriptIndex + 1);
+  const start = separator < 0 ? scriptIndex + 1 : separator + 1;
+  if (wrapped && start === words.length - 1) {
+    wrapped.text = words[start];
+    wrapped.dialect = words.slice(scriptIndex + 1, start).includes('--pwsh') ? 'powershell' : 'posix';
+  }
+  return start;
+}
+
+// The text of env -S <text> / -S<text> / --split-string[=]<text> with the words after it, which env splits
+// into a command line; null when `flag` is no split-string flag.
+function envSplitText(words, flagIndex) {
+  const flag = words[flagIndex];
+  const separate = flag === '-S' || flag === '--split-string';
+  let text = null;
+  if (separate) text = words[flagIndex + 1] === undefined ? '' : words[flagIndex + 1];
+  else if (flag.startsWith('-S')) text = flag.slice(2);
+  else if (flag.startsWith('--split-string=')) text = flag.slice('--split-string='.length);
+  if (text === null) return null;
+  return [text, ...words.slice(flagIndex + (separate ? 2 : 1))].join(' ');
+}
+
 // Skips VAR=value assignments, statement keywords ({, !, if, then, do, ..., builtin) and wrapper words
-// (time, timeout, nice, env, xargs, npx, ...).
-function commandStart(words) {
+// (time, timeout, nice, env, xargs, npx, sudo, winpty, mise x --, node heavy.mjs --, ...).
+// A wrapper holding the command as one text (env -S, heavy.mjs -- '<text>') stores it in `wrapped`.
+function commandStart(words, wrapped = null) {
   let index = 0;
   for (;;) {
     while (index < words.length && ASSIGNMENT.test(words[index])) index++;
     const word = (words[index] || '').toLowerCase();
+    const heavyStart = commandName(word) === 'node' ? heavyCommandStart(words, index, wrapped) : -1;
     if (STATEMENT_KEYWORDS.has(word)) {
       index++;
-    } else if (['time', 'command', 'exec', 'nohup'].includes(word)) {
+    } else if (heavyStart >= 0) {
+      index = heavyStart;
+    } else if (word === 'mise' && MISE_EXEC_WORDS.has((words[index + 1] || '').toLowerCase())) {
+      const separator = words.indexOf('--', index + 2);
+      if (separator < 0) return index;
+      index = separator + 1;
+    } else if (['time', 'command', 'exec', 'nohup', 'winpty'].includes(word)) {
       index = skipFlags(words, index + 1, []);
+    } else if (word === 'sudo') {
+      index = skipFlags(words, index + 1, SUDO_VALUE_FLAGS);
     } else if (word === 'timeout') {
       index = skipFlags(words, index + 1, ['-k', '-s', '--kill-after', '--signal']);
       if (/^\d/.test(words[index] || '')) index++;
@@ -491,12 +602,17 @@ function commandStart(words) {
     } else if (word === 'env') {
       index++;
       while (index < words.length && (words[index].startsWith('-') || ASSIGNMENT.test(words[index]))) {
+        const splitText = envSplitText(words, index);
+        if (splitText !== null) {
+          if (wrapped) Object.assign(wrapped, { text: splitText, dialect: 'posix' });
+          return words.length;
+        }
         const flag = words[index];
         index++;
         if (flag === '-u' || flag === '-C') index++;
       }
     } else if (word === 'xargs') {
-      index = skipFlags(words, index + 1, ['-I', '-d', '-E', '-n', '-L', '-P', '-s']);
+      index = skipFlags(words, index + 1, XARGS_VALUE_FLAGS);
     } else if (['npx', 'bunx', 'pnpx'].includes(word)) {
       index = skipFlags(words, index + 1, ['-p', '--package']);
     } else {
@@ -659,12 +775,44 @@ function hasGitFlag(args, longFlag, minimumLength, shortLetter) {
 
 // Unstaging (restore --staged without --worktree) and reset without --hard/--merge keep every file change;
 // the other forms throw changes away. reset --keep stays allowed: it aborts instead of overwriting a changed file.
+// clean deletes only with --force; switch throws changes away with --force or --discard-changes
+// (--force needs its full spelling there: --forc could also be --force-create).
 function discardsChanges(subcommand, rest) {
   if (subcommand === 'restore') {
     return !hasGitFlag(rest, '--staged', 4, 'S') || hasGitFlag(rest, '--worktree', 3, 'W');
   }
   if (subcommand === 'reset') return hasGitFlag(rest, '--hard', 3) || hasGitFlag(rest, '--merge', 4);
+  if (subcommand === 'clean') return hasGitFlag(rest, '--force', 3, 'f');
+  if (subcommand === 'switch') return hasGitFlag(rest, '--force', 7, 'f') || hasGitFlag(rest, '--discard-changes', 4);
   return false;
+}
+
+// True when a short flag group (-n, -an) holds the letter before any letter that takes a value: in -mnote the
+// n is part of the message.
+function shortGroupHas(args, letter, valueLetters) {
+  return args.some(arg => {
+    if (!/^-[A-Za-z]/.test(arg)) return false;
+    for (const char of arg.slice(1)) {
+      if (char === letter) return true;
+      if (valueLetters.includes(char) || !/[A-Za-z]/.test(char)) return false;
+    }
+    return false;
+  });
+}
+
+// git config [--global] [set] core.hooksPath <dir> swaps out the hooks for good; git config alias.<x> '<value>'
+// hides a discarding command behind a new name. Reading a key (no value after it) stays allowed.
+function checkGitConfig(rest) {
+  const words = rest.filter(arg => !arg.startsWith('-'));
+  const keyIndex = words.findIndex(word => GIT_HOOKS_PATH.test(word) || GIT_ALIAS.test(word));
+  if (keyIndex < 0) return;
+  const key = words[keyIndex];
+  const values = words.slice(keyIndex + 1);
+  if (values.length === 0) return;
+  if (GIT_HOOKS_PATH.test(key)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
+  if (values.some(value => DISCARDING_ALIAS_VALUE.test(value))) {
+    stop('a git alias would hide a command that discards changes', 'run the git command itself');
+  }
 }
 
 // restore and reset discard changes in the forms above; checkout with --force or with a path.
@@ -675,7 +823,14 @@ function checkGit(args, context) {
   if (definesAlias(args, index)) stop('a one-off -c alias hides the real subcommand', 'run the git command itself');
   const subcommand = args[index];
   const rest = args.slice(index + 1);
+  if (hasGitFlag(rest, '--no-verify', 9) || (subcommand === 'commit' && shortGroupHas(rest, 'n', GIT_COMMIT_VALUE_LETTERS))) {
+    stop('--no-verify skips the hooks', 'fix the hook failure');
+  }
+  if (subcommand === 'config') checkGitConfig(rest);
   if (discardsChanges(subcommand, rest)) stop('never discard changes you did not make', 'ask');
+  if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
+    stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
+  }
   if (subcommand !== 'checkout') return;
   if (hasGitFlag(rest, '--force', 3, 'f')) stop('never discard changes you did not make', 'ask');
   if (rest.some(arg => GIT_SAFE_FLAGS.has(arg))) return;
@@ -685,20 +840,131 @@ function checkGit(args, context) {
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
 }
 
+// A file name that holds secrets: .env and .env.* (not the templates), .envrc, mise.local.toml, *.pem, *.key,
+// id_rsa*. A flag word with a glued value (--file=.env, -Path:.env) is judged by its value.
+function isSecretFile(word) {
+  if (!word) return false;
+  const value = word.startsWith('-') ? word.replace(/^-[^=:]*[=:]/, '') : word;
+  if (value.startsWith('-')) return false;
+  const baseName = lib.normalizeSlashes(value).split('/').pop().toLowerCase();
+  return SECRET_FILE.test(baseName) && !ENV_TEMPLATE.test(baseName);
+}
+
+// The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first
+// positional unless -e/-f gives it, and every -e value), so rg id_rsa src only searches for the text.
+function secretReadCandidates(name, args) {
+  const syntax = PATTERN_FIRST_COMMANDS.get(name);
+  if (!syntax) return args;
+  let patternGiven = args.some(arg => syntax.patternFlags.has(arg) || syntax.fileFlags.has(arg)
+    || /^--(regexp|file|expression)=/.test(arg));
+  const candidates = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (syntax.patternFlags.has(arg)) {
+      index++;
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      candidates.push(arg);
+      if (syntax.valueFlags.has(arg)) candidates.push(args[++index]);
+    } else if (patternGiven) {
+      candidates.push(arg);
+    } else {
+      patternGiven = true;
+    }
+  }
+  return candidates;
+}
+
+function stopByNameBlocked() {
+  stop('processes are never stopped by name', 'stop by exact PID, only a process this session started');
+}
+
+// PowerShell takes any unambiguous prefix of a parameter, and -Name:value glues the value on: -N, -Na:node, -Pr.
+function namesProcessParameter(word) {
+  const parameter = word.toLowerCase().split(':')[0];
+  return (parameter.length >= 2 && '-name'.startsWith(parameter))
+    || (parameter.length >= 3 && '-processname'.startsWith(parameter));
+}
+
+// True for a separate PowerShell parameter (-Id 5, -InputObject $p) whose value is no process name.
+function takesProcessValue(word) {
+  const parameter = word.toLowerCase();
+  return (parameter.length >= 3 && '-id'.startsWith(parameter))
+    || (parameter.length >= 3 && '-inputobject'.startsWith(parameter));
+}
+
+// Arguments that name the processes to stop: the words left after the flags and their values.
+function stopTargets(args, powershell) {
+  const targets = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg.length === 1) {
+      targets.push(arg);
+      continue;
+    }
+    const takesValue = powershell ? takesProcessValue(arg) : KILL_VALUE_FLAGS.has(arg);
+    if (takesValue) index++;
+  }
+  return targets;
+}
+
+// pkill and killall; taskkill /IM; Stop-Process, spps and PowerShell's kill with -Name or a name in place of a PID.
+// bash kill takes PIDs and job specs only (-n is its signal number there); kill -l lists signal names.
+function stopsProcessByName(name, args, dialect) {
+  if (name === 'pkill' || name === 'killall') return true;
+  if (name === 'taskkill') return args.some(arg => TASKKILL_NAME_FLAGS.has(arg.toLowerCase()));
+  if (!STOP_PROCESS_COMMANDS.has(name)) return false;
+  const powershell = name !== 'kill' || dialect === 'powershell';
+  if (powershell && args.some(namesProcessParameter)) return true;
+  if (!powershell && args.some(arg => /^-[lL]$/.test(arg))) return false;
+  return stopTargets(args, powershell).some(target => !PROCESS_ID.test(target));
+}
+
+function gitConfirmationReason(args) {
+  const index = gitSubcommandIndex(args);
+  const subcommand = args[index];
+  const rest = args.slice(index + 1);
+  if (subcommand === 'push') return 'git push';
+  if (subcommand === 'branch' && rest.some(arg => GIT_BRANCH_DELETE_FLAGS.has(arg))) return 'git branch delete';
+  // the allow rules approve git diff and git log without a prompt, --output=<file> included
+  if (GIT_OUTPUT_SUBCOMMANDS.has(subcommand) && rest.some(arg => arg === '--output' || arg.startsWith('--output='))) {
+    return `git ${subcommand} --output (writes a file)`;
+  }
+  return null;
+}
+
+// npm install/ci/add and their aliases, pnpm/yarn/bun add or install (bare yarn installs too), pip install,
+// python -m pip install, uv add and uv pip install.
+function installReason(name, args, words) {
+  if (name === 'npm' && NPM_INSTALL_WORDS.has(words[0])) return `npm ${words[0]}`;
+  if (PACKAGE_INSTALL_WORDS.has(name) && PACKAGE_INSTALL_WORDS.get(name).has(words[0])) return `${name} ${words[0]}`;
+  if (name === 'yarn' && args.length === 0) return 'yarn';
+  if (PIP_COMMANDS.has(name) && words[0] === 'install') return `${name} install`;
+  const moduleIndex = args.indexOf('-m');
+  if (PYTHON_COMMANDS.has(name) && moduleIndex >= 0 && PIP_COMMANDS.has(args[moduleIndex + 1])
+    && args.slice(moduleIndex + 2).includes('install')) return `${name} -m pip install`;
+  if (name === 'uv' && words[0] === 'add') return 'uv add';
+  if (name === 'uv' && words[0] === 'pip' && words[1] === 'install') return 'uv pip install';
+  return null;
+}
+
+// fd -x/-X/--exec/--exec-batch run a command per result; the allow rules approve fd without a prompt.
+function runsFdExec(args) {
+  return args.some(arg => FD_STOP_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg))
+    || shortGroupHas(args, 'x', FD_VALUE_LETTERS) || shortGroupHas(args, 'X', FD_VALUE_LETTERS);
+}
+
 // Commands that need your confirmation outside bypassPermissions mode; null when none is needed.
 function confirmationReason(name, args) {
   const words = args.filter(arg => !arg.startsWith('-'));
-  if (name === 'git') {
-    const index = gitSubcommandIndex(args);
-    const subcommand = args[index];
-    if (subcommand === 'push') return 'git push';
-    if (subcommand === 'branch' && args.slice(index + 1).some(arg => GIT_BRANCH_DELETE_FLAGS.has(arg))) return 'git branch delete';
-  }
+  if (name === 'git') return gitConfirmationReason(args);
   if (name === 'gh' && words[0] === 'pr' && words[1] === 'merge') return 'gh pr merge';
   if (name === 'mise' && words[0] === 'use') return 'mise use';
-  if (name === 'npm' && NPM_INSTALL_WORDS.has(words[0])) return `npm ${words[0]}`;
+  const install = installReason(name, args, words);
+  if (install) return install;
+  if (name === 'fd' && runsFdExec(args)) return 'fd --exec (runs a command)';
+  if (name === 'rg' && args.some(arg => arg === '--pre' || arg.startsWith('--pre='))) return 'rg --pre (runs a program)';
   if (name === 'rm') return 'rm';
-  if (name === 'remove-item') return 'Remove-Item';
+  if (REMOVE_ITEM_COMMANDS.has(name)) return name === 'remove-item' ? 'Remove-Item' : `Remove-Item (${name})`;
   return null;
 }
 
@@ -719,11 +985,14 @@ function checkCommand(name, args, context) {
   if (name === 'fzf' && !args.some(arg => arg === '-f' || /^-f./.test(arg) || arg.startsWith('--filter'))) stop('fzf is human-only', "fzf -f '<query>' as a filter, or rg");
   if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', 'the Read tool, or bat -A -pp for invisible characters');
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
+  // the anywhere rules see only unquoted text; a quoted "--no-verify" or "--watch" reaches the program all the same
+  if (args.some(arg => NO_VERIFY_WORD.test(arg))) stop('--no-verify skips the hooks', 'fix the hook failure');
+  if (args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
+  if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) {
+    stop('never read secrets from the shell', 'leave secret files to me ("Steps only I can do")');
+  }
   if (name === 'git') checkGit(args, context);
-  const stopsByName = (name === 'taskkill' && lowerArgs.includes('/im'))
-    || (['stop-process', 'spps', 'kill'].includes(name) && lowerArgs.some(arg => arg === '-name' || arg === '-processname'))
-    || name === 'pkill' || name === 'killall';
-  if (stopsByName) stop('processes are never stopped by name', 'stop by exact PID, only a process this session started');
+  if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
     stop('search root is a drive root or home', 'scope the search to the project folder');
   }
@@ -803,18 +1072,55 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
   if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
 }
 
+// Returns the command's name, '' when it has none.
 function analyzeCommand(command, runsAsScript, context, depth) {
   command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
   const words = command.words.map(token => token.value);
-  const start = commandStart(words);
+  const wrapped = { text: null, dialect: null };
+  const start = commandStart(words, wrapped);
+  let name = '';
   if (start < words.length) {
-    const name = commandName(words[start]);
+    name = commandName(words[start]);
     checkCommand(name, words.slice(start + 1), context);
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
+    // PowerShell's eval: Invoke-Expression [-Command] "<text>"
+    if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
+      const textWords = words.slice(start + 1).filter(word => !isCommandParameter(word));
+      analyzeText(textWords.join(' '), context, depth + 1, 'powershell');
+    }
   }
+  if (wrapped.text !== null) analyzeText(wrapped.text, context, depth + 1, wrapped.dialect);
   analyzeHeredocBodies(command, runsAsScript, context, depth);
+  return name;
+}
+
+// -C, -Co, ..., -Command: the parameter of Invoke-Expression that holds the text
+function isCommandParameter(word) {
+  const parameter = word.toLowerCase();
+  return parameter.length >= 2 && '-command'.startsWith(parameter);
+}
+
+function commandNameOf(command) {
+  const words = command.words.map(token => token.value);
+  return commandName(words[commandStart(words)] || '');
+}
+
+// "<text>" | iex: the words of the command before the pipe are the text Invoke-Expression runs.
+function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
+  const command = commands[index];
+  const next = commands[index + 1];
+  if (command.after !== '|' || !next || !INVOKE_EXPRESSION_COMMANDS.has(commandNameOf(next))) return;
+  analyzeText(command.words.map(token => token.value).join(' '), context, depth + 1, 'powershell');
+}
+
+function getsProcesses(name, dialect) {
+  return GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell');
+}
+
+function continuesPipeline(command) {
+  return command.before === '|' || command.before === '|&';
 }
 
 // Directory after the command: a path for `cd <dir>`, null when it is unknown, undefined when nothing changes.
@@ -840,6 +1146,8 @@ function directoryAfter(command, context) {
 // (text that eval runs).
 function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (depth > MAX_NESTING) return;
+  const startDialect = context.dialect;
+  context.dialect = dialect;
   const { tokens, masked } = lex(text, dialect);
   // stays set for the rest of the command line, nested shells included
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
@@ -853,13 +1161,19 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   let followedCd = false;
   // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
   let insideScriptGroup = false;
+  // Get-Process ... | Stop-Process stops what Get-Process picked, usually by name
+  let pipelineGetsProcesses = false;
   commands.forEach((command, index) => {
     if (command.before !== '&&' && followedCd) {
       context.cwd = null;
       followedCd = false;
     }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShell(commands, index);
-    analyzeCommand(command, runsAsScript, context, depth);
+    const name = analyzeCommand(command, runsAsScript, context, depth);
+    analyzeTextPipedToInvokeExpression(commands, index, context, depth);
+    if (!continuesPipeline(command)) pipelineGetsProcesses = false;
+    if (pipelineGetsProcesses && STOP_PROCESS_COMMANDS.has(name)) stopByNameBlocked();
+    if (getsProcesses(name, dialect)) pipelineGetsProcesses = true;
     if (isScriptRunner(command) && command.after === '$(') insideScriptGroup = true;
     const changed = directoryAfter(command, context);
     if (changed === undefined) return;
@@ -867,6 +1181,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     context.cwd = followedCd ? changed : null;
   });
   context.cwd = startCwd;
+  context.dialect = startDialect;
 }
 
 lib.main(HOOK, input => {
@@ -874,7 +1189,8 @@ lib.main(HOOK, input => {
   if (typeof command !== 'string' || command.trim() === '') return;
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
-  const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false };
+  const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
+    dialect: null };
   const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;
