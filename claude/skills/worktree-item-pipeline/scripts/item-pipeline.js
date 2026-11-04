@@ -29,7 +29,6 @@ const ADAPTER = {
   MERGE_ENV: 'MAIN=<main> LOCAL_FILES="" MERGE_STYLE=ff',
   NEVER: 'Never push, never merge any other way, never touch the main checkout, never stage machine-local files.',
   EXTRA_RULES: '<project traps the agents must know, short>',
-  TRAILER: 'Co-Authored-By: <harness attribution of the day>',
 }
 const A = ADAPTER
 
@@ -37,7 +36,7 @@ const RULES = `PROJECT: ${A.PROJECT}. Main checkout ${A.MAIN} (branch main).
 SPEC: ${A.SPEC} VERIFY every claim against the current code before editing; if it is already fixed or false, report status stale or wrong with evidence instead of building it. Fix at the ROOT cause: no suppressed errors, arbitrary delays, disabled checks or weakened assertions.
 TESTS: one test = ${A.TEST_ONE}. ${A.VERDICT}. Modes: ${A.MODES}. A test that calls the consumer directly proves nothing: drive the REAL producer into the REAL consumer. Never kill processes you did not start.
 SHELL: start every command with "cd <your worktree> &&". Run commands in the FOREGROUND and do not end your turn until 'git status' is clean (you get no notifications for background jobs). Use Bash grep inside gitignored folders (search tools skip them).
-GIT: small atomic commits, explicit 'git add <paths>', message ends with a blank line then: ${A.TRAILER}. ${A.NEVER}
+GIT: small atomic commits, explicit 'git add <paths>', messages in the repo's style with no AI attribution (no Co-Authored-By or "Generated with" lines). ${A.NEVER}
 ${A.EXTRA_RULES}`
 
 const PARTEXT = `Run tests in parallel: ${A.PAR} (one line per test 'key rc= err= t=', final DONE; green = rc=0 and err=0). Use a results file name unique to your item.`

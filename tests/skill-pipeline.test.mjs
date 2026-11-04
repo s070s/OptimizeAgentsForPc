@@ -1,6 +1,7 @@
 // Checks claude/skills/parallel-helpers/scripts/worktree.mjs (add, list, remove and its refusals) and the exit codes
 // of claude/skills/worktree-item-pipeline/scripts/merge_item.sh. Every repo, worktree and lock lives in
 // <tmp>/claude/test-<random>; git reads an empty global config there, so the user's git config and repos play no part.
+// Static checks keep the pipeline and helper templates free of AI-attribution trailers.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +14,9 @@ import { fileURLToPath } from 'node:url';
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILLS_DIR = path.join(REPO_DIR, 'claude', 'skills');
 const WORKTREE = path.join(SKILLS_DIR, 'parallel-helpers', 'scripts', 'worktree.mjs');
-const MERGE_ITEM = path.join(SKILLS_DIR, 'worktree-item-pipeline', 'scripts', 'merge_item.sh');
+const PIPELINE_DIR = path.join(SKILLS_DIR, 'worktree-item-pipeline');
+const MERGE_ITEM = path.join(PIPELINE_DIR, 'scripts', 'merge_item.sh');
+const ITEM_PIPELINE = path.join(PIPELINE_DIR, 'scripts', 'item-pipeline.js');
 const RUN_TIMEOUT_MS = 60000;
 const REFUSED_EXIT_CODE = 1;
 const MERGE_FAILED_EXIT_CODE = 10;
@@ -191,6 +194,25 @@ test('worktree remove unlinks node_modules junctions at any depth before deletin
   assert.equal(removed.json.linksUnlinked, 2);
   assert.ok(!fs.existsSync(worktree));
   assert.ok(fs.existsSync(path.join(shared, 'keep.txt')), 'the junction target was emptied');
+});
+
+function filesUnder(directory) {
+  const found = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) found.push(...filesUnder(fullPath));
+    else if (entry.isFile()) found.push(fullPath);
+  }
+  return found;
+}
+
+// The CLAUDE.md Git rule forbids AI attribution; a template that asks for a trailer puts one on every agent commit.
+test('no skill tells agents to add a Co-Authored-By trailer', () => {
+  for (const filePath of filesUnder(SKILLS_DIR)) {
+    const text = fs.readFileSync(filePath, 'utf8');
+    assert.doesNotMatch(text, /Co-Authored-By:/i, `${path.relative(REPO_DIR, filePath)} asks for an attribution trailer`);
+  }
+  assert.doesNotMatch(fs.readFileSync(ITEM_PIPELINE, 'utf8'), /TRAILER/);
 });
 
 // merge_item.sh with MAIN at a scratch repo; its lock folder goes to TMPDIR in the scratch folder.

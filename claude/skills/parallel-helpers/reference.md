@@ -3,7 +3,7 @@
 ## Profile sections
 A new `.claude/project-profile.md` needs at least: People (owner, client), Workspace and repos, Forbidden, Shell and
 files (line endings, temp dirs), Checks (check chain, quick chain, e2e), CI (known flaky failures), Git policy
-(prefixes, trailer, standing go), Worktrees and parallel helpers, Browser and servers, Live client sites, Client
+(prefixes, commit message style, standing go), Worktrees and parallel helpers, Browser and servers, Live client sites, Client
 rules, Reports, Bookkeeping. Unknown values: write `(unknown — ask)`.
 
 ## Plan (template)
@@ -46,8 +46,8 @@ Setup and safety:
 - Verify — junction helpers: `<quick chain>`; copy helpers: `<full check chain>` (+ `<e2e>` when you touched <area>).
   All must pass before you report; paste the result lines.
   Before the final checks, `git merge main` into your branch and resolve conflicts keeping both sides.
-- Commit atomically (conventional messages), each ending with `<trailer for Opus helpers>` (Sonnet helpers:
-  `<trailer for Sonnet helpers>`).
+- Commit atomically (<the repo's message style>), with no AI attribution: no `Co-Authored-By` or "Generated with"
+  lines.
 - Final report (≤ 40 lines): per item — done / partly / not done (why); commits; files outside your area; checks with
   results; what the lead must check; anything the user must decide.
 ```

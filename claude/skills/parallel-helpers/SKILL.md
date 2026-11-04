@@ -19,7 +19,7 @@ the quoted `$HOME` form works in PowerShell and Git Bash; `~` does not reach nod
 
 ## 0. Read the project profile first
 Read `.claude/project-profile.md` at the project root (walk up from the working directory). You need: repos,
-worktree recipe, node_modules recipe, quick and full check chains, e2e command, commit trailer, branch prefixes,
+worktree recipe, node_modules recipe, quick and full check chains, e2e command, commit message style, branch prefixes,
 max helpers, forbidden paths, temp-folder pattern, standing git go.
 If it is missing, ask the user once for: repo path + main branch; the check command(s); the e2e command (or none);
 whether you may merge and push after checks; any paths that must never be read. Write the profile (sections as in
@@ -66,7 +66,8 @@ check it has each line before launching — these are the ones that went missing
       notifications, and uncommitted work is lost at cleanup)
 - [ ] the exact check chain it runs (quick or full, from the profile) and that it must pass before the report
 - [ ] safety: the profile's Forbidden section; no push, no merge into main, no git/build in the main checkouts
-- [ ] code style, commit format and the trailer per model
+- [ ] code style and commit format, with no AI attribution (no `Co-Authored-By` or "Generated with" lines: the
+      CLAUDE.md Git rule; a profile that asks for a trailer is outdated)
 - [ ] report format, ≤ 40 lines
 
 ## 3. Start the helpers
