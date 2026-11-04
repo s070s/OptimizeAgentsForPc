@@ -536,5 +536,16 @@
   { "tool": "Bash", "command": "ps -p 1234 && kill $(cat /tmp/claude/x.pid)", "expect": 0 },
   { "tool": "PowerShell", "command": "Get-Process | Sort-Object CPU | Select-Object -First 5; Stop-Process -Id (Get-Content x.pid)", "expect": 0 },
   { "tool": "PowerShell", "command": "Stop-Process -Id (Get-Content x.pid)", "expect": 0 },
-  { "tool": "Bash", "command": "pgrep node; kill 1234", "expect": 0 }
+  { "tool": "Bash", "command": "pgrep node; kill 1234", "expect": 0 },
+
+  { "tool": "Bash", "command": "cat .e*", "expect": 2 },
+  { "tool": "Bash", "command": "cat ~/.ssh/id_*", "expect": 2 },
+  { "tool": "Bash", "command": "cat .env?", "expect": 2 },
+  { "tool": "Bash", "command": "cat *.pem", "expect": 2 },
+  { "tool": "Bash", "command": "cat *.key", "expect": 2 },
+  { "tool": "PowerShell", "command": "Get-Content .env.*", "expect": 2 },
+  { "tool": "Bash", "command": "cat config.*", "expect": 0 },
+  { "tool": "Bash", "command": "cat *.md", "expect": 0 },
+  { "tool": "Bash", "command": "rg TODO *", "expect": 0 },
+  { "tool": "Bash", "command": "cat *.ts", "expect": 0 }
 ]

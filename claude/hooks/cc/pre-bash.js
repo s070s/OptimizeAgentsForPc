@@ -1186,14 +1186,41 @@ function checkGit(args, context) {
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
 }
 
+// Sample secret and everyday names: a glob that matches a secret but no everyday file is read as a secret path.
+const SECRET_NAME_SAMPLES = ['.env', '.env.local', '.env.production', '.envrc', 'mise.local.toml', 'cert.pem',
+  'server.key', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.json', 'notes.txt', 'config.yaml',
+  'styles.css', 'app.ts'];
+
+// A shell glob (* any run, ? one character) as a case-insensitive regex anchored to the whole name.
+function globToRegExp(glob) {
+  let pattern = '';
+  for (const char of glob) {
+    if (char === '*') pattern += '[^/]*';
+    else if (char === '?') pattern += '[^/]';
+    else pattern += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${pattern}$`, 'i');
+}
+
+// True when a glob word (cat .e*, cat ~/.ssh/id_*, cat *.pem) could match a secret name but no everyday file, so a
+// catch-all such as * or .* is not treated as a secret read.
+function globCouldMatchSecret(name) {
+  if (!/[*?]/.test(name)) return false;
+  const regex = globToRegExp(name);
+  return SECRET_NAME_SAMPLES.some(sample => regex.test(sample))
+    && !NON_SECRET_NAME_SAMPLES.some(sample => regex.test(sample));
+}
+
 // A file name that holds secrets: .env and .env.* (not the templates), .envrc, mise.local.toml, *.pem, *.key,
-// id_rsa*. A flag word with a glued value (--file=.env, -Path:.env) is judged by its value.
+// id_rsa*, or a glob that could match one. A flag word with a glued value (--file=.env, -Path:.env) is judged by it.
 function isSecretFile(word) {
   if (!word) return false;
   const value = word.startsWith('-') ? word.replace(/^-[^=:]*[=:]/, '') : word;
   if (value.startsWith('-')) return false;
   const baseName = lib.normalizeSlashes(value).split('/').pop().toLowerCase();
-  return SECRET_FILE.test(baseName) && !ENV_TEMPLATE.test(baseName);
+  if (ENV_TEMPLATE.test(baseName)) return false;
+  return SECRET_FILE.test(baseName) || globCouldMatchSecret(baseName);
 }
 
 // The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first
