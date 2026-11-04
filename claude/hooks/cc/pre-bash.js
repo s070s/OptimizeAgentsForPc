@@ -57,8 +57,10 @@ const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
-// An alias value that runs reset --hard, restore, clean, checkout -- or stash.
-const DISCARDING_ALIAS_VALUE = /\breset\b.*--hard|\brestore\b|\bclean\b|\bcheckout\b.*\s--(\s|$)|\bstash\b/i;
+// git config words that read or remove a key: the word after the key is then no value being set.
+const GIT_CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--unset', '--unset-all',
+  '-l', '--list']);
+const GIT_CONFIG_READ_SUBCOMMANDS = new Set(['get', 'list', 'unset']);
 // git commit -n is --no-verify; these short flags take a value, so letters after them are that value
 const GIT_COMMIT_VALUE_LETTERS = 'mFCctSu';
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
@@ -149,8 +151,11 @@ const ANYWHERE_RULES = [
   { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
 ];
 
+// Set while the value of a git alias is checked, so that a block names the alias as its cause.
+let blockCause = '';
+
 function stop(rule, replacement) {
-  lib.block(HOOK, rule, replacement);
+  lib.block(HOOK, blockCause ? `${blockCause}: ${rule}` : rule, replacement);
 }
 
 // fd, eza and tokei may be missing on a fresh PC: say how to install them and what to use meanwhile.
@@ -866,19 +871,29 @@ function shortGroupHas(args, letter, valueLetters) {
   });
 }
 
+// The value of git config alias.<x> runs as `git <value>`, or with a leading ! as a shell command: it gets the
+// same checks as that command, so an alias cannot hide one that is blocked. Its confirmations are not asked here.
+function checkGitAliasValue(key, value, context) {
+  const confirmation = context.confirmation;
+  blockCause = `git config ${key}`;
+  const text = value.startsWith('!') ? value.slice(1) : `git ${value}`;
+  analyzeText(text, context, context.depth + 1, 'posix');
+  blockCause = '';
+  context.confirmation = confirmation;
+}
+
 // git config [--global] [set] core.hooksPath <dir> swaps out the hooks for good; git config alias.<x> '<value>'
-// hides a discarding command behind a new name. Reading a key (no value after it) stays allowed.
-function checkGitConfig(rest) {
-  const words = rest.filter(arg => !arg.startsWith('-'));
-  const keyIndex = words.findIndex(word => GIT_HOOKS_PATH.test(word) || GIT_ALIAS.test(word));
+// may hide a blocked command behind a new name. Reading or unsetting a key stays allowed.
+function checkGitConfig(rest, context) {
+  const firstWord = rest.find(arg => !arg.startsWith('-'));
+  if (rest.some(arg => GIT_CONFIG_READ_FLAGS.has(arg)) || GIT_CONFIG_READ_SUBCOMMANDS.has(firstWord)) return;
+  const keyIndex = rest.findIndex(word => GIT_HOOKS_PATH.test(word) || GIT_ALIAS.test(word));
   if (keyIndex < 0) return;
-  const key = words[keyIndex];
-  const values = words.slice(keyIndex + 1);
-  if (values.length === 0) return;
+  const key = rest[keyIndex];
+  const value = rest[keyIndex + 1];
+  if (value === undefined) return;
   if (GIT_HOOKS_PATH.test(key)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
-  if (values.some(value => DISCARDING_ALIAS_VALUE.test(value))) {
-    stop('a git alias would hide a command that discards changes', 'run the git command itself');
-  }
+  checkGitAliasValue(key, value, context);
 }
 
 // restore and reset discard changes in the forms above; checkout with --force or with a path.
@@ -892,7 +907,7 @@ function checkGit(args, context) {
   if (hasGitFlag(rest, '--no-verify', 9) || (subcommand === 'commit' && shortGroupHas(rest, 'n', GIT_COMMIT_VALUE_LETTERS))) {
     stop('--no-verify skips the hooks', 'fix the hook failure');
   }
-  if (subcommand === 'config') checkGitConfig(rest);
+  if (subcommand === 'config') checkGitConfig(rest, context);
   if (discardsChanges(subcommand, rest)) stop('never discard changes you did not make', 'ask');
   if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
     stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
@@ -1214,7 +1229,9 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   // fail closed: text nested deeper than this is never checked, so it may not run
   if (depth > MAX_NESTING) stop(`the command nests more than ${MAX_NESTING} levels deep to check`, 'run the inner command directly');
   const startDialect = context.dialect;
+  const startDepth = context.depth;
   context.dialect = dialect;
+  context.depth = depth;
   const { tokens, masked, substitutions } = lex(text, dialect);
   // stays set for the rest of the command line, nested shells included
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
@@ -1250,6 +1267,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   });
   context.cwd = startCwd;
   context.dialect = startDialect;
+  context.depth = startDepth;
 }
 
 lib.main(HOOK, input => {
@@ -1258,7 +1276,7 @@ lib.main(HOOK, input => {
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
-    dialect: null };
+    dialect: null, depth: 0 };
   const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;
