@@ -17,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 . (Join-Path $PSScriptRoot 'inventory.ps1')
+. (Join-Path $PSScriptRoot 'shared.ps1')
 $InventoryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'inventory.json'
 $ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
@@ -127,15 +128,15 @@ function Install-PowerShellModule {
     }
 }
 
+# $NewLine: LF for profiles a POSIX shell reads (bash runs a CR as part of the command).
 function Add-ProfileLine {
-    param([string]$ProfilePath, [string[]]$Lines)
-    $existing = if (Test-Path -LiteralPath $ProfilePath) { Get-Content -LiteralPath $ProfilePath -Raw } else { '' }
+    param([string]$ProfilePath, [string[]]$Lines, [string]$NewLine)
+    if (-not $NewLine) { throw 'Add-ProfileLine needs -NewLine' }
     foreach ($line in $Lines) {
+        # read again per line: the line before may have just been added
+        $existing = if (Test-Path -LiteralPath $ProfilePath) { Get-Content -LiteralPath $ProfilePath -Raw } else { '' }
         if ($null -ne $existing -and $existing.Contains($line)) { continue }
-        Invoke-Step "add to ${ProfilePath}: $line" {
-            New-Item -ItemType Directory -Force (Split-Path -Parent $ProfilePath) | Out-Null
-            Add-Content -LiteralPath $ProfilePath -Value $line -Encoding utf8NoBOM
-        }
+        Invoke-Step "add to ${ProfilePath}: $line" { Add-FileLine -Path $ProfilePath -Line $line -NewLine $NewLine }
     }
 }
 
@@ -188,8 +189,8 @@ foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
 }
 
 $profileTools = @('mise', 'direnv' | Where-Object { $_ -in $selectedIds })
-Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] })
-Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] })
+Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] }) ([Environment]::NewLine)
+Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] }) "`n"
 if ('git' -in $selectedIds) {
     Initialize-GitSetting $GitSettings
     if ('delta' -in $selectedIds) { Initialize-GitSetting $DeltaGitSettings }

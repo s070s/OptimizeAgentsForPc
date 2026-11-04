@@ -14,7 +14,7 @@ const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 const SCRIPT_TIMEOUT_MS = 5 * 60 * 1000;
 const PS_SCRIPTS = ['bootstrap.ps1', 'sync.ps1', 'claude/skills/fresh-pc-setup/scripts/setup.ps1',
-  'claude/skills/fresh-pc-setup/scripts/inventory.ps1'];
+  'claude/skills/fresh-pc-setup/scripts/inventory.ps1', 'claude/skills/fresh-pc-setup/scripts/shared.ps1'];
 const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)'];
 const RETIRED_ASK_RULE = 'Bash(git push *)';
 const OWN_DENY_RULE = 'Bash(my-own-tool --wipe *)';
@@ -151,6 +151,19 @@ test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired h
     assert.match(second.output, /summary: 0 created, 0 replaced/);
     assert.deepEqual(fileHashes(targetConfigDir), before, 'a second run must not change or add a file');
   });
+
+test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile', { skip: noPwsh }, () => {
+  const profilePath = path.join(newConfigDir('profiles'), '.bashrc');
+  fs.writeFileSync(profilePath, 'export EXISTING=1');
+  const shared = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'shared.ps1');
+  const quoted = text => `'${text.replace(/'/g, "''")}'`;
+  const command = `$ErrorActionPreference = 'Stop'; . ${quoted(shared)}; `
+    + `Add-FileLine -Path ${quoted(profilePath)} -Line 'eval one' -NewLine "\`n"; `
+    + `Add-FileLine -Path ${quoted(profilePath)} -Line 'eval two' -NewLine "\`n"`;
+  const result = runPwsh(['-Command', command]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), 'export EXISTING=1\neval one\neval two\n');
+});
 
 test('sync.ps1 -DryRun lists its plan and changes nothing in the repo', { skip: noPwsh }, () => {
   const statusBefore = repoStatus();
