@@ -89,6 +89,36 @@ test(`skill descriptions together stay within ${DESCRIPTION_BUDGET_CHARS} charac
   assert.ok(total <= DESCRIPTION_BUDGET_CHARS, `descriptions total ${total} characters`);
 });
 
+const TECH_GUIDES_DIR = path.join(SKILLS_DIR, 'tech-guides');
+const GUIDE_HEADINGS = ['## Correctness', '## Performance', '## Security', '## Errors and causes', '## Bad practices', '## Edge cases', '## Verify'];
+
+function relativeLinks(filePath) {
+  const text = fs.readFileSync(filePath, 'utf8');
+  return [...text.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[1]).filter(target => !/^[a-z]+:/i.test(target) && !target.startsWith('#'));
+}
+
+// Collects every problem before failing, so one run lists them all.
+test('tech-guides: every relative link resolves, every guide is indexed and has the required headings', () => {
+  const markdownFiles = filesUnder(TECH_GUIDES_DIR, '.md');
+  const problems = [];
+  for (const filePath of markdownFiles) {
+    for (const target of relativeLinks(filePath)) {
+      const resolved = path.resolve(path.dirname(filePath), target.split('#')[0]);
+      if (!fs.existsSync(resolved)) problems.push(`${path.relative(REPO_DIR, filePath)} links to missing ${target}`);
+    }
+  }
+  const indexed = new Set(relativeLinks(path.join(TECH_GUIDES_DIR, 'SKILL.md')).map(target => path.resolve(TECH_GUIDES_DIR, target)));
+  const guides = markdownFiles.filter(filePath => path.dirname(filePath) !== TECH_GUIDES_DIR);
+  assert.ok(guides.length > 0);
+  for (const filePath of guides) {
+    const label = path.relative(REPO_DIR, filePath);
+    if (!indexed.has(filePath)) problems.push(`${label} is not linked from SKILL.md`);
+    const headings = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').split('\n').filter(line => line.startsWith('## '));
+    if (headings.join('|') !== GUIDE_HEADINGS.join('|')) problems.push(`${label}: ## headings are ${headings.join(', ')}; need exactly ${GUIDE_HEADINGS.join(', ')}`);
+  }
+  assert.deepEqual(problems, []);
+});
+
 test('inventory.json: unique ids, and every needs, with and group reference exists', () => {
   const inventory = readJson(INVENTORY_PATH);
   const items = [...inventory.tools, ...inventory.plugins];
