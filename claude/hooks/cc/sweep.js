@@ -48,6 +48,11 @@ const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
+// the longest a locked profile folder can hold up its rmSync (maxRetries x retryDelay) after the deadline check
+const PROFILE_DELETE_RETRIES = 3;
+const PROFILE_DELETE_RETRY_DELAY_MS = 2000;
+const PROFILE_DELETE_RESERVE_MS = PROFILE_DELETE_RETRIES * PROFILE_DELETE_RETRY_DELAY_MS + 1000;
+// lib.run cuts each query short when less of the hook's own timeout is left
 const QUERY_TIMEOUT_MS = 20000;
 const BYTES_PER_GB_IN_KB = 1024 * 1024;
 const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
@@ -397,7 +402,7 @@ function deleteStaleProfiles(processes, deadline) {
     const inUse = commandLines.includes(lib.normalizeSlashes(folder).toLowerCase());
     if (Date.now() - modified < STALE_AFTER_MS || inUse) continue;
     try {
-      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 2000 });
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: PROFILE_DELETE_RETRIES, retryDelay: PROFILE_DELETE_RETRY_DELAY_MS });
     } catch (error) {
       lib.log(HOOK, `locked ${folder}: ${error.code || error.message}`);
     }
@@ -461,7 +466,8 @@ lib.main(HOOK, () => {
   }
   const report = process.argv.includes('--report');
   const orphansOnly = process.argv.includes('--orphans');
-  const deadline = Date.now() + (report ? REPORT_BUDGET_MS : END_BUDGET_MS);
+  // the last folder may still retry after the deadline: that time must fit in the hook's own timeout too
+  const deadline = Date.now() + Math.min(report ? REPORT_BUDGET_MS : END_BUDGET_MS, lib.remainingMs() - PROFILE_DELETE_RESERVE_MS);
   if (!orphansOnly) deleteOldSessionFiles();
   const state = readSystemState();
   const processes = state && Array.isArray(state.procs) ? state.procs : null;
