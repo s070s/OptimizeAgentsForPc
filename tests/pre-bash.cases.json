@@ -186,5 +186,13 @@
   { "tool": "PowerShell", "command": "git stash show -p", "expect": 0 },
   { "tool": "Bash", "command": "git clean -n", "expect": 0 },
   { "tool": "Bash", "command": "git switch -c feature", "expect": 0 },
-  { "tool": "Bash", "command": "git switch --force-create feature", "expect": 0 }
+  { "tool": "Bash", "command": "git switch --force-create feature", "expect": 0 },
+
+  { "tool": "Bash", "command": "g\\it reset --hard", "expect": 2 },
+  { "tool": "Bash", "command": "git re\\set --hard", "expect": 2 },
+  { "tool": "Bash", "command": "f\\ind /", "expect": 2 },
+  { "tool": "Bash", "command": "w\\c -l a", "expect": 2 },
+  { "tool": "Bash", "command": "g\\it push", "expect": "ask" },
+  { "tool": "Bash", "command": "/c/Program\\ Files/Git/cmd/git.exe reset --hard", "expect": 2 },
+  { "tool": "Bash", "command": "git commit --no-ver\\ify -m x", "expect": 2 }
 ]

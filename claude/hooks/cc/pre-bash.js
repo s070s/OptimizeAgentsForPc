@@ -240,7 +240,8 @@ function lex(text, dialect) {
     const canStartHeredoc = posix && char === '<' && next === '<' && text[index + 2] !== '<' && !inExpansion();
     const heredocStart = canStartHeredoc ? parseHeredocStart(text, index) : null;
     const continuesLine = char === escapeChar && (next === '\n' || (next === '\r' && text[index + 2] === '\n'));
-    const escapes = posix ? char === '\\' && /["'\\;&|<>$]/.test(next || '') : char === escapeChar && next !== undefined;
+    // bash drops an unquoted backslash before any character (g\it runs git); PowerShell and cmd drop their escape
+    const escapes = char === escapeChar && next !== undefined;
     if (quoteChars.includes(char)) {
       // bash $'...' (escapes decoded) and $"...": the $ is not part of the word
       if (posix && dollarIndex === index - 1 && word.endsWith('$')) {
@@ -254,8 +255,9 @@ function lex(text, dialect) {
       // escape-newline (bash \, PowerShell `, cmd ^) continues the line
       index += next === '\n' ? 1 : 2;
     } else if (escapes) {
+      // the escape character leaves the masked text too, so --no-ver\ify still reads --no-verify
       word += next;
-      masked += next;
+      masked = masked.slice(0, -1) + next;
       inWord = true;
       index++;
     } else if (char === '#' && !inWord && dialect !== 'cmd') {
