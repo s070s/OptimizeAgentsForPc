@@ -28,7 +28,8 @@ param(
     [switch]$SkipPlugins,
     [switch]$DryRun
 )
-Set-StrictMode -Version Latest
+# 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
+Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
@@ -434,8 +435,24 @@ function Select-ChosenPlugin($EnabledPlugins) {
     return $EnabledPlugins
 }
 
-# Existing keys stay; the repo wins per key it defines; permission lists are unioned; the repo's own hook entries
-# replace earlier copies of themselves and leave every other hook entry alone.
+# The repo's own hook entries replace earlier copies of themselves, also in events the repo no longer defines (they
+# would run a retired or moved hook file); every other hook entry stays.
+function Merge-HookSetting($Existing, $Incoming) {
+    $hooks = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($eventName in @($hooks.Keys | Where-Object { -not $Incoming.Contains($_) })) {
+        $entries = @($hooks[$eventName])
+        $kept = @($entries | Where-Object { -not (Test-OwnHookEntry $_) })
+        if ($kept.Count -eq $entries.Count) { continue }
+        if ($kept.Count -eq 0) { $hooks.Remove($eventName) } else { $hooks[$eventName] = $kept }
+    }
+    foreach ($eventName in @($Incoming.Keys)) {
+        $kept = @(@($(if ($hooks.Contains($eventName)) { $hooks[$eventName] })) | Where-Object { -not (Test-OwnHookEntry $_) })
+        $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
+    }
+    return $hooks
+}
+
+# Existing keys stay; the repo wins per key it defines; permission lists are unioned; hooks as Merge-HookSetting says.
 function Merge-Setting($Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($key in @($Incoming.Keys)) {
@@ -457,14 +474,7 @@ function Merge-Setting($Existing, $Incoming) {
                 }
                 $merged[$key] = $permissions
             }
-            'hooks' {
-                $hooks = Merge-Dictionary $existingValue ([ordered]@{})
-                foreach ($eventName in @($Incoming[$key].Keys)) {
-                    $kept = @(@($(if ($hooks.Contains($eventName)) { $hooks[$eventName] })) | Where-Object { -not (Test-OwnHookEntry $_) })
-                    $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$key][$eventName]
-                }
-                $merged[$key] = $hooks
-            }
+            'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
             default { $merged[$key] = $Incoming[$key] }
         }
     }
@@ -508,16 +518,6 @@ function Install-Setting {
         $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
         foreach ($name in @($meta['secretEnvKeys'])) { $ManualSteps.Add("set the env value `"$name`" again (settings.json env, or a user environment variable); it was never exported") }
     }
-}
-
-function Invoke-ClaudeJson([string[]]$Arguments) {
-    $PSNativeCommandUseErrorActionPreference = $false
-    # The JSON spans several lines; anything printed before it (notices) is skipped.
-    $lines = @(& claude @Arguments 2>$null | ForEach-Object { "$_" })
-    $start = 0
-    while ($start -lt $lines.Count -and -not ($lines[$start].TrimStart().StartsWith('{') -or $lines[$start].TrimStart().StartsWith('['))) { $start++ }
-    if ($start -ge $lines.Count) { return $null }
-    return ($lines[$start..($lines.Count - 1)] -join "`n") | ConvertFrom-Json -AsHashtable -Depth 10
 }
 
 function Install-Plugin {

@@ -14,7 +14,7 @@ const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 const SCRIPT_TIMEOUT_MS = 5 * 60 * 1000;
 const PS_SCRIPTS = ['bootstrap.ps1', 'sync.ps1', 'claude/skills/fresh-pc-setup/scripts/setup.ps1',
-  'claude/skills/fresh-pc-setup/scripts/inventory.ps1'];
+  'claude/skills/fresh-pc-setup/scripts/inventory.ps1', 'claude/skills/fresh-pc-setup/scripts/shared.ps1'];
 const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)'];
 const RETIRED_ASK_RULE = 'Bash(git push *)';
 const OWN_DENY_RULE = 'Bash(my-own-tool --wipe *)';
@@ -41,15 +41,33 @@ after(() => {
   fs.rmSync(scratchDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
 });
 
-function runPwsh(args) {
-  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, CLAUDE_CONFIG_DIR: configDir };
+function runPwsh(args, targetConfigDir = configDir) {
+  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, CLAUDE_CONFIG_DIR: targetConfigDir };
   const result = spawnSync('pwsh', [...PWSH_ARGS, ...args], { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS, cwd: REPO_DIR });
   return { status: result.status, output: `${result.stdout || ''}${result.stderr || ''}` };
 }
 
-function runBootstrap() {
-  return runPwsh(['-File', path.join(REPO_DIR, 'bootstrap.ps1'), '-ConfigDir', configDir, '-Set', 'Essentials',
-    '-SkipToolkit', '-SkipPlugins']);
+function runBootstrap(targetConfigDir = configDir) {
+  return runPwsh(['-File', path.join(REPO_DIR, 'bootstrap.ps1'), '-ConfigDir', targetConfigDir, '-Set', 'Essentials',
+    '-SkipToolkit', '-SkipPlugins'], targetConfigDir);
+}
+
+// A config dir of its own, so a test does not depend on what an earlier test left.
+function newConfigDir(name) {
+  const directory = path.join(scratchDir, name);
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+// Every file below a folder with its SHA-256, to tell whether a run changed anything.
+function fileHashes(directory) {
+  const hashes = {};
+  for (const entry of fs.readdirSync(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const filePath = path.join(entry.parentPath, entry.name);
+    hashes[path.relative(directory, filePath)] = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  }
+  return hashes;
 }
 
 function readJson(filePath) {
@@ -93,6 +111,87 @@ test('bootstrap moves an unchanged file the repo no longer has to a .bak-* copy'
   assert.ok(!fs.existsSync(retiredPath), 'the retired file should be moved away');
   const backups = fs.readdirSync(path.dirname(retiredPath)).filter(name => name.startsWith('SKILL.md.bak-'));
   assert.equal(backups.length, 1, result.output);
+});
+
+function hookCommands(entries) {
+  return (entries || []).flatMap(entry => entry.hooks.map(handler => handler.command));
+}
+
+test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired hooks, and a second run changes nothing',
+  { skip: noPwsh }, () => {
+    const targetConfigDir = newConfigDir('merge-config');
+    const ownHookDir = `${targetConfigDir.replace(/\\/g, '/')}/hooks/cc`;
+    const userHook = command => ({ hooks: [{ type: 'command', command }] });
+    const seeded = {
+      myOwnKey: 'kept',
+      env: { MY_OWN_ENV: 'kept' },
+      hooks: {
+        PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) }],
+        Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`)],
+        PreCompact: [userHook(`node "${ownHookDir}/retired.js"`)],
+      },
+    };
+    fs.writeFileSync(path.join(targetConfigDir, 'settings.json'), `${JSON.stringify(seeded, null, 2)}\n`);
+    const first = runBootstrap(targetConfigDir);
+    assert.equal(first.status, 0, first.output);
+    const settings = readJson(path.join(targetConfigDir, 'settings.json'));
+    assert.equal(settings.myOwnKey, 'kept');
+    assert.equal(settings.env.MY_OWN_ENV, 'kept');
+    const preToolUse = hookCommands(settings.hooks.PreToolUse);
+    assert.ok(preToolUse.includes('node "C:/mine/my-hook.js"'), first.output);
+    assert.ok(preToolUse.some(command => command.endsWith('/hooks/cc/pre-bash.js"')), 'the repo\'s own pre-bash hook should be there');
+    assert.ok(!preToolUse.some(command => command.includes('old-pre-bash.js')), 'the earlier copy of the repo hook should be gone');
+    assert.deepEqual(hookCommands(settings.hooks.Notification), ['node "C:/mine/notify.js"']);
+    assert.ok(!Object.prototype.hasOwnProperty.call(settings.hooks, 'PreCompact'), 'an event left with no hooks should be gone');
+
+    const before = fileHashes(targetConfigDir);
+    const second = runBootstrap(targetConfigDir);
+    assert.equal(second.status, 0, second.output);
+    assert.match(second.output, /unchanged: settings\.json/);
+    assert.match(second.output, /summary: 0 created, 0 replaced/);
+    assert.deepEqual(fileHashes(targetConfigDir), before, 'a second run must not change or add a file');
+  });
+
+function runSetupDryRun(targetConfigDir, extraArgs = []) {
+  const setup = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'setup.ps1');
+  return runPwsh(['-File', setup, '-DryRun', ...extraArgs], targetConfigDir);
+}
+
+function listedTools(output) {
+  const line = output.split(/\r?\n/).find(text => text.startsWith('tools: '));
+  return line ? line.slice('tools: '.length).split(', ') : [];
+}
+
+test('setup.ps1 -DryRun lists the essentials plus the chosen tools, and installs without upgrading', { skip: noPwsh }, () => {
+  const targetConfigDir = newConfigDir('setup-config');
+  const chosen = runSetupDryRun(targetConfigDir, ['-Only', 'hyperfine']);
+  assert.equal(chosen.status, 0, chosen.output);
+  for (const tool of ['git', 'pwsh', 'node', 'psscriptanalyzer', 'hyperfine']) assert.ok(listedTools(chosen.output).includes(tool), chosen.output);
+  assert.ok(!listedTools(chosen.output).includes('dotnet-sdk'), chosen.output);
+  assert.match(chosen.output, /DRY RUN: winget install -e --no-upgrade [^\r\n]* sharkdp\.hyperfine/);
+  assert.match(chosen.output, /DRY RUN: winget install -e --no-upgrade [^\r\n]* Git\.Git/);
+
+  // without -Only: the optional tools this PC chose earlier (pc-profile.json), else the essentials only
+  const essentialsOnly = runSetupDryRun(targetConfigDir);
+  assert.equal(essentialsOnly.status, 0, essentialsOnly.output);
+  assert.ok(!listedTools(essentialsOnly.output).includes('hyperfine'), essentialsOnly.output);
+  fs.writeFileSync(path.join(targetConfigDir, 'pc-profile.json'), JSON.stringify({ selection: { chosen: ['hyperfine'], optional: ['hyperfine'] } }));
+  const remembered = runSetupDryRun(targetConfigDir);
+  assert.equal(remembered.status, 0, remembered.output);
+  assert.ok(listedTools(remembered.output).includes('hyperfine'), remembered.output);
+});
+
+test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile', { skip: noPwsh }, () => {
+  const profilePath = path.join(newConfigDir('profiles'), '.bashrc');
+  fs.writeFileSync(profilePath, 'export EXISTING=1');
+  const shared = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'shared.ps1');
+  const quoted = text => `'${text.replace(/'/g, "''")}'`;
+  const command = `$ErrorActionPreference = 'Stop'; . ${quoted(shared)}; `
+    + `Add-FileLine -Path ${quoted(profilePath)} -Line 'eval one' -NewLine "\`n"; `
+    + `Add-FileLine -Path ${quoted(profilePath)} -Line 'eval two' -NewLine "\`n"`;
+  const result = runPwsh(['-Command', command]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), 'export EXISTING=1\neval one\neval two\n');
 });
 
 test('sync.ps1 -DryRun lists its plan and changes nothing in the repo', { skip: noPwsh }, () => {

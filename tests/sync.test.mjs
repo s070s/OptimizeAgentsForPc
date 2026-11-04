@@ -1,0 +1,159 @@
+// Runs sync.ps1 from a scratch live config dir into a scratch repo, both in <tmp>/claude/test-<random>; the real
+// ~/.claude and this repo's claude/ folder are never read or written. A fake `claude` (a .cmd first on PATH) prints
+// the plugin lists, with a notice line before the JSON as the real CLI sometimes does.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SYNC = path.join(REPO_DIR, 'sync.ps1');
+const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
+const SCRIPT_TIMEOUT_MS = 3 * 60 * 1000;
+const NOTICE_LINE = 'Update available: claude 9.9.9 (run claude update)';
+const FAKE_PLUGINS = [{ id: 'tool-a@market', scope: 'user', enabled: true }];
+const FAKE_MARKETPLACES = [{ name: 'market', source: 'github', repo: 'owner/market' }];
+const FAKE_CLAUDE = ['@echo off', 'if "%2"=="marketplace" (type "%~dp0marketplaces.txt") else (type "%~dp0plugins.txt")', ''];
+
+const pwshAvailable = spawnSync('pwsh', [...PWSH_ARGS, '-Command', 'exit 0'], { timeout: SCRIPT_TIMEOUT_MS }).status === 0;
+const noPwsh = pwshAvailable ? false : 'pwsh is not installed';
+
+let scratchDir;
+let binDir;
+let tempDir;
+let caseNumber = 0;
+
+before(() => {
+  scratchDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  binDir = path.join(scratchDir, 'bin');
+  tempDir = path.join(scratchDir, 'tmp');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'claude.cmd'), FAKE_CLAUDE.join('\r\n'));
+  fs.writeFileSync(path.join(binDir, 'plugins.txt'), `${NOTICE_LINE}\n${JSON.stringify(FAKE_PLUGINS, null, 2)}\n`);
+  fs.writeFileSync(path.join(binDir, 'marketplaces.txt'), `${JSON.stringify(FAKE_MARKETPLACES, null, 2)}\n`);
+});
+
+after(() => {
+  fs.rmSync(scratchDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+});
+
+// A fresh live config dir and a fresh git repo (sync ends with `git status`) per test.
+function newCase() {
+  caseNumber += 1;
+  const caseDir = path.join(scratchDir, `case-${caseNumber}`);
+  const configDir = path.join(caseDir, 'config');
+  const repoDir = path.join(caseDir, 'repo');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'claude'), { recursive: true });
+  spawnSync('git', ['init', '-q', repoDir], { timeout: SCRIPT_TIMEOUT_MS });
+  return { configDir, repoDir, repoClaude: path.join(repoDir, 'claude') };
+}
+
+function runSync(scratch, extraArgs = []) {
+  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, CLAUDE_CONFIG_DIR: scratch.configDir, PATH: `${binDir};${process.env.PATH}` };
+  const args = [...PWSH_ARGS, '-File', SYNC, '-ConfigDir', scratch.configDir, '-RepoDir', scratch.repoDir, ...extraArgs];
+  const result = spawnSync('pwsh', args, { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS });
+  return { status: result.status, output: `${result.stdout || ''}${result.stderr || ''}` };
+}
+
+function readJson(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+function writeLiveSettings(scratch, settings) {
+  fs.writeFileSync(path.join(scratch.configDir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+// Fake secrets, built from parts so no file holds a token-shaped literal.
+const SECRET_ENV = {
+  MY_API_KEY: 'plain-by-name',
+  GH_PAT: 'by-name-only',
+  ANTHROPIC_CUSTOM_HEADERS: 'Authorization: Bearer abc123',
+  PROXY_LOGIN: `Basic ${Buffer.from('user:pass').toString('base64')}`,
+  DATABASE_URL: 'postgres://app:hunter2@db.example/app',
+  RELEASE_ID: `ghp${'_'}${'a'.repeat(36)}`,
+  MODEL_GATEWAY: `sk${'-'}ant-${'b'.repeat(24)}`,
+  ID_THING: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJl'].join('.'),
+  BUILD_VALUE: 'f'.repeat(40),
+};
+const PLAIN_ENV = { CI: 'true', PAGER: 'cat', NODE_OPTIONS: '--max-old-space-size=4096', HOME_HINT: 'C:/Users/someone/projects' };
+
+test('sync: leaves out env values whose name or value looks secret and records their names', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeLiveSettings(scratch, { env: { ...SECRET_ENV, ...PLAIN_ENV } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settingsText = fs.readFileSync(path.join(scratch.repoClaude, 'settings.json'), 'utf8');
+  assert.deepEqual(Object.keys(JSON.parse(settingsText).env).sort(), Object.keys(PLAIN_ENV).sort());
+  for (const value of Object.values(SECRET_ENV)) assert.ok(!settingsText.includes(value), `${value} reached the repo`);
+  const meta = readJson(path.join(scratch.repoClaude, 'settings.meta.json'));
+  assert.deepEqual(meta.secretEnvKeys, Object.keys(SECRET_ENV).sort());
+  assert.match(result.output, new RegExp(`${Object.keys(SECRET_ENV).length} secret env key\\(s\\) left out`));
+});
+
+const HOUR_MS = 60 * 60 * 1000;
+
+function setModifiedTime(filePath, millisecondsAgo) {
+  const time = new Date(Date.now() - millisecondsAgo);
+  fs.utimesSync(filePath, time, time);
+}
+
+// A repo copy edited after the live copy (pulled, not applied by bootstrap.ps1 yet), for a file sync rebuilds.
+function writeNewerRepoFile(scratch, name, text) {
+  writeLiveSettings(scratch, { env: { CI: 'true' } });
+  setModifiedTime(path.join(scratch.configDir, 'settings.json'), 2 * HOUR_MS);
+  const repoPath = path.join(scratch.repoClaude, name);
+  fs.writeFileSync(repoPath, text);
+  setModifiedTime(repoPath, HOUR_MS);
+  return repoPath;
+}
+
+for (const name of ['settings.json', 'plugins.json']) {
+  test(`sync: refuses to overwrite a newer repo ${name} without -Force, and -DryRun only warns`, { skip: noPwsh }, () => {
+    const scratch = newCase();
+    const repoText = '{ "edited": "in the repo" }\n';
+    const repoPath = writeNewerRepoFile(scratch, name, repoText);
+    const refused = runSync(scratch);
+    assert.notEqual(refused.status, 0, refused.output);
+    // pwsh wraps a long error message onto lines that start with "|"
+    assert.match(refused.output, new RegExp(`newer than the live copy.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
+    assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
+    const dryRun = runSync(scratch, ['-DryRun']);
+    assert.equal(dryRun.status, 0, dryRun.output);
+    assert.match(dryRun.output, new RegExp(name.replace('.', '\\.')));
+    assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
+    const forced = runSync(scratch, ['-Force']);
+    assert.equal(forced.status, 0, forced.output);
+    assert.notEqual(fs.readFileSync(repoPath, 'utf8'), repoText);
+  });
+}
+
+const SECRET_FILES = ['.env', '.env.local', '.envrc', 'mise.local.toml', 'server.pem', 'signing.key', 'id_rsa',
+  'id_rsa.pub', 'credentials.json', 'settings.local.json', '.venv/lib/site.py'];
+
+test('sync: never copies secret files or virtual environments from the synced folders', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const skillDir = path.join(scratch.configDir, 'skills', 'demo');
+  for (const name of ['SKILL.md', ...SECRET_FILES]) {
+    fs.mkdirSync(path.dirname(path.join(skillDir, name)), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, name), 'x\n');
+  }
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const repoSkillDir = path.join(scratch.repoClaude, 'skills', 'demo');
+  assert.deepEqual(fs.readdirSync(repoSkillDir), ['SKILL.md']);
+});
+
+test('sync: the plugin export skips a notice line printed before the JSON', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const plugins = readJson(path.join(scratch.repoClaude, 'plugins.json'));
+  assert.deepEqual(plugins.plugins.map(plugin => plugin.id), ['tool-a@market']);
+  assert.deepEqual(plugins.marketplaces.map(marketplace => marketplace.name), ['market']);
+});

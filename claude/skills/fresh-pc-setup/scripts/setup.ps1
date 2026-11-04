@@ -12,16 +12,23 @@
 [CmdletBinding()]
 param([string[]]$Only, [switch]$DryRun)
 
-Set-StrictMode -Version Latest
+# 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
+Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 . (Join-Path $PSScriptRoot 'inventory.ps1')
+. (Join-Path $PSScriptRoot 'shared.ps1')
 $InventoryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'inventory.json'
 $ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
 # winget exit codes that mean "nothing to do": already installed, no applicable update
 $WingetOkCodes = @(0, -1978335135, -1978335189)
+# 0x8A150109 INSTALL_REBOOT_REQUIRED_TO_FINISH: installed; Windows finishes it at the next restart
+$WingetRebootCode = -1978334967
+# --no-upgrade: a package already installed (Git, PowerShell) is left alone; upgrading it asks for admin and replaces
+# files in use. Upgrades are the user's call (winget upgrade).
+$WingetInstallArguments = @('install', '-e', '--no-upgrade', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
 $GitSettings = [ordered]@{
     'core.longpaths'      = 'true'
     'merge.conflictStyle' = 'zdiff3'
@@ -93,9 +100,10 @@ function Add-RegistryPathToSession {
 
 function Install-WingetPackage {
     param([string]$Id)
-    Invoke-Step "winget install -e --disable-interactivity --accept-package-agreements --accept-source-agreements $Id" {
+    Invoke-Step "winget $($WingetInstallArguments -join ' ') $Id" {
         $PSNativeCommandUseErrorActionPreference = $false
-        winget install -e --disable-interactivity --accept-package-agreements --accept-source-agreements $Id | Out-Null
+        winget @WingetInstallArguments $Id | Out-Null
+        if ($LASTEXITCODE -eq $WingetRebootCode) { Write-Output "note: restart Windows to finish installing $Id"; return }
         if ($LASTEXITCODE -notin $WingetOkCodes) { throw "winget exit code $LASTEXITCODE" }
     }
 }
@@ -127,15 +135,15 @@ function Install-PowerShellModule {
     }
 }
 
+# $NewLine: LF for profiles a POSIX shell reads (bash runs a CR as part of the command).
 function Add-ProfileLine {
-    param([string]$ProfilePath, [string[]]$Lines)
-    $existing = if (Test-Path -LiteralPath $ProfilePath) { Get-Content -LiteralPath $ProfilePath -Raw } else { '' }
+    param([string]$ProfilePath, [string[]]$Lines, [string]$NewLine)
+    if (-not $NewLine) { throw 'Add-ProfileLine needs -NewLine' }
     foreach ($line in $Lines) {
+        # read again per line: the line before may have just been added
+        $existing = if (Test-Path -LiteralPath $ProfilePath) { Get-Content -LiteralPath $ProfilePath -Raw } else { '' }
         if ($null -ne $existing -and $existing.Contains($line)) { continue }
-        Invoke-Step "add to ${ProfilePath}: $line" {
-            New-Item -ItemType Directory -Force (Split-Path -Parent $ProfilePath) | Out-Null
-            Add-Content -LiteralPath $ProfilePath -Value $line -Encoding utf8NoBOM
-        }
+        Invoke-Step "add to ${ProfilePath}: $line" { Add-FileLine -Path $ProfilePath -Line $line -NewLine $NewLine }
     }
 }
 
@@ -188,8 +196,8 @@ foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
 }
 
 $profileTools = @('mise', 'direnv' | Where-Object { $_ -in $selectedIds })
-Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] })
-Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] })
+Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] }) ([Environment]::NewLine)
+Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] }) "`n"
 if ('git' -in $selectedIds) {
     Initialize-GitSetting $GitSettings
     if ('delta' -in $selectedIds) { Initialize-GitSetting $DeltaGitSettings }

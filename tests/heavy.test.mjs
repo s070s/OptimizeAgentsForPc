@@ -118,6 +118,48 @@ test('heavy: a second job waits for the only slot, and gives up with 75 after th
   }
 });
 
+// Runs heavy.mjs without waiting for it, so the test knows its PID.
+function startHeavy(args) {
+  const child = spawn(process.execPath, [HEAVY, ...args], { env: testEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const done = new Promise(resolve => child.on('close', code => resolve({ code, output })));
+  return { pid: child.pid, done };
+}
+
+test('heavy: names each log after its own job, so jobs started together never share one', async () => {
+  writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
+  const jobs = [startHeavy(['--', 'echo first']), startHeavy(['--', 'echo second'])];
+  const logPaths = [];
+  for (const job of jobs) {
+    const { code, output } = await job.done;
+    assert.equal(code, 0, output);
+    const logPath = output.match(/log (.+\.log)/)[1];
+    assert.match(path.basename(logPath), new RegExp(`-${job.pid}-echo\\.log$`));
+    logPaths.push(logPath);
+  }
+  assert.notEqual(logPaths[0], logPaths[1]);
+  assert.match(fs.readFileSync(logPaths[0], 'utf8'), /first/);
+  assert.match(fs.readFileSync(logPaths[1], 'utf8'), /second/);
+});
+
+test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  // an empty file: the moment between creating the file and writing it
+  const halfWritten = path.join(lockDir(), `${DEAD_PID}.lock.tmp`);
+  fs.writeFileSync(halfWritten, '');
+  try {
+    const result = runHeavy(['--', 'echo ran']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(fs.existsSync(halfWritten), 'a lock being written must not be removed');
+    assert.deepEqual(fs.readdirSync(lockDir()), [path.basename(halfWritten)]);
+  } finally {
+    fs.rmSync(halfWritten, { force: true });
+  }
+});
+
 function runSessionStart() {
   const input = JSON.stringify({ source: 'startup', cwd: testDir });
   return spawnSync(process.execPath, [SESSION_START], { input, env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
