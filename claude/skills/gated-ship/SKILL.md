@@ -42,8 +42,9 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    that does not exist). The e2e server never runs in `--repo`: the chain's build (e.g. `npm run build`) would break a
    server running in the same checkout or give false e2e failures. Start it from a second, detached checkout of the
    tested commit: `git -C <repo> worktree add --detach "<workspace>\<Repo>-wt-e2e" HEAD`, dependencies per the profile
-   (e.g. a real node_modules copy with robocopy, not a junction), then the profile's server command with that worktree
-   as its working directory; note its PID. The gate still runs (chain + e2e) in `--repo`, with `BASE_URL` pointing at
+   (e.g. a real node_modules copy with robocopy, not a junction), then start the profile's server command with that worktree
+   as its working directory through `.claude/launch.json` and the preview tools (`preview_start`), never a background
+   shell (a Playwright `webServer` stays allowed); note the server's PID. The gate still runs (chain + e2e) in `--repo`, with `BASE_URL` pointing at
    that server. A `--dry-run` that includes `--e2e` needs the server too; one without `--e2e` does not.
 4. **Run the gate** (long — run it in the background and wait for the notification; don't poll):
    ```
