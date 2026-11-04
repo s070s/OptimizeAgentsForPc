@@ -1228,9 +1228,10 @@ function checkGit(args, context) {
 // Sample secret and everyday names: a glob that matches a secret but no everyday file is read as a secret path.
 const SECRET_NAME_SAMPLES = ['.env', '.env.local', '.env.production', '.envrc', 'mise.local.toml', 'cert.pem',
   'server.key', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+// The decoys only exempt catch-alls (*, *.*): a glob such as *.toml or .*rc can reach mise.local.toml or .envrc,
+// so it stays a secret read; name the files instead.
 const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.json', 'notes.txt', 'config.yaml',
-  'styles.css', 'app.ts', 'cargo.toml', 'pyproject.toml', 'mise.toml', '.bashrc', '.npmrc', 'settings.local',
-  'a-very-long-file-name.txt'];
+  'styles.css', 'app.ts'];
 
 // Shell glob match (* any run, ? one character), case-insensitive, over the whole name. A two-pointer match that
 // backtracks only to the last *, so a word of many stars stays linear instead of the exponential cost of a regex.
@@ -1586,7 +1587,7 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
     // PowerShell's eval: Invoke-Expression [-Command] "<text>"
     if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
-      const textWords = words.slice(start + 1).filter(word => !isCommandParameter(word));
+      const textWords = words.slice(start + 1).filter(word => !isCommandParameter(word)).map(hereStringBody);
       analyzeText(textWords.join(' '), context, depth + 1, 'powershell');
     }
   }
@@ -1659,7 +1660,14 @@ function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
   const command = commands[index];
   const next = commands[index + 1];
   if (command.after !== '|' || !next || !INVOKE_EXPRESSION_COMMANDS.has(commandNameOf(next, context.dialect))) return;
-  analyzeText(command.words.map(token => token.value).join(' '), context, depth + 1, 'powershell');
+  analyzeText(command.words.map(token => hereStringBody(token.value)).join(' '), context, depth + 1, 'powershell');
+}
+
+// A here-string word (@'…'@ or @"…"@, kept whole by the lexer) as the text inside it, so Invoke-Expression's text is
+// checked as commands; any other word is returned as it is.
+function hereStringBody(word) {
+  const match = /^@(['"])[ \t]*\r?\n([\s\S]*?)\r?\n?\1@$/.exec(word);
+  return match ? match[2] : word;
 }
 
 // pgrep, pidof, ps and tasklist pick processes by name or list them all; Get-Process too, unless it picks them by
@@ -1784,8 +1792,9 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   // only an assignment word (GIT_CONFIG_GLOBAL=x, PowerShell $env:GIT_CONFIG_GLOBAL), not the same text inside a
   // commit message or a search pattern
   // that a git command after it would read (git log -S "GIT_CONFIG_GLOBAL=" has the text after git)
+  // (git as a word of any later token, so a nested bash -c 'git …', eval or iex text counts too)
   const setsConfigFile = tokens.some((token, index) => GIT_CONFIG_FILE_ENV.test(token.value || '')
-    && tokens.slice(index + 1).some(later => /^git(\.exe)?$/i.test(later.value || '')));
+    && tokens.slice(index + 1).some(later => /(^|[^\w.-])git(\.exe)?([^\w.-]|$)/i.test(later.value || '')));
   if (setsConfigFile) {
     stop('GIT_CONFIG, GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM points git at a config file the hook cannot see',
       'run the git command itself');
