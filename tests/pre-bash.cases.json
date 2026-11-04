@@ -246,5 +246,24 @@
   { "tool": "PowerShell", "command": "iex -Command 'git push'", "expect": "ask" },
   { "tool": "PowerShell", "command": "\"git clean -fdx\" | iex", "expect": 2 },
   { "tool": "Bash", "command": "pwsh -NoProfile -Command 'Invoke-Expression \"Stop-Process -Name node\"'", "expect": 2 },
-  { "tool": "PowerShell", "command": "Invoke-Expression 'Get-Date'", "expect": 0 }
+  { "tool": "PowerShell", "command": "Invoke-Expression 'Get-Date'", "expect": 0 },
+
+  { "tool": "Bash", "command": "git commit -n -m x", "expect": 2 },
+  { "tool": "Bash", "command": "git commit -anm x", "expect": 2 },
+  { "tool": "Bash", "command": "git commit \"--no-verify\" -m x", "expect": 2 },
+  { "tool": "PowerShell", "command": "git push '--no-verify'", "expect": 2 },
+  { "tool": "Bash", "command": "git commit --no-veri -m x", "expect": 2 },
+  { "tool": "Bash", "command": "npm test -- \"--watch\"", "expect": 2 },
+  { "tool": "Bash", "command": "npx vitest '--watchAll=true'", "expect": 2 },
+  { "tool": "Bash", "command": "git config core.hooksPath /dev/null", "expect": 2 },
+  { "tool": "Bash", "command": "git config --global core.hooksPath .githooks", "expect": 2 },
+  { "tool": "PowerShell", "command": "git -C . config --local core.hooksPath x", "expect": 2 },
+  { "tool": "Bash", "command": "git config alias.wipe 'reset --hard'", "expect": 2 },
+  { "tool": "Bash", "command": "git config --global alias.co '!git checkout -- .'", "expect": 2 },
+  { "tool": "Bash", "command": "git config alias.s stash", "expect": 2 },
+  { "tool": "PowerShell", "command": "git config alias.c \"clean -fdx\"", "expect": 2 },
+  { "tool": "Bash", "command": "git commit -mnew", "expect": 0 },
+  { "tool": "Bash", "command": "git config core.hooksPath", "expect": 0 },
+  { "tool": "Bash", "command": "git config alias.st status", "expect": 0 },
+  { "tool": "Bash", "command": "npm test -- --watch=false", "expect": 0 }
 ]

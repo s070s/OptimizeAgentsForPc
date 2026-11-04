@@ -57,6 +57,10 @@ const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
+// An alias value that runs reset --hard, restore, clean, checkout -- or stash.
+const DISCARDING_ALIAS_VALUE = /\breset\b.*--hard|\brestore\b|\bclean\b|\bcheckout\b.*\s--(\s|$)|\bstash\b/i;
+// git commit -n is --no-verify; these short flags take a value, so letters after them are that value
+const GIT_COMMIT_VALUE_LETTERS = 'mFCctSu';
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
@@ -87,6 +91,10 @@ const TASKKILL_NAME_FLAGS = new Set(['/im', '//im', '-im']);
 const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
 // a PID, a comma list of PIDs, a variable ($pid, $process.Id) or a bash job spec (%1)
 const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
+
+// The same flags as whole argument words, quoted or not (--watch=false stays allowed, as below).
+const NO_VERIFY_WORD = /^--no-verify$/i;
+const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
@@ -736,6 +744,34 @@ function discardsChanges(subcommand, rest) {
   return false;
 }
 
+// True when a short flag group (-n, -an) holds the letter before any letter that takes a value: in -mnote the
+// n is part of the message.
+function shortGroupHas(args, letter, valueLetters) {
+  return args.some(arg => {
+    if (!/^-[A-Za-z]/.test(arg)) return false;
+    for (const char of arg.slice(1)) {
+      if (char === letter) return true;
+      if (valueLetters.includes(char) || !/[A-Za-z]/.test(char)) return false;
+    }
+    return false;
+  });
+}
+
+// git config [--global] [set] core.hooksPath <dir> swaps out the hooks for good; git config alias.<x> '<value>'
+// hides a discarding command behind a new name. Reading a key (no value after it) stays allowed.
+function checkGitConfig(rest) {
+  const words = rest.filter(arg => !arg.startsWith('-'));
+  const keyIndex = words.findIndex(word => GIT_HOOKS_PATH.test(word) || GIT_ALIAS.test(word));
+  if (keyIndex < 0) return;
+  const key = words[keyIndex];
+  const values = words.slice(keyIndex + 1);
+  if (values.length === 0) return;
+  if (GIT_HOOKS_PATH.test(key)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
+  if (values.some(value => DISCARDING_ALIAS_VALUE.test(value))) {
+    stop('a git alias would hide a command that discards changes', 'run the git command itself');
+  }
+}
+
 // restore and reset discard changes in the forms above; checkout with --force or with a path.
 // A path counts when it exists from the followed directory or from the directory the hook was started in.
 function checkGit(args, context) {
@@ -744,6 +780,10 @@ function checkGit(args, context) {
   if (definesAlias(args, index)) stop('a one-off -c alias hides the real subcommand', 'run the git command itself');
   const subcommand = args[index];
   const rest = args.slice(index + 1);
+  if (hasGitFlag(rest, '--no-verify', 9) || (subcommand === 'commit' && shortGroupHas(rest, 'n', GIT_COMMIT_VALUE_LETTERS))) {
+    stop('--no-verify skips the hooks', 'fix the hook failure');
+  }
+  if (subcommand === 'config') checkGitConfig(rest);
   if (discardsChanges(subcommand, rest)) stop('never discard changes you did not make', 'ask');
   if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
     stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
@@ -836,6 +876,9 @@ function checkCommand(name, args, context) {
   if (name === 'fzf' && !args.some(arg => arg === '-f' || /^-f./.test(arg) || arg.startsWith('--filter'))) stop('fzf is human-only', "fzf -f '<query>' as a filter, or rg");
   if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', 'the Read tool, or bat -A -pp for invisible characters');
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
+  // the anywhere rules see only unquoted text; a quoted "--no-verify" or "--watch" reaches the program all the same
+  if (args.some(arg => NO_VERIFY_WORD.test(arg))) stop('--no-verify skips the hooks', 'fix the hook failure');
+  if (args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
