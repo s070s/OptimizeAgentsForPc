@@ -167,6 +167,8 @@ const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
 // Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
 const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
+// PowerShell list commands (Get-ChildItem and its gci, dir and ls aliases) whose -Recurse walks the tree like fd.
+const POWERSHELL_LIST_COMMANDS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
 const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
 // ps is Get-Process only in PowerShell; in bash it lists every process.
 const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
@@ -1370,6 +1372,11 @@ function checkCommand(name, args, context) {
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
   if (name === 'ls' && shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))) stop('ls -R is blocked', withInstallHint('eza -T'));
   if (name === 'dir' && lowerArgs.includes('/s')) stop('dir /s is blocked', withInstallHint('fd'));
+  // PowerShell dir/ls/gci/Get-ChildItem -Recurse (any prefix of -Recurse, any case) walks the tree like Get-ChildItem
+  if (context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name)
+    && args.some(arg => arg.length >= 2 && '-recurse'.startsWith(arg.toLowerCase()))) {
+    stop('Get-ChildItem -Recurse is blocked', withInstallHint('fd'));
+  }
   if (['grep', 'egrep', 'fgrep'].includes(name)
     && (shortFlags.some(flag => /[rR]/.test(flag)) || lowerArgs.some(arg => arg === '--recursive' || arg === '--dereference-recursive'))) {
     stop('recursive grep is blocked', 'rg');
@@ -1698,6 +1705,8 @@ function directoryAfter(command, context) {
 function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   // fail closed: text nested deeper than this is never checked, so it may not run
   if (depth > MAX_NESTING) stop(`the command nests more than ${MAX_NESTING} levels deep to check`, 'run the inner command directly');
+  // PowerShell treats the en dash and em dash as a hyphen, so –Recurse and –Command are real parameters
+  if (dialect === 'powershell') text = text.replace(/[–—]/g, '-');
   const startDialect = context.dialect;
   const startDepth = context.depth;
   context.dialect = dialect;
