@@ -46,6 +46,11 @@ const POWERSHELL_CAST_WORD = /^\[[\w.]+\]$/;
 // Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
 const HEAVY_SCRIPT = 'heavy.mjs';
 const MISE_EXEC_WORDS = new Set(['x', 'exec']);
+// Start-Process git -ArgumentList 'stash' runs git stash; saps and start are its PowerShell aliases.
+const START_PROCESS_COMMANDS = new Set(['start-process', 'saps', 'start']);
+// Start-Process parameters that take a value, so the value is not mistaken for the file or an argument.
+const START_PROCESS_VALUE_PARAMS = ['-filepath', '-argumentlist', '-args', '-workingdirectory', '-verb',
+  '-windowstyle', '-credential', '-redirectstandardoutput', '-redirectstandarderror', '-redirectstandardinput'];
 const SUDO_VALUE_FLAGS = ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir',
   '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout'];
 // env: the short flags that take a value (-u NAME, -C DIR, -S TEXT) and the long ones that take the next word
@@ -768,6 +773,12 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
       index++;
     } else if (heavyStart >= 0) {
       index = heavyStart;
+    } else if (dialect === 'powershell' && START_PROCESS_COMMANDS.has(commandName(word))) {
+      if (wrapped) {
+        const inner = startProcessInner(words, index);
+        if (inner) Object.assign(wrapped, { text: inner, dialect: 'powershell' });
+      }
+      return words.length;
     } else if (word === 'mise' && MISE_EXEC_WORDS.has((words[index + 1] || '').toLowerCase())) {
       const separator = words.indexOf('--', index + 2);
       if (separator < 0) return index;
@@ -806,6 +817,42 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
 function commandName(word) {
   const base = word.split(/[\\/]/).pop().toLowerCase();
   return base.replace(/\.(exe|cmd|bat)$/, '').replace(/(.)@.*$/, '$1');
+}
+
+// A PowerShell parameter word (-Arg, -ArgumentList, -File:x) is an unambiguous prefix of `full`.
+function psParameterPrefix(word, full) {
+  const name = word.toLowerCase().split(':')[0];
+  return name.length >= 2 && name.startsWith('-') && full.startsWith(name);
+}
+
+// A Start-Process -ArgumentList value: 'stash', stash,pop or @('stash','pop') split into separate argument words.
+function splitArgumentList(word) {
+  const array = /^@?\((.*?)\)?$/.exec(word);
+  const text = array ? array[1] : word;
+  return text.split(',').map(part => part.trim()).filter(Boolean);
+}
+
+// Start-Process git -ArgumentList 'stash' -Wait: the inner command text (the file then its arguments), or null.
+function startProcessInner(words, index) {
+  const rest = words.slice(index + 1);
+  let filePath = null;
+  const argumentWords = [];
+  const positionals = [];
+  for (let position = 0; position < rest.length; position++) {
+    const word = rest[position];
+    if (word.startsWith('-') && word.length > 1) {
+      const valueParam = START_PROCESS_VALUE_PARAMS.find(param => psParameterPrefix(word, param));
+      if (valueParam === '-filepath' && rest[position + 1] !== undefined) filePath = rest[++position];
+      else if ((psParameterPrefix(word, '-argumentlist') || psParameterPrefix(word, '-args'))
+        && rest[position + 1] !== undefined) argumentWords.push(...splitArgumentList(rest[++position]));
+      else if (valueParam) position++;
+    } else {
+      positionals.push(word);
+    }
+  }
+  if (filePath === null) filePath = positionals[0];
+  if (argumentWords.length === 0 && positionals.length > 1) argumentWords.push(...splitArgumentList(positionals[1]));
+  return filePath ? [filePath, ...argumentWords].join(' ') : null;
 }
 
 // Non-flag arguments, skipping the values of flags that take one.
