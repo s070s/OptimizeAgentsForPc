@@ -33,23 +33,59 @@ def check(name, raw):
     return not bad
 
 
+SKIPPED_FOLDERS = {".git", "node_modules"}  # whole path components only, so .github/ is still checked
+
+
+def parse_arguments(argv):
+    """Return (paths, extensions or None, staged). --ext takes ".md,.gd" as the next word or after an equals sign."""
+    paths, exts, staged = [], None, False
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--staged":
+            staged = True
+        elif arg == "--ext" or arg.startswith("--ext="):
+            if "=" in arg:
+                value = arg.split("=", 1)[1]
+            else:
+                index += 1
+                value = argv[index] if index < len(argv) else ""
+            exts = tuple(e for e in value.split(",") if e) or None
+        elif not arg.startswith("--"):
+            paths.append(arg)
+        index += 1
+    return paths, exts, staged
+
+
+def staged_files():
+    """Staged file names, NUL-separated so spaces and non-ASCII names (which git quotes) survive."""
+    out = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM", "-z"],
+                         capture_output=True).stdout
+    return [os.fsdecode(name) for name in out.split(b"\0") if name]
+
+
+def walk_files(root):
+    found = []
+    for folder, subfolders, names in os.walk(root):
+        subfolders[:] = [d for d in subfolders if d not in SKIPPED_FOLDERS]
+        found.extend(os.path.join(folder, name) for name in names)
+    return found
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    exts = None
-    for a in sys.argv[1:]:
-        if a.startswith("--ext"):
-            exts = tuple(a.split("=", 1)[1].split(",")) if "=" in a else None
+    args, exts, staged = parse_arguments(sys.argv[1:])
     ok = True
-    if "--staged" in sys.argv:
-        files = subprocess.run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"],
-                               capture_output=True, text=True, encoding="utf-8").stdout.split()
-        for f in files:
-            raw = subprocess.run(["git", "show", f":{f}"], capture_output=True).stdout
-            ok &= check(f"(index) {f}", raw)
+    if staged:
+        for f in staged_files():
+            shown = subprocess.run(["git", "show", f":{f}"], capture_output=True)
+            if shown.returncode != 0 or not shown.stdout:
+                print(f"BAD  {f}: git show :{f} returned nothing (cannot check the staged version)")
+                ok = False
+                continue
+            ok &= check(f"(index) {f}", shown.stdout)
         return 0 if ok else 1
     for p in args:
-        paths = [p] if os.path.isfile(p) else [os.path.join(d, f) for d, _, fs in os.walk(p)
-                                              if ".git" not in d for f in fs]
+        paths = [p] if os.path.isfile(p) else walk_files(p)
         for f in sorted(paths):
             if exts and not f.endswith(exts):
                 continue
