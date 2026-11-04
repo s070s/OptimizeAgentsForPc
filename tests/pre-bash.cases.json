@@ -449,5 +449,18 @@
   { "tool": "Bash", "command": "yarn playwright test", "expect": 2 },
   { "tool": "Bash", "command": "lighthouse https://example.com --output json", "expect": 2 },
   { "tool": "Bash", "command": "TEMP=/tmp/claude/browser-profiles TMP=/tmp/claude/browser-profiles npx playwright test", "expect": 0 },
-  { "tool": "PowerShell", "command": "$env:TEMP = \"$env:TEMP\\claude\\browser-profiles\"; $env:TMP = $env:TEMP; npx playwright test", "expect": 0 }
+  { "tool": "PowerShell", "command": "$env:TEMP = \"$env:TEMP\\claude\\browser-profiles\"; $env:TMP = $env:TEMP; npx playwright test", "expect": 0 },
+
+  { "tool": "PowerShell", "command": "$out = git stash", "expect": 2 },
+  { "tool": "PowerShell", "command": "$content = Get-Content .env", "expect": 2 },
+  { "tool": "PowerShell", "command": "$null = Stop-Process -Name node", "expect": 2 },
+  { "tool": "PowerShell", "command": "$r = git reset --hard 2>&1", "expect": 2 },
+  { "tool": "PowerShell", "command": "$x += git stash", "expect": 2 },
+  { "tool": "PowerShell", "command": "$script:x = git stash", "expect": 2 },
+  { "tool": "PowerShell", "command": "[void](git stash)", "expect": 2 },
+  { "tool": "PowerShell", "command": "[void] (git reset --hard)", "expect": 2 },
+  { "tool": "PowerShell", "command": "$out = git status", "expect": 0 },
+  { "tool": "PowerShell", "command": "$x = 1 + 2", "expect": 0 },
+  { "tool": "PowerShell", "command": "$x = @(1,2); $x | Select-Object -First 1", "expect": 0 },
+  { "tool": "Bash", "command": "x=$(git stash)", "expect": 2 }
 ]

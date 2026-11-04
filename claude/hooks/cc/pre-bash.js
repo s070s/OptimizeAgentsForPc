@@ -8,6 +8,8 @@ const lib = require('./lib');
 
 const HOOK = 'pre-bash';
 const MAX_NESTING = 5;
+// A command longer than this is blocked rather than risk the 10 s hook timeout analysing it.
+const MAX_COMMAND_BYTES = 64 * 1024;
 const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')']);
 // cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
 const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k', '//c', '//k']);
@@ -35,6 +37,12 @@ const CD_FOLLOWABLE_BEFORE = new Set(['start', '&&', ';', '\n']);
 const UNKNOWN_DIRECTORY_COMMANDS = new Set(['pushd', 'popd', 'push-location', 'pop-location', 'set-location', 'sl',
   'chdir', 'eval', 'source', '.']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// PowerShell `$out = <command>`, `$null = ...`, `$script:x += ...`: the target is a variable and a second word
+// is the assignment operator; the command after it must still be checked.
+const POWERSHELL_ASSIGNMENT_TARGET = /^\$[\w:{}]+$/;
+const POWERSHELL_ASSIGNMENT_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=']);
+// PowerShell cast of a parenthesised command, e.g. [void](git stash): the [type] glued before a ( opens a group.
+const POWERSHELL_CAST_WORD = /^\[[\w.]+\]$/;
 // Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
 const HEAVY_SCRIPT = 'heavy.mjs';
 const MISE_EXEC_WORDS = new Set(['x', 'exec']);
@@ -581,8 +589,10 @@ function lex(text, dialect) {
         index++;
         pushOp(')');
       }
-    } else if (char === '(' && (!inWord || (posix && next === '('))) {
-      // (( also opens arithmetic when glued to a word: for((i=0; ...)), if((x << y)); bash only
+    } else if (char === '(' && (!inWord || (posix && next === '(')
+      || (!posix && POWERSHELL_CAST_WORD.test(word)))) {
+      // (( also opens arithmetic when glued to a word: for((i=0; ...)), if((x << y)); bash only.
+      // In PowerShell/cmd a [type] cast glued before ( wraps a command group: [void](git stash)
       const opensArithmetic = posix && next === '(';
       groups.push(opensArithmetic ? 'arithmetic' : 'group');
       pushOp(char);
@@ -734,13 +744,16 @@ function envFlagTakesNextWord(flag) {
 // Skips VAR=value assignments, statement keywords ({, !, if, then, do, ..., builtin) and wrapper words
 // (time, timeout, nice, env, xargs, npx, sudo, winpty, mise x --, node heavy.mjs --, ...).
 // A wrapper holding the command as one text (env -S, heavy.mjs -- '<text>') stores it in `wrapped`.
-function commandStart(words, wrapped = null) {
+function commandStart(words, wrapped = null, dialect = 'posix') {
   let index = 0;
   for (;;) {
     while (index < words.length && ASSIGNMENT.test(words[index])) index++;
     const word = (words[index] || '').toLowerCase();
     const heavyStart = commandName(word) === 'node' ? heavyCommandStart(words, index, wrapped) : -1;
-    if (STATEMENT_KEYWORDS.has(word)) {
+    if (dialect === 'powershell' && POWERSHELL_ASSIGNMENT_TARGET.test(word)
+      && POWERSHELL_ASSIGNMENT_OPS.has(words[index + 1])) {
+      index += 2;
+    } else if (STATEMENT_KEYWORDS.has(word)) {
       index++;
     } else if (heavyStart >= 0) {
       index = heavyStart;
@@ -1232,27 +1245,31 @@ function hasShellWord(command) {
 }
 
 // source /dev/stdin, . /dev/stdin and eval "$(cat)" run what their input holds.
-function runsInputAsScript(command) {
+function runsInputAsScript(command, dialect) {
   const words = command.words.map(token => token.value);
-  const start = commandStart(words);
+  const start = commandStart(words, null, dialect);
   const name = commandName(words[start] || '');
   if (name === 'eval') return true;
   return (name === 'source' || name === '.') && STDIN_SCRIPT_PATHS.has(words[start + 1]);
 }
 
-// The command at `index`, or a later command of its pipeline, is a shell: it executes what the heredoc feeds it.
-function feedsShell(commands, index) {
-  for (let position = index; position < commands.length; position++) {
-    if (hasShellWord(commands[position]) || runsInputAsScript(commands[position])) return true;
-    if (commands[position].after !== '|' && commands[position].after !== '|&') return false;
+// For each command, whether it (or a later command of its pipeline) is a shell that executes what feeds it.
+// Computed in one backward pass so the whole analysis stays linear in the command length.
+function computeFeedsShell(commands, dialect) {
+  const feeds = new Array(commands.length).fill(false);
+  for (let index = commands.length - 1; index >= 0; index--) {
+    const command = commands[index];
+    const piped = command.after === '|' || command.after === '|&';
+    feeds[index] = hasShellWord(command) || runsInputAsScript(command, dialect)
+      || (piped && index + 1 < commands.length && feeds[index + 1]);
   }
-  return false;
+  return feeds;
 }
 
 // eval, source and . : they run text as a script.
-function isScriptRunner(command) {
+function isScriptRunner(command, dialect) {
   const words = command.words.map(token => token.value);
-  return SCRIPT_RUNNERS.has(commandName(words[commandStart(words)] || ''));
+  return SCRIPT_RUNNERS.has(commandName(words[commandStart(words, null, dialect)] || ''));
 }
 
 function isNestedCommandFlag(shell, word) {
@@ -1295,7 +1312,7 @@ function analyzeCommand(command, runsAsScript, context, depth) {
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
   const words = command.words.map(token => token.value);
   const wrapped = { text: null, dialect: null };
-  const start = commandStart(words, wrapped);
+  const start = commandStart(words, wrapped, context.dialect);
   if (start < words.length) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
@@ -1325,16 +1342,16 @@ function isCommandParameter(word) {
   return parameter.length >= 2 && '-command'.startsWith(parameter);
 }
 
-function commandNameOf(command) {
+function commandNameOf(command, dialect) {
   const words = command.words.map(token => token.value);
-  return commandName(words[commandStart(words)] || '');
+  return commandName(words[commandStart(words, null, dialect)] || '');
 }
 
 // "<text>" | iex: the words of the command before the pipe are the text Invoke-Expression runs.
 function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
   const command = commands[index];
   const next = commands[index + 1];
-  if (command.after !== '|' || !next || !INVOKE_EXPRESSION_COMMANDS.has(commandNameOf(next))) return;
+  if (command.after !== '|' || !next || !INVOKE_EXPRESSION_COMMANDS.has(commandNameOf(next, context.dialect))) return;
   analyzeText(command.words.map(token => token.value).join(' '), context, depth + 1, 'powershell');
 }
 
@@ -1358,7 +1375,7 @@ function checkStopsByLookup(commands, dialect) {
   let stopsFromGroup = false;
   commands.forEach(command => {
     const words = command.words.map(token => token.value);
-    const start = commandStart(words);
+    const start = commandStart(words, null, dialect);
     const name = commandName(words[start] || '');
     const callsKillMethod = words.some(word => KILL_METHOD.test(word));
     if (!continuesPipeline(command)) pipelineLooksUp = false;
@@ -1378,7 +1395,7 @@ function checkStopsByLookup(commands, dialect) {
 // and so does a shell function defined in the command line, or a relative target when it mentions CDPATH.
 function directoryAfter(command, context) {
   const words = command.words.map(token => token.value);
-  const start = commandStart(words);
+  const start = commandStart(words, null, context.dialect);
   const name = commandName(words[start] || '');
   if (UNKNOWN_DIRECTORY_COMMANDS.has(name)) return null;
   if (name !== 'cd') return undefined;
@@ -1417,6 +1434,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   const startCwd = context.cwd;
   const commands = splitCommands(tokens);
   checkStopsByLookup(commands, dialect);
+  const feedsShellAt = computeFeedsShell(commands, dialect);
   let followedCd = false;
   // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
   let insideScriptGroup = false;
@@ -1425,10 +1443,10 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
       context.cwd = null;
       followedCd = false;
     }
-    const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShell(commands, index);
+    const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShellAt[index];
     analyzeCommand(command, runsAsScript, context, depth);
     analyzeTextPipedToInvokeExpression(commands, index, context, depth);
-    if (isScriptRunner(command) && command.after === '$(') insideScriptGroup = true;
+    if (isScriptRunner(command, dialect) && command.after === '$(') insideScriptGroup = true;
     const changed = directoryAfter(command, context);
     if (changed === undefined) return;
     followedCd = changed !== null && CD_FOLLOWABLE_BEFORE.has(command.before) && command.after === '&&';
@@ -1442,6 +1460,10 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
 lib.main(HOOK, input => {
   const command = lib.field(lib.field(input, 'tool_input'), 'command');
   if (typeof command !== 'string' || command.trim() === '') return;
+  if (command.length > MAX_COMMAND_BYTES) {
+    lib.block(HOOK, `the command is over ${MAX_COMMAND_BYTES / 1024} KB, too large to check before the hook times out`,
+      'split it into smaller commands');
+  }
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
