@@ -2,8 +2,9 @@
 // waits for a free heavy slot and a calm PC, runs at below-normal priority, writes the full output to a log in
 // <temp>/claude/logs and prints only a short summary. Usage:
 //   node ~/.claude/scripts/heavy.mjs [--pwsh] -- <command>
-// --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, or
-// 75 when no slot came free within the wait limit.
+// --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
+// slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
+// not be started.
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
@@ -24,6 +25,11 @@ const CPU_BUSY_LIMIT_PERCENT = Number(process.env.HEAVY_CPU_LIMIT_PERCENT) || 70
 const POLL_MS = Number(process.env.HEAVY_POLL_MS) || 30 * 1000;
 const MAX_WAIT_MS = Number(process.env.HEAVY_MAX_WAIT_MS) || 5 * 60 * 1000;
 const NO_SLOT_EXIT_CODE = 75;
+const USAGE_EXIT_CODE = 2;
+// what shells return for a command they cannot find
+const START_FAILED_EXIT_CODE = 127;
+const KNOWN_OPTIONS = ['--pwsh'];
+const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] -- <command>';
 const TAIL_LINES = 20;
 const BYTES_PER_GB = 1024 ** 3;
 const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
@@ -42,13 +48,18 @@ function quoteWord(word, usePwsh) {
   return usePwsh ? `'${word.replace(/'/g, "''")}'` : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
-// One word after -- is a whole command line, used as is; several words are quoted one by one.
+// Options before --, the command after it: one word is a whole command line, used as is; several words are quoted
+// one by one. Without --, an option such as --pwsh would silently become part of the command, so -- is required.
 function parseArguments(argv) {
   const separator = argv.indexOf('--');
-  const options = separator === -1 ? [] : argv.slice(0, separator);
-  const words = separator === -1 ? argv : argv.slice(separator + 1);
+  if (separator === -1) return { error: 'no -- before the command' };
+  const options = argv.slice(0, separator);
+  const unknown = options.filter(option => !KNOWN_OPTIONS.includes(option));
+  if (unknown.length > 0) return { error: `unknown option(s): ${unknown.join(' ')}` };
+  const words = argv.slice(separator + 1);
   const usePwsh = options.includes('--pwsh');
   const command = words.length === 1 ? words[0].trim() : words.map(word => quoteWord(word, usePwsh)).join(' ');
+  if (!command) return { error: 'no command after --' };
   return { usePwsh, command };
 }
 
@@ -225,19 +236,24 @@ function runJob(shell, logPath, onStart) {
     const tail = [];
     const output = tailCollector(tail);
     const errors = tailCollector(tail);
+    let startFailed = false;
     const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     onStart(child);
     child.stdout.on('data', chunk => { log.write(chunk); output.add(chunk); });
     child.stderr.on('data', chunk => { log.write(chunk); errors.add(chunk); });
     child.on('error', error => {
-      errors.add(Buffer.from(`heavy: could not start ${shell.program}: ${error.message}\n`));
+      // a shell that cannot start ends with a negative system error code (-4058); it is reported as 127 instead
+      startFailed = true;
+      const message = `heavy: could not start ${shell.program}: ${error.message}\n`;
+      log.write(message);
+      errors.add(Buffer.from(message));
     });
     child.on('close', (code, signal) => {
       output.finish();
       errors.finish();
       // a job ended by a signal has no exit code; report it the way shells do (128 + signal number)
       const signalNumber = signal ? os.constants.signals[signal] || 0 : 0;
-      const exitCode = code ?? (signalNumber ? 128 + signalNumber : 1);
+      const exitCode = startFailed ? START_FAILED_EXIT_CODE : code ?? (signalNumber ? 128 + signalNumber : 1);
       log.end(() => resolve({ code: exitCode, signal, tail: tail.slice(-TAIL_LINES) }));
     });
   });
@@ -249,10 +265,10 @@ function recordDuration(command, seconds, code) {
 }
 
 async function main() {
-  const { usePwsh, command } = parseArguments(process.argv.slice(2));
-  if (!command) {
-    console.error('usage: node heavy.mjs [--pwsh] -- <command>');
-    return 2;
+  const { usePwsh, command, error } = parseArguments(process.argv.slice(2));
+  if (error) {
+    console.error(`heavy: ${error}\n${USAGE_TEXT}`);
+    return USAGE_EXIT_CODE;
   }
   for (const directory of [LOCK_DIR, LOG_DIR]) fs.mkdirSync(directory, { recursive: true });
   const limits = readLimits();

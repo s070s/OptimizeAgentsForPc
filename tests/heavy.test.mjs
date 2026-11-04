@@ -16,6 +16,8 @@ const SESSION_START = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'session-star
 const RUN_TIMEOUT_MS = 60000;
 const NO_SLOT_EXIT_CODE = 75;
 const DEAD_PID = 999991;
+const USAGE_EXIT_CODE = 2;
+const START_FAILED_EXIT_CODE = 127;
 
 let testDir;
 let tempDir;
@@ -142,6 +144,27 @@ test('heavy: names each log after its own job, so jobs started together never sh
   assert.notEqual(logPaths[0], logPaths[1]);
   assert.match(fs.readFileSync(logPaths[0], 'utf8'), /first/);
   assert.match(fs.readFileSync(logPaths[1], 'utf8'), /second/);
+});
+
+test('heavy: an unknown option or a missing -- is a usage error, not part of the command', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  for (const args of [['--pwsh', 'Write-Output', 'x'], ['--bogus', '--', 'echo hi'], ['--'], []]) {
+    const result = runHeavy(args);
+    assert.equal(result.status, USAGE_EXIT_CODE, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /usage: node heavy\.mjs/);
+  }
+});
+
+test('heavy: a shell that cannot start gives exit 127 and says why', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const emptyBin = path.join(testDir, 'empty-bin');
+  fs.mkdirSync(emptyBin, { recursive: true });
+  // Windows names it Path; drop every spelling so pwsh cannot be found
+  const env = Object.fromEntries(Object.entries(testEnvironment()).filter(([name]) => name.toUpperCase() !== 'PATH'));
+  env.Path = emptyBin;
+  const result = spawnSync(process.execPath, [HEAVY, '--pwsh', '--', 'Write-Output never'], { env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+  assert.equal(result.status, START_FAILED_EXIT_CODE, result.stdout + result.stderr);
+  assert.match(result.stdout, /could not start pwsh/);
 });
 
 test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {
