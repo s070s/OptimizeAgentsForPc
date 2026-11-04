@@ -95,7 +95,9 @@ test('sweep: stops an orphaned Git find.exe, never Windows\' own or another find
     // its launcher 201 started after it: the PID was reused, so this Git find is an orphan
     processInfo(201, MISSING_PARENT, 'bash.exe', 0),
     gitTool(105, 'find.exe', MINUTE_MS, { pp: 201 }),
-  ], [[40, 105, MSYS_INIT, 40]]);
+    // Windows' own find started from a killed Git Bash shell: it has a Git Bash process entry but is not Git's
+    processInfo(106, MISSING_PARENT, 'find.exe', MINUTE_MS, systemFind),
+  ], [[40, 105, MSYS_INIT, 40], [41, 106, MSYS_INIT, 41]]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(stoppedIds(result.stdout), [105]);

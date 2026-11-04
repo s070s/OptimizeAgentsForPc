@@ -289,7 +289,7 @@ function verdict(processInfo, processesById, msysTable, temps) {
   const busy = isBusy(processInfo);
   if (msysEntryOf(processInfo, msysTable)) {
     const leftover = leftByKilledShell(processInfo, processesById, msysTable);
-    if (leftover && (isFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
+    if (leftover && (isGitFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
     return busy && isReportable(processInfo) ? 'report' : null;
   }
   if (isSweepTarget(processInfo, temps, processesById)) return 'stop';
