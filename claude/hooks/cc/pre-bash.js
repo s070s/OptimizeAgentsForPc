@@ -86,9 +86,13 @@ const TEMP_PREFIXES = ['/tmp/claude/', '$tmpc/', '${tmpc}/', '$temp/claude/', '$
   '$tmp/claude/', '${tmp}/claude/', '$env:tmp/claude'];
 // The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/claude/), lowercase.
 const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
-const WRITE_COMMANDS = new Set(['tee', 'set-content', 'out-file', 'add-content']);
+const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content']);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
-const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
+// Parameters of the PowerShell write commands that name the file (with their aliases), and the ones that take any
+// other value, so that value is not taken for the file. Each may be shortened or given as -Name:value.
+const PATH_PARAMETERS = ['-filepath', '-path', '-literalpath', '-pspath', '-lp'];
+const WRITE_VALUE_PARAMETERS = ['-encoding', '-value', '-variable', '-width', '-inputobject', '-filter', '-include',
+  '-exclude', '-credential', '-stream'];
 // cmd's own null device (cmd /c "dir 2>nul"); elsewhere a file named nul is created that Windows cannot delete
 const CMD_NULL_DEVICE = 'nul';
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
@@ -193,6 +197,10 @@ const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri',
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
 // PowerShell list commands (Get-ChildItem and its gci, dir and ls aliases) whose -Recurse walks the tree like fd.
 const POWERSHELL_LIST_COMMANDS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
+// -Depth implies -Recurse; -de is its shortest unambiguous prefix (-di is -Directory)
+const DEPTH_MIN_LENGTH = 3;
+// ls --rec is the shortest prefix GNU ls takes for --recursive (--re could be --reverse)
+const LS_RECURSIVE_MIN_LENGTH = 5;
 const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
 // ps is Get-Process only in PowerShell; in bash it lists every process.
 const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
@@ -1029,12 +1037,27 @@ function checkWriteTarget(target, cwd) {
   }
 }
 
-function writeCommandTarget(name, args) {
-  if (name !== 'tee') {
-    const parameterIndex = args.findIndex(arg => PATH_PARAMETERS.has(arg.toLowerCase()));
-    if (parameterIndex >= 0) return args[parameterIndex + 1] || null;
+// Every file a write command writes: bash tee writes each file it names; the PowerShell commands (tee there is
+// Tee-Object) write the value of -FilePath/-Path/-LiteralPath (-FilePath x or -FilePath:x), else their first positional.
+function writeCommandTargets(name, args, dialect) {
+  if (name === 'tee' && dialect !== 'powershell') return args.filter(arg => !arg.startsWith('-'));
+  const named = [];
+  let firstPositional = null;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg.length === 1) {
+      if (firstPositional === null) firstPositional = arg;
+      continue;
+    }
+    const takesPath = PATH_PARAMETERS.some(parameter => psParameterPrefix(arg, parameter));
+    const takesValue = takesPath || WRITE_VALUE_PARAMETERS.some(parameter => psParameterPrefix(arg, parameter));
+    const colon = arg.indexOf(':');
+    let value = colon >= 0 ? arg.slice(colon + 1) : undefined;
+    if (value === undefined && takesValue) value = args[++index];
+    if (takesPath && value !== undefined) named.push(value);
   }
-  return args.find(arg => !arg.startsWith('-')) || null;
+  if (named.length > 0) return named;
+  return firstPositional === null ? [] : [firstPositional];
 }
 
 // The words of a package manager command from its subcommand on: flag values are skipped and
@@ -1425,16 +1448,37 @@ function confirmationReason(name, args) {
   return null;
 }
 
+// The parameter name and its -Name:value value (null without a colon), lower case.
+function splitParameter(word) {
+  const lower = word.toLowerCase();
+  const colon = lower.indexOf(':');
+  return colon < 0 ? { name: lower, value: null } : { name: lower.slice(0, colon), value: lower.slice(colon + 1) };
+}
+
+// Get-ChildItem walks the tree with -Recurse (any prefix, unless -Recurse:$false) or with -Depth above 0.
+function listsRecursively(args) {
+  return args.some((arg, index) => {
+    const { name, value } = splitParameter(arg);
+    if (name.length >= 2 && '-recurse'.startsWith(name)) return value !== '$false';
+    if (name.length < DEPTH_MIN_LENGTH || !'-depth'.startsWith(name)) return false;
+    const depth = value === null ? args[index + 1] : value;
+    return depth !== '0';
+  });
+}
+
 function checkCommand(name, args, context) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
   if (name === 'find') stop('find is blocked', withInstallHint('fd'));
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
-  if (name === 'ls' && shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))) stop('ls -R is blocked', withInstallHint('eza -T'));
+  if (name === 'ls' && (shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))
+    || lowerArgs.some(arg => arg.length >= LS_RECURSIVE_MIN_LENGTH && '--recursive'.startsWith(arg)))) {
+    stop('ls -R is blocked', withInstallHint('eza -T'));
+  }
   if (name === 'dir' && lowerArgs.includes('/s')) stop('dir /s is blocked', withInstallHint('fd'));
-  // PowerShell dir/ls/gci/Get-ChildItem -Recurse (any prefix of -Recurse, any case) walks the tree like Get-ChildItem
-  if (context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name)
-    && args.some(arg => arg.length >= 2 && '-recurse'.startsWith(arg.toLowerCase()))) {
+  // PowerShell dir/ls/gci/Get-ChildItem -Recurse (any prefix, any case, not :$false) or -Depth above 0 walks the
+  // tree like Get-ChildItem
+  if (context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name) && listsRecursively(args)) {
     stop('Get-ChildItem -Recurse is blocked', withInstallHint('fd'));
   }
   if (['grep', 'egrep', 'fgrep'].includes(name)
@@ -1463,10 +1507,7 @@ function checkCommand(name, args, context) {
     stop('browser run without the profile folder', 'run with TEMP and TMP set to <temp>/browser-profiles');
   }
   if (isDevServer(name, args)) stop('dev servers are not started from a shell', '.claude/launch.json or preview tools');
-  if (WRITE_COMMANDS.has(name)) {
-    const target = writeCommandTarget(name, args);
-    if (target) checkWriteTarget(target, context.cwd);
-  }
+  if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
   // Remembered, not answered yet: a later block in the same command line must still win.
   if (!context.confirmation) context.confirmation = confirmationReason(name, args);
