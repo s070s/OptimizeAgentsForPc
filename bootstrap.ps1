@@ -107,27 +107,6 @@ function Add-UnlistedPlugin($Inventory, $PluginList) {
     }
 }
 
-function Get-GroupMember($Inventory, [string]$GroupId) {
-    return @(Get-InventoryItem $Inventory | Where-Object {
-            $_['tier'] -eq 'optional' -and $_.Contains('groups') -and $GroupId -in $_['groups'] -and (Test-InstallableItem $_)
-        })
-}
-
-# Menu entries: groups with something to install, then optional items without a group.
-function Get-MenuEntry($Inventory) {
-    $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($group in @($Inventory['groups'])) {
-        $memberCount = @(Get-GroupMember $Inventory $group['id']).Count
-        if ($memberCount -eq 0) { continue }
-        $entries.Add([ordered]@{ name = $group['id']; text = "$($group['title']) ($memberCount to install)" })
-    }
-    $ungrouped = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and -not $_.Contains('groups') })
-    foreach ($item in $ungrouped) {
-        $entries.Add([ordered]@{ name = Get-PluginName $item['id']; text = $item['why'] })
-    }
-    return , $entries
-}
-
 function Test-InteractiveConsole {
     if ([Console]::IsInputRedirected) { return $false }
     return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' })

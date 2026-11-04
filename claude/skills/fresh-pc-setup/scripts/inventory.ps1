@@ -1,5 +1,5 @@
-# Dot-sourced by setup.ps1 and bootstrap.ps1: reads ../inventory.json items and turns group or item names into
-# item names.
+# Dot-sourced by setup.ps1 and bootstrap.ps1: reads ../inventory.json items, turns group or item names into item
+# names and builds bootstrap's menu entries.
 
 # Items are named by id; plugins by their short name (superpowers for superpowers@claude-plugins-official).
 function Get-PluginName([string]$PluginId) {
@@ -20,6 +20,36 @@ function Get-ItemDependency($Item) {
 
 function Test-InstallableItem($Item) {
     return -not ($Item.Contains('kind') -and $Item['kind'] -in @('reference', 'included'))
+}
+
+function Test-OptionalInstallItem($Item) {
+    return $Item['tier'] -eq 'optional' -and (Test-InstallableItem $Item)
+}
+
+function Get-GroupMember($Inventory, [string]$GroupId) {
+    return @(Get-InventoryItem $Inventory | Where-Object { $_.Contains('groups') -and $GroupId -in $_['groups'] -and (Test-OptionalInstallItem $_) })
+}
+
+# Menu entries (bootstrap.ps1): groups with something to install, then optional items without a group. A group's
+# count includes the runtimes and tools its members pull in (security brings dotnet-sdk, llvm, rustup, go, ruby).
+function Get-MenuEntry($Inventory) {
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $itemsByName = @{}
+    foreach ($item in Get-InventoryItem $Inventory) { $itemsByName[(Get-PluginName $item['id'])] = $item }
+    foreach ($group in @($Inventory['groups'])) {
+        $memberCount = @(Get-GroupMember $Inventory $group['id']).Count
+        if ($memberCount -eq 0) { continue }
+        $resolvedNames = @(Resolve-InventoryName -Inventory $Inventory -Names @($group['id']))
+        $installCount = @($resolvedNames | Where-Object { Test-OptionalInstallItem $itemsByName[$_] }).Count
+        $neededCount = $installCount - $memberCount
+        $neededText = if ($neededCount -gt 0) { ", $neededCount of them needed by the group's tools" } else { '' }
+        $entries.Add([ordered]@{ name = $group['id']; text = "$($group['title']) ($installCount to install$neededText)" })
+    }
+    $ungrouped = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and -not $_.Contains('groups') })
+    foreach ($item in $ungrouped) {
+        $entries.Add([ordered]@{ name = Get-PluginName $item['id']; text = $item['why'] })
+    }
+    return , $entries
 }
 
 # Item names for group or item names (comma-separated allowed), plus everything they need, in inventory order.

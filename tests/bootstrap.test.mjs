@@ -204,6 +204,42 @@ test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile'
   assert.equal(fs.readFileSync(profilePath, 'utf8'), 'export EXISTING=1\neval one\neval two\n');
 });
 
+// Optional installable items a group brings, with the runtimes and tools its members need, computed here from
+// inventory.json on its own, to check the menu count against.
+function groupInstallCount(inventory, groupId) {
+  const items = [...inventory.tools, ...inventory.plugins];
+  const byName = new Map(items.map(item => [item.id.split('@')[0], item]));
+  const pending = items.filter(item => (item.groups || []).includes(groupId)).map(item => item.id.split('@')[0]);
+  const chosen = new Set();
+  while (pending.length > 0) {
+    const name = pending.shift();
+    if (chosen.has(name)) continue;
+    chosen.add(name);
+    const item = byName.get(name);
+    pending.push(...[item.needs || []].flat(), ...(item.with ? [item.with] : []));
+  }
+  const installable = item => item.tier === 'optional' && !['reference', 'included'].includes(item.kind);
+  return {
+    members: items.filter(item => (item.groups || []).includes(groupId) && installable(item)).length,
+    total: [...chosen].filter(name => installable(byName.get(name))).length,
+  };
+}
+
+test('bootstrap\'s menu counts a group\'s needed runtimes in its install count', { skip: noPwsh }, () => {
+  const scripts = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts');
+  const inventoryPath = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'inventory.json');
+  const quoted = text => `'${text.replace(/'/g, "''")}'`;
+  const command = `$ErrorActionPreference = 'Stop'; . ${quoted(path.join(scripts, 'inventory.ps1'))}; `
+    + `$inventory = Get-Content -LiteralPath ${quoted(inventoryPath)} -Raw | ConvertFrom-Json -AsHashtable -Depth 20; `
+    + "foreach ($entry in (Get-MenuEntry $inventory)) { \"$($entry['name'])|$($entry['text'])\" }";
+  const result = runPwsh(['-Command', command]);
+  assert.equal(result.status, 0, result.output);
+  const securityLine = result.output.split(/\r?\n/).find(line => line.startsWith('security|'));
+  const { members, total } = groupInstallCount(readJson(inventoryPath), 'security');
+  assert.ok(total > members, 'the security group should need runtimes outside the group');
+  assert.match(securityLine || '', new RegExp(`\\(${total} to install, ${total - members} of them needed by the group's tools\\)`), result.output);
+});
+
 test('the PATH refresh after installs keeps the session\'s own entries and adds the new registry ones', { skip: noPwsh }, () => {
   const shared = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'shared.ps1');
   const command = `$ErrorActionPreference = 'Stop'; . '${shared.replace(/'/g, "''")}'; `
