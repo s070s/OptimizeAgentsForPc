@@ -108,6 +108,14 @@ const snapshot = (overrides = {}) => ({
   lines: ['One', 'Two', 'Three'], attributes: ['a:one||', 'a:two||'], rows: [row('p|One'), row('p|Two')], ...overrides,
 });
 
+test('page-compare: two different paths never share a cache or screenshot file name', async () => {
+  const { safeName } = await import(pathToFileURL(path.join(SAFE_DEPLOY_SCRIPTS, 'compare.mjs')).href);
+  assert.notEqual(safeName('/a-b'), safeName('/a/b'));
+  assert.equal(safeName('/a/b'), safeName('/a/b'));
+  assert.match(safeName('/'), /^_-[0-9a-f]{8}$/);
+  assert.match(safeName(''), /^root-[0-9a-f]{8}$/);
+});
+
 test('page-compare: equal snapshots are identical', async () => {
   const { compare } = await import(pathToFileURL(path.join(SAFE_DEPLOY_SCRIPTS, 'compare.mjs')).href);
   assert.equal(compare('/', 1280, snapshot(), snapshot()).identical, true);

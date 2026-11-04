@@ -1,8 +1,18 @@
 // The pure comparison of two page snapshots (live and local) made by page-compare.mjs: no browser needed.
 // Text and attributes are compared as ordered sequences, so a moved, repeated or dropped line counts as a difference;
 // a visible element without a partner on the other side counts as a difference; the layout box has x, y and width.
+import { createHash } from "node:crypto";
 
 const loaded = (status) => status >= 200 && status < 400;
+const HASH_LENGTH = 8;
+
+// A file-name part for a page path. The short hash of the full path keeps "/a-b" and "/a/b" (same letters once the
+// symbols are replaced) in different cache and screenshot files.
+export function safeName(path) {
+  const readable = path.replace(/[^a-z0-9]+/gi, "_") || "root";
+  const hash = createHash("sha256").update(path).digest("hex").slice(0, HASH_LENGTH);
+  return `${readable}-${hash}`;
+}
 
 // Elements of each list that are not part of the longest common subsequence (in order). Equal heads and tails are
 // trimmed first, so a long page that barely changed stays cheap.

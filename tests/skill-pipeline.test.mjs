@@ -17,7 +17,8 @@ const SKILLS_DIR = path.join(REPO_DIR, 'claude', 'skills');
 const WORKTREE = path.join(SKILLS_DIR, 'parallel-helpers', 'scripts', 'worktree.mjs');
 const PIPELINE_DIR = path.join(SKILLS_DIR, 'worktree-item-pipeline');
 const MERGE_ITEM = path.join(PIPELINE_DIR, 'scripts', 'merge_item.sh');
-const ITEM_PIPELINE = path.join(PIPELINE_DIR, 'scripts', 'item-pipeline.js');
+const PAR_RUN = path.join(PIPELINE_DIR, 'scripts', 'par_run.sh');
+const ITEM_PIPELINE =path.join(PIPELINE_DIR, 'scripts', 'item-pipeline.js');
 const RUN_TIMEOUT_MS = 60000;
 const REFUSED_EXIT_CODE = 1;
 const MERGE_FAILED_EXIT_CODE = 10;
@@ -315,4 +316,46 @@ test('merge_item.sh exits 10 when the main checkout is on another branch', { ski
   const result = runMergeItem(repo, 'feat/elsewhere');
   assert.equal(result.code, MERGE_FAILED_EXIT_CODE, result.output);
   assert.match(result.output, /not on main/);
+});
+
+test('merge_item.sh restores a LOCAL_FILES entry whose name has spaces, and keeps the local edit', { skip: noBash() }, () => {
+  const repo = makeRepo('merge-local-space');
+  commitFile(repo, 'my file.txt', 'one\n');
+  git(repo, 'switch', '-q', '-c', 'feat/space');
+  commitFile(repo, 'my file.txt', 'one\ntwo\n');
+  git(repo, 'switch', '-q', 'main');
+  fs.writeFileSync(path.join(repo, 'my file.txt'), 'local\none\n'); // uncommitted machine-local edit
+  const result = runMergeItem(repo, 'feat/space', { LOCAL_FILES: 'my file.txt' });
+  assert.equal(result.code, 0, result.output);
+  assert.equal(fs.readFileSync(path.join(repo, 'my file.txt'), 'utf8').replace(/\r\n/g, '\n'), 'local\none\ntwo\n');
+});
+
+// par_run.sh with TMPDIR in the scratch folder; the template writes its argument to a file so the key can be checked.
+function runParRun(worktree, outFile, template, keys) {
+  const toBash = text => text.replace(/\\/g, '/');
+  const environment = { ...process.env, TMPDIR: toBash(testDir) };
+  const result = spawnSync(bash, [toBash(PAR_RUN), toBash(worktree), '2', toBash(outFile), template, ...keys], { encoding: 'utf8', env: environment, timeout: RUN_TIMEOUT_MS });
+  return { code: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+test('par_run.sh passes a key with spaces and shell metacharacters as one plain argument', { skip: noBash() }, () => {
+  const worktree = path.join(testDir, 'par-key');
+  fs.mkdirSync(worktree, { recursive: true });
+  const outFile = path.join(testDir, 'par-key.txt');
+  const hostileKey = 'a b; touch pwned #';
+  const result = runParRun(worktree, outFile, 'printf "[%s]" {} > seen.txt', [hostileKey]);
+  assert.equal(result.code, 0, result.output);
+  assert.equal(fs.readFileSync(path.join(worktree, 'seen.txt'), 'utf8'), `[${hostileKey}]`);
+  assert.ok(!fs.existsSync(path.join(worktree, 'pwned')), 'the key ran as code');
+  assert.match(fs.readFileSync(outFile, 'utf8'), /rc=0 err=0/);
+});
+
+test('par_run.sh gives keys that sanitize to the same text their own log files', { skip: noBash() }, () => {
+  const worktree = path.join(testDir, 'par-collide');
+  fs.mkdirSync(worktree, { recursive: true });
+  const outFile = path.join(testDir, 'par-collide.txt');
+  const result = runParRun(worktree, outFile, 'echo {}', ['a b', 'a_b']);
+  assert.equal(result.code, 0, result.output);
+  const logs = [...fs.readFileSync(outFile, 'utf8').matchAll(/log=(\S+\.log)/g)].map(match => match[1]);
+  assert.equal(new Set(logs).size, 2, `log files collided: ${logs}`);
 });

@@ -1,6 +1,8 @@
 // Watches the CI runs of one commit ONCE (gh run watch, no polling loop), and retries a run once when its failure log
 // matches a known flaky pattern. Prints one line per run and a JSON summary; exit 0 only when every run succeeded.
-// Usage: node ci-check.mjs --repo <owner/name> --sha <commit> [--flaky "<regex>"]... [--no-rerun]
+// Usage: node ci-check.mjs --repo <owner/name> --sha <commit> [--flaky "<regex>"]... [--no-rerun] [--timeout <minutes>]
+// --timeout is the overall deadline for everything below (default 30 minutes, decimals allowed). When it passes, a
+// running gh is killed, "CI unchecked: timed out ..." is printed and the exit code is 3 (1 = failed or unchecked, 2 = usage).
 // Needs the GitHub CLI `gh`, already signed in. Never prints tokens. When gh is missing or answers garbage, it prints
 // "CI unchecked: <reason>" and exits 1 — never a pass.
 // A run that is already on attempt 2+ (someone retried it) is not retried again.
@@ -11,8 +13,13 @@ const RUN_APPEAR_TRIES = 6;          // a just-pushed commit needs a few seconds
 const RUN_APPEAR_WAIT_MS = Number(process.env.CI_CHECK_WAIT_MS ?? 10_000);
 const RERUN_START_TRIES = 6;         // after "gh run rerun" the old attempt stays completed for a few seconds
 const FAILED_LOG_LINES_SHOWN = 25;
+const DEFAULT_TIMEOUT_MINUTES = 30;
+const TIMED_OUT_EXIT_CODE = 3;
 
 class Unchecked extends Error {}
+class TimedOut extends Unchecked {}
+
+let deadline = Infinity; // set from --timeout before the first gh call
 
 function readArguments(argv) {
   const options = { flaky: [] };
@@ -29,7 +36,10 @@ function readArguments(argv) {
 
 function gh(args) {
   const [command, prefix] = process.env.GH_BIN ? [process.execPath, [process.env.GH_BIN]] : ["gh", []];
-  const result = spawnSync(command, [...prefix, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new TimedOut("timed out before gh could be asked again");
+  const result = spawnSync(command, [...prefix, ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: remaining });
+  if (result.error && result.error.code === "ETIMEDOUT") throw new TimedOut(`timed out while waiting for gh ${args.slice(0, 2).join(" ")}`);
   const error = (result.error ? `${command}: ${result.error.message}` : (result.stderr || "").trim()).slice(0, 300);
   return { ok: result.status === 0, output: result.stdout || "", error };
 }
@@ -42,7 +52,9 @@ function ghJson(args) {
 }
 
 function sleep(milliseconds) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new TimedOut("timed out while waiting for the runs");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(milliseconds, remaining));
 }
 
 // Waits for the runs to appear, then until the list stops growing: several workflows on one push appear one by one.
@@ -113,6 +125,9 @@ function checkRun(options, run) {
 }
 
 const options = readArguments(process.argv.slice(2));
+const timeoutMinutes = Number(options.timeout ?? DEFAULT_TIMEOUT_MINUTES);
+if (!(timeoutMinutes > 0)) { console.error("--timeout needs a number of minutes above 0"); process.exit(2); }
+deadline = Date.now() + timeoutMinutes * 60_000;
 if (!options.repo || !options.sha) { console.error("usage: --repo <owner/name> --sha <commit> [--flaky <regex>]..."); process.exit(2); }
 try { options.flakyRegexes = options.flaky.map((pattern) => new RegExp(pattern)); }
 catch (error) { console.error(`invalid --flaky pattern: ${error.message}`); process.exit(2); }
@@ -128,5 +143,5 @@ try {
 } catch (error) {
   if (!(error instanceof Unchecked)) throw error;
   console.log(JSON.stringify({ sha: options.sha, note: `CI unchecked: ${error.message}` }));
-  process.exit(1);
+  process.exit(error instanceof TimedOut ? TIMED_OUT_EXIT_CODE : 1);
 }
