@@ -74,6 +74,8 @@ const FD_VALUE_FLAGS = new Set(['-e', '-E', '-t', '-d', '-j', '-c', '-S', '--ext
   '--color', '--size', '--owner', '--format', '--ignore-file']);
 const FD_ROOT_FLAGS = new Set(['--search-path', '--base-directory']);
 const FD_STOP_FLAGS = new Set(['-x', '-X', '--exec', '--exec-batch']);
+// fd short flags that take a value (from FD_VALUE_FLAGS): in -tx the x is the type, not --exec
+const FD_VALUE_LETTERS = 'eEtdjcS';
 const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern', '--lang', '--rewrite', '--config',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
@@ -82,7 +84,21 @@ const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
 const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
-const NPM_INSTALL_WORDS = new Set(['install', 'i', 'ci']);
+// npm install, ci and add with the aliases npm itself accepts
+const NPM_INSTALL_WORDS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal',
+  'isntall', 'add', 'ci', 'clean-install', 'ic', 'install-clean', 'isntall-clean', 'install-test', 'it',
+  'install-ci-test', 'cit']);
+// a Map, so a command named like an Object property (constructor) finds nothing
+const PACKAGE_INSTALL_WORDS = new Map([
+  ['pnpm', new Set(['add', 'install', 'i'])],
+  ['yarn', new Set(['add', 'install'])],
+  ['bun', new Set(['add', 'a', 'install', 'i'])],
+]);
+const PIP_COMMANDS = new Set(['pip', 'pip3']);
+const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
+// Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
+const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
+const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
 const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
 // ps is Get-Process only in PowerShell; in bash it lists processes and reads no names from a pipe.
 const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
@@ -842,20 +858,52 @@ function stopsProcessByName(name, args, dialect) {
   return stopTargets(args, powershell).some(target => !PROCESS_ID.test(target));
 }
 
+function gitConfirmationReason(args) {
+  const index = gitSubcommandIndex(args);
+  const subcommand = args[index];
+  const rest = args.slice(index + 1);
+  if (subcommand === 'push') return 'git push';
+  if (subcommand === 'branch' && rest.some(arg => GIT_BRANCH_DELETE_FLAGS.has(arg))) return 'git branch delete';
+  // the allow rules approve git diff and git log without a prompt, --output=<file> included
+  if (GIT_OUTPUT_SUBCOMMANDS.has(subcommand) && rest.some(arg => arg === '--output' || arg.startsWith('--output='))) {
+    return `git ${subcommand} --output (writes a file)`;
+  }
+  return null;
+}
+
+// npm install/ci/add and their aliases, pnpm/yarn/bun add or install (bare yarn installs too), pip install,
+// python -m pip install, uv add and uv pip install.
+function installReason(name, args, words) {
+  if (name === 'npm' && NPM_INSTALL_WORDS.has(words[0])) return `npm ${words[0]}`;
+  if (PACKAGE_INSTALL_WORDS.has(name) && PACKAGE_INSTALL_WORDS.get(name).has(words[0])) return `${name} ${words[0]}`;
+  if (name === 'yarn' && args.length === 0) return 'yarn';
+  if (PIP_COMMANDS.has(name) && words[0] === 'install') return `${name} install`;
+  const moduleIndex = args.indexOf('-m');
+  if (PYTHON_COMMANDS.has(name) && moduleIndex >= 0 && PIP_COMMANDS.has(args[moduleIndex + 1])
+    && args.slice(moduleIndex + 2).includes('install')) return `${name} -m pip install`;
+  if (name === 'uv' && words[0] === 'add') return 'uv add';
+  if (name === 'uv' && words[0] === 'pip' && words[1] === 'install') return 'uv pip install';
+  return null;
+}
+
+// fd -x/-X/--exec/--exec-batch run a command per result; the allow rules approve fd without a prompt.
+function runsFdExec(args) {
+  return args.some(arg => FD_STOP_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg))
+    || shortGroupHas(args, 'x', FD_VALUE_LETTERS) || shortGroupHas(args, 'X', FD_VALUE_LETTERS);
+}
+
 // Commands that need your confirmation outside bypassPermissions mode; null when none is needed.
 function confirmationReason(name, args) {
   const words = args.filter(arg => !arg.startsWith('-'));
-  if (name === 'git') {
-    const index = gitSubcommandIndex(args);
-    const subcommand = args[index];
-    if (subcommand === 'push') return 'git push';
-    if (subcommand === 'branch' && args.slice(index + 1).some(arg => GIT_BRANCH_DELETE_FLAGS.has(arg))) return 'git branch delete';
-  }
+  if (name === 'git') return gitConfirmationReason(args);
   if (name === 'gh' && words[0] === 'pr' && words[1] === 'merge') return 'gh pr merge';
   if (name === 'mise' && words[0] === 'use') return 'mise use';
-  if (name === 'npm' && NPM_INSTALL_WORDS.has(words[0])) return `npm ${words[0]}`;
+  const install = installReason(name, args, words);
+  if (install) return install;
+  if (name === 'fd' && runsFdExec(args)) return 'fd --exec (runs a command)';
+  if (name === 'rg' && args.some(arg => arg === '--pre' || arg.startsWith('--pre='))) return 'rg --pre (runs a program)';
   if (name === 'rm') return 'rm';
-  if (name === 'remove-item') return 'Remove-Item';
+  if (REMOVE_ITEM_COMMANDS.has(name)) return name === 'remove-item' ? 'Remove-Item' : `Remove-Item (${name})`;
   return null;
 }
 
