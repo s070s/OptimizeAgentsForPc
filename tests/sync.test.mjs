@@ -14,6 +14,7 @@ const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const SYNC = path.join(REPO_DIR, 'sync.ps1');
 const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
 const SCRIPT_TIMEOUT_MS = 3 * 60 * 1000;
+const ANSI_CODES = /\x1b\[[0-9;]*m/g;
 const NOTICE_LINE = 'Update available: claude 9.9.9 (run claude update)';
 const FAKE_PLUGINS = [{ id: 'tool-a@market', scope: 'user', enabled: true }];
 const FAKE_MARKETPLACES = [{ name: 'market', source: 'github', repo: 'owner/market' }];
@@ -58,7 +59,9 @@ function runSync(scratch, extraArgs = []) {
   const env = { ...process.env, TEMP: tempDir, TMP: tempDir, CLAUDE_CONFIG_DIR: scratch.configDir, PATH: `${binDir};${process.env.PATH}` };
   const args = [...PWSH_ARGS, '-File', SYNC, '-ConfigDir', scratch.configDir, '-RepoDir', scratch.repoDir, ...extraArgs];
   const result = spawnSync('pwsh', args, { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS });
-  return { status: result.status, output: `${result.stdout || ''}${result.stderr || ''}` };
+  // pwsh colours its error text where NO_COLOR is unset (CI): drop the colour codes before matching messages
+  const output = `${result.stdout || ''}${result.stderr || ''}`.replace(ANSI_CODES, '');
+  return { status: result.status, output };
 }
 
 function readJson(filePath) {
