@@ -167,9 +167,14 @@ const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
 const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 const SUBSTITUTION_TEXT = /\$\(|`/;
 
-// The same flags as whole argument words, quoted or not (--watch=false stays allowed, as below).
-const NO_VERIFY_WORD = /^--no-verify$/i;
+// The watch flag as a whole argument word, quoted or not (--watch=false stays allowed, as below).
 const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
+// Commands whose arguments are search patterns, text or messages: a quoted "--watch" there is no watch mode.
+const TEXT_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'git', 'echo', 'printf', 'sed', 'awk', 'gawk',
+  'ast-grep', 'sg', 'fd', 'write-output', 'write-host']);
+// git flags whose value is the next word (a message, file, author, ...): -m "-n is blocked" is no -n.
+const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C', '-c', '--reuse-message',
+  '--reedit-message', '--author', '--date', '--template', '-t', '--fixup', '--squash', '--trailer', '--cleanup']);
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
@@ -1003,6 +1008,16 @@ function checkGitConfig(rest, context) {
   checkGitAliasValue(key, value, context);
 }
 
+// The arguments without the value word after each flag in `valueFlags`.
+function withoutFlagValues(args, valueFlags) {
+  const result = [];
+  for (let index = 0; index < args.length; index++) {
+    result.push(args[index]);
+    if (valueFlags.has(args[index])) index++;
+  }
+  return result;
+}
+
 // restore and reset discard changes in the forms above; checkout with --force or with a path.
 // A path counts when it exists from the followed directory or from the directory the hook was started in.
 function checkGit(args, context) {
@@ -1011,7 +1026,9 @@ function checkGit(args, context) {
   if (definesAlias(args, index)) stop('a one-off -c alias hides the real subcommand', 'run the git command itself');
   const subcommand = args[index];
   const rest = args.slice(index + 1);
-  if (hasGitFlag(rest, '--no-verify', 9) || (subcommand === 'commit' && shortGroupHas(rest, 'n', GIT_COMMIT_VALUE_LETTERS))) {
+  const flagWords = withoutFlagValues(rest, GIT_MESSAGE_VALUE_FLAGS);
+  if (hasGitFlag(flagWords, '--no-verify', 9)
+    || (subcommand === 'commit' && shortGroupHas(flagWords, 'n', GIT_COMMIT_VALUE_LETTERS))) {
     stop('--no-verify skips the hooks', 'fix the hook failure');
   }
   if (subcommand === 'config') checkGitConfig(rest, context);
@@ -1187,9 +1204,9 @@ function checkCommand(name, args, context) {
   if (name === 'fzf' && !args.some(arg => arg === '-f' || /^-f./.test(arg) || arg.startsWith('--filter'))) stop('fzf is human-only', "fzf -f '<query>' as a filter, or rg");
   if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', 'the Read tool, or bat -A -pp for invisible characters');
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
-  // the anywhere rules see only unquoted text; a quoted "--no-verify" or "--watch" reaches the program all the same
-  if (args.some(arg => NO_VERIFY_WORD.test(arg))) stop('--no-verify skips the hooks', 'fix the hook failure');
-  if (args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
+  // the anywhere rules see only unquoted text; a quoted "--watch" reaches the program all the same
+  // (a quoted "--no-verify" matters to git only, where checkGit reads it)
+  if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();

@@ -330,6 +330,13 @@
   { "tool": "Bash", "command": "git clean --dry-run", "expect": 0 },
   { "tool": "Bash", "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git commit -m x", "expect": 0 },
   { "tool": "Bash", "command": "npm test -- --watch=false", "expect": 0 },
+  { "tool": "Bash", "command": "rg -F -- \"--no-verify\" tests", "expect": 0 },
+  { "tool": "Bash", "command": "rg -n -e \"--watch\" tests", "expect": 0 },
+  { "tool": "Bash", "command": "echo \"--no-verify --watch\"", "expect": 0 },
+  { "tool": "Bash", "command": "git commit -m \"-n flag is now blocked\"", "expect": 0 },
+  { "tool": "Bash", "command": "git commit -m \"--no-verify\"", "expect": 0 },
+  { "tool": "Bash", "command": "git commit -m x \"--no-verify\"", "expect": 2 },
+  { "tool": "Bash", "command": "node \"--watch\" a.js", "expect": 2 },
 
   { "tool": "Bash", "command": "fd -e tmp -x rm", "expect": "ask" },
   { "tool": "Bash", "command": "fd -X rm -rf", "expect": "ask" },
