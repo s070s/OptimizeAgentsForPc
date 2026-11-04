@@ -228,6 +228,20 @@ test('the pipeline and helper skills prescribe rg -uu, never recursive grep', ()
   assert.match(fs.readFileSync(ITEM_PIPELINE, 'utf8'), /rg -uu/);
 });
 
+// A forced worktree removal, a folder delete or git branch -D loses agent work that exists nowhere else.
+test('every destructive recovery step asks the user first and checks for unmerged work', () => {
+  const recovery = fs.readFileSync(path.join(PIPELINE_DIR, 'references', 'recovery.md'), 'utf8');
+  const rows = recovery.split('\n').filter(line => line.startsWith('| ') && !/^\| (Symptom|---)/.test(line));
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    const cells = row.split(' | ');
+    const steps = cells[cells.length - 1];
+    if (!/--force|rm -rf|branch -D|remove/.test(steps)) continue;
+    assert.match(steps, /ask the user/i, `recovery step removes without asking: ${steps.slice(0, 80)}`);
+  }
+  assert.match(recovery, /log --oneline main\.\.<br>/);
+});
+
 // The CLAUDE.md Agents rule: every agent call sets model and effort; whoever reviews or merges into main runs on
 // Opus + high at least.
 test('every agent() call in item-pipeline.js sets model and effort, review and integrate on Opus + high', () => {
