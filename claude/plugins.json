@@ -45,12 +45,12 @@
     {
       "id": "microsoft-docs@claude-plugins-official",
       "scope": "user",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "modern-web-guidance@claude-plugins-official",
       "scope": "user",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "playground@claude-plugins-official",
@@ -85,12 +85,12 @@
     {
       "id": "superpowers@claude-plugins-official",
       "scope": "user",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "unity@claude-plugins-official",
       "scope": "user",
-      "enabled": true
+      "enabled": false
     }
   ]
 }
