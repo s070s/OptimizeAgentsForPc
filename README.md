@@ -58,6 +58,8 @@ Run it again after a hardware change.
 
 Claude Code shows a dialog for every `permissions.ask` rule even in Bypass permissions mode, so the config has none. The confirmations for `git push`, branch deletes, `gh pr merge`, `mise use`; installs (`npm install`/`ci`/`add`, `pnpm add`/`install`, `yarn add`/`install`, `bun add`/`install`, `pip install`, `uv add`, `uv pip install`); `rm` and `Remove-Item` with its PowerShell aliases (`del`, `erase`, `rd`, `ri`, `rm`, `rmdir`); and commands that run other commands or write files from a read-only tool (`fd -x`/`-X`/`--exec`/`--exec-batch`, `rg --pre`, `git diff|log|show|format-patch --output`) come from the `pre-bash` hook instead: a dialog in the other modes, none in Bypass. `bootstrap.ps1` removes those old ask rules from a PC and names any other ask rule it finds.
 
+The `pre-bash` hook reads the command text, so it guards against mistakes, not against a command built to slip past it: a value it cannot see (a variable holding `stash`, a script file it does not open) gets through. It fails closed where it can — text nested too deep, a command over 64 KB, brackets over 100 deep, text piped into a shell it cannot read — because a hook that crashes or times out lets the command run. Git's own state (commits, the reflog) and `git push` asking first are the backstop for what it misses.
+
 ## Changing the configuration
 
 1. Edit a file under `claude/` (then `bootstrap.ps1` applies it here) or under `~/.claude` directly (then step 2). `claude/` is the only source of the rules: `CLAUDE.md.template` and `Final Set Up Prompt.md` are the original generator, kept for reference; running it again would overwrite later changes.
