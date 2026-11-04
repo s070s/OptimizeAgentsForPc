@@ -54,6 +54,9 @@ $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Target = Join-Path $RepoDir 'claude'
 $ForwardConfigDir = $ConfigDir.Replace('\', '/')
 $BackslashConfigDir = $ConfigDir.Replace('/', '\')
+$LiveSettingsPath = Join-Path $ConfigDir 'settings.json'
+# Where Claude Code keeps what plugins.json is rebuilt from: enabledPlugins, installed plugins, marketplaces.
+$LivePluginStatePaths = @($LiveSettingsPath, (Join-Path $ConfigDir 'plugins\installed_plugins.json'), (Join-Path $ConfigDir 'plugins\known_marketplaces.json'))
 # The script's own copy, not -RepoDir's: a scratch -RepoDir need not hold the scripts.
 . (Join-Path $PSScriptRoot 'claude\skills\fresh-pc-setup\scripts\shared.ps1')
 
@@ -150,10 +153,11 @@ function Get-SecretEnvName([System.Collections.IDictionary]$Environment) {
     return @($names | Sort-Object)
 }
 
-function Export-Setting {
-    $sourcePath = Join-Path $ConfigDir 'settings.json'
-    if (-not (Test-Path -LiteralPath $sourcePath)) { Write-Output 'absent: settings.json'; return }
-    $settings = Get-Content -LiteralPath $sourcePath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+# The settings.json text sync writes (secret-looking env values and per-PC keys left out, paths as tokens) and the
+# env names it left out; $null without a live settings.json.
+function Get-PortableSetting {
+    if (-not (Test-Path -LiteralPath $LiveSettingsPath)) { return $null }
+    $settings = Get-Content -LiteralPath $LiveSettingsPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
     $secretNames = @()
     if ($settings.Contains('env') -and $settings['env'] -is [System.Collections.IDictionary]) {
         $secretNames = @(Get-SecretEnvName $settings['env'])
@@ -161,24 +165,33 @@ function Export-Setting {
     }
     foreach ($key in $NonPortableTopLevelKeys) { $settings.Remove($key) }
     $portable = ConvertTo-PortableNode $settings
-    Write-Utf8LfFile (Join-Path $Target 'settings.json') (($portable | ConvertTo-Json -Depth 50) + "`n")
-    $meta = [ordered]@{ secretEnvKeys = $secretNames; tokens = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes' } }
+    $text = (($portable | ConvertTo-Json -Depth 50) + "`n") -replace "`r`n", "`n"
+    return [ordered]@{ text = $text; secretNames = $secretNames }
+}
+
+function Export-Setting($Export) {
+    if (-not $Export) { Write-Output 'absent: settings.json'; return }
+    Write-Utf8LfFile (Join-Path $Target 'settings.json') $Export['text']
+    $meta = [ordered]@{ secretEnvKeys = $Export['secretNames']; tokens = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes' } }
     Write-Utf8LfFile (Join-Path $Target 'settings.meta.json') (($meta | ConvertTo-Json -Depth 10) + "`n")
-    Write-Output "settings.json exported ($($secretNames.Count) secret env key(s) left out)"
+    Write-Output "settings.json exported ($($Export['secretNames'].Count) secret env key(s) left out)"
 }
 
 # Inventory plugins this PC did not install stay in plugins.json, so a sync from a lean PC does not drop them.
 function Get-UninstalledInventoryPlugin([string[]]$InstalledIds) {
     $previousPath = Join-Path $Target 'plugins.json'
-    $inventoryPath = Join-Path $Target 'skills\fresh-pc-setup\inventory.json'
+    # the live inventory: the folder mirror copies it into the repo only after plugins.json is built
+    $inventoryPath = Join-Path $ConfigDir 'skills\fresh-pc-setup\inventory.json'
+    if (-not (Test-Path -LiteralPath $inventoryPath)) { $inventoryPath = Join-Path $Target 'skills\fresh-pc-setup\inventory.json' }
     if (-not (Test-Path -LiteralPath $previousPath) -or -not (Test-Path -LiteralPath $inventoryPath)) { return @() }
     $previousPlugins = @((Get-Content -LiteralPath $previousPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10)['plugins'])
     $inventoryIds = @((Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10)['plugins'] | ForEach-Object { $_['id'] })
     return @($previousPlugins | Where-Object { $_['id'] -in $inventoryIds -and $_['id'] -notin $InstalledIds })
 }
 
-function Export-Plugin {
-    if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Output 'skip: plugins.json (claude not on PATH)'; return }
+# The plugins.json text sync writes; $null when claude is not on PATH.
+function Get-PortablePlugin {
+    if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { return $null }
     $marketplaces = @(Invoke-ClaudeJson -Arguments @('plugin', 'marketplace', 'list', '--json') -Required)
     $plugins = @(Invoke-ClaudeJson -Arguments @('plugin', 'list', '--json') -Required)
     $portableMarketplaces = foreach ($marketplace in $marketplaces) {
@@ -192,8 +205,26 @@ function Export-Plugin {
     }
     $portablePlugins = @($portablePlugins) + @(Get-UninstalledInventoryPlugin @($portablePlugins | ForEach-Object { $_['id'] }))
     $document = [ordered]@{ marketplaces = @($portableMarketplaces); plugins = @($portablePlugins) }
-    Write-Utf8LfFile (Join-Path $Target 'plugins.json') (($document | ConvertTo-Json -Depth 10) + "`n")
-    Write-Output "plugins.json exported ($($document.marketplaces.Count) marketplace(s), $($document.plugins.Count) plugin(s))"
+    $text = (($document | ConvertTo-Json -Depth 10) + "`n") -replace "`r`n", "`n"
+    return [ordered]@{ text = $text; summary = "$($document.marketplaces.Count) marketplace(s), $($document.plugins.Count) plugin(s)" }
+}
+
+function Export-Plugin($Export) {
+    if (-not $Export) { Write-Output 'skip: plugins.json (claude not on PATH)'; return }
+    Write-Utf8LfFile (Join-Path $Target 'plugins.json') $Export['text']
+    Write-Output "plugins.json exported ($($Export['summary']))"
+}
+
+# settings.json and plugins.json are rebuilt from the live config, not copied: the repo copy is ahead when it differs
+# from what sync would write and is newer than every live file it is rebuilt from.
+function Test-RepoAheadExport([string]$Name, $Export, [string[]]$LivePaths) {
+    $repoPath = Join-Path $Target $Name
+    if (-not $Export -or -not (Test-Path -LiteralPath $repoPath)) { return $false }
+    $repoText = [IO.File]::ReadAllText($repoPath) -replace "`r`n", "`n"
+    if ($repoText -eq $Export['text']) { return $false }
+    $repoTime = (Get-Item -LiteralPath $repoPath).LastWriteTimeUtc
+    $newerLive = @($LivePaths | Where-Object { (Test-Path -LiteralPath $_) -and (Get-Item -LiteralPath $_).LastWriteTimeUtc -ge $repoTime })
+    return $newerLive.Count -eq 0
 }
 
 function Export-TopFile([string]$Name) {
@@ -207,7 +238,11 @@ function Export-TopFile([string]$Name) {
 
 if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw "Config dir not found: $ConfigDir" }
 Write-Output "sync $ConfigDir -> $Target$(if ($DryRun) { ' (dry run)' })"
+$settingExport = Get-PortableSetting
+$pluginExport = Get-PortablePlugin
 $repoAhead = Get-RepoAheadFile
+if (Test-RepoAheadExport 'settings.json' $settingExport @($LiveSettingsPath)) { $repoAhead.Add('settings.json') }
+if (Test-RepoAheadExport 'plugins.json' $pluginExport $LivePluginStatePaths) { $repoAhead.Add('plugins.json') }
 if ($repoAhead.Count -gt 0) {
     $message = "$($repoAhead.Count) repo file(s) are newer than the live copy or missing from it; run bootstrap.ps1 first, or -Force to overwrite: $($repoAhead -join ', ')"
     if (-not $Force -and -not $DryRun) { throw $message }
@@ -215,8 +250,8 @@ if ($repoAhead.Count -gt 0) {
 }
 Export-TopFile 'CLAUDE.md'
 foreach ($folder in $TreeFolders) { Sync-Folder (Join-Path $ConfigDir $folder) (Join-Path $Target $folder) }
-Export-Setting
-Export-Plugin
+Export-Setting $settingExport
+Export-Plugin $pluginExport
 if (Get-Command git -ErrorAction SilentlyContinue) {
     Write-Output '--- git status (claude/)'
     $PSNativeCommandUseErrorActionPreference = $false

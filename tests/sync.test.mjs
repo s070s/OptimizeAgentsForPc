@@ -96,6 +96,43 @@ test('sync: leaves out env values whose name or value looks secret and records t
   assert.match(result.output, new RegExp(`${Object.keys(SECRET_ENV).length} secret env key\\(s\\) left out`));
 });
 
+const HOUR_MS = 60 * 60 * 1000;
+
+function setModifiedTime(filePath, millisecondsAgo) {
+  const time = new Date(Date.now() - millisecondsAgo);
+  fs.utimesSync(filePath, time, time);
+}
+
+// A repo copy edited after the live copy (pulled, not applied by bootstrap.ps1 yet), for a file sync rebuilds.
+function writeNewerRepoFile(scratch, name, text) {
+  writeLiveSettings(scratch, { env: { CI: 'true' } });
+  setModifiedTime(path.join(scratch.configDir, 'settings.json'), 2 * HOUR_MS);
+  const repoPath = path.join(scratch.repoClaude, name);
+  fs.writeFileSync(repoPath, text);
+  setModifiedTime(repoPath, HOUR_MS);
+  return repoPath;
+}
+
+for (const name of ['settings.json', 'plugins.json']) {
+  test(`sync: refuses to overwrite a newer repo ${name} without -Force, and -DryRun only warns`, { skip: noPwsh }, () => {
+    const scratch = newCase();
+    const repoText = '{ "edited": "in the repo" }\n';
+    const repoPath = writeNewerRepoFile(scratch, name, repoText);
+    const refused = runSync(scratch);
+    assert.notEqual(refused.status, 0, refused.output);
+    // pwsh wraps a long error message onto lines that start with "|"
+    assert.match(refused.output, new RegExp(`newer than the live copy.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
+    assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
+    const dryRun = runSync(scratch, ['-DryRun']);
+    assert.equal(dryRun.status, 0, dryRun.output);
+    assert.match(dryRun.output, new RegExp(name.replace('.', '\\.')));
+    assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
+    const forced = runSync(scratch, ['-Force']);
+    assert.equal(forced.status, 0, forced.output);
+    assert.notEqual(fs.readFileSync(repoPath, 'utf8'), repoText);
+  });
+}
+
 test('sync: the plugin export skips a notice line printed before the JSON', { skip: noPwsh }, () => {
   const scratch = newCase();
   const result = runSync(scratch);
