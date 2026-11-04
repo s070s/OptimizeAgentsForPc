@@ -133,6 +133,22 @@ for (const name of ['settings.json', 'plugins.json']) {
   });
 }
 
+const SECRET_FILES = ['.env', '.env.local', '.envrc', 'mise.local.toml', 'server.pem', 'signing.key', 'id_rsa',
+  'id_rsa.pub', 'credentials.json', 'settings.local.json', '.venv/lib/site.py'];
+
+test('sync: never copies secret files or virtual environments from the synced folders', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const skillDir = path.join(scratch.configDir, 'skills', 'demo');
+  for (const name of ['SKILL.md', ...SECRET_FILES]) {
+    fs.mkdirSync(path.dirname(path.join(skillDir, name)), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, name), 'x\n');
+  }
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const repoSkillDir = path.join(scratch.repoClaude, 'skills', 'demo');
+  assert.deepEqual(fs.readdirSync(repoSkillDir), ['SKILL.md']);
+});
+
 test('sync: the plugin export skips a notice line printed before the JSON', { skip: noPwsh }, () => {
   const scratch = newCase();
   const result = runSync(scratch);

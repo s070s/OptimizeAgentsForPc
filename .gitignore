@@ -1,0 +1,21 @@
+# Secrets: never committed (sync.ps1 leaves the same files out when it copies the live config).
+.env
+.env.*
+!.env.example
+.envrc
+mise.local.toml
+*.pem
+*.key
+id_rsa*
+credentials.json
+settings.local.json
+
+# Backups, logs and scratch files
+*.bak-*
+*.log
+*.tmp
+
+# Dependencies and environments
+node_modules/
+__pycache__/
+.venv/

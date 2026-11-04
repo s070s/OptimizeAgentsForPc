@@ -23,9 +23,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $TreeFolders = @('skills', 'agents', 'commands', 'rules', 'hooks', 'scripts')
-$ExcludedFolderNames = @('synced', '.trash', 'node_modules', '__pycache__')
-# machine.md: bootstrap.ps1 writes it per PC from that PC's hardware.
-$ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp', 'machine.md')
+$ExcludedFolderNames = @('synced', '.trash', 'node_modules', '__pycache__', '.venv')
+# machine.md: bootstrap.ps1 writes it per PC from that PC's hardware. The rest are the secret files the repo's
+# .gitignore also ignores (robocopy has no "except", so a .env.example under a synced folder stays out too).
+$ExcludedFilePatterns = @('*.bak-*', '*.log', '*.tmp', 'machine.md', '.env', '.env.*', '.envrc', 'mise.local.toml',
+    '*.pem', '*.key', 'id_rsa*', 'credentials.json', 'settings.local.json')
 # An env value stays on this PC (only its name goes to settings.meta.json) when its name or its value looks secret.
 $SecretNamePattern = '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PAT|CRED|AUTH|HEADER|COOKIE|SESSION|DSN|CONN)'
 # Matched case-sensitively; (?i) marks the patterns that ignore case.
