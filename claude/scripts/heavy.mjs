@@ -5,6 +5,9 @@
 // --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
 // slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
 // not be started.
+// The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
+// otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
+// free-RAM floor applies always.
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -17,14 +20,20 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const lib = require(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'cc', 'lib.js'));
 
+// A number from the environment (0 included), else the fallback.
+function numberFromEnvironment(name, fallback) {
+  const value = Number(process.env[name]);
+  return process.env[name] && Number.isFinite(value) ? value : fallback;
+}
+
 // Without a PC profile, assume the safest values bootstrap.ps1 would ever pick.
 const FALLBACK_HEAVY_SLOTS = 1;
 const FALLBACK_RAM_FLOOR_GB = 2;
 const CPU_SAMPLE_MS = 1000;
 // Overridable so tests need not wait minutes, nor depend on how busy the test machine is.
-const CPU_BUSY_LIMIT_PERCENT = Number(process.env.HEAVY_CPU_LIMIT_PERCENT) || 70;
-const POLL_MS = Number(process.env.HEAVY_POLL_MS) || 30 * 1000;
-const MAX_WAIT_MS = Number(process.env.HEAVY_MAX_WAIT_MS) || 5 * 60 * 1000;
+const CPU_BUSY_LIMIT_PERCENT = numberFromEnvironment('HEAVY_CPU_LIMIT_PERCENT', 70);
+const POLL_MS = numberFromEnvironment('HEAVY_POLL_MS', 30 * 1000);
+const MAX_WAIT_MS = numberFromEnvironment('HEAVY_MAX_WAIT_MS', 5 * 60 * 1000);
 const NO_SLOT_EXIT_CODE = 75;
 const USAGE_EXIT_CODE = 2;
 // what shells return for a command they cannot find
@@ -121,7 +130,7 @@ function startTimes(pids) {
 // keeps a PID Windows reused for another program, or for another node process, from holding a slot. An unknown
 // start time (a lock from an older heavy.mjs, or the check failed) keeps the lock: a needless wait beats two jobs in
 // one slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real
-// shell cannot be followed); the CPU check still waits for it.
+// shell cannot be followed); the CPU check still waits for it while no other heavy job runs.
 function lockHolds(lock, images, times) {
   if (!lock || images.get(lock.ownerPid) !== 'node.exe') return false;
   if (typeof lock.startedAt !== 'number' || !times.has(lock.ownerPid)) return true;
@@ -184,26 +193,34 @@ async function cpuBusyPercent() {
   return total > 0 ? Math.round(100 * (1 - (after.idle - before.idle) / total)) : 0;
 }
 
-// Why the job cannot start now, or null when it can. Takes the lock first, then checks its place in line,
-// so two jobs starting together cannot both take the last slot.
-function slotReason(limits) {
-  const place = liveLocks().findIndex(lock => lock.ownerPid === process.pid);
-  return place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
+// Why the job cannot start now (null when it can), and whether another heavy job is running. Takes the lock first,
+// then checks its place in line, so two jobs starting together cannot both take the last slot.
+function slotState(limits) {
+  const locks = liveLocks();
+  const place = locks.findIndex(lock => lock.ownerPid === process.pid);
+  const reason = place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
+  const otherJobRuns = locks.some(lock => lock.ownerPid !== process.pid && lock.running === true);
+  return { reason, otherJobRuns };
 }
 
 async function waitReason(limits) {
-  const slotBusy = slotReason(limits);
-  if (slotBusy) return slotBusy;
-  const busy = await cpuBusyPercent();
-  if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
+  const slot = slotState(limits);
+  if (slot.reason) return slot.reason;
+  // the CPU check only while no other heavy job runs (see the top of this file)
+  if (!slot.otherJobRuns) {
+    const busy = await cpuBusyPercent();
+    if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
+  }
   const freeGb = os.freemem() / BYTES_PER_GB;
   if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
   // checked again: another job may have taken the slot during the CPU sample
-  return slotReason(limits);
+  return slotState(limits).reason;
 }
 
+// Waits for a slot; once it has one, marks its lock as running, so other jobs skip the CPU check.
 async function takeSlot(lockPath, limits) {
-  await writeLock(lockPath, { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now() });
+  const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false };
+  await writeLock(lockPath, lock);
   const deadline = Date.now() + MAX_WAIT_MS;
   let reason = await waitReason(limits);
   while (reason) {
@@ -212,6 +229,7 @@ async function takeSlot(lockPath, limits) {
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
     reason = await waitReason(limits);
   }
+  await writeLock(lockPath, { ...lock, running: true });
   return null;
 }
 

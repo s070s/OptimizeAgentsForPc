@@ -172,6 +172,40 @@ test('heavy: names each log after its own job, so jobs started together never sh
   assert.match(fs.readFileSync(logPaths[1], 'utf8'), /second/);
 });
 
+// Waits until a heavy job's lock says its job runs.
+async function waitForRunningLock(pid) {
+  const lockPath = path.join(lockDir(), `${pid}.lock`);
+  const deadline = Date.now() + RUN_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      if (JSON.parse(fs.readFileSync(lockPath, 'utf8')).running === true) return;
+    } catch {
+      // not written yet
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`the job of heavy.mjs ${pid} never started`);
+}
+
+test('heavy: the CPU check holds a job back only while no other heavy job runs', async () => {
+  writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
+  // a 0 % limit: every CPU sample counts as busy
+  const busyPc = { HEAVY_CPU_LIMIT_PERCENT: '0', HEAVY_MAX_WAIT_MS: '1500' };
+  const alone = runHeavy(['--', 'echo never'], busyPc);
+  assert.equal(alone.status, NO_SLOT_EXIT_CODE, alone.stdout + alone.stderr);
+  assert.match(alone.stdout, /CPU at/);
+  const first = startHeavy(['--', 'sleep 6']);
+  try {
+    await waitForRunningLock(first.pid);
+    const second = runHeavy(['--', 'echo second-ran'], busyPc);
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.match(second.stdout, /second-ran/);
+  } finally {
+    const { code, output } = await first.done;
+    assert.equal(code, 0, output);
+  }
+});
+
 test('heavy: an unknown option or a missing -- is a usage error, not part of the command', () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
   for (const args of [['--pwsh', 'Write-Output', 'x'], ['--bogus', '--', 'echo hi'], ['--'], []]) {
