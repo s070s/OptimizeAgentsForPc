@@ -821,9 +821,10 @@ function skipFlags(words, start, valueFlags) {
   return index;
 }
 
-// node [node flags] <...>/heavy.mjs [--pwsh] -- <command>: index of the command (every word after the script when
-// there is no --, as heavy.mjs reads it); -1 when the script is not heavy.mjs. A single word after it is a whole
-// command line in Git Bash or, with --pwsh, PowerShell syntax: it goes to `wrapped`.
+// node [node flags] <...>/heavy.mjs [--pwsh] -- <command>: index of the command; -1 when the script is not heavy.mjs.
+// heavy.mjs refuses a call without --, but the words after the script are still checked as the command then, so a
+// blocked command is never let through by leaving the -- out. A single word after it is a whole command line in Git
+// Bash or, with --pwsh, PowerShell syntax: it goes to `wrapped`.
 function heavyCommandStart(words, index, wrapped) {
   let scriptIndex = index + 1;
   while (scriptIndex < words.length && words[scriptIndex].startsWith('-')) scriptIndex++;
