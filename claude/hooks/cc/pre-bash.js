@@ -1145,7 +1145,8 @@ function directoryAfter(command, context) {
 // `dialect`: posix, powershell or cmd. `inputsRunAsScript`: every heredoc and here-string in the text is executed
 // (text that eval runs).
 function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
-  if (depth > MAX_NESTING) return;
+  // fail closed: text nested deeper than this is never checked, so it may not run
+  if (depth > MAX_NESTING) stop(`the command nests more than ${MAX_NESTING} levels deep to check`, 'run the inner command directly');
   const startDialect = context.dialect;
   context.dialect = dialect;
   const { tokens, masked } = lex(text, dialect);

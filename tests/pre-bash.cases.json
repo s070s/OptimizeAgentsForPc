@@ -247,6 +247,10 @@
   { "tool": "PowerShell", "command": "\"git clean -fdx\" | iex", "expect": 2 },
   { "tool": "Bash", "command": "pwsh -NoProfile -Command 'Invoke-Expression \"Stop-Process -Name node\"'", "expect": 2 },
   { "tool": "PowerShell", "command": "Invoke-Expression 'Get-Date'", "expect": 0 },
+  { "tool": "Bash", "command": "eval eval eval eval eval eval git stash", "expect": 2 },
+  { "tool": "Bash", "command": "eval eval eval eval eval eval git reset --hard", "expect": 2 },
+  { "tool": "PowerShell", "command": "iex iex iex iex iex iex 'git stash'", "expect": 2 },
+  { "tool": "Bash", "command": "eval eval eval eval eval date", "expect": 0 },
 
   { "tool": "Bash", "command": "git commit -n -m x", "expect": 2 },
   { "tool": "Bash", "command": "git commit -anm x", "expect": 2 },
