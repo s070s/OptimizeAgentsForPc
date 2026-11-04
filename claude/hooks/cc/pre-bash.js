@@ -70,6 +70,14 @@ const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
 const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
 const NPM_INSTALL_WORDS = new Set(['install', 'i', 'ci']);
+const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
+// ps is Get-Process only in PowerShell; in bash it lists processes and reads no names from a pipe.
+const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
+const TASKKILL_NAME_FLAGS = new Set(['/im', '//im', '-im']);
+// bash kill: -s and -n take the signal
+const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
+// a PID, a comma list of PIDs, a variable ($pid, $process.Id) or a bash job spec (%1)
+const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
@@ -696,6 +704,51 @@ function checkGit(args, context) {
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
 }
 
+function stopByNameBlocked() {
+  stop('processes are never stopped by name', 'stop by exact PID, only a process this session started');
+}
+
+// PowerShell takes any unambiguous prefix of a parameter, and -Name:value glues the value on: -N, -Na:node, -Pr.
+function namesProcessParameter(word) {
+  const parameter = word.toLowerCase().split(':')[0];
+  return (parameter.length >= 2 && '-name'.startsWith(parameter))
+    || (parameter.length >= 3 && '-processname'.startsWith(parameter));
+}
+
+// True for a separate PowerShell parameter (-Id 5, -InputObject $p) whose value is no process name.
+function takesProcessValue(word) {
+  const parameter = word.toLowerCase();
+  return (parameter.length >= 3 && '-id'.startsWith(parameter))
+    || (parameter.length >= 3 && '-inputobject'.startsWith(parameter));
+}
+
+// Arguments that name the processes to stop: the words left after the flags and their values.
+function stopTargets(args, powershell) {
+  const targets = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg.length === 1) {
+      targets.push(arg);
+      continue;
+    }
+    const takesValue = powershell ? takesProcessValue(arg) : KILL_VALUE_FLAGS.has(arg);
+    if (takesValue) index++;
+  }
+  return targets;
+}
+
+// pkill and killall; taskkill /IM; Stop-Process, spps and PowerShell's kill with -Name or a name in place of a PID.
+// bash kill takes PIDs and job specs only (-n is its signal number there); kill -l lists signal names.
+function stopsProcessByName(name, args, dialect) {
+  if (name === 'pkill' || name === 'killall') return true;
+  if (name === 'taskkill') return args.some(arg => TASKKILL_NAME_FLAGS.has(arg.toLowerCase()));
+  if (!STOP_PROCESS_COMMANDS.has(name)) return false;
+  const powershell = name !== 'kill' || dialect === 'powershell';
+  if (powershell && args.some(namesProcessParameter)) return true;
+  if (!powershell && args.some(arg => /^-[lL]$/.test(arg))) return false;
+  return stopTargets(args, powershell).some(target => !PROCESS_ID.test(target));
+}
+
 // Commands that need your confirmation outside bypassPermissions mode; null when none is needed.
 function confirmationReason(name, args) {
   const words = args.filter(arg => !arg.startsWith('-'));
@@ -731,10 +784,7 @@ function checkCommand(name, args, context) {
   if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', 'the Read tool, or bat -A -pp for invisible characters');
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
   if (name === 'git') checkGit(args, context);
-  const stopsByName = (name === 'taskkill' && lowerArgs.includes('/im'))
-    || (['stop-process', 'spps', 'kill'].includes(name) && lowerArgs.some(arg => arg === '-name' || arg === '-processname'))
-    || name === 'pkill' || name === 'killall';
-  if (stopsByName) stop('processes are never stopped by name', 'stop by exact PID, only a process this session started');
+  if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
     stop('search root is a drive root or home', 'scope the search to the project folder');
   }
@@ -814,18 +864,29 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
   if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
 }
 
+// Returns the command's name, '' when it has none.
 function analyzeCommand(command, runsAsScript, context, depth) {
   command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
   const words = command.words.map(token => token.value);
   const start = commandStart(words);
+  let name = '';
   if (start < words.length) {
-    const name = commandName(words[start]);
+    name = commandName(words[start]);
     checkCommand(name, words.slice(start + 1), context);
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
   }
   analyzeHeredocBodies(command, runsAsScript, context, depth);
+  return name;
+}
+
+function getsProcesses(name, dialect) {
+  return GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell');
+}
+
+function continuesPipeline(command) {
+  return command.before === '|' || command.before === '|&';
 }
 
 // Directory after the command: a path for `cd <dir>`, null when it is unknown, undefined when nothing changes.
@@ -851,6 +912,8 @@ function directoryAfter(command, context) {
 // (text that eval runs).
 function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (depth > MAX_NESTING) return;
+  const startDialect = context.dialect;
+  context.dialect = dialect;
   const { tokens, masked } = lex(text, dialect);
   // stays set for the rest of the command line, nested shells included
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
@@ -864,13 +927,18 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   let followedCd = false;
   // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
   let insideScriptGroup = false;
+  // Get-Process ... | Stop-Process stops what Get-Process picked, usually by name
+  let pipelineGetsProcesses = false;
   commands.forEach((command, index) => {
     if (command.before !== '&&' && followedCd) {
       context.cwd = null;
       followedCd = false;
     }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShell(commands, index);
-    analyzeCommand(command, runsAsScript, context, depth);
+    const name = analyzeCommand(command, runsAsScript, context, depth);
+    if (!continuesPipeline(command)) pipelineGetsProcesses = false;
+    if (pipelineGetsProcesses && STOP_PROCESS_COMMANDS.has(name)) stopByNameBlocked();
+    if (getsProcesses(name, dialect)) pipelineGetsProcesses = true;
     if (isScriptRunner(command) && command.after === '$(') insideScriptGroup = true;
     const changed = directoryAfter(command, context);
     if (changed === undefined) return;
@@ -878,6 +946,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     context.cwd = followedCd ? changed : null;
   });
   context.cwd = startCwd;
+  context.dialect = startDialect;
 }
 
 lib.main(HOOK, input => {
@@ -885,7 +954,8 @@ lib.main(HOOK, input => {
   if (typeof command !== 'string' || command.trim() === '') return;
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
-  const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false };
+  const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
+    dialect: null };
   const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;

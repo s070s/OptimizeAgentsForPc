@@ -194,5 +194,27 @@
   { "tool": "Bash", "command": "w\\c -l a", "expect": 2 },
   { "tool": "Bash", "command": "g\\it push", "expect": "ask" },
   { "tool": "Bash", "command": "/c/Program\\ Files/Git/cmd/git.exe reset --hard", "expect": 2 },
-  { "tool": "Bash", "command": "git commit --no-ver\\ify -m x", "expect": 2 }
+  { "tool": "Bash", "command": "git commit --no-ver\\ify -m x", "expect": 2 },
+
+  { "tool": "PowerShell", "command": "Get-Process node | Stop-Process -Force", "expect": 2 },
+  { "tool": "PowerShell", "command": "gps node | Where-Object CPU | spps", "expect": 2 },
+  { "tool": "PowerShell", "command": "ps node | kill", "expect": 2 },
+  { "tool": "PowerShell", "command": "Stop-Process -N node", "expect": 2 },
+  { "tool": "PowerShell", "command": "Stop-Process -Name:node", "expect": 2 },
+  { "tool": "PowerShell", "command": "spps -Pr node", "expect": 2 },
+  { "tool": "PowerShell", "command": "kill -n node", "expect": 2 },
+  { "tool": "PowerShell", "command": "Stop-Process node", "expect": 2 },
+  { "tool": "Bash", "command": "pwsh -NoProfile -Command 'Stop-Process -N node'", "expect": 2 },
+  { "tool": "Bash", "command": "taskkill -f -im node.exe", "expect": 2 },
+  { "tool": "Bash", "command": "taskkill //F //IM node.exe", "expect": 2 },
+  { "tool": "PowerShell", "command": "taskkill /F -IM node.exe", "expect": 2 },
+  { "tool": "Bash", "command": "kill node", "expect": 2 },
+  { "tool": "PowerShell", "command": "Stop-Process -Id 1234 -Force", "expect": 0 },
+  { "tool": "PowerShell", "command": "Stop-Process 1234, 5678", "expect": 0 },
+  { "tool": "PowerShell", "command": "Get-Process node | Select-Object Id", "expect": 0 },
+  { "tool": "Bash", "command": "kill -9 1234", "expect": 0 },
+  { "tool": "Bash", "command": "kill -s TERM $pid", "expect": 0 },
+  { "tool": "Bash", "command": "kill -n 9 1234", "expect": 0 },
+  { "tool": "Bash", "command": "ps aux | head -n 5", "expect": 0 },
+  { "tool": "Bash", "command": "taskkill //PID 1234 //F", "expect": 0 }
 ]
