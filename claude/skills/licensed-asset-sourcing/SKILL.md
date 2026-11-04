@@ -24,7 +24,7 @@ Wrong licenses are expensive to undo once assets ship, and download sites are ho
 1. **Inventory** every placeholder by category with counts and where it lives (`| Category | Count | Where (replace target) | Task |`). Include audio, fonts, icons and UI textures, not only meshes.
 2. **Candidates** (`| Pack | Page where license is stated | License text seen | Fit | Notes |`): prefer one family per category (one skeleton/rig family, one texture resolution, one icon set) so imports stay uniform.
 3. **Request** the batch (template in `references/recipes.md`); log the approval verbatim in the ledger.
-4. **Download** with the source's recipe (`references/recipes.md`: direct files, itch.io "name your own price", public Google Drive folders, Freesound via the user). Verify each file: size plausible, not an HTML interstitial (`grep -il "<html" -r <dir>`), archive lists cleanly. Record failures and route them to the user's list.
+4. **Download** with the source's recipe (`references/recipes.md`: direct files, itch.io "name your own price", public Google Drive folders, Freesound via the user). Verify each file: size plausible, not an HTML interstitial (`rg -uu -il "<html" <dir>`), archive lists cleanly. Record failures and route them to the user's list.
 5. **Import plan**: per asset, target folder, import settings (adapter standards), what it replaces, which tests/scenes/pages to re-check.
 6. **Manifest** row per imported asset: original placeholder, replacement file, source URL, license + where stated + date checked, type, technical facts (resolution, polycount, rig, duration, sample rate, channels, loop points). Add a **guard test** that fails when an asset under the target folder has no manifest row (and, for CC0-only projects, when a row's license is not CC0).
 7. **Replace references** safely, run the gates, then remove placeholders. Report: replaced, kept as placeholder (with reason), excluded (with reason).
@@ -36,6 +36,6 @@ Wrong licenses are expensive to undo once assets ship, and download sites are ho
 | Trusting a blog's "CC0" | quote the source page, with date |
 | One approval per file, or none | one batched table, explicit yes |
 | Signing in "to save time" | link list; the user signs in |
-| Files that are HTML error pages | grep for `<html`, check sizes |
+| Files that are HTML error pages | `rg -uu -il "<html" <dir>`, check sizes |
 | Format the engine can't import (FLAC/AIFF in Godot) | check importable formats before downloading; convert or pick another file |
 | Assets without provenance | manifest row + guard test |

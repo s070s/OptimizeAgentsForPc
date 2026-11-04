@@ -44,7 +44,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 
 ## Search and tools
 
-- The Grep/Glob tools honour `.gitignore`: inside ignored folders (`.claude/`, build dirs) they return **nothing, silently**. A dangling-reference check came back falsely clean this way. Use Bash `grep -rn` there, and say so in every subagent brief.
+- The Grep/Glob tools honour `.gitignore`: inside ignored folders (`.claude/`, build dirs) they return **nothing, silently**. A dangling-reference check came back falsely clean this way. Use Bash `rg -uu -n <pattern> <dir>` there (the hook blocks recursive `grep`; `-uu` makes rg search ignored folders), and say so in every subagent brief.
 - GUI programs launched from a tool (`explorer.exe`, editors) outlive the command; native Save/Open dialogs block until a human acts: never open them unannounced.
 
 ## Processes
@@ -64,6 +64,6 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 |---|---|
 | "Edit succeeded" = changed | diff the bytes |
 | Heredoc for anything non-trivial | Write tool + run the file |
-| Grep tool in `.claude/` | Bash grep |
+| Grep tool in `.claude/` | Bash `rg -uu` |
 | Kill by name | exact PID |
 | Exit code of a pipeline | `rc=$?` on the command itself |

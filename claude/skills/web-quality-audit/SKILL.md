@@ -17,6 +17,7 @@ of its pages (or none). Propose the profile text and write it at the workspace r
 scripts find Chrome and playwright-core themselves when the env vars are unset.
 
 ## Scripts (Node, no packages; settings by arguments)
+Run every browser script below through `node ~/.claude/scripts/heavy.mjs -- node "$S/<script>.mjs" …`; the scripts set their own `TEMP`/`TMP` for the browser.
 `S="$HOME/.claude/skills/web-quality-audit/scripts"` (in PowerShell: `$S = "$HOME/.claude/skills/web-quality-audit/scripts"`)
 | need | command |
 |---|---|

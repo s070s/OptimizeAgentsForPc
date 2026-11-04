@@ -23,17 +23,17 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
 1. **Prepare in a worktree**, never in the production checkout (the profile's worktree command, or
    `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" add … --node-modules copy`). Apply the change
    (or the engine upgrade by the profile's method). Run the project's checks.
-2. **Build** (profile command), then serve the output — run it in the background:
+2. **Build** (profile command), then serve the output through `.claude/launch.json` and the preview tools (`preview_start`), never a background shell; the command is:
    `node "$HOME/.claude/skills/visual-safe-deploy/scripts/serve-static.mjs" --root <out> --port <free port> [--root-redirect /el]`
 3. **Compare** every sitemap page at the profile widths (default 1280 and 390):
    ```
-   node "$HOME/.claude/skills/visual-safe-deploy/scripts/page-compare.mjs" --live <live url> --local http://127.0.0.1:<port> \
+   node ~/.claude/scripts/heavy.mjs -- node "$HOME/.claude/skills/visual-safe-deploy/scripts/page-compare.mjs" --live <live url> --local http://127.0.0.1:<port> \
      --out <scratch>/compare --shots <plan folder>/shots [--prefixes /el,/en] [--refresh-live]
    ```
    Pages come from the build's `sitemap.xml`; only the path of each `<loc>` is used, so locs naming the live host
    still compare the local build. Use `--refresh-live` on the first run of a job (the live cache may be from an older
    version). Run it a second time with `--color-scheme dark` when the profile's colour guard covers dark, the site has
-   a dark theme, or the change touches colours. In Git Bash prefix the command with `MSYS_NO_PATHCONV=1`.
+   a dark theme, or the change touches colours. In Git Bash prefix the command with `MSYS_NO_PATHCONV=1`. The script sets its own `TEMP`/`TMP` for the browser.
 4. **Read the result.** Exit 0 and `N/N identical` = every page loaded on both sides and its texts, attributes, image
    sources, fonts, computed colours and layout signal (element left edges and widths, page height) match. It is not
    a pixel compare: for layout work (section variants, alignment, spacing) also look at the `--shots` pairs. Exit 1 =
