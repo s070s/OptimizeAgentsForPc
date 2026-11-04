@@ -139,13 +139,23 @@ const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
 const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
 const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
-// ps is Get-Process only in PowerShell; in bash it lists processes and reads no names from a pipe.
+// ps is Get-Process only in PowerShell; in bash it lists every process.
 const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
+// Commands that pick processes by name (or list them all) for a kill to read their PIDs from.
+const PROCESS_LOOKUP_COMMANDS = new Set(['pgrep', 'pidof', 'ps', 'tasklist']);
+// The same commands inside a quoted substitution such as kill "$(pgrep node)".
+const PROCESS_LOOKUP_TEXT = /(^|[\s;&|(`])(pgrep|pidof|ps|tasklist|get-process|gps)(?=[\s;&|)`]|$)/i;
+// PowerShell's .Kill() method on a process object: (Get-Process node).Kill()
+const KILL_METHOD = /\.kill\(/i;
 const TASKKILL_NAME_FLAGS = new Set(['/im', '//im', '-im']);
+// taskkill /FI "<filter>" picks by name, window title, user and so on; only "PID eq <n>" is one exact PID.
+const TASKKILL_FILTER_FLAGS = new Set(['/fi', '//fi', '-fi']);
+const TASKKILL_PID_FILTER = /^pid\s+eq\s+\d+$/i;
 // bash kill: -s and -n take the signal
 const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
 // a PID, a comma list of PIDs, a variable ($pid, $process.Id) or a bash job spec (%1)
 const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
+const SUBSTITUTION_TEXT = /\$\(|`/;
 
 // The same flags as whole argument words, quoted or not (--watch=false stays allowed, as below).
 const NO_VERIFY_WORD = /^--no-verify$/i;
@@ -1036,12 +1046,20 @@ function stopTargets(args, powershell) {
   return targets;
 }
 
-// pkill and killall; taskkill /IM; Stop-Process, spps and PowerShell's kill with -Name or a name in place of a PID.
+// taskkill /IM <name>, or /FI with any filter but "PID eq <n>".
+function taskkillByName(args) {
+  return args.some((arg, index) => TASKKILL_NAME_FLAGS.has(arg.toLowerCase())
+    || (TASKKILL_FILTER_FLAGS.has(arg.toLowerCase()) && !TASKKILL_PID_FILTER.test((args[index + 1] || '').trim())));
+}
+
+// pkill and killall; taskkill /IM or /FI; Stop-Process, spps and PowerShell's kill with -Name, a name in place of
+// a PID, or a quoted substitution that looks processes up ("$(pgrep node)").
 // bash kill takes PIDs and job specs only (-n is its signal number there); kill -l lists signal names.
 function stopsProcessByName(name, args, dialect) {
   if (name === 'pkill' || name === 'killall') return true;
-  if (name === 'taskkill') return args.some(arg => TASKKILL_NAME_FLAGS.has(arg.toLowerCase()));
+  if (name === 'taskkill') return taskkillByName(args);
   if (!STOP_PROCESS_COMMANDS.has(name)) return false;
+  if (args.some(arg => SUBSTITUTION_TEXT.test(arg) && PROCESS_LOOKUP_TEXT.test(arg))) return true;
   const powershell = name !== 'kill' || dialect === 'powershell';
   if (powershell && args.some(namesProcessParameter)) return true;
   if (!powershell && args.some(arg => /^-[lL]$/.test(arg))) return false;
@@ -1201,19 +1219,18 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
   if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
 }
 
-// Returns the command's name, '' when it has none.
 function analyzeCommand(command, runsAsScript, context, depth) {
   command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
   const words = command.words.map(token => token.value);
   const wrapped = { text: null, dialect: null };
   const start = commandStart(words, wrapped);
-  let name = '';
   if (start < words.length) {
-    name = commandName(words[start]);
+    const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
     if (name === '.' && context.dialect === 'powershell' && start + 1 < words.length) {
       const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], heredocs: [], hereStrings: [] };
-      return analyzeCommand(dotSourced, runsAsScript, context, depth);
+      analyzeCommand(dotSourced, runsAsScript, context, depth);
+      return;
     }
     checkCommand(name, words.slice(start + 1), context);
     analyzeNestedShell(words, context, depth);
@@ -1227,7 +1244,6 @@ function analyzeCommand(command, runsAsScript, context, depth) {
   }
   if (wrapped.text !== null) analyzeText(wrapped.text, context, depth + 1, wrapped.dialect);
   analyzeHeredocBodies(command, runsAsScript, context, depth);
-  return name;
 }
 
 // -C, -Co, ..., -Command: the parameter of Invoke-Expression that holds the text
@@ -1249,12 +1265,39 @@ function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
   analyzeText(command.words.map(token => token.value).join(' '), context, depth + 1, 'powershell');
 }
 
-function getsProcesses(name, dialect) {
-  return GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell');
+// pgrep, pidof, ps and tasklist pick processes by name or list them all; Get-Process too, unless it picks them by
+// -Id or -InputObject.
+function looksUpProcessesByName(name, args, dialect) {
+  if (GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell')) return !args.some(takesProcessValue);
+  return PROCESS_LOOKUP_COMMANDS.has(name);
 }
 
 function continuesPipeline(command) {
   return command.before === '|' || command.before === '|&';
+}
+
+// A kill fed by a process lookup stops processes by name: pgrep node | xargs kill, Get-Process node | Stop-Process,
+// kill $(pgrep node), Stop-Process -Id (Get-Process -Name node).Id, (Get-Process node).Kill().
+// A kill that reads a ( ) or $( ) group and a lookup anywhere in the same text count together.
+function checkStopsByLookup(commands, dialect) {
+  let pipelineLooksUp = false;
+  let looksUp = false;
+  let stopsFromGroup = false;
+  commands.forEach(command => {
+    const words = command.words.map(token => token.value);
+    const start = commandStart(words);
+    const name = commandName(words[start] || '');
+    const callsKillMethod = words.some(word => KILL_METHOD.test(word));
+    if (!continuesPipeline(command)) pipelineLooksUp = false;
+    if (pipelineLooksUp && (STOP_PROCESS_COMMANDS.has(name) || callsKillMethod)) stopByNameBlocked();
+    if (looksUpProcessesByName(name, words.slice(start + 1), dialect)) {
+      pipelineLooksUp = true;
+      looksUp = true;
+    }
+    const stopReadsGroup = STOP_PROCESS_COMMANDS.has(name) && (command.after === '$(' || command.after === '(');
+    if (stopReadsGroup || callsKillMethod) stopsFromGroup = true;
+  });
+  if (looksUp && stopsFromGroup) stopByNameBlocked();
 }
 
 // Directory after the command: a path for `cd <dir>`, null when it is unknown, undefined when nothing changes.
@@ -1300,22 +1343,18 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   // the redirect (||, ;, |, &, newline, subshell, $( ), a failed cd or another directory command leaves it unknown.
   const startCwd = context.cwd;
   const commands = splitCommands(tokens);
+  checkStopsByLookup(commands, dialect);
   let followedCd = false;
   // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
   let insideScriptGroup = false;
-  // Get-Process ... | Stop-Process stops what Get-Process picked, usually by name
-  let pipelineGetsProcesses = false;
   commands.forEach((command, index) => {
     if (command.before !== '&&' && followedCd) {
       context.cwd = null;
       followedCd = false;
     }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShell(commands, index);
-    const name = analyzeCommand(command, runsAsScript, context, depth);
+    analyzeCommand(command, runsAsScript, context, depth);
     analyzeTextPipedToInvokeExpression(commands, index, context, depth);
-    if (!continuesPipeline(command)) pipelineGetsProcesses = false;
-    if (pipelineGetsProcesses && STOP_PROCESS_COMMANDS.has(name)) stopByNameBlocked();
-    if (getsProcesses(name, dialect)) pipelineGetsProcesses = true;
     if (isScriptRunner(command) && command.after === '$(') insideScriptGroup = true;
     const changed = directoryAfter(command, context);
     if (changed === undefined) return;
