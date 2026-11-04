@@ -17,7 +17,7 @@ const ADAPTER = {
   PROJECT: '<name, language, framework>',
   MAIN: '<absolute main checkout path, forward slashes>',
   SKILL_SCRIPTS: '<absolute path to worktree-item-pipeline/scripts>',
-  SPEC: 'Your item spec is in <plan path>: grep -n "^#### <ID> " then Read with offset/limit; never edit plan or ledger files.',
+  SPEC: 'Your item spec is in <plan path>: rg -n "^#### <ID> " <plan path> then Read with offset/limit; never edit plan or ledger files.',
   BOOTSTRAP: '<commands to make a fresh worktree runnable, e.g. "npm ci" or "cp -r $MAIN/.godot ./ && <import>">',
   CACHE_REBUILD: '<command to rebuild caches after a rebase, or "none">',
   TEST_ONE: '<bounded command for one test, e.g. timeout 300 npx tsx --test <file> < /dev/null>',
@@ -29,15 +29,22 @@ const ADAPTER = {
   MERGE_ENV: 'MAIN=<main> LOCAL_FILES="" MERGE_STYLE=ff',
   NEVER: 'Never push, never merge any other way, never touch the main checkout, never stage machine-local files.',
   EXTRA_RULES: '<project traps the agents must know, short>',
-  TRAILER: 'Co-Authored-By: <harness attribution of the day>',
 }
 const A = ADAPTER
+
+// Every agent() call sets model and effort (CLAUDE.md Agents rule): the cheapest pair that reliably does the stage.
+// The reviewer and the integrator, which merges into main, never run below Opus + high.
+const MODELS = {
+  implement: { model: 'sonnet', effort: 'medium' },
+  review: { model: 'opus', effort: 'high' },
+  integrate: { model: 'opus', effort: 'high' },
+}
 
 const RULES = `PROJECT: ${A.PROJECT}. Main checkout ${A.MAIN} (branch main).
 SPEC: ${A.SPEC} VERIFY every claim against the current code before editing; if it is already fixed or false, report status stale or wrong with evidence instead of building it. Fix at the ROOT cause: no suppressed errors, arbitrary delays, disabled checks or weakened assertions.
 TESTS: one test = ${A.TEST_ONE}. ${A.VERDICT}. Modes: ${A.MODES}. A test that calls the consumer directly proves nothing: drive the REAL producer into the REAL consumer. Never kill processes you did not start.
-SHELL: start every command with "cd <your worktree> &&". Run commands in the FOREGROUND and do not end your turn until 'git status' is clean (you get no notifications for background jobs). Use Bash grep inside gitignored folders (search tools skip them).
-GIT: small atomic commits, explicit 'git add <paths>', message ends with a blank line then: ${A.TRAILER}. ${A.NEVER}
+SHELL: start every command with "cd <your worktree> &&". Run commands in the FOREGROUND and do not end your turn until 'git status' is clean (you get no notifications for background jobs). To search gitignored folders use rg -uu (the Grep tool and plain rg skip them; recursive grep is blocked).
+GIT: small atomic commits, explicit 'git add <paths>', messages in the repo's style with no AI attribution (no Co-Authored-By or "Generated with" lines). ${A.NEVER}
 ${A.EXTRA_RULES}`
 
 const PARTEXT = `Run tests in parallel: ${A.PAR} (one line per test 'key rc= err= t=', final DONE; green = rc=0 and err=0). Use a results file name unique to your item.`
@@ -88,7 +95,7 @@ function integratePrompt(it, impl) {
 2. Rebuild caches before any test: ${A.CACHE_REBUILD}.
 3. NEW tests (${A.TESTS_NEW}) in every mode; TOUCHED tests (${A.TESTS_TOUCHED}) plus the implementer's list (${listed}). Run them with the parallel runner; judge every line.
 4. Red test: rerun ALONE once; green = load flake (record). Red again: 'git worktree add --detach /tmp/base-${it.id} main', bootstrap it, run the test there, remove it. Red on main = pre-existing (record, do not fix). Green on main = regression: fix at the root in a new commit, rerun. Never weaken an assertion.
-5. Merge ONLY with: ${A.MERGE_ENV} bash ${A.SKILL_SCRIPTS}/merge_item.sh ${br} . Exit 0 = merged. Exit 12 MAIN_MOVED: rebase again, rebuild caches, rerun NEW tests plus tests touched by the new main commits, retry until merged. Exit 10/13: report the printed error.
+5. Merge ONLY with: ${A.MERGE_ENV} bash ${A.SKILL_SCRIPTS}/merge_item.sh ${br} . Exit 0 = merged. Exit 12 MAIN_MOVED: rebase again, rebuild caches, rerun NEW tests plus tests touched by the new main commits, retry until merged. Exit 11 MISSING_REF/MERGE_BASE_FAILED: the branch or base does not exist; do not retry, status failed with the printed line. Exit 10/13: report the printed error.
 6. Verify 'git -C ${A.MAIN} log --oneline -1' shows your tip, THEN (separate commands, never chained to the merge): git -C ${A.MAIN} worktree remove ${wt} (no --force: if it refuses, report the leftover files) ; git -C ${A.MAIN} worktree prune ; git -C ${A.MAIN} branch -d ${br}
 7. Return the structured report; summary = what the ledger needs.`
 }
@@ -110,19 +117,19 @@ const results = await pipeline(
   it => it.pre
     ? Promise.resolve({ worktree_path: it.pre.worktree_path, branch: it.pre.branch, status: 'done', commits: [], red_runs: [], green_runs: [], tests_to_rerun: it.pre.tests || [], deviations: '', open_concerns: '', preapproved: true })
     : it.resume
-    ? agent(fixPrompt(it, it.resume.impl, it.resume.review), { phase: 'Fix', label: `fix:${it.id}:resume`, schema: IMPL, ...withAgent(it) })
-    : agent(implPrompt(it), { phase: 'Implement', label: `impl:${it.id}`, schema: IMPL, isolation: 'worktree', ...withAgent(it) }),
+    ? agent(fixPrompt(it, it.resume.impl, it.resume.review), { phase: 'Fix', label: `fix:${it.id}:resume`, schema: IMPL, ...MODELS.implement, ...withAgent(it) })
+    : agent(implPrompt(it), { phase: 'Implement', label: `impl:${it.id}`, schema: IMPL, isolation: 'worktree', ...MODELS.implement, ...withAgent(it) }),
   async (impl, it) => {
     if (!impl) return { item: it, status: 'impl_failed' }
     if (impl.status !== 'done') return { item: it, status: impl.status, impl }
     if (impl.preapproved) return { item: it, status: 'approved', impl, rounds: 0 }
     let cur = impl, rev = null
     for (let round = 1; round <= 3; round++) {
-      rev = await agent(reviewPrompt(it, cur, round), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, effort: 'high' })
+      rev = await agent(reviewPrompt(it, cur, round), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, ...MODELS.review })
       if (!rev) break
       if (rev.approve) return { item: it, status: 'approved', impl: cur, review: rev, rounds: round }
       if (round === 3) break
-      const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...withAgent(it) })
+      const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...MODELS.implement, ...withAgent(it) })
       if (!fixed) break
       cur = fixed
     }
@@ -130,7 +137,7 @@ const results = await pipeline(
   },
   async (r, it) => {
     if (!r || r.status !== 'approved') return compact(r, it, null)
-    const integ = await agent(integratePrompt(it, r.impl), { phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG })
+    const integ = await agent(integratePrompt(it, r.impl), { phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG, ...MODELS.integrate })
     return compact(r, it, integ)
   },
 )

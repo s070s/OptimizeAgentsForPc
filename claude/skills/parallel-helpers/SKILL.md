@@ -19,7 +19,7 @@ the quoted `$HOME` form works in PowerShell and Git Bash; `~` does not reach nod
 
 ## 0. Read the project profile first
 Read `.claude/project-profile.md` at the project root (walk up from the working directory). You need: repos,
-worktree recipe, node_modules recipe, quick and full check chains, e2e command, commit trailer, branch prefixes,
+worktree recipe, node_modules recipe, quick and full check chains, e2e command, commit message style, branch prefixes,
 max helpers, forbidden paths, temp-folder pattern, standing git go.
 If it is missing, ask the user once for: repo path + main branch; the check command(s); the e2e command (or none);
 whether you may merge and push after checks; any paths that must never be read. Write the profile (sections as in
@@ -34,7 +34,7 @@ A part that must change such a repo is not merged or pushed here; finish the res
    shows each worktree's branch, commits ahead of main, changed files and node_modules kind. Resume a worktree that
    belongs to this job (tell its helper to continue); never touch a worktree with work you did not start — list it, ask.
 2. Write a short resumable plan `plans/<n>-<name>/PLAN.md` (or the profile's plan location) from `reference.md` →
-   "Plan": goal; a table **helper | worktree path | branch | model | files owned**, filled for every helper before
+   "Plan": goal; a table **helper | worktree path | branch | model + effort | files owned**, filled for every helper before
    launch; the merge order; the contract (if any); the **Drift** line; what the lead checks. A PLAN.md already
    there: extend it. Every plan or launch message you write restates the table and pastes this Drift line word for
    word — never "as in scenario N" or "as above" (a helper without its own named worktree and branch ends up in a
@@ -51,8 +51,10 @@ A part that must change such a repo is not merged or pushed here; finish the res
    Why: a producer started on a guessed default bakes it in, and the consumer codes against a different one.
    Helpers code against it and must not change it. With a fixed contract, dependent helpers start **in parallel**
    (mock the other side); only the merge order waits. Template: `reference.md` → "Contract".
-5. Pick the model per part: **Opus** for design, refactors and unclear work; **Sonnet** for clearly specified fixes,
-   sweeps and tests. At most the profile's helper limit (default 6) at once.
+5. Pick model **and effort** per part, and set both on every Agent call: **Opus + high** for design, refactors and
+   unclear work; **Sonnet + medium** for clearly specified fixes, sweeps and tests. A reviewer or verifier agent, and
+   any agent that merges into main, never runs below Opus + high. At most the profile's helper limit (default 6) at
+   once.
 
 ## 2. Write the rules file
 One file all helpers read (`plans/<n>/HELPER-RULES.md`), from `reference.md` → "Rules file" (or the profile's
@@ -66,7 +68,8 @@ check it has each line before launching — these are the ones that went missing
       notifications, and uncommitted work is lost at cleanup)
 - [ ] the exact check chain it runs (quick or full, from the profile) and that it must pass before the report
 - [ ] safety: the profile's Forbidden section; no push, no merge into main, no git/build in the main checkouts
-- [ ] code style, commit format and the trailer per model
+- [ ] code style and commit format, with no AI attribution (no `Co-Authored-By` or "Generated with" lines: the
+      CLAUDE.md Git rule; a profile that asks for a trailer is outdated)
 - [ ] report format, ≤ 40 lines
 
 ## 3. Start the helpers
@@ -102,9 +105,12 @@ For each finished helper, in the plan's merge order (none given: producers befor
 ## 5. Clean up
 When everything is merged and pushed:
 - `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" remove --repo <repo> --name <wt-folder> --branch <branch>`
-  per helper: unlinks a node_modules junction, removes the worktree, deletes the branch only if merged. It refuses a
-  worktree with uncommitted or untracked files (exit 1, lists them): those files exist nowhere else — read them, ask
-  the user, and only then add `--force`. Never leave your shell's cwd inside a worktree you remove.
+  per helper: unlinks every junction and link inside it (node_modules at any depth), removes the worktree, deletes
+  the branch only if merged. It removes only a linked worktree that `git worktree list` names for `--repo`; it
+  refuses (exit 1, JSON `reason`, nothing deleted) the main checkout, any unlisted folder, a locked worktree (the
+  user checks why and runs `git worktree unlock`), a folder where `git status` fails, and a worktree with uncommitted
+  or untracked files (lists them): those files exist nowhere else — read them, ask the user, and only then add
+  `--force`. Never leave your shell's cwd inside a worktree you remove.
 - Stop any servers the helpers started; delete their temp folders (profile pattern). Anything locked → tell the
   user and record it as a pending item (session-closeout skill).
 - Update the plan with the result (commits, what is left) and tell the user (owner-report format).

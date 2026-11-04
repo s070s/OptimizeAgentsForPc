@@ -7,9 +7,11 @@
 // A relative --name is created next to the repo folder. No packages needed.
 // Output: one JSON line (add/remove) or one tab-separated line per worktree (list). Exit 0 = done; 1 = refused or
 // failed (JSON has "error" or "reason"); 2 = bad arguments.
-// remove refuses a worktree with uncommitted or untracked files unless --force: those files exist nowhere else.
+// remove deletes only a linked worktree that `git worktree list` names for --repo: never the main working tree, an
+// unlisted folder (a sibling repo, any other folder) or a locked worktree. It refuses uncommitted or untracked files
+// unless --force: those files exist nowhere else.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -46,6 +48,29 @@ function git(repo, args, allowFailure = false) {
 
 function worktreePath(repo, name) {
   return resolve(isAbsolute(name) ? name : join(dirname(resolve(repo)), name));
+}
+
+// git prints forward slashes; Windows and macOS file names ignore case; realpath settles 8.3 names and links.
+function normalizedPath(path) {
+  let full;
+  try { full = realpathSync.native(path); } catch { full = resolve(path); }
+  return process.platform === "win32" || process.platform === "darwin" ? full.toLowerCase() : full;
+}
+
+function samePath(left, right) {
+  return normalizedPath(left) === normalizedPath(right);
+}
+
+// The porcelain list: the first entry is always the main working tree, the rest are linked worktrees.
+// null = git could not list them (not a repo).
+function readWorktreeList(repo) {
+  const listed = git(repo, ["worktree", "list", "--porcelain"], true);
+  if (!listed.ok) return null;
+  return listed.output.split(/\n\n+/).map(block => ({
+    path: (block.match(/^worktree (.+)$/m) || [])[1],
+    branch: ((block.match(/^branch refs\/heads\/(.+)$/m) || [])[1]) ?? "(detached)",
+    locked: /^locked( |$)/m.test(block),
+  })).filter(entry => entry.path);
 }
 
 function isInside(child, parent) {
@@ -86,13 +111,26 @@ function addWorktree(options) {
   console.log(JSON.stringify({ added: path, branch: options.branch, reusedBranch: branchExists, nodeModules: mode }));
 }
 
-// A junction must be unlinked before removal, or the delete follows it into the real node_modules.
-function unlinkNodeModulesLink(path) {
-  const link = join(path, "node_modules");
-  let stats; try { stats = lstatSync(link); } catch { return false; }
-  if (!stats.isSymbolicLink()) return false;
+// Every junction and symbolic link inside the worktree (node_modules junctions at any depth) is unlinked before
+// removal, or a delete that follows it (robocopy /MIR) empties the real folder it points at. Links are unlinked,
+// never entered. A failed unlink throws, so no delete runs after it.
+function unlinkFolderLinks(folder) {
+  let count = 0;
+  const pending = [folder];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = join(current, entry.name);
+      if (entry.isSymbolicLink()) { unlinkLink(fullPath); count++; continue; }
+      if (entry.isDirectory()) pending.push(fullPath);
+    }
+  }
+  return count;
+}
+
+// A directory junction on Windows can refuse unlink; rmdir then removes the link itself, not its target.
+function unlinkLink(link) {
   try { unlinkSync(link); } catch { rmdirSync(link); }
-  return true;
 }
 
 function removeLongPathFolder(path) {
@@ -103,6 +141,37 @@ function removeLongPathFolder(path) {
   rmSync(path, { recursive: true, force: true });
 }
 
+function refuse(path, reason, details = {}) {
+  console.log(JSON.stringify({ removed: false, path, reason, ...details }));
+  process.exit(1);
+}
+
+// Exits through refuse() unless path is a listed, unlocked, linked worktree of repo whose git status is readable
+// and clean (or force is set). A status git cannot produce never counts as clean.
+function checkRemovable(repo, path, force) {
+  const worktrees = readWorktreeList(repo);
+  if (!worktrees) refuse(path, `git cannot list the worktrees of ${repo} (not a git repo?); nothing removed`);
+  const index = worktrees.findIndex(entry => samePath(entry.path, path));
+  if (index === -1) refuse(path, `not a linked worktree of ${repo} (git worktree list does not name it); nothing removed`);
+  if (index === 0) refuse(path, "this is the repo's main working tree, not a linked worktree; nothing removed");
+  const repoTop = git(repo, ["rev-parse", "--show-toplevel"], true);
+  if (repoTop.ok && samePath(repoTop.output, path)) refuse(path, "this is the --repo checkout itself; pass another checkout of the repo as --repo");
+  if (worktrees[index].locked) {
+    refuse(path, "the worktree is locked; nothing removed. The user checks why and runs git worktree unlock <path>, then remove again");
+  }
+  if (!existsSync(path)) return;
+  // Without its own .git link, git answers for a repo further up and would report that one's status.
+  const top = git(path, ["rev-parse", "--show-toplevel"], true);
+  if (!top.ok || !samePath(top.output, path)) {
+    refuse(path, "git sees no worktree at this folder (its .git link is missing or broken); nothing removed", { gitSaid: top.error });
+  }
+  const status = git(path, ["status", "--porcelain"], true);
+  if (!status.ok) refuse(path, "git status failed inside the worktree, so it cannot count as clean; nothing removed", { gitSaid: status.error });
+  if (status.output && !force) {
+    refuse(path, "uncommitted or untracked files; commit them, or ask the user and pass --force", { dirty: status.output.split("\n").slice(0, DIRTY_LINES_SHOWN) });
+  }
+}
+
 function removeWorktree(options) {
   needText(options, "repo", "name");
   const repo = options.repo;
@@ -110,19 +179,14 @@ function removeWorktree(options) {
   const path = worktreePath(repo, options.name);
   if (isInside(resolve(process.cwd()), path)) throw new Error("cwd is inside the worktree; cd out first");
   const force = options.force === true;
-  if (existsSync(path)) {
-    const dirty = git(path, ["status", "--porcelain"], true).output;
-    if (dirty && !force) {
-      console.log(JSON.stringify({ removed: false, path, reason: "uncommitted or untracked files; commit them, or ask the user and pass --force", dirty: dirty.split("\n").slice(0, DIRTY_LINES_SHOWN) }));
-      process.exit(1);
-    }
-  }
-  const unlinked = existsSync(path) ? unlinkNodeModulesLink(path) : false;
+  checkRemovable(repo, path, force);
+  const linksUnlinked = existsSync(path) ? unlinkFolderLinks(path) : 0;
   const removed = git(repo, ["worktree", "remove", ...(force ? ["--force"] : []), path], true);
-  // Clean worktrees git could not delete (long paths, a locked file) get the robocopy fallback.
-  if (!removed.ok && existsSync(path)) { removeLongPathFolder(path); git(repo, ["worktree", "prune"], true); }
+  // Reached only for a listed, unlocked, clean (or --force) worktree whose links are all unlinked: what git could
+  // not delete (long paths, a file in use) gets the robocopy fallback.
+  if (!removed.ok && existsSync(path)) removeLongPathFolder(path);
   if (!existsSync(path)) git(repo, ["worktree", "prune"], true);
-  const result = { removed: path, junctionUnlinked: unlinked, stillThere: existsSync(path) };
+  const result = { removed: path, linksUnlinked, stillThere: existsSync(path) };
   if (!removed.ok) result.gitSaid = removed.error;
   if (typeof options.branch === "string") {
     result.branch = options.branch;
@@ -141,22 +205,26 @@ function removeWorktree(options) {
   if (result.stillThere) process.exit(1);
 }
 
+// "unknown" when git status fails there: never shown as 0 changed files.
+function countChanges(path) {
+  const status = git(path, ["status", "--porcelain"], true);
+  return status.ok ? status.output.split("\n").filter(Boolean).length : "unknown";
+}
+
 function listWorktrees(options) {
   needText(options, "repo");
   const base = options.base ?? "main";
-  const blocks = git(options.repo, ["worktree", "list", "--porcelain"]).output.split(/\n\n+/);
-  for (const block of blocks) {
-    const path = (block.match(/^worktree (.+)$/m) || [])[1];
-    if (!path) continue;
-    const branch = ((block.match(/^branch refs\/heads\/(.+)$/m) || [])[1]) ?? "(detached)";
+  const worktrees = readWorktreeList(options.repo);
+  if (!worktrees) throw new Error(`git cannot list the worktrees of ${options.repo}`);
+  for (const { path, branch, locked } of worktrees) {
     const detached = branch === "(detached)";
     const merged = detached ? "-" : git(options.repo, ["merge-base", "--is-ancestor", branch, base], true).ok;
     const ahead = detached ? "-" : git(options.repo, ["rev-list", "--count", `${base}..${branch}`], true).output;
-    const changed = existsSync(path) ? git(path, ["status", "--porcelain"], true).output.split("\n").filter(Boolean).length : "missing";
+    const changed = existsSync(path) ? countChanges(path) : "missing";
     const modules = join(path, "node_modules");
     let nodeModules = "none"; try { nodeModules = lstatSync(modules).isSymbolicLink() ? "junction" : "copy"; } catch { /* none */ }
     // "merged" alone is misleading: a branch with no commits of its own counts as merged even with uncommitted work.
-    console.log(`${path}\t${branch}\tahead=${ahead}\tmerged=${merged}\tchanged-files=${changed}\tnode_modules=${nodeModules}`);
+    console.log(`${path}\t${branch}\tahead=${ahead}\tmerged=${merged}\tchanged-files=${changed}\tnode_modules=${nodeModules}\tlocked=${locked}`);
   }
 }
 

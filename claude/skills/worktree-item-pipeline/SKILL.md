@@ -20,11 +20,13 @@ Relation to `parallel-helpers`: that skill splits one job into helpers and the l
 
 ## Item brief (every agent prompt carries it)
 
-Spec location (one block, not the whole plan) and "verify every claim against current code; report `stale`/`wrong` with evidence rather than build what is not broken"; batch-mates and the hot spots they share; items merged recently that touched the same area; **"start every shell command with `cd <worktree> &&`"** (a `cd` that applied only to a background job ran suites in the main checkout for an hour); **"run commands in the foreground and do not end your turn until `git status` is clean"** (subagents get no background notifications: two agents ended with 38 files uncommitted); "use Bash grep inside gitignored folders"; never edit the plan or ledger; never merge or push; commit trailer of the day.
+Spec location (one block, not the whole plan) and "verify every claim against current code; report `stale`/`wrong` with evidence rather than build what is not broken"; batch-mates and the hot spots they share; items merged recently that touched the same area; **"start every shell command with `cd <worktree> &&`"** (a `cd` that applied only to a background job ran suites in the main checkout for an hour); **"run commands in the foreground and do not end your turn until `git status` is clean"** (subagents get no background notifications: two agents ended with 38 files uncommitted); "search gitignored folders with `rg -uu` (the Grep tool and plain `rg` skip them; recursive `grep` is blocked)"; never edit the plan or ledger; never merge or push; commits carry no AI attribution (no `Co-Authored-By` or "Generated with" lines: the CLAUDE.md Git rule).
 
 ## Stages
 
 **Implement** (isolated worktree): report branch and path; `git merge --ff-only main` first (worktrees can be created from a stale commit) and verify `HEAD == main`; rebuild caches; write the regression test first and record the red run (real producer into real consumer: see `wired-one-end-hunter`); fix at the root; green in every mode; run every test that references a changed file or class; atomic commits with explicit `git add` paths. Return a structured report: branch, path, status `done|stale|wrong|blocked`, commits, red runs, green runs, tests to rerun, deviations, open concerns.
+
+Every agent call sets model and effort (the template's `MODELS`): implement and fix Sonnet + medium, review and integrate never below Opus + high.
 
 **Review** (fresh agent, no edits, no commits): read `git diff main...HEAD` and the spec; hunt for masked symptoms and missed sibling sites, unmet requirements, one-ended wiring, caller regressions, lifecycle/order bugs, tests that would pass without the fix, missing red evidence, new warnings, duplication, staged machine-local files, missing docs. **Re-run the key tests itself.** Approve only when correct and complete. Not approved -> a fix round in the same worktree (new commits, no history rewrite), then re-review; after round 3 the item stops as `not_approved`. A non-approval after 3 rounds is usually a design fork: decide it (D-row) and relaunch with one more fix round.
 
@@ -33,7 +35,7 @@ Spec location (one block, not the whole plan) and "verify every claim against cu
 2. Rebuild caches **before** any test (a rebase brings new classes; stale caches made debug-mode tests hang to their timeout).
 3. Tests: NEW (added by the branch) in every mode + TOUCHED (any test mentioning a changed file or class) + the implementer's list.
 4. A red test: rerun alone once -> green = load flake (record); red -> run it on main in a detached worktree -> red there too = pre-existing (record, do not fix); else a regression: fix at the root, new commit. Never weaken an assertion.
-5. Merge only via `scripts/merge_item.sh` (exit 0 merged; 12 main moved -> rebase, rebuild, rerun NEW + tests touched by the new main commits, retry; 10 not a fast-forward; 13 machine-local hunk failed to re-apply).
+5. Merge only via `scripts/merge_item.sh` (exit 0 merged; 12 main moved -> rebase, rebuild, rerun NEW + tests touched by the new main commits, retry; 11 branch or base missing -> no retry, report it; 10 not a fast-forward; 13 machine-local hunk failed to re-apply).
 6. After a verified merge (`git log main` shows the tip): `git worktree remove <wt>` (no `--force`: if it refuses, something uncommitted is left: report it), prune, `git branch -d`, as separate commands. **Never chain branch deletion after a merge that can fail**: a branch was lost that way (recovered with `git fsck --lost-found`; unreachable commits survive until gc, ~2 weeks).
 
 ## Coordinator duties

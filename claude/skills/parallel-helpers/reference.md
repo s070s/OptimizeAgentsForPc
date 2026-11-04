@@ -3,7 +3,7 @@
 ## Profile sections
 A new `.claude/project-profile.md` needs at least: People (owner, client), Workspace and repos, Forbidden, Shell and
 files (line endings, temp dirs), Checks (check chain, quick chain, e2e), CI (known flaky failures), Git policy
-(prefixes, trailer, standing go), Worktrees and parallel helpers, Browser and servers, Live client sites, Client
+(prefixes, commit message style, standing go), Worktrees and parallel helpers, Browser and servers, Live client sites, Client
 rules, Reports, Bookkeeping. Unknown values: write `(unknown — ask)`.
 
 ## Plan (template)
@@ -11,9 +11,9 @@ rules, Reports, Bookkeeping. Unknown values: write `(unknown — ask)`.
 # Plan <n> — <job> (<date>)
 Goal: <one line>. Repo `<repo>`, base `main` <sha>. Rules: `plans/<n>/HELPER-RULES.md`.
 
-| helper | worktree path | branch | model | files owned |
+| helper | worktree path | branch | model + effort | files owned |
 |---|---|---|---|---|
-| <id> | `<workspace>\<Repo>-wt-p<n>-<id>` | `feat/p<n>-<id>` | opus/sonnet | <files/areas> |
+| <id> | `<workspace>\<Repo>-wt-p<n>-<id>` | `feat/p<n>-<id>` | opus high / sonnet medium | <files/areas> |
 
 Merge order: <id> → <id> → <id> (producers before consumers).
 Contract: <the "Contract" section below, every value fixed — or "none: the parts share nothing">.
@@ -46,8 +46,8 @@ Setup and safety:
 - Verify — junction helpers: `<quick chain>`; copy helpers: `<full check chain>` (+ `<e2e>` when you touched <area>).
   All must pass before you report; paste the result lines.
   Before the final checks, `git merge main` into your branch and resolve conflicts keeping both sides.
-- Commit atomically (conventional messages), each ending with `<trailer for Opus helpers>` (Sonnet helpers:
-  `<trailer for Sonnet helpers>`).
+- Commit atomically (<the repo's message style>), with no AI attribution: no `Co-Authored-By` or "Generated with"
+  lines.
 - Final report (≤ 40 lines): per item — done / partly / not done (why); commits; files outside your area; checks with
   results; what the lead must check; anything the user must decide.
 ```
@@ -72,9 +72,10 @@ Worktree: <path> on branch <branch> (create it as the rules say if it does not e
 Your part: <2–6 lines: what to change, which files you own, what not to touch>.
 Done when: <acceptance checks>. Keep your final report short (≤ 40 lines) in the rules-file format.
 ```
-Agent call: `subagent_type` general-purpose (or the project's implementer agent), `model` `opus` for design/refactors
-and `sonnet` for specified fixes, `name` per helper so you can SendMessage it. No `isolation` — the worktree above
-is the helper's isolation.
+Agent call: `subagent_type` general-purpose (or the project's implementer agent), always both `model` and `effort`:
+`opus` + `high` for design/refactors, `sonnet` + `medium` for specified fixes; a reviewer or verifier agent `opus` +
+`high` at least. `name` per helper so you can SendMessage it. No `isolation` — the worktree above is the helper's
+isolation.
 
 ## Merge order heuristics
 - Producers before consumers (back end → editor/UI → provisioning/docs).
@@ -87,13 +88,18 @@ keeping both sides, rerun the check chain, commit, and report the new head." The
 
 ## worktree.mjs output and exit codes
 - `add` / `remove` print one JSON line; `list` prints one tab-separated line per worktree.
-- Exit 0 = done. Exit 1 = refused or failed: `{"error": …}`, or for `remove` `{"removed": false, "reason": …,
-  "dirty": [first 20 status lines]}` (uncommitted work — ask before `--force`) or `"stillThere": true` (locked:
-  windows-dev-env `remove-folder.mjs`). Exit 2 = bad arguments.
+- Exit 0 = done. Exit 1 = refused or failed: `{"error": …}`, or for `remove` `{"removed": false, "reason": …}`
+  with nothing deleted: not a linked worktree of `--repo` (a sibling repo or any other folder), the main working
+  tree, the `--repo` checkout itself, locked (ask the user to check and `git worktree unlock`), no readable git
+  status there (`gitSaid`), or uncommitted work (`"dirty": [first 20 status lines]` — ask before `--force`;
+  `--force` never overrides the other refusals). After a removal, `"stillThere": true` = a file is in use:
+  windows-dev-env `remove-folder.mjs`. Exit 2 = bad arguments.
+- `remove` reports `linksUnlinked` (junctions and links unlinked inside the worktree before the delete).
+- `list` adds `locked=true|false`; `changed-files=unknown` when git status fails there.
 - `remove` keeps the branch when it is not merged into `--base` (`branchKept`), does not exist, or `git branch -d`
   refuses (`deleteError`, e.g. merged into `--base` but not into the repo's current HEAD).
 
 ## Windows notes
-`scripts/worktree.mjs remove` already unlinks a node_modules junction first and empties long paths; for anything
+`scripts/worktree.mjs remove` already unlinks every junction inside the worktree first and empties long paths; for anything
 else see the windows-dev-env skill. A site repo without its own node_modules: `add --node-modules copy
 --node-modules-from <repo with the same packages>`.

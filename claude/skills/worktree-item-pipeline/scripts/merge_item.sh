@@ -6,8 +6,9 @@
 # LOCAL_FILES: files with UNCOMMITTED machine-local edits in the main checkout (e.g. editor plugin hunks) that a
 # fast-forward touching them would refuse to overwrite: their diff is saved, the file restored, the merge done,
 # and the diff re-applied and unstaged.
-# Exit: 0 "MERGED <tip>" | 10 merge failed | 12 MAIN_MOVED | 13 merged, but a local hunk did not re-apply (file reset
-# to the committed version, patch path printed) | 2 usage
+# Exit: 0 "MERGED <tip>" | 10 merge failed | 11 MISSING_REF (branch or base does not exist) or MERGE_BASE_FAILED |
+# 12 MAIN_MOVED | 13 merged, but a local hunk did not re-apply (file reset to the committed version, patch path
+# printed) | 2 usage
 set -uo pipefail
 br=${1:?usage: merge_item.sh <branch>}
 M=${MAIN:?set MAIN to the main checkout path}
@@ -23,8 +24,15 @@ while ! mkdir "$lock" 2>/dev/null; do
 done
 trap 'rmdir "$lock" 2>/dev/null' EXIT
 cd "$M" || exit 10
+# A missing branch or base is no reason to rebase and retry: report it as its own error, never as MAIN_MOVED.
+for ref in "$base" "$br"; do
+  git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || { echo "MISSING_REF $ref: no such branch or commit in $M"; exit 11; }
+done
 [ "$(git rev-parse --abbrev-ref HEAD)" = "$base" ] || { echo "main checkout is not on $base"; exit 10; }
-git merge-base --is-ancestor "$base" "$br" || { echo "MAIN_MOVED"; exit 12; }
+git merge-base --is-ancestor "$base" "$br"; ancestor=$?
+# merge-base: 0 = base is in the branch, 1 = it is not (main moved), anything else = git error
+[ "$ancestor" -eq 1 ] && { echo "MAIN_MOVED"; exit 12; }
+[ "$ancestor" -ne 0 ] && { echo "MERGE_BASE_FAILED: git merge-base could not compare $base and $br"; exit 11; }
 
 saved=()
 for f in ${LOCAL_FILES:-}; do
