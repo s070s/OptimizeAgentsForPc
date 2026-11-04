@@ -121,7 +121,7 @@ const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'comp
 const SECRET_READ_COMMANDS = new Set(['cat', 'type', 'get-content', 'gc', 'more', 'less', 'head', 'tail', 'bat', 'rg',
   'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi', 'base64',
   'base32', 'xxd', 'od', 'hexdump', 'format-hex', 'strings', 'nl', 'tac', 'rev', 'cut', 'sort', 'uniq', 'paste',
-  'fold', 'diff', 'cmp', 'certutil', 'scp', 'rsync']);
+  'fold', 'diff', 'cmp', 'certutil', 'scp', 'rsync', 'dd', 'pr', 'column', 'jq']);
 // SSH private keys: id_rsa, id_dsa, id_ecdsa, id_ed25519 and their -sk and suffixed forms; the .pub halves are public.
 const SECRET_FILE = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.pub$).*)$/;
 const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/;
@@ -1172,6 +1172,10 @@ function checkGit(args, context) {
     || (subcommand === 'commit' && shortGroupHas(flagWords, 'n', GIT_COMMIT_VALUE_LETTERS))) {
     stop('--no-verify skips the hooks', 'fix the hook failure');
   }
+  // git diff --no-index /dev/null .env and git show :.env / HEAD:.env read a secret file's contents
+  const secretRevArg = arg => isSecretFile(arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg);
+  if (subcommand === 'diff' && rest.includes('--no-index') && rest.some(isSecretFile)) secretReadBlocked();
+  if (subcommand === 'show' && rest.some(arg => arg.includes(':') && secretRevArg(arg))) secretReadBlocked();
   if (subcommand === 'config') checkGitConfig(rest, context);
   if (discardsChanges(subcommand, rest, dropsCleanForce(args, index))) stop('never discard changes you did not make', 'ask');
   if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
@@ -1216,8 +1220,12 @@ function globCouldMatchSecret(name) {
 // id_rsa*, or a glob that could match one. A flag word with a glued value (--file=.env, -Path:.env) is judged by it.
 function isSecretFile(word) {
   if (!word) return false;
-  const value = word.startsWith('-') ? word.replace(/^-[^=:]*[=:]/, '') : word;
-  if (value.startsWith('-')) return false;
+  // a leading ! is an exclusion glob (rg --glob '!*.pem'): a filter, never a file the command reads
+  if (word.startsWith('!')) return false;
+  let value = word.startsWith('-') ? word.replace(/^-[^=:]*[=:]/, '') : word;
+  if (value.startsWith('-') || value.startsWith('!')) return false;
+  // dd reads if=<file> and writes of=<file>
+  value = value.replace(/^(if|of)=/i, '');
   const baseName = lib.normalizeSlashes(value).split('/').pop().toLowerCase();
   if (ENV_TEMPLATE.test(baseName)) return false;
   return SECRET_FILE.test(baseName) || globCouldMatchSecret(baseName);

@@ -547,5 +547,18 @@
   { "tool": "Bash", "command": "cat config.*", "expect": 0 },
   { "tool": "Bash", "command": "cat *.md", "expect": 0 },
   { "tool": "Bash", "command": "rg TODO *", "expect": 0 },
-  { "tool": "Bash", "command": "cat *.ts", "expect": 0 }
+  { "tool": "Bash", "command": "cat *.ts", "expect": 0 },
+
+  { "tool": "Bash", "command": "dd if=.env", "expect": 2 },
+  { "tool": "Bash", "command": "jq -R . .env", "expect": 2 },
+  { "tool": "Bash", "command": "pr .env", "expect": 2 },
+  { "tool": "Bash", "command": "column .env", "expect": 2 },
+  { "tool": "Bash", "command": "git diff --no-index /dev/null .env", "expect": 2 },
+  { "tool": "Bash", "command": "git show :.env", "expect": 2 },
+  { "tool": "PowerShell", "command": "git show HEAD:config/.env", "expect": 2 },
+  { "tool": "Bash", "command": "rg -n --glob '!*.pem' TODO src", "expect": 0 },
+  { "tool": "Bash", "command": "rg -g '*.pem' BEGIN", "expect": 2 },
+  { "tool": "Bash", "command": "jq '.name' package.json", "expect": 0 },
+  { "tool": "Bash", "command": "git show HEAD:src/index.ts", "expect": 0 },
+  { "tool": "Bash", "command": "git diff --no-index a.txt b.txt", "expect": 0 }
 ]
