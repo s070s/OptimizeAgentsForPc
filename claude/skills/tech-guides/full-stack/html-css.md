@@ -70,7 +70,7 @@ Applies to: current MDN reference (HTML living standard, CSS), web.dev Core Web 
 | Fixed-height section hidden under mobile browser bar | Medium | `100vh` is the large viewport | `100svh`/`100dvh` with `100vh` fallback |
 | Unexpected vertical scrollbar after `overflow-x: hidden` | Low | The visible axis computes to `auto` | Set both axes, or use `overflow: clip` where scrolling is unwanted |
 | Preloaded font does not help or is fetched again | Medium | `crossorigin` missing, so the preload's CORS mode differs from the font fetch | Add `crossorigin` |
-| Preload does nothing or wrong priority | Low | Missing `as` | Add `as="font|image|style|script"` |
+| Preload does nothing or wrong priority | Low | Missing `as` | Add `as="font\|image\|style\|script"` |
 | Invisible text for seconds (FOIT) | Medium | `font-display: block` or default behavior with slow font | `swap`, `fallback` or `optional` plus preload |
 | Script order bug between two external scripts | High | `async` used for dependent scripts | `defer`, which keeps document order |
 | Animation makes users feel unwell | High | Large non-essential motion ignored `prefers-reduced-motion` | Reduce or replace under the media query |

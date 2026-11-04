@@ -33,7 +33,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 |---|---|
 | Git Bash rewrites a leading-slash argument into a Windows path (`git grep '/root/X'` matches nothing) | `MSYS_NO_PATHCONV=1`, or drop the leading slash (`-e root/X`) |
 | A bare `/` argument is rewritten too: `rg --path-separator /` received `C:/Program Files/Git/` and failed (2026-10-25) | double it (`//`), or `MSYS_NO_PATHCONV=1` |
-| Git Bash `/tmp` is not the Windows `/tmp` Python sees | use the session scratchpad; pass `"$(cygpath -w "$p")"` to native tools |
+| Git Bash `/tmp` is not the Windows `/tmp` Python sees | use `<temp>` (`$env:TEMP\claude`); pass `"$(cygpath -w "$p")"` to native tools |
 | PowerShell vs Bash syntax mixed up (`rm -rf` in PowerShell, `$env:X` in Bash) | check which tool runs the command; PowerShell: `Remove-Item -Recurse -Force`, Bash: `rm -rf` |
 | `rm -rf "$VAR"/*` blocked by a safety check (unset var = `/`) | literal absolute paths, or `"${VAR:?}"/*`; never retry through another tool to get around a block |
 | `robocopy` exit 1-7 | success codes; only >= 8 is failure |
@@ -49,7 +49,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 
 ## Processes
 
-- No `pkill`/`pgrep` in Git Bash. List with `tasklist //FI "IMAGENAME eq <exe>"` or PowerShell `Get-Process`; kill by **exact PID** (`Stop-Process -Id <pid>` / `taskkill //F //PID <pid>`). Killing by name or command-line pattern also kills shells, wrappers and other sessions' processes; never kill processes you did not start.
+- No `pkill`/`pgrep` in Git Bash. List with `pwsh -NoProfile -NonInteractive -Command 'Get-Process <name>'` (bare `tasklist`/`taskkill` switches like `/FI` get rewritten as paths in Git Bash; if you need them, run them inside that pwsh call); kill by **exact PID** (`pwsh -NoProfile -NonInteractive -Command 'Stop-Process -Id <pid>'`). Killing by name or command-line pattern also kills shells, wrappers and other sessions' processes; never kill processes you did not start.
 - Stopping a background task stops its wrapper, not the loop it started: two loops kept respawning test processes into one results file (2026-08-25). Kill the loop's shell, then the children, until the list stays empty.
 - Network commands (git fetch/push, curl) get a `timeout`; a hung credential prompt looks like a stalled job.
 - A permission classifier may deny a kill or a delete: let timeout-bounded jobs finish; do not work around the denial.

@@ -119,6 +119,69 @@ test('tech-guides: every relative link resolves, every guide is indexed and has 
   assert.deepEqual(problems, []);
 });
 
+const MAX_GUIDE_LINES = 250;
+const RULE_SECTIONS = ['## Correctness', '## Performance', '## Security', '## Edge cases'];
+
+function guideFiles() {
+  return filesUnder(TECH_GUIDES_DIR, '.md').filter(filePath => path.dirname(filePath) !== TECH_GUIDES_DIR);
+}
+
+function readLines(filePath) {
+  return fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').split('\n');
+}
+
+test(`tech-guides: every guide has at most ${MAX_GUIDE_LINES} lines`, () => {
+  const tooLong = guideFiles().map(filePath => `${path.relative(REPO_DIR, filePath)}: ${readLines(filePath).length} lines`)
+    .filter(label => Number.parseInt(label.split(': ')[1], 10) > MAX_GUIDE_LINES);
+  assert.deepEqual(tooLong, []);
+});
+
+// A | inside a table cell, even inside backticks, starts a new column unless it is written \|.
+test('tech-guides: every row of a table has as many columns as the table before it, so no | is left unescaped in a cell', () => {
+  const problems = [];
+  for (const filePath of guideFiles()) {
+    let expectedColumns = 0;
+    readLines(filePath).forEach((line, index) => {
+      if (!line.startsWith('|')) {
+        expectedColumns = 0;
+        return;
+      }
+      const columns = line.split(/(?<!\\)\|/).length;
+      if (expectedColumns === 0) expectedColumns = columns;
+      if (columns !== expectedColumns) problems.push(`${path.relative(REPO_DIR, filePath)}:${index + 1} has ${columns - 1} pipes, the table header has ${expectedColumns - 1}`);
+    });
+  }
+  assert.deepEqual(problems, []);
+});
+
+// A bullet may continue on indented lines; its source link can sit on the last one.
+test('tech-guides: every rule bullet in the rule sections has a markdown link', () => {
+  const problems = [];
+  for (const filePath of guideFiles()) {
+    let inRuleSection = false;
+    let bullet = null;
+    const closeBullet = () => {
+      if (bullet && !/\]\([^)\s]+\)/.test(bullet.text)) problems.push(`${path.relative(REPO_DIR, filePath)}:${bullet.lineNumber} has no link`);
+      bullet = null;
+    };
+    readLines(filePath).forEach((line, index) => {
+      if (line.startsWith('## ')) {
+        closeBullet();
+        inRuleSection = RULE_SECTIONS.includes(line.trim());
+      } else if (inRuleSection && line.startsWith('- ')) {
+        closeBullet();
+        bullet = { lineNumber: index + 1, text: line };
+      } else if (bullet && /^\s+\S/.test(line)) {
+        bullet.text += ` ${line.trim()}`;
+      } else {
+        closeBullet();
+      }
+    });
+    closeBullet();
+  }
+  assert.deepEqual(problems, []);
+});
+
 test('inventory.json: unique ids, and every needs, with and group reference exists', () => {
   const inventory = readJson(INVENTORY_PATH);
   const items = [...inventory.tools, ...inventory.plugins];

@@ -63,7 +63,7 @@ stray message cannot be taken back.
    never says "attached", "sent" or "see the pictures below" for a file that was not sent. The caption says which is
    before, which is after, and what to look at.
 6. **Longer packs** (more than 5 decisions, a handover, an audit, anything longer than one screen): publish an
-   artifact page (Artifact tool; load the artifact-design skill first) and keep a copy in the plan folder; the chat
+   artifact page (Artifact tool; load the artifact-design skill first: it comes from the Claude app, not this repo) and keep a copy in the plan folder; the chat
    message gives the link plus the top 3 items. Before publishing, remove account IDs, emails, phone numbers, keys,
    real names beyond "the Doctor", and any personal data: artifact pages are private but still leave the machine.
 7. **Progress updates** during long jobs: one line per milestone — done / running / next, with a realistic time

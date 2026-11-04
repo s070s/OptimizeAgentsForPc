@@ -69,11 +69,13 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    `git reset --keep origin/<branch>` — the feature branch keeps its commits.
 6. **Watch CI once** after a real push:
    ```
-   node "$HOME/.claude/skills/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"]
+   node "$HOME/.claude/skills/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"] [--timeout <minutes>]
    ```
    (`--repo` here is the GitHub `owner/name`, not the local path.) It watches every workflow of the commit once and
    reruns a known-flake failure once (never a run already on attempt 2+). Run it in the background; no polling loop,
    cron or wake-up around it. Judge the result by gate-and-ci-verdict's rule (summary line, duration vs usual).
+   `--timeout` is the overall deadline in minutes (default 30); on timeout it prints `CI unchecked: timed out` and
+   exits 3, which is not a pass.
    `CI unchecked: <reason>` (gh missing, bad answer, no run) is reported as unchecked, never as green.
    **CI failed outside a gate run** ("CI failed after my push with <error>"): open the failed log
    (`gh run view <id> --log-failed`) and confirm the profile's flaky pattern is really in it, check the run's attempt

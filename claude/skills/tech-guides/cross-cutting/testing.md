@@ -80,7 +80,6 @@ Applies to: tech-neutral; rules name the tech where specific (Python 3.12+ with 
 - Functional: JavaScript integers above 2^53 - 1 lose precision; include one in id tests. [MDN Number](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number)
 - Functional: test idempotency by delivering the same message or request twice and asserting a single side effect. [Amazon SQS standard queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html)
 - Functional: test cancellation and timeout paths: cancel mid-operation, assert cleanup ran and `TimeoutError`/`OperationCanceledException` is surfaced correctly. [asyncio tasks](https://docs.python.org/3/library/asyncio-task.html)
-- Non-functional: CI runs on UTC in many environments; code that works in a local zone can fail there, so pin time zones in tests.
 - Non-functional: a surviving mutant (a code change no test catches) shows a missing or weak test; use mutation testing to check test strength rather than line coverage alone. [Stryker](https://stryker-mutator.io/docs/)
 - Non-functional: browser tests need isolated storage, cookies and data per test. [Playwright best practices](https://playwright.dev/docs/best-practices)
 - UX/UI: user-facing locators (role, text) test what users perceive and survive DOM restructuring. [Playwright best practices](https://playwright.dev/docs/best-practices)

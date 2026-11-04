@@ -1,6 +1,6 @@
 # Godot
 
-Applies to: Godot 4.x, rules checked against the stable (4.x) manual and class reference; the project's pinned minor version (4.7) was not separately verified, so check the version selector on a rule that looks changed. Related: [game development](game-dev.md), [Unity](unity.md), [performance](../cross-cutting/performance.md), [testing](../cross-cutting/testing.md), [concurrency](../cross-cutting/concurrency.md), [UX, UI and accessibility](../cross-cutting/ux-ui-accessibility.md)
+Applies to: Godot 4.x, rules checked against the stable (4.x) manual and class reference; the minor version a project pins was not separately verified, so check the version selector on a rule that looks changed. Related: [game development](game-dev.md), [Unity](unity.md), [performance](../cross-cutting/performance.md), [testing](../cross-cutting/testing.md), [concurrency](../cross-cutting/concurrency.md), [UX, UI and accessibility](../cross-cutting/ux-ui-accessibility.md)
 
 ## Correctness
 - `_process(delta)` runs once per drawn frame at a varying rate; `_physics_process(delta)` runs at a fixed rate (60 per second by default, Project Settings > Physics > Common > Physics Ticks per Second). [Idle and physics processing](https://docs.godotengine.org/en/stable/tutorials/scripting/idle_and_physics_processing.html)
