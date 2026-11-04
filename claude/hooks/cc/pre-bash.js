@@ -9,7 +9,8 @@ const lib = require('./lib');
 const HOOK = 'pre-bash';
 const MAX_NESTING = 5;
 const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')']);
-const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k']);
+// cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
+const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k', '//c', '//k']);
 const SHELL_PROGRAMS = new Set(['cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'wsl']);
 const POSIX_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 // bash -lc, sh -ec: a single-dash flag group holding c runs the next word as a command.
@@ -33,6 +34,13 @@ const CD_FOLLOWABLE_BEFORE = new Set(['start', '&&', ';', '\n']);
 const UNKNOWN_DIRECTORY_COMMANDS = new Set(['pushd', 'popd', 'push-location', 'pop-location', 'set-location', 'sl',
   'chdir', 'eval', 'source', '.']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
+const HEAVY_SCRIPT = 'heavy.mjs';
+const MISE_EXEC_WORDS = new Set(['x', 'exec']);
+const SUDO_VALUE_FLAGS = ['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir',
+  '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout'];
+const XARGS_VALUE_FLAGS = ['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg-file', '--delimiter', '--max-args',
+  '--max-lines', '--max-procs', '--max-chars', '--process-slot-var'];
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
@@ -484,17 +492,56 @@ function skipFlags(words, start, valueFlags) {
   return index;
 }
 
+// node [node flags] <...>/heavy.mjs [--pwsh] -- <command>: index of the command (every word after the script when
+// there is no --, as heavy.mjs reads it); -1 when the script is not heavy.mjs. A single word after it is a whole
+// command line in Git Bash or, with --pwsh, PowerShell syntax: it goes to `wrapped`.
+function heavyCommandStart(words, index, wrapped) {
+  let scriptIndex = index + 1;
+  while (scriptIndex < words.length && words[scriptIndex].startsWith('-')) scriptIndex++;
+  if (commandName(words[scriptIndex] || '') !== HEAVY_SCRIPT) return -1;
+  const separator = words.indexOf('--', scriptIndex + 1);
+  const start = separator < 0 ? scriptIndex + 1 : separator + 1;
+  if (wrapped && start === words.length - 1) {
+    wrapped.text = words[start];
+    wrapped.dialect = words.slice(scriptIndex + 1, start).includes('--pwsh') ? 'powershell' : 'posix';
+  }
+  return start;
+}
+
+// The text of env -S <text> / -S<text> / --split-string[=]<text> with the words after it, which env splits
+// into a command line; null when `flag` is no split-string flag.
+function envSplitText(words, flagIndex) {
+  const flag = words[flagIndex];
+  const separate = flag === '-S' || flag === '--split-string';
+  let text = null;
+  if (separate) text = words[flagIndex + 1] === undefined ? '' : words[flagIndex + 1];
+  else if (flag.startsWith('-S')) text = flag.slice(2);
+  else if (flag.startsWith('--split-string=')) text = flag.slice('--split-string='.length);
+  if (text === null) return null;
+  return [text, ...words.slice(flagIndex + (separate ? 2 : 1))].join(' ');
+}
+
 // Skips VAR=value assignments, statement keywords ({, !, if, then, do, ..., builtin) and wrapper words
-// (time, timeout, nice, env, xargs, npx, ...).
-function commandStart(words) {
+// (time, timeout, nice, env, xargs, npx, sudo, winpty, mise x --, node heavy.mjs --, ...).
+// A wrapper holding the command as one text (env -S, heavy.mjs -- '<text>') stores it in `wrapped`.
+function commandStart(words, wrapped = null) {
   let index = 0;
   for (;;) {
     while (index < words.length && ASSIGNMENT.test(words[index])) index++;
     const word = (words[index] || '').toLowerCase();
+    const heavyStart = commandName(word) === 'node' ? heavyCommandStart(words, index, wrapped) : -1;
     if (STATEMENT_KEYWORDS.has(word)) {
       index++;
-    } else if (['time', 'command', 'exec', 'nohup'].includes(word)) {
+    } else if (heavyStart >= 0) {
+      index = heavyStart;
+    } else if (word === 'mise' && MISE_EXEC_WORDS.has((words[index + 1] || '').toLowerCase())) {
+      const separator = words.indexOf('--', index + 2);
+      if (separator < 0) return index;
+      index = separator + 1;
+    } else if (['time', 'command', 'exec', 'nohup', 'winpty'].includes(word)) {
       index = skipFlags(words, index + 1, []);
+    } else if (word === 'sudo') {
+      index = skipFlags(words, index + 1, SUDO_VALUE_FLAGS);
     } else if (word === 'timeout') {
       index = skipFlags(words, index + 1, ['-k', '-s', '--kill-after', '--signal']);
       if (/^\d/.test(words[index] || '')) index++;
@@ -503,12 +550,17 @@ function commandStart(words) {
     } else if (word === 'env') {
       index++;
       while (index < words.length && (words[index].startsWith('-') || ASSIGNMENT.test(words[index]))) {
+        const splitText = envSplitText(words, index);
+        if (splitText !== null) {
+          if (wrapped) Object.assign(wrapped, { text: splitText, dialect: 'posix' });
+          return words.length;
+        }
         const flag = words[index];
         index++;
         if (flag === '-u' || flag === '-C') index++;
       }
     } else if (word === 'xargs') {
-      index = skipFlags(words, index + 1, ['-I', '-d', '-E', '-n', '-L', '-P', '-s']);
+      index = skipFlags(words, index + 1, XARGS_VALUE_FLAGS);
     } else if (['npx', 'bunx', 'pnpx'].includes(word)) {
       index = skipFlags(words, index + 1, ['-p', '--package']);
     } else {
@@ -868,7 +920,8 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
 function analyzeCommand(command, runsAsScript, context, depth) {
   command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
   const words = command.words.map(token => token.value);
-  const start = commandStart(words);
+  const wrapped = { text: null, dialect: null };
+  const start = commandStart(words, wrapped);
   let name = '';
   if (start < words.length) {
     name = commandName(words[start]);
@@ -877,6 +930,7 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
   }
+  if (wrapped.text !== null) analyzeText(wrapped.text, context, depth + 1, wrapped.dialect);
   analyzeHeredocBodies(command, runsAsScript, context, depth);
   return name;
 }
