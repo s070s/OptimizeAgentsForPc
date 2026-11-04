@@ -334,8 +334,8 @@ function Install-Toolkit {
     $PSNativeCommandUseErrorActionPreference = $false
     & pwsh @arguments
     if ($LASTEXITCODE -ne 0) { $Issues.Add("toolkit: setup.ps1 exited with $LASTEXITCODE (see its output above)") }
-    # New installs changed the registry PATH; this process keeps its old PATH unless refreshed.
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    # New installs changed the registry PATH; this process keeps its old PATH unless refreshed (keeping its own entries).
+    Add-RegistryPathToSession
 }
 
 function Install-ConfigFile {

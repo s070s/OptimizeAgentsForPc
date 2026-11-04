@@ -204,6 +204,15 @@ test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile'
   assert.equal(fs.readFileSync(profilePath, 'utf8'), 'export EXISTING=1\neval one\neval two\n');
 });
 
+test('the PATH refresh after installs keeps the session\'s own entries and adds the new registry ones', { skip: noPwsh }, () => {
+  const shared = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'shared.ps1');
+  const command = `$ErrorActionPreference = 'Stop'; . '${shared.replace(/'/g, "''")}'; `
+    + "Join-PathList -SessionPath 'C:\\session-only;C:\\both' -RegistryPath 'c:\\both\\;C:\\new-install;;'";
+  const result = runPwsh(['-Command', command]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.output.trim(), 'C:\\session-only;C:\\both;C:\\new-install');
+});
+
 test('sync.ps1 -DryRun lists its plan and changes nothing in the repo', { skip: noPwsh }, () => {
   const statusBefore = repoStatus();
   const result = runPwsh(['-File', path.join(REPO_DIR, 'sync.ps1'), '-ConfigDir', configDir, '-RepoDir', REPO_DIR, '-DryRun']);
