@@ -89,6 +89,8 @@ const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
 const WRITE_COMMANDS = new Set(['tee', 'set-content', 'out-file', 'add-content']);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
 const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
+// cmd's own null device (cmd /c "dir 2>nul"); elsewhere a file named nul is created that Windows cannot delete
+const CMD_NULL_DEVICE = 'nul';
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 // git stash subcommands that only read; every other form (bare git stash included) moves changes away.
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
@@ -227,10 +229,11 @@ const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C'
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
-  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
+  // -Recurse:$false turns the switch off
+  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b(?!:\$false\b)/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
   { pattern: /\b(select-string|sls)\b/i, rule: 'Select-String is blocked', use: 'rg' },
   { pattern: /(^|\s)--no-verify\b/i, rule: '--no-verify skips the hooks', use: 'fix the hook failure' },
-  { pattern: /(^|\s)--watch(all)?(?![\w=])|(^|\s)--watch(all)?=(?!false\b)/i, rule: 'watch mode never ends', use: 'run once' },
+  // a --watch word is checked per command (checkCommand), so echo hello --watch stays text
   { pattern: /\bdotnet\s+watch\b/i, rule: 'watch mode never ends', use: 'run once' },
   { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
 ];
@@ -1565,8 +1568,13 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
   if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
 }
 
+function isCmdNullDevice(target, dialect) {
+  return dialect === 'cmd' && target.toLowerCase() === CMD_NULL_DEVICE;
+}
+
 function analyzeCommand(command, runsAsScript, context, depth) {
-  command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
+  command.redirectTargets.filter(target => !isCmdNullDevice(target, context.dialect))
+    .forEach(target => checkWriteTarget(target, context.cwd));
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
   const words = command.words.map(token => token.value);

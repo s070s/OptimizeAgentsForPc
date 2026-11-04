@@ -621,5 +621,14 @@
   { "tool": "Bash", "command": "tsc -w", "expect": 2 },
   { "tool": "Bash", "command": "tsc --noEmit", "expect": 0 },
 
-  { "tool": "Bash", "command": "git checkout README.md", "cwd": "@@TEMP_WIN@@", "expect": 0 }
+  { "tool": "Bash", "command": "git checkout README.md", "cwd": "@@TEMP_WIN@@", "expect": 0 },
+  { "tool": "Bash", "command": "cmd //c \"dir 2>nul\"", "expect": 0 },
+  { "tool": "PowerShell", "command": "cmd /c \"dir 2>NUL\"", "expect": 0 },
+  { "tool": "Bash", "command": "echo x 2>nul", "expect": 2, "reason": "reserved device name" },
+  { "tool": "PowerShell", "command": "Get-ChildItem -Recurse:$false", "expect": 0 },
+  { "tool": "PowerShell", "command": "gci -r:$False src", "expect": 0 },
+  { "tool": "Bash", "command": "echo hello --watch", "expect": 0 },
+  { "tool": "PowerShell", "command": "Write-Output hello --watch", "expect": 0 },
+  { "tool": "Bash", "command": "npx vitest --watch", "expect": 2, "reason": "watch mode" },
+  { "tool": "Bash", "command": "npm test -- --watchAll", "expect": 2, "reason": "watch mode" }
 ]
