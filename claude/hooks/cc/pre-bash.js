@@ -1663,6 +1663,14 @@ function checkBrowserProfile(prefixWords, context) {
   }
 }
 
+// The context the text a command runs sees: its NAME=value prefix words set for that text only.
+function withPrefixAssignments(prefixWords, context) {
+  if (prefixWords.length === 0) return context;
+  const profileVariables = new Set(context.profileVariables);
+  recordAssignments(prefixWords, profileVariables);
+  return { ...context, profileVariables };
+}
+
 function isCmdNullDevice(target, dialect) {
   return dialect === 'cmd' && target.toLowerCase() === CMD_NULL_DEVICE;
 }
@@ -1686,6 +1694,8 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     }
     checkCommand(name, words.slice(start + 1), context);
     if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
+    // TEMP=x TMP=y before bash -c, eval or heavy.mjs -- "<text>" also hold for the commands in that text
+    context = withPrefixAssignments(words.slice(0, start), context);
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
