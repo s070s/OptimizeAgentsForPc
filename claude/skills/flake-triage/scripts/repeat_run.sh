@@ -26,6 +26,11 @@ kill_tree() {
   kill "$pid" 2> /dev/null
 }
 
+pids=()
+stop_noise() { for p in "${pids[@]+"${pids[@]}"}"; do kill_tree "$p"; done; }
+# Ctrl+C or a TERM signal stops the noise copies too, instead of leaving them to run until their own timeout.
+trap 'stop_noise; exit 130' INT TERM
+
 for i in $(seq 1 "$n"); do
   pids=()
   for _ in $(seq 1 "$noise"); do ( timeout --kill-after=10 "$t" "$@" < /dev/null > /dev/null 2>&1 ) & pids+=($!); done
@@ -37,7 +42,7 @@ for i in $(seq 1 "$n"); do
     if [ $rc -eq 0 ] && [ -n "$err" ] && sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qE -- "$err"; then rc=1; fi
     line="rc=$rc log=$log"
   fi
-  for p in "${pids[@]+"${pids[@]}"}"; do kill_tree "$p"; done; wait 2>/dev/null
+  stop_noise; wait 2>/dev/null
   [ $rc -eq 0 ] && pass=$((pass+1))
   echo "run $i/$n: $line"
 done
