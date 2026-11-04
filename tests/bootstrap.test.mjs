@@ -131,8 +131,11 @@ test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired h
       myOwnKey: 'kept',
       env: { MY_OWN_ENV: 'kept' },
       hooks: {
-        PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) }],
-        Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`)],
+        PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) },
+          // one entry holding the PC's own handler and a repo one: the PC's handler must stay
+          { matcher: 'Edit', hooks: [...userHook('node "C:/mine/mixed.js"').hooks, ...userHook(`node "${ownHookDir}/old-pre-edit.js"`).hooks] }],
+        Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`),
+          { hooks: [...userHook('node "C:/mine/notify-mixed.js"').hooks, ...userHook(`node "${ownHookDir}/retired.js"`).hooks] }],
         PreCompact: [userHook(`node "${ownHookDir}/retired.js"`)],
       },
     };
@@ -146,7 +149,9 @@ test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired h
     assert.ok(preToolUse.includes('node "C:/mine/my-hook.js"'), first.output);
     assert.ok(preToolUse.some(command => command.endsWith('/hooks/cc/pre-bash.js"')), 'the repo\'s own pre-bash hook should be there');
     assert.ok(!preToolUse.some(command => command.includes('old-pre-bash.js')), 'the earlier copy of the repo hook should be gone');
-    assert.deepEqual(hookCommands(settings.hooks.Notification), ['node "C:/mine/notify.js"']);
+    assert.ok(preToolUse.includes('node "C:/mine/mixed.js"'), 'the PC\'s handler in a mixed entry should stay');
+    assert.ok(!preToolUse.some(command => command.includes('old-pre-edit.js')), 'the repo handler in a mixed entry should be gone');
+    assert.deepEqual(hookCommands(settings.hooks.Notification), ['node "C:/mine/notify.js"', 'node "C:/mine/notify-mixed.js"']);
     assert.ok(!Object.prototype.hasOwnProperty.call(settings.hooks, 'PreCompact'), 'an event left with no hooks should be gone');
 
     const before = fileHashes(targetConfigDir);

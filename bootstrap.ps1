@@ -410,12 +410,29 @@ function Merge-UniqueList($Existing, $Incoming) {
     return , $list
 }
 
+function Test-OwnHookHandler($Handler) {
+    return $Handler -is [System.Collections.IDictionary] -and $Handler.Contains('command') -and "$($Handler['command'])".Contains($OwnHookPattern)
+}
+
 function Test-OwnHookEntry($Entry) {
     if ($Entry -isnot [System.Collections.IDictionary] -or -not $Entry.Contains('hooks')) { return $false }
-    foreach ($handler in @($Entry['hooks'])) {
-        if ($handler -is [System.Collections.IDictionary] -and $handler.Contains('command') -and "$($handler['command'])".Contains($OwnHookPattern)) { return $true }
+    return @(@($Entry['hooks']) | Where-Object { Test-OwnHookHandler $_ }).Count -gt 0
+}
+
+# The hook entries without the repo's own handlers: an entry that also holds the PC's own handlers keeps those, and
+# an entry left with no handler goes.
+function Select-ForeignHookEntry($Entries) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Entries)) {
+        if ($null -eq $entry) { continue }
+        if (-not (Test-OwnHookEntry $entry)) { $kept.Add($entry); continue }
+        $handlers = @(@($entry['hooks']) | Where-Object { -not (Test-OwnHookHandler $_) })
+        if ($handlers.Count -eq 0) { continue }
+        $copy = Merge-Dictionary $entry ([ordered]@{})
+        $copy['hooks'] = $handlers
+        $kept.Add($copy)
     }
-    return $false
+    return , $kept
 }
 
 function Select-KeptAskRule($Rules) {
@@ -441,18 +458,18 @@ function Select-ChosenPlugin($EnabledPlugins) {
     return $EnabledPlugins
 }
 
-# The repo's own hook entries replace earlier copies of themselves, also in events the repo no longer defines (they
-# would run a retired or moved hook file); every other hook entry stays.
+# The repo's own hook handlers replace earlier copies of themselves, also in events the repo no longer defines (they
+# would run a retired or moved hook file); every other handler stays, also one that shares an entry with a repo one.
 function Merge-HookSetting($Existing, $Incoming) {
     $hooks = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($eventName in @($hooks.Keys | Where-Object { -not $Incoming.Contains($_) })) {
         $entries = @($hooks[$eventName])
-        $kept = @($entries | Where-Object { -not (Test-OwnHookEntry $_) })
-        if ($kept.Count -eq $entries.Count) { continue }
+        if (@($entries | Where-Object { Test-OwnHookEntry $_ }).Count -eq 0) { continue }
+        $kept = Select-ForeignHookEntry $entries
         if ($kept.Count -eq 0) { $hooks.Remove($eventName) } else { $hooks[$eventName] = $kept }
     }
     foreach ($eventName in @($Incoming.Keys)) {
-        $kept = @(@($(if ($hooks.Contains($eventName)) { $hooks[$eventName] })) | Where-Object { -not (Test-OwnHookEntry $_) })
+        $kept = Select-ForeignHookEntry $(if ($hooks.Contains($eventName)) { $hooks[$eventName] })
         $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
     }
     return $hooks
