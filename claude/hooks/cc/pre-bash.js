@@ -44,6 +44,8 @@ const WRITE_COMMANDS = new Set(['tee', 'set-content', 'out-file', 'add-content']
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
 const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
+// git stash subcommands that only read; every other form (bare git stash included) moves changes away.
+const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
@@ -659,11 +661,15 @@ function hasGitFlag(args, longFlag, minimumLength, shortLetter) {
 
 // Unstaging (restore --staged without --worktree) and reset without --hard/--merge keep every file change;
 // the other forms throw changes away. reset --keep stays allowed: it aborts instead of overwriting a changed file.
+// clean deletes only with --force; switch throws changes away with --force or --discard-changes
+// (--force needs its full spelling there: --forc could also be --force-create).
 function discardsChanges(subcommand, rest) {
   if (subcommand === 'restore') {
     return !hasGitFlag(rest, '--staged', 4, 'S') || hasGitFlag(rest, '--worktree', 3, 'W');
   }
   if (subcommand === 'reset') return hasGitFlag(rest, '--hard', 3) || hasGitFlag(rest, '--merge', 4);
+  if (subcommand === 'clean') return hasGitFlag(rest, '--force', 3, 'f');
+  if (subcommand === 'switch') return hasGitFlag(rest, '--force', 7, 'f') || hasGitFlag(rest, '--discard-changes', 4);
   return false;
 }
 
@@ -676,6 +682,9 @@ function checkGit(args, context) {
   const subcommand = args[index];
   const rest = args.slice(index + 1);
   if (discardsChanges(subcommand, rest)) stop('never discard changes you did not make', 'ask');
+  if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
+    stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
+  }
   if (subcommand !== 'checkout') return;
   if (hasGitFlag(rest, '--force', 3, 'f')) stop('never discard changes you did not make', 'ask');
   if (rest.some(arg => GIT_SAFE_FLAGS.has(arg))) return;

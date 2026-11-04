@@ -89,6 +89,28 @@ for (const testCase of CASES) {
   });
 }
 
+const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// True when a permission rule such as Bash(git stash:*) or PowerShell(git stash *) covers the command:
+// `:*` at the end is a prefix rule, `*` stands for any text.
+function ruleMatches(rule, tool, command) {
+  const match = /^(\w+)\((.*)\)$/.exec(rule);
+  if (!match || match[1] !== tool) return false;
+  const pattern = match[2].replace(/:\*$/, '*');
+  return new RegExp(`^${pattern.split('*').map(escapeRegex).join('.*')}$`).test(command);
+}
+
+test('settings.json deny rules leave the read-only git stash list and show to the hook', () => {
+  const settings = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'claude', 'settings.json'), 'utf8'));
+  const denyRules = settings.permissions.deny;
+  for (const tool of ['Bash', 'PowerShell']) {
+    for (const command of ['git stash list', 'git stash show -p']) {
+      const denying = denyRules.filter(rule => ruleMatches(rule, tool, command));
+      assert.deepEqual(denying, [], `${tool} ${command}`);
+    }
+  }
+});
+
 // A realistic multi-line command of about 5 KB: cd chains, pipes, heredocs into temp, git and search calls.
 function timingCommand() {
   const lines = [];
