@@ -50,7 +50,8 @@ is left (else rewrite its list to the current truth).
    session's worktree loses its uncommitted work:
    - stop its servers (preview_stop / its background task);
    - SAFE-TO-REMOVE worktrees: `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" remove --repo <repo> --name <folder> --branch <branch>`
-     (it refuses uncommitted work — report that, never add `--force` here);
+     (it refuses uncommitted work, a locked worktree, the main checkout and any folder `git worktree list` does not
+     name for that repo, exit 1 with a `reason` — report the reason, never add `--force` or delete it another way);
    - its temp folders and logs: `node "$HOME/.claude/skills/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`
      on Windows (exit 1 = something refused or locked → step 7);
    - without those scripts: `git worktree remove <wt>` (no `--force`; a refusal means uncommitted work — report it),

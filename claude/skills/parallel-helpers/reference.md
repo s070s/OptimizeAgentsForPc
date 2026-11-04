@@ -87,13 +87,18 @@ keeping both sides, rerun the check chain, commit, and report the new head." The
 
 ## worktree.mjs output and exit codes
 - `add` / `remove` print one JSON line; `list` prints one tab-separated line per worktree.
-- Exit 0 = done. Exit 1 = refused or failed: `{"error": …}`, or for `remove` `{"removed": false, "reason": …,
-  "dirty": [first 20 status lines]}` (uncommitted work — ask before `--force`) or `"stillThere": true` (locked:
-  windows-dev-env `remove-folder.mjs`). Exit 2 = bad arguments.
+- Exit 0 = done. Exit 1 = refused or failed: `{"error": …}`, or for `remove` `{"removed": false, "reason": …}`
+  with nothing deleted: not a linked worktree of `--repo` (a sibling repo or any other folder), the main working
+  tree, the `--repo` checkout itself, locked (ask the user to check and `git worktree unlock`), no readable git
+  status there (`gitSaid`), or uncommitted work (`"dirty": [first 20 status lines]` — ask before `--force`;
+  `--force` never overrides the other refusals). After a removal, `"stillThere": true` = a file is in use:
+  windows-dev-env `remove-folder.mjs`. Exit 2 = bad arguments.
+- `remove` reports `linksUnlinked` (junctions and links unlinked inside the worktree before the delete).
+- `list` adds `locked=true|false`; `changed-files=unknown` when git status fails there.
 - `remove` keeps the branch when it is not merged into `--base` (`branchKept`), does not exist, or `git branch -d`
   refuses (`deleteError`, e.g. merged into `--base` but not into the repo's current HEAD).
 
 ## Windows notes
-`scripts/worktree.mjs remove` already unlinks a node_modules junction first and empties long paths; for anything
+`scripts/worktree.mjs remove` already unlinks every junction inside the worktree first and empties long paths; for anything
 else see the windows-dev-env skill. A site repo without its own node_modules: `add --node-modules copy
 --node-modules-from <repo with the same packages>`.
