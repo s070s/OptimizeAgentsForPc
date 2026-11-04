@@ -229,6 +229,24 @@ test('bootstrap runs from a repo without plugins.json', { skip: noPwsh }, () => 
   assert.match(result.output, /summary: /);
 });
 
+test('bootstrap asks only for the secret env values this PC has not set, and never prints a value', { skip: noPwsh }, () => {
+  const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const setKey = `OCP_TEST_SET_${suffix}`;
+  const missingKey = `OCP_TEST_MISSING_${suffix}`;
+  const secretValue = `value-${suffix}`;
+  const repoDir = newMinimalRepo('secret-repo', [setKey, missingKey]);
+  const targetConfigDir = newConfigDir('secret-config');
+  fs.writeFileSync(path.join(targetConfigDir, 'settings.json'), `${JSON.stringify({ env: { [setKey]: secretValue } })}\n`);
+  // the second run leaves settings.json unchanged and must still name the missing key
+  for (const run of ['first', 'second']) {
+    const result = runBootstrapFrom(repoDir, targetConfigDir);
+    assert.equal(result.status, 0, `${run}: ${result.output}`);
+    assert.match(result.output, new RegExp(`set the env value "${missingKey}"`), `${run}: ${result.output}`);
+    assert.doesNotMatch(result.output, new RegExp(`set the env value "${setKey}"`), `${run}: ${result.output}`);
+    assert.ok(!result.output.includes(secretValue), `${run}: a secret value was printed`);
+  }
+});
+
 // Optional installable items a group brings, with the runtimes and tools its members need, computed here from
 // inventory.json on its own, to check the menu count against.
 function groupInstallCount(inventory, groupId) {

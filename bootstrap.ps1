@@ -509,16 +509,32 @@ function Install-Setting {
         if ($existingText.Trim()) { $existing = $existingText | ConvertFrom-Json -AsHashtable -Depth 50 }
     }
     $merged = Merge-Setting $existing $incoming
+    Add-MissingSecretStep $(if ($merged.Contains('env')) { $merged['env'] })
     $mergedText = ($merged | ConvertTo-Json -Depth 50) + "`n"
     $unchanged = $existingText.Trim() -and (($existing | ConvertTo-Json -Depth 50) -eq ($merged | ConvertTo-Json -Depth 50))
     if ($unchanged) { Write-Output 'unchanged: settings.json'; return }
     Backup-File $targetPath
     if (-not $DryRun) { Write-Utf8LfFile $targetPath $mergedText }
     Write-Output "$(if ($existingText) { 'merged' } else { 'created' }): settings.json"
+}
+
+function Test-EnvValueSet($Environment, [string]$Name) {
+    if ($Environment -is [System.Collections.IDictionary] -and $Environment.Contains($Name) -and "$($Environment[$Name])") { return $true }
+    foreach ($scope in @('User', 'Machine')) {
+        if ([Environment]::GetEnvironmentVariable($Name, $scope)) { return $true }
+    }
+    return $false
+}
+
+# A step for each secret env value sync.ps1 left out of the repo that this PC has not set yet, in settings.json env
+# or as a user or machine environment variable. Only names are printed, never values.
+function Add-MissingSecretStep($Environment) {
     $metaPath = Join-Path $Source 'settings.meta.json'
-    if (Test-Path -LiteralPath $metaPath) {
-        $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
-        foreach ($name in @($meta['secretEnvKeys'])) { $ManualSteps.Add("set the env value `"$name`" again (settings.json env, or a user environment variable); it was never exported") }
+    if (-not (Test-Path -LiteralPath $metaPath)) { return }
+    $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
+    foreach ($name in @($meta['secretEnvKeys'] | Where-Object { $_ })) {
+        if (Test-EnvValueSet $Environment $name) { continue }
+        $ManualSteps.Add("set the env value `"$name`" (settings.json env, or a user environment variable); sync.ps1 keeps secret values out of the repo")
     }
 }
 
