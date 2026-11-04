@@ -14,9 +14,10 @@
 
 ## Temp folders and antivirus
 - Real-time scanning of `%TEMP%` makes folder renames take seconds; e2e flows that create sites time out.
-- Override (PowerShell): `$env:TEMP = $env:TMP = "$env:TEMP\claude\browser-profiles"; New-Item -ItemType Directory -Force $env:TEMP`
-  (Git Bash: `export TEMP=/tmp/claude/browser-profiles TMP=/tmp/claude/browser-profiles`).
-- A persistent profile lives only under `<temp>/browser-profiles/persistent/<project>-<purpose>`; the sweep hook cleans leftovers.
+- Build/test override, only into the project's AV-excluded work folder (profile): `$env:TEMP = $env:TMP = "<excluded folder>\tmp-<id>"; New-Item -ItemType Directory -Force $env:TEMP`
+  (Git Bash: `export TEMP=... TMP=...`). Delete the folder after the run. A folder under `%TEMP%` is still scanned.
+- Test browsers always get `TEMP`/`TMP` = `<temp>/browser-profiles` (PowerShell `"$env:TEMP\claude\browser-profiles"`);
+  a persistent profile lives only under `<temp>/browser-profiles/persistent/<project>-<purpose>`; the sweep hook cleans leftovers.
 
 ## node_modules for worktrees
 | need | method | can build/dev? |
