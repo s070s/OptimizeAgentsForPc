@@ -2,7 +2,7 @@
 // attributes (aria-label/alt/title/placeholder), image sources, page title, :root CSS variables, page backgrounds,
 // the computed colours (text, background, borders, SVG fill/stroke, shadows, outlines, underlines) and fonts (family,
 // weight, size/line-height, style, alignment) of every meaningful element, and a layout signal (each visible element's
-// left edge and width, plus the page height). It is not a pixel compare: look at the --shots pairs for layout changes.
+// left edge, top edge and width, plus the page height). It is not a pixel compare: look at the --shots pairs for layout changes.
 // Live pages load with GET only, same-host requests only and no trackers (nothing is sent anywhere); successful live
 // grabs are cached per job (a failed one is never cached).
 // Usage: node page-compare.mjs --live <url> --local <url> --out <folder> [--sitemap <url|file>] [--prefixes /el,/en]
@@ -12,10 +12,11 @@
 // identical; exit 1 on any difference, a page that did not load (status 0 or 4xx/5xx), or an empty page list.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { compare } from "./compare.mjs";
 import { guardContext, launchBrowser, pagePaths, readArguments, visit } from "./browser.mjs";
 
 const SETTLE_MS = 1200; // let carousels/fonts settle after network idle
-const SCHEMA = 2; // bump when collect() changes, so older live caches are fetched again
+const SCHEMA = 3; // bump when collect() changes, so older live caches are fetched again
 const options = readArguments(process.argv.slice(2));
 if (!options.live || !options.local || !options.out) { console.error("usage: --live <url> --local <url> --out <folder>"); process.exit(2); }
 const live = String(options.live).replace(/\/$/, "");
@@ -52,7 +53,7 @@ function collect() {
     if (style.outlineStyle !== "none") props.outline = style.outlineColor;
     if (style.textDecorationLine !== "none") props.deco = style.textDecorationColor;
     const rect = element.getBoundingClientRect();
-    rows.push({ key: `${tag}|${label.slice(0, 50)}|${normalise(element.innerText ?? "").slice(0, 40)}`, visible: isVisible(element), props, box: `x${Math.round(rect.left)} w${Math.round(rect.width)}` });
+    rows.push({ key: `${tag}|${label.slice(0, 50)}|${normalise(element.innerText ?? "").slice(0, 40)}`, visible: isVisible(element), props, box: `x${Math.round(rect.left)} y${Math.round(rect.top + window.scrollY)} w${Math.round(rect.width)}` });
   }
   const lines = document.body.innerText.split("\n").map(normalise).filter(Boolean);
   const attributes = [...document.querySelectorAll("[aria-label],[alt],[title],[placeholder]")].map((element) => `${element.tagName.toLowerCase()}:${element.getAttribute("aria-label") ?? ""}|${element.getAttribute("alt") ?? ""}|${element.getAttribute("title") ?? ""}|${element.getAttribute("placeholder") ?? ""}`);
@@ -87,88 +88,39 @@ async function grab(browser, base, path, width, shotFile) {
   return data;
 }
 
-function indexRows(rows) {
-  const map = new Map();
-  for (const row of rows) { const count = map.get(row.key + "#count") || 0; map.set(row.key + "#count", count + 1); map.set(`${row.key}#${count}`, row); }
-  return map;
-}
-
-function styleSets(rows) {
-  const sets = {};
-  for (const row of rows) if (row.visible) for (const [name, value] of Object.entries(row.props)) {
-    if (name === "bgimg") continue;
-    const group = /^b[TRBL]$/.test(name) ? "border" : name;
-    (sets[group] ??= new Set()).add(value);
-  }
-  return sets;
-}
-
-function compare(path, width, before, after) {
-  const result = { path, width, status: before.status === after.status ? "same" : [before.status, after.status], title: before.title === after.title ? "same" : [before.title, after.title] };
-  result.loaded = loaded(before.status) && loaded(after.status);
-  const beforeLines = new Set(before.lines); const afterLines = new Set(after.lines);
-  result.textOnlyLive = before.lines.filter((line) => !afterLines.has(line));
-  result.textOnlyLocal = after.lines.filter((line) => !beforeLines.has(line));
-  const beforeAttributes = new Set(before.attributes); const afterAttributes = new Set(after.attributes);
-  result.attrOnlyLive = [...beforeAttributes].filter((attribute) => !afterAttributes.has(attribute));
-  result.attrOnlyLocal = [...afterAttributes].filter((attribute) => !beforeAttributes.has(attribute));
-  result.background = before.bodyBg === after.bodyBg && before.htmlBg === after.htmlBg ? "same" : [before.bodyBg, after.bodyBg, before.htmlBg, after.htmlBg];
-  result.variableDiffs = [];
-  for (const name of new Set([...Object.keys(before.rootVariables), ...Object.keys(after.rootVariables)])) if (before.rootVariables[name] !== after.rootVariables[name]) result.variableDiffs.push(`${name}: ${before.rootVariables[name]} -> ${after.rootVariables[name]}`);
-  const beforeRows = indexRows(before.rows); const afterRows = indexRows(after.rows);
-  result.styleDiffs = []; result.layoutDiffs = []; let unmatched = 0;
-  if (layout && before.height !== after.height) result.layoutDiffs.push(`page height ${before.height} -> ${after.height}`);
-  for (const [key, row] of beforeRows) {
-    if (key.endsWith("#count")) continue;
-    const other = afterRows.get(key);
-    if (!other) { if (row.visible) unmatched++; continue; }
-    if (!(row.visible || other.visible)) continue;
-    for (const name of new Set([...Object.keys(row.props), ...Object.keys(other.props)])) {
-      if (row.props[name] !== other.props[name]) result.styleDiffs.push(`${key} [${name}] ${row.props[name]} -> ${other.props[name]}`);
-    }
-    if (layout && row.box !== other.box) result.layoutDiffs.push(`${key} ${row.box} -> ${other.box}`);
-  }
-  result.unmatchedLiveVisible = unmatched; // elements whose key changed; their text shows up in the text diff
-  const beforeSets = styleSets(before.rows); const afterSets = styleSets(after.rows);
-  result.styleSetDiff = {};
-  for (const name of new Set([...Object.keys(beforeSets), ...Object.keys(afterSets)])) {
-    const a = beforeSets[name] ?? new Set(); const b = afterSets[name] ?? new Set();
-    const onlyLive = [...a].filter((value) => !b.has(value)); const onlyLocal = [...b].filter((value) => !a.has(value));
-    if (onlyLive.length || onlyLocal.length) result.styleSetDiff[name] = { onlyLive, onlyLocal };
-  }
-  result.identical = result.loaded && result.status === "same" && result.title === "same" && result.background === "same" && !result.textOnlyLive.length && !result.textOnlyLocal.length && !result.attrOnlyLive.length && !result.attrOnlyLocal.length && !result.variableDiffs.length && !result.styleDiffs.length && !result.layoutDiffs.length && !Object.keys(result.styleSetDiff).length;
-  return result;
-}
-
 const safeName = (path) => path.replace(/[^a-z0-9]+/gi, "_") || "root";
 const browser = await launchBrowser();
-const report = [];
-for (const path of paths) for (const width of widths) {
-  const cacheFile = join(out, "livecache", `${safeName(path)}-${width}-${scheme}.json`);
-  let before = null;
-  if (existsSync(cacheFile) && !options["refresh-live"]) {
-    try { before = JSON.parse(readFileSync(cacheFile, "utf8")); } catch { before = null; }
-    if (!before || before.schema !== SCHEMA || !loaded(before.status)) before = null; // old format or a failed grab: fetch again
+// Closed in finally, so a failed page never leaves the browser (and its profile folder) behind.
+try {
+  const report = [];
+  for (const path of paths) for (const width of widths) {
+    const cacheFile = join(out, "livecache", `${safeName(path)}-${width}-${scheme}.json`);
+    let before = null;
+    if (existsSync(cacheFile) && !options["refresh-live"]) {
+      try { before = JSON.parse(readFileSync(cacheFile, "utf8")); } catch { before = null; }
+      if (!before || before.schema !== SCHEMA || !loaded(before.status)) before = null; // old format or a failed grab: fetch again
+    }
+    if (!before) { before = await grab(browser, live, path, width); if (loaded(before.status)) writeFileSync(cacheFile, JSON.stringify(before)); }
+    const after = await grab(browser, local, path, width);
+    const result = compare(path, width, before, after, { layout });
+    if (!result.identical && result.loaded && options.shots) {
+      const shotBase = join(String(options.shots), `${safeName(path)}-${width}`);
+      await grab(browser, live, path, width, `${shotBase}-before.png`); // a fresh live grab, not the cached one
+      await grab(browser, local, path, width, `${shotBase}-after.png`);
+    }
+    report.push(result);
+    const failed = (side, data) => (loaded(data.status) ? "" : ` ${side}=${data.status || "no answer"}${data.error ? ` (${data.error})` : ""}`);
+    const loadNote = result.loaded ? "" : `  NOT LOADED:${failed("live", before)}${failed("local", after)}`;
+    const statusNote = result.loaded && result.status !== "same" ? `  HTTP live=${before.status} local=${after.status}` : "";
+    const missingNote = after.status === 404 ? " (page missing in the build — is the output folder complete?)" : "";
+    console.log(`${result.identical ? "same" : result.loaded ? "DIFF" : "FAIL"}  ${path}@${width}${loadNote}${statusNote}${missingNote}  text=${result.textOnlyLive.length}/${result.textOnlyLocal.length} attr=${result.attrOnlyLive.length}/${result.attrOnlyLocal.length} styles=${result.styleDiffs.length} layout=${result.layoutDiffs.length} vars=${result.variableDiffs.length} sets=${Object.keys(result.styleSetDiff).join(",") || "-"}`);
   }
-  if (!before) { before = await grab(browser, live, path, width); if (loaded(before.status)) writeFileSync(cacheFile, JSON.stringify(before)); }
-  const after = await grab(browser, local, path, width);
-  const result = compare(path, width, before, after);
-  if (!result.identical && result.loaded && options.shots) {
-    const shotBase = join(String(options.shots), `${safeName(path)}-${width}`);
-    await grab(browser, live, path, width, `${shotBase}-before.png`); // a fresh live grab, not the cached one
-    await grab(browser, local, path, width, `${shotBase}-after.png`);
-  }
-  report.push(result);
-  const failed = (side, data) => (loaded(data.status) ? "" : ` ${side}=${data.status || "no answer"}${data.error ? ` (${data.error})` : ""}`);
-  const loadNote = result.loaded ? "" : `  NOT LOADED:${failed("live", before)}${failed("local", after)}`;
-  const statusNote = result.loaded && result.status !== "same" ? `  HTTP live=${before.status} local=${after.status}` : "";
-  const missingNote = after.status === 404 ? " (page missing in the build — is the output folder complete?)" : "";
-  console.log(`${result.identical ? "same" : result.loaded ? "DIFF" : "FAIL"}  ${path}@${width}${loadNote}${statusNote}${missingNote}  text=${result.textOnlyLive.length}/${result.textOnlyLocal.length} attr=${result.attrOnlyLive.length}/${result.attrOnlyLocal.length} styles=${result.styleDiffs.length} layout=${result.layoutDiffs.length} vars=${result.variableDiffs.length} sets=${Object.keys(result.styleSetDiff).join(",") || "-"}`);
+  const identical = report.filter((result) => result.identical).length;
+  const notLoaded = report.filter((result) => !result.loaded).length;
+  const detailFile = join(out, `${options.label ?? "compare"}.json`);
+  writeFileSync(detailFile, JSON.stringify(report, null, 1));
+  console.log(`${identical}/${report.length} identical${notLoaded ? `, ${notLoaded} NOT LOADED (not a pass)` : ""} (${paths.length} pages × ${widths.length} widths, ${scheme}${layout ? "" : ", layout not compared"}); details: ${detailFile}`);
+  process.exitCode = report.length > 0 && identical === report.length ? 0 : 1;
+} finally {
+  await browser.close();
 }
-await browser.close();
-const identical = report.filter((result) => result.identical).length;
-const notLoaded = report.filter((result) => !result.loaded).length;
-const detailFile = join(out, `${options.label ?? "compare"}.json`);
-writeFileSync(detailFile, JSON.stringify(report, null, 1));
-console.log(`${identical}/${report.length} identical${notLoaded ? `, ${notLoaded} NOT LOADED (not a pass)` : ""} (${paths.length} pages × ${widths.length} widths, ${scheme}${layout ? "" : ", layout not compared"}); details: ${detailFile}`);
-process.exitCode = report.length > 0 && identical === report.length ? 0 : 1;
