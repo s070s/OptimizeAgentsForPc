@@ -1186,6 +1186,11 @@ function analyzeCommand(command, runsAsScript, context, depth) {
   let name = '';
   if (start < words.length) {
     name = commandName(words[start]);
+    // PowerShell's dot-source operator runs the command after it, as & does: . git stash
+    if (name === '.' && context.dialect === 'powershell' && start + 1 < words.length) {
+      const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], heredocs: [], hereStrings: [] };
+      return analyzeCommand(dotSourced, runsAsScript, context, depth);
+    }
     checkCommand(name, words.slice(start + 1), context);
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
