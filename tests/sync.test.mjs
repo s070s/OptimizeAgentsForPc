@@ -105,6 +105,24 @@ test('sync: leaves out env values whose name or value looks secret and records t
   assert.match(result.output, new RegExp(`${Object.keys(SECRET_ENV).length} secret env key\\(s\\) left out`));
 });
 
+test('sync: replaces the config dir by tokens only as a whole path, not inside a sibling path', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const forward = scratch.configDir.replace(/\\/g, '/');
+  const backslash = scratch.configDir.replace(/\//g, '\\');
+  writeLiveSettings(scratch, {
+    env: { OWN_HOOK: `${forward}/hooks/x.js`, OWN_DIR: backslash, SIBLING: `${forward}-other/x.js`, SIBLING_FILE: `${backslash}.json` },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${forward}/hooks/stop.js"` }] }] },
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(scratch.repoClaude, 'settings.json'));
+  assert.equal(settings.env.OWN_HOOK, '<CFG>/hooks/x.js');
+  assert.equal(settings.env.OWN_DIR, '<CFGW>');
+  assert.equal(settings.env.SIBLING, `${forward}-other/x.js`);
+  assert.equal(settings.env.SIBLING_FILE, `${backslash}.json`);
+  assert.equal(settings.hooks.Stop[0].hooks[0].command, 'node "<CFG>/hooks/stop.js"');
+});
+
 const HOUR_MS = 60 * 60 * 1000;
 
 function setModifiedTime(filePath, millisecondsAgo) {

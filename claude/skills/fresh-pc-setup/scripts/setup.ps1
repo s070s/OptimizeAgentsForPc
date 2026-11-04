@@ -91,13 +91,6 @@ function Get-NeededFirst {
     return @(@($Tools | Where-Object { $_['id'] -in $neededIds }) + @($Tools | Where-Object { $_['id'] -notin $neededIds }))
 }
 
-# winget installs change the registry PATH; runtimes they add (go, dotnet, ruby) must be visible to mise right away.
-function Add-RegistryPathToSession {
-    $registryPath = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-    $missing = @($registryPath -split ';' | Where-Object { $_ -and $_ -notin ($env:Path -split ';') })
-    if ($missing.Count -gt 0) { $env:Path = $env:Path + ';' + ($missing -join ';') }
-}
-
 function Install-WingetPackage {
     param([string]$Id)
     Invoke-Step "winget $($WingetInstallArguments -join ' ') $Id" {
@@ -181,6 +174,7 @@ foreach ($tool in @($notInstallable | Where-Object { $_['kind'] -eq 'reference' 
 }
 
 foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'winget' })) { Install-WingetPackage $tool['package'] }
+# runtimes winget added (go, dotnet, ruby) must be visible to mise right away
 Add-RegistryPathToSession
 
 $miseTools = @(Get-NeededFirst @($selected | Where-Object { $_['kind'] -eq 'mise' }))

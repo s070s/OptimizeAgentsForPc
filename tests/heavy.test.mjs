@@ -16,6 +16,10 @@ const SESSION_START = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'session-star
 const RUN_TIMEOUT_MS = 60000;
 const NO_SLOT_EXIT_CODE = 75;
 const DEAD_PID = 999991;
+const USAGE_EXIT_CODE = 2;
+const START_FAILED_EXIT_CODE = 127;
+const HOUR_MS = 60 * 60 * 1000;
+const MAX_DURATION_LINES = 2000;
 
 let testDir;
 let tempDir;
@@ -104,6 +108,30 @@ test('heavy: removes stale locks and leaves none behind', async () => {
   }
 });
 
+// A node process that only waits, standing in for an unrelated node program that got a dead job's PID.
+function startIdleNode(seconds) {
+  const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${seconds * 1000})`], { stdio: 'ignore', windowsHide: true });
+  const done = new Promise(resolve => child.on('close', resolve));
+  return { child, done };
+}
+
+test('heavy: a lock whose PID now belongs to another node process does not hold the slot', async () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  const idle = startIdleNode(30);
+  try {
+    // the dead owner started long before this node process did
+    const lockPath = path.join(lockDir(), `${idle.child.pid}.lock`);
+    fs.writeFileSync(lockPath, JSON.stringify({ ownerPid: idle.child.pid, startedAt: Date.now() - HOUR_MS, takenAt: 1, running: true }));
+    const result = runHeavy(['--', 'echo ran'], { HEAVY_MAX_WAIT_MS: '3000' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(!fs.existsSync(lockPath), 'the stale lock should be removed');
+  } finally {
+    idle.child.kill();
+    await idle.done;
+  }
+});
+
 test('heavy: a second job waits for the only slot, and gives up with 75 after the wait limit', async () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
   const first = spawn(process.execPath, [HEAVY, '--', 'sleep 8'], { env: testEnvironment(), stdio: 'ignore' });
@@ -142,6 +170,80 @@ test('heavy: names each log after its own job, so jobs started together never sh
   assert.notEqual(logPaths[0], logPaths[1]);
   assert.match(fs.readFileSync(logPaths[0], 'utf8'), /first/);
   assert.match(fs.readFileSync(logPaths[1], 'utf8'), /second/);
+});
+
+// Waits until a heavy job's lock says its job runs.
+async function waitForRunningLock(pid) {
+  const lockPath = path.join(lockDir(), `${pid}.lock`);
+  const deadline = Date.now() + RUN_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      if (JSON.parse(fs.readFileSync(lockPath, 'utf8')).running === true) return;
+    } catch {
+      // not written yet
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`the job of heavy.mjs ${pid} never started`);
+}
+
+test('heavy: the CPU check holds a job back only while no other heavy job runs', async () => {
+  writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
+  // a 0 % limit: every CPU sample counts as busy
+  const busyPc = { HEAVY_CPU_LIMIT_PERCENT: '0', HEAVY_MAX_WAIT_MS: '1500' };
+  const alone = runHeavy(['--', 'echo never'], busyPc);
+  assert.equal(alone.status, NO_SLOT_EXIT_CODE, alone.stdout + alone.stderr);
+  assert.match(alone.stdout, /CPU at/);
+  const first = startHeavy(['--', 'sleep 6']);
+  try {
+    await waitForRunningLock(first.pid);
+    const second = runHeavy(['--', 'echo second-ran'], busyPc);
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.match(second.stdout, /second-ran/);
+  } finally {
+    const { code, output } = await first.done;
+    assert.equal(code, 0, output);
+  }
+});
+
+test('heavy: an unknown option or a missing -- is a usage error, not part of the command', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  for (const args of [['--pwsh', 'Write-Output', 'x'], ['--bogus', '--', 'echo hi'], ['--'], []]) {
+    const result = runHeavy(args);
+    assert.equal(result.status, USAGE_EXIT_CODE, `${args.join(' ')}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /usage: node heavy\.mjs/);
+  }
+});
+
+test('heavy: a shell that cannot start gives exit 127 and says why', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const emptyBin = path.join(testDir, 'empty-bin');
+  fs.mkdirSync(emptyBin, { recursive: true });
+  // Windows names it Path; drop every spelling so pwsh cannot be found
+  const env = Object.fromEntries(Object.entries(testEnvironment()).filter(([name]) => name.toUpperCase() !== 'PATH'));
+  env.Path = emptyBin;
+  const result = spawnSync(process.execPath, [HEAVY, '--pwsh', '--', 'Write-Output never'], { env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+  assert.equal(result.status, START_FAILED_EXIT_CODE, result.stdout + result.stderr);
+  assert.match(result.stdout, /could not start pwsh/);
+});
+
+test('heavy: durations.jsonl keeps the last lines and no command line', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const durationsPath = path.join(tempDir, 'claude', 'durations.jsonl');
+  // lines as an older heavy.mjs wrote them, with the whole command line
+  const olderLine = JSON.stringify({ at: '2026-01-01T00:00:00.000Z', command: 'deploy --token=older-secret-value', seconds: 1, exitCode: 0 });
+  fs.writeFileSync(durationsPath, `${olderLine}\n`.repeat(MAX_DURATION_LINES + 5));
+  const result = runHeavy(['--', 'echo', 'newer-secret-value']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const text = fs.readFileSync(durationsPath, 'utf8');
+  assert.doesNotMatch(text, /secret-value/);
+  const lines = text.trim().split('\n');
+  assert.equal(lines.length, MAX_DURATION_LINES);
+  assert.equal(JSON.parse(lines[0]).program, 'deploy');
+  const newest = JSON.parse(lines.at(-1));
+  assert.equal(newest.program, 'echo');
+  assert.match(newest.commandHash, /^[0-9a-f]{12}$/);
+  assert.equal(newest.exitCode, 0);
 });
 
 test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {

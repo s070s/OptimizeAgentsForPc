@@ -107,27 +107,6 @@ function Add-UnlistedPlugin($Inventory, $PluginList) {
     }
 }
 
-function Get-GroupMember($Inventory, [string]$GroupId) {
-    return @(Get-InventoryItem $Inventory | Where-Object {
-            $_['tier'] -eq 'optional' -and $_.Contains('groups') -and $GroupId -in $_['groups'] -and (Test-InstallableItem $_)
-        })
-}
-
-# Menu entries: groups with something to install, then optional items without a group.
-function Get-MenuEntry($Inventory) {
-    $entries = [System.Collections.Generic.List[object]]::new()
-    foreach ($group in @($Inventory['groups'])) {
-        $memberCount = @(Get-GroupMember $Inventory $group['id']).Count
-        if ($memberCount -eq 0) { continue }
-        $entries.Add([ordered]@{ name = $group['id']; text = "$($group['title']) ($memberCount to install)" })
-    }
-    $ungrouped = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and -not $_.Contains('groups') })
-    foreach ($item in $ungrouped) {
-        $entries.Add([ordered]@{ name = Get-PluginName $item['id']; text = $item['why'] })
-    }
-    return , $entries
-}
-
 function Test-InteractiveConsole {
     if ([Console]::IsInputRedirected) { return $false }
     return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' })
@@ -334,8 +313,8 @@ function Install-Toolkit {
     $PSNativeCommandUseErrorActionPreference = $false
     & pwsh @arguments
     if ($LASTEXITCODE -ne 0) { $Issues.Add("toolkit: setup.ps1 exited with $LASTEXITCODE (see its output above)") }
-    # New installs changed the registry PATH; this process keeps its old PATH unless refreshed.
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    # New installs changed the registry PATH; this process keeps its old PATH unless refreshed (keeping its own entries).
+    Add-RegistryPathToSession
 }
 
 function Install-ConfigFile {
@@ -410,12 +389,29 @@ function Merge-UniqueList($Existing, $Incoming) {
     return , $list
 }
 
+function Test-OwnHookHandler($Handler) {
+    return $Handler -is [System.Collections.IDictionary] -and $Handler.Contains('command') -and "$($Handler['command'])".Contains($OwnHookPattern)
+}
+
 function Test-OwnHookEntry($Entry) {
     if ($Entry -isnot [System.Collections.IDictionary] -or -not $Entry.Contains('hooks')) { return $false }
-    foreach ($handler in @($Entry['hooks'])) {
-        if ($handler -is [System.Collections.IDictionary] -and $handler.Contains('command') -and "$($handler['command'])".Contains($OwnHookPattern)) { return $true }
+    return @(@($Entry['hooks']) | Where-Object { Test-OwnHookHandler $_ }).Count -gt 0
+}
+
+# The hook entries without the repo's own handlers: an entry that also holds the PC's own handlers keeps those, and
+# an entry left with no handler goes.
+function Select-ForeignHookEntry($Entries) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Entries)) {
+        if ($null -eq $entry) { continue }
+        if (-not (Test-OwnHookEntry $entry)) { $kept.Add($entry); continue }
+        $handlers = @(@($entry['hooks']) | Where-Object { -not (Test-OwnHookHandler $_) })
+        if ($handlers.Count -eq 0) { continue }
+        $copy = Merge-Dictionary $entry ([ordered]@{})
+        $copy['hooks'] = $handlers
+        $kept.Add($copy)
     }
-    return $false
+    return , $kept
 }
 
 function Select-KeptAskRule($Rules) {
@@ -441,18 +437,18 @@ function Select-ChosenPlugin($EnabledPlugins) {
     return $EnabledPlugins
 }
 
-# The repo's own hook entries replace earlier copies of themselves, also in events the repo no longer defines (they
-# would run a retired or moved hook file); every other hook entry stays.
+# The repo's own hook handlers replace earlier copies of themselves, also in events the repo no longer defines (they
+# would run a retired or moved hook file); every other handler stays, also one that shares an entry with a repo one.
 function Merge-HookSetting($Existing, $Incoming) {
     $hooks = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($eventName in @($hooks.Keys | Where-Object { -not $Incoming.Contains($_) })) {
         $entries = @($hooks[$eventName])
-        $kept = @($entries | Where-Object { -not (Test-OwnHookEntry $_) })
-        if ($kept.Count -eq $entries.Count) { continue }
+        if (@($entries | Where-Object { Test-OwnHookEntry $_ }).Count -eq 0) { continue }
+        $kept = Select-ForeignHookEntry $entries
         if ($kept.Count -eq 0) { $hooks.Remove($eventName) } else { $hooks[$eventName] = $kept }
     }
     foreach ($eventName in @($Incoming.Keys)) {
-        $kept = @(@($(if ($hooks.Contains($eventName)) { $hooks[$eventName] })) | Where-Object { -not (Test-OwnHookEntry $_) })
+        $kept = Select-ForeignHookEntry $(if ($hooks.Contains($eventName)) { $hooks[$eventName] })
         $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
     }
     return $hooks
@@ -513,16 +509,32 @@ function Install-Setting {
         if ($existingText.Trim()) { $existing = $existingText | ConvertFrom-Json -AsHashtable -Depth 50 }
     }
     $merged = Merge-Setting $existing $incoming
+    Add-MissingSecretStep $(if ($merged.Contains('env')) { $merged['env'] })
     $mergedText = ($merged | ConvertTo-Json -Depth 50) + "`n"
     $unchanged = $existingText.Trim() -and (($existing | ConvertTo-Json -Depth 50) -eq ($merged | ConvertTo-Json -Depth 50))
     if ($unchanged) { Write-Output 'unchanged: settings.json'; return }
     Backup-File $targetPath
     if (-not $DryRun) { Write-Utf8LfFile $targetPath $mergedText }
     Write-Output "$(if ($existingText) { 'merged' } else { 'created' }): settings.json"
+}
+
+function Test-EnvValueSet($Environment, [string]$Name) {
+    if ($Environment -is [System.Collections.IDictionary] -and $Environment.Contains($Name) -and "$($Environment[$Name])") { return $true }
+    foreach ($scope in @('User', 'Machine')) {
+        if ([Environment]::GetEnvironmentVariable($Name, $scope)) { return $true }
+    }
+    return $false
+}
+
+# A step for each secret env value sync.ps1 left out of the repo that this PC has not set yet, in settings.json env
+# or as a user or machine environment variable. Only names are printed, never values.
+function Add-MissingSecretStep($Environment) {
     $metaPath = Join-Path $Source 'settings.meta.json'
-    if (Test-Path -LiteralPath $metaPath) {
-        $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
-        foreach ($name in @($meta['secretEnvKeys'])) { $ManualSteps.Add("set the env value `"$name`" again (settings.json env, or a user environment variable); it was never exported") }
+    if (-not (Test-Path -LiteralPath $metaPath)) { return }
+    $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
+    foreach ($name in @($meta['secretEnvKeys'] | Where-Object { $_ })) {
+        if (Test-EnvValueSet $Environment $name) { continue }
+        $ManualSteps.Add("set the env value `"$name`" (settings.json env, or a user environment variable); sync.ps1 keeps secret values out of the repo")
     }
 }
 
@@ -570,7 +582,8 @@ Write-Output "bootstrap $Source -> $ConfigDir$(if ($DryRun) { ' (dry run)' })"
 $inventory = Read-JsonFile $InventoryPath
 if (-not $inventory) { throw "No inventory at $InventoryPath" }
 $pluginsDocument = Read-JsonFile (Join-Path $Source 'plugins.json')
-$pluginList = if ($pluginsDocument) { @($pluginsDocument['plugins']) } else { @() }
+# Without plugins.json an empty list, not $null: `if (...) { } else { @() }` yields $null, and indexing it throws.
+$pluginList = @(if ($pluginsDocument) { $pluginsDocument['plugins'] })
 Add-UnlistedPlugin $inventory $pluginList
 $menuEntries = Get-MenuEntry $inventory
 $ChosenNames = @(Resolve-Selection -Inventory $inventory -MenuEntries $menuEntries -PreviousProfile (Read-JsonFile $PcProfilePath) -SetChoice $Set -OptionalChoice $Optional)

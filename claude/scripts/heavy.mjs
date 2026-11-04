@@ -2,9 +2,14 @@
 // waits for a free heavy slot and a calm PC, runs at below-normal priority, writes the full output to a log in
 // <temp>/claude/logs and prints only a short summary. Usage:
 //   node ~/.claude/scripts/heavy.mjs [--pwsh] -- <command>
-// --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, or
-// 75 when no slot came free within the wait limit.
+// --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
+// slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
+// not be started.
+// The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
+// otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
+// free-RAM floor applies always.
 import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,15 +20,29 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const lib = require(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'cc', 'lib.js'));
 
+// A number from the environment (0 included), else the fallback.
+function numberFromEnvironment(name, fallback) {
+  const value = Number(process.env[name]);
+  return process.env[name] && Number.isFinite(value) ? value : fallback;
+}
+
 // Without a PC profile, assume the safest values bootstrap.ps1 would ever pick.
 const FALLBACK_HEAVY_SLOTS = 1;
 const FALLBACK_RAM_FLOOR_GB = 2;
 const CPU_SAMPLE_MS = 1000;
 // Overridable so tests need not wait minutes, nor depend on how busy the test machine is.
-const CPU_BUSY_LIMIT_PERCENT = Number(process.env.HEAVY_CPU_LIMIT_PERCENT) || 70;
-const POLL_MS = Number(process.env.HEAVY_POLL_MS) || 30 * 1000;
-const MAX_WAIT_MS = Number(process.env.HEAVY_MAX_WAIT_MS) || 5 * 60 * 1000;
+const CPU_BUSY_LIMIT_PERCENT = numberFromEnvironment('HEAVY_CPU_LIMIT_PERCENT', 70);
+const POLL_MS = numberFromEnvironment('HEAVY_POLL_MS', 30 * 1000);
+const MAX_WAIT_MS = numberFromEnvironment('HEAVY_MAX_WAIT_MS', 5 * 60 * 1000);
 const NO_SLOT_EXIT_CODE = 75;
+const USAGE_EXIT_CODE = 2;
+// what shells return for a command they cannot find
+const START_FAILED_EXIT_CODE = 127;
+const KNOWN_OPTIONS = ['--pwsh'];
+const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] -- <command>';
+// A lock's stored owner start time and the one Windows reports differ by the moment node needs to start up.
+const START_TIME_TOLERANCE_MS = 3000;
+const START_TIME_TIMEOUT_MS = 15000;
 const TAIL_LINES = 20;
 const BYTES_PER_GB = 1024 ** 3;
 const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
@@ -34,6 +53,9 @@ const RENAME_RETRY_MS = 50;
 const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
 const LOG_DIR = path.join(lib.TEMP_DIR, 'logs');
 const DURATIONS_FILE = path.join(lib.TEMP_DIR, 'durations.jsonl');
+// durations.jsonl keeps the last lines only; each names the program and a short hash of the command line.
+const MAX_DURATION_LINES = 2000;
+const COMMAND_HASH_LENGTH = 12;
 const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 
 // Quotes one word for the target shell, so `-- printf '%s' "a  b"` keeps its words as they were passed.
@@ -42,13 +64,18 @@ function quoteWord(word, usePwsh) {
   return usePwsh ? `'${word.replace(/'/g, "''")}'` : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
-// One word after -- is a whole command line, used as is; several words are quoted one by one.
+// Options before --, the command after it: one word is a whole command line, used as is; several words are quoted
+// one by one. Without --, an option such as --pwsh would silently become part of the command, so -- is required.
 function parseArguments(argv) {
   const separator = argv.indexOf('--');
-  const options = separator === -1 ? [] : argv.slice(0, separator);
-  const words = separator === -1 ? argv : argv.slice(separator + 1);
+  if (separator === -1) return { error: 'no -- before the command' };
+  const options = argv.slice(0, separator);
+  const unknown = options.filter(option => !KNOWN_OPTIONS.includes(option));
+  if (unknown.length > 0) return { error: `unknown option(s): ${unknown.join(' ')}` };
+  const words = argv.slice(separator + 1);
   const usePwsh = options.includes('--pwsh');
   const command = words.length === 1 ? words[0].trim() : words.map(word => quoteWord(word, usePwsh)).join(' ');
+  if (!command) return { error: 'no command after --' };
   return { usePwsh, command };
 }
 
@@ -79,28 +106,55 @@ function readLock(lockPath) {
   }
 }
 
-// A lock holds while its heavy.mjs still runs. Checking the image (node.exe), not only the PID, keeps a PID
-// Windows reused for another program from holding a slot. A job whose heavy.mjs was killed hard runs on outside
-// any slot (Git Bash's launcher exits, so its real shell cannot be followed); the CPU check still waits for it.
-function lockHolds(lock, images) {
-  return Boolean(lock && images.get(lock.ownerPid) === 'node.exe');
+// This process's start time in ms since 1970, on the clock Windows reports for every process.
+function ownStartTime() {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+// Start time (ms since 1970) of each running process among the PIDs, in one PowerShell call. A PID missing from the
+// result is unknown (the call failed, or the process just ended).
+function startTimes(pids) {
+  const times = new Map();
+  if (pids.length === 0) return times;
+  const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f $_.Id, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true, timeout: START_TIME_TIMEOUT_MS });
+  for (const line of (result.stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().match(/^(\d+) (\d+)$/);
+    if (fields) times.set(Number(fields[1]), Number(fields[2]));
+  }
+  return times;
+}
+
+// A lock holds while its heavy.mjs still runs. Checking the image (node.exe) and the start time, not only the PID,
+// keeps a PID Windows reused for another program, or for another node process, from holding a slot. An unknown
+// start time (a lock from an older heavy.mjs, or the check failed) keeps the lock: a needless wait beats two jobs in
+// one slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real
+// shell cannot be followed); the CPU check still waits for it while no other heavy job runs.
+function lockHolds(lock, images, times) {
+  if (!lock || images.get(lock.ownerPid) !== 'node.exe') return false;
+  if (typeof lock.startedAt !== 'number' || !times.has(lock.ownerPid)) return true;
+  return Math.abs(times.get(lock.ownerPid) - lock.startedAt) <= START_TIME_TOLERANCE_MS;
 }
 
 // Live locks, oldest first; locks of jobs that died without cleaning up are removed.
 function liveLocks() {
   const images = runningImages();
   const locks = [];
+  const others = [];
   for (const name of fs.readdirSync(LOCK_DIR)) {
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
-    if (lock && lock.ownerPid === process.pid) {
-      locks.push(lock);
-    } else if (lockHolds(lock, images)) {
-      locks.push(lock);
-    } else {
-      fs.rmSync(lockPath, { force: true });
-    }
+    if (lock && lock.ownerPid === process.pid) locks.push(lock);
+    else others.push({ lockPath, lock });
+  }
+  // start times only for locks whose PID still runs node.exe: usually none, or the other heavy jobs
+  const nodePids = others.filter(({ lock }) => lock && images.get(lock.ownerPid) === 'node.exe').map(({ lock }) => lock.ownerPid);
+  const times = startTimes(nodePids);
+  for (const { lockPath, lock } of others) {
+    if (lockHolds(lock, images, times)) locks.push(lock);
+    else fs.rmSync(lockPath, { force: true });
   }
   return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
 }
@@ -139,26 +193,34 @@ async function cpuBusyPercent() {
   return total > 0 ? Math.round(100 * (1 - (after.idle - before.idle) / total)) : 0;
 }
 
-// Why the job cannot start now, or null when it can. Takes the lock first, then checks its place in line,
-// so two jobs starting together cannot both take the last slot.
-function slotReason(limits) {
-  const place = liveLocks().findIndex(lock => lock.ownerPid === process.pid);
-  return place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
+// Why the job cannot start now (null when it can), and whether another heavy job is running. Takes the lock first,
+// then checks its place in line, so two jobs starting together cannot both take the last slot.
+function slotState(limits) {
+  const locks = liveLocks();
+  const place = locks.findIndex(lock => lock.ownerPid === process.pid);
+  const reason = place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
+  const otherJobRuns = locks.some(lock => lock.ownerPid !== process.pid && lock.running === true);
+  return { reason, otherJobRuns };
 }
 
 async function waitReason(limits) {
-  const slotBusy = slotReason(limits);
-  if (slotBusy) return slotBusy;
-  const busy = await cpuBusyPercent();
-  if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
+  const slot = slotState(limits);
+  if (slot.reason) return slot.reason;
+  // the CPU check only while no other heavy job runs (see the top of this file)
+  if (!slot.otherJobRuns) {
+    const busy = await cpuBusyPercent();
+    if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
+  }
   const freeGb = os.freemem() / BYTES_PER_GB;
   if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
   // checked again: another job may have taken the slot during the CPU sample
-  return slotReason(limits);
+  return slotState(limits).reason;
 }
 
+// Waits for a slot; once it has one, marks its lock as running, so other jobs skip the CPU check.
 async function takeSlot(lockPath, limits) {
-  await writeLock(lockPath, { ownerPid: process.pid, takenAt: Date.now() });
+  const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false };
+  await writeLock(lockPath, lock);
   const deadline = Date.now() + MAX_WAIT_MS;
   let reason = await waitReason(limits);
   while (reason) {
@@ -167,6 +229,7 @@ async function takeSlot(lockPath, limits) {
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
     reason = await waitReason(limits);
   }
+  await writeLock(lockPath, { ...lock, running: true });
   return null;
 }
 
@@ -178,8 +241,13 @@ function shellFor(usePwsh, command, gitBash) {
   return { program: bash, args: ['-c', command] };
 }
 
+// The program name of a command line, safe for a file name.
+function firstWordOf(command) {
+  return path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+}
+
 function logPathFor(command) {
-  const firstWord = path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+  const firstWord = firstWordOf(command);
   const stamp = lib.localIso(new Date()).replace(/[:]/g, '').replace('T', '-');
   // the PID keeps two jobs started in the same second with the same first word from sharing one log
   return path.join(LOG_DIR, `${stamp}-${process.pid}-${firstWord}.log`);
@@ -225,34 +293,66 @@ function runJob(shell, logPath, onStart) {
     const tail = [];
     const output = tailCollector(tail);
     const errors = tailCollector(tail);
+    let startFailed = false;
     const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     onStart(child);
     child.stdout.on('data', chunk => { log.write(chunk); output.add(chunk); });
     child.stderr.on('data', chunk => { log.write(chunk); errors.add(chunk); });
     child.on('error', error => {
-      errors.add(Buffer.from(`heavy: could not start ${shell.program}: ${error.message}\n`));
+      // a shell that cannot start ends with a negative system error code (-4058); it is reported as 127 instead
+      startFailed = true;
+      const message = `heavy: could not start ${shell.program}: ${error.message}\n`;
+      log.write(message);
+      errors.add(Buffer.from(message));
     });
     child.on('close', (code, signal) => {
       output.finish();
       errors.finish();
       // a job ended by a signal has no exit code; report it the way shells do (128 + signal number)
       const signalNumber = signal ? os.constants.signals[signal] || 0 : 0;
-      const exitCode = code ?? (signalNumber ? 128 + signalNumber : 1);
+      const exitCode = startFailed ? START_FAILED_EXIT_CODE : code ?? (signalNumber ? 128 + signalNumber : 1);
       log.end(() => resolve({ code: exitCode, signal, tail: tail.slice(-TAIL_LINES) }));
     });
   });
 }
 
+function commandHash(command) {
+  return crypto.createHash('sha256').update(command).digest('hex').slice(0, COMMAND_HASH_LENGTH);
+}
+
+// A line from an older heavy.mjs holds the whole command line, which can carry a token or a password: it keeps only
+// the program and the hash. A broken line is dropped.
+function redactedDurationLine(line) {
+  try {
+    const { command, ...rest } = JSON.parse(line);
+    if (typeof command !== 'string') return line;
+    return JSON.stringify({ at: rest.at, program: firstWordOf(command), commandHash: commandHash(command), ...rest });
+  } catch {
+    return null;
+  }
+}
+
+// Keeps the last MAX_DURATION_LINES lines, with older full command lines redacted; rewrites the file only then.
+function trimDurations() {
+  const lines = fs.readFileSync(DURATIONS_FILE, 'utf8').split('\n').filter(Boolean);
+  const hasCommandLines = lines.some(line => line.includes('"command":'));
+  if (lines.length <= MAX_DURATION_LINES && !hasCommandLines) return;
+  const kept = lines.slice(-MAX_DURATION_LINES).map(redactedDurationLine).filter(Boolean);
+  fs.writeFileSync(DURATIONS_FILE, kept.join('\n') + '\n');
+}
+
+// One line per run: the program and a short hash tell repeated runs of one command apart without storing it.
 function recordDuration(command, seconds, code) {
-  const entry = { at: new Date().toISOString(), command, seconds, exitCode: code };
+  const entry = { at: new Date().toISOString(), program: firstWordOf(command), commandHash: commandHash(command), seconds, exitCode: code };
   fs.appendFileSync(DURATIONS_FILE, JSON.stringify(entry) + '\n');
+  trimDurations();
 }
 
 async function main() {
-  const { usePwsh, command } = parseArguments(process.argv.slice(2));
-  if (!command) {
-    console.error('usage: node heavy.mjs [--pwsh] -- <command>');
-    return 2;
+  const { usePwsh, command, error } = parseArguments(process.argv.slice(2));
+  if (error) {
+    console.error(`heavy: ${error}\n${USAGE_TEXT}`);
+    return USAGE_EXIT_CODE;
   }
   for (const directory of [LOCK_DIR, LOG_DIR]) fs.mkdirSync(directory, { recursive: true });
   const limits = readLimits();

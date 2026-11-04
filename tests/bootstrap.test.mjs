@@ -97,9 +97,13 @@ test('bootstrap drops retired rules and env values and keeps the PC\'s own rules
 });
 
 test('bootstrap moves an unchanged file the repo no longer has to a .bak-* copy', { skip: noPwsh }, () => {
-  const manifestPath = path.join(configDir, 'repo-files.json');
+  const targetConfigDir = newConfigDir('retired-file-config');
+  // a first run of its own writes repo-files.json, so this test does not depend on another one
+  const first = runBootstrap(targetConfigDir);
+  assert.equal(first.status, 0, first.output);
+  const manifestPath = path.join(targetConfigDir, 'repo-files.json');
   assert.ok(fs.existsSync(manifestPath), 'the first run should have written repo-files.json');
-  const retiredPath = path.join(configDir, ...RETIRED_REPO_FILE.split('/'));
+  const retiredPath = path.join(targetConfigDir, ...RETIRED_REPO_FILE.split('/'));
   const content = '---\nname: retired-example\ndescription: "gone from the repo"\n---\n';
   fs.mkdirSync(path.dirname(retiredPath), { recursive: true });
   fs.writeFileSync(retiredPath, content);
@@ -107,7 +111,7 @@ test('bootstrap moves an unchanged file the repo no longer has to a .bak-* copy'
   // bootstrap.ps1 keys the manifest by the Windows relative path and stores Get-FileHash's upper-case SHA256
   manifest[RETIRED_REPO_FILE.split('/').join('\\')] = crypto.createHash('sha256').update(content).digest('hex').toUpperCase();
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-  const result = runBootstrap();
+  const result = runBootstrap(targetConfigDir);
   assert.equal(result.status, 0, result.output);
   assert.ok(!fs.existsSync(retiredPath), 'the retired file should be moved away');
   const backups = fs.readdirSync(path.dirname(retiredPath)).filter(name => name.startsWith('SKILL.md.bak-'));
@@ -127,8 +131,11 @@ test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired h
       myOwnKey: 'kept',
       env: { MY_OWN_ENV: 'kept' },
       hooks: {
-        PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) }],
-        Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`)],
+        PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) },
+          // one entry holding the PC's own handler and a repo one: the PC's handler must stay
+          { matcher: 'Edit', hooks: [...userHook('node "C:/mine/mixed.js"').hooks, ...userHook(`node "${ownHookDir}/old-pre-edit.js"`).hooks] }],
+        Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`),
+          { hooks: [...userHook('node "C:/mine/notify-mixed.js"').hooks, ...userHook(`node "${ownHookDir}/retired.js"`).hooks] }],
         PreCompact: [userHook(`node "${ownHookDir}/retired.js"`)],
       },
     };
@@ -142,7 +149,9 @@ test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired h
     assert.ok(preToolUse.includes('node "C:/mine/my-hook.js"'), first.output);
     assert.ok(preToolUse.some(command => command.endsWith('/hooks/cc/pre-bash.js"')), 'the repo\'s own pre-bash hook should be there');
     assert.ok(!preToolUse.some(command => command.includes('old-pre-bash.js')), 'the earlier copy of the repo hook should be gone');
-    assert.deepEqual(hookCommands(settings.hooks.Notification), ['node "C:/mine/notify.js"']);
+    assert.ok(preToolUse.includes('node "C:/mine/mixed.js"'), 'the PC\'s handler in a mixed entry should stay');
+    assert.ok(!preToolUse.some(command => command.includes('old-pre-edit.js')), 'the repo handler in a mixed entry should be gone');
+    assert.deepEqual(hookCommands(settings.hooks.Notification), ['node "C:/mine/notify.js"', 'node "C:/mine/notify-mixed.js"']);
     assert.ok(!Object.prototype.hasOwnProperty.call(settings.hooks, 'PreCompact'), 'an event left with no hooks should be gone');
 
     const before = fileHashes(targetConfigDir);
@@ -195,6 +204,94 @@ test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile'
   assert.equal(fs.readFileSync(profilePath, 'utf8'), 'export EXISTING=1\neval one\neval two\n');
 });
 
+// A scratch repo with only the files bootstrap.ps1 needs (no plugins.json) and a settings.meta.json naming the
+// given secret env keys.
+function newMinimalRepo(name, secretEnvKeys = []) {
+  const repoDir = newConfigDir(name);
+  const scriptsPart = path.join('claude', 'skills', 'fresh-pc-setup');
+  for (const part of ['inventory.json', path.join('scripts', 'inventory.ps1'), path.join('scripts', 'shared.ps1')]) {
+    fs.mkdirSync(path.dirname(path.join(repoDir, scriptsPart, part)), { recursive: true });
+    fs.copyFileSync(path.join(REPO_DIR, scriptsPart, part), path.join(repoDir, scriptsPart, part));
+  }
+  fs.writeFileSync(path.join(repoDir, 'claude', 'settings.json'), '{ "env": { "CI": "true" } }\n');
+  fs.writeFileSync(path.join(repoDir, 'claude', 'settings.meta.json'), `${JSON.stringify({ secretEnvKeys })}\n`);
+  return repoDir;
+}
+
+function runBootstrapFrom(repoDir, targetConfigDir) {
+  return runPwsh(['-File', path.join(REPO_DIR, 'bootstrap.ps1'), '-ConfigDir', targetConfigDir, '-RepoDir', repoDir,
+    '-Set', 'Essentials', '-SkipToolkit', '-SkipPlugins'], targetConfigDir);
+}
+
+test('bootstrap runs from a repo without plugins.json', { skip: noPwsh }, () => {
+  const result = runBootstrapFrom(newMinimalRepo('no-plugins-repo'), newConfigDir('no-plugins-config'));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /summary: /);
+});
+
+test('bootstrap asks only for the secret env values this PC has not set, and never prints a value', { skip: noPwsh }, () => {
+  const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const setKey = `OCP_TEST_SET_${suffix}`;
+  const missingKey = `OCP_TEST_MISSING_${suffix}`;
+  const secretValue = `value-${suffix}`;
+  const repoDir = newMinimalRepo('secret-repo', [setKey, missingKey]);
+  const targetConfigDir = newConfigDir('secret-config');
+  fs.writeFileSync(path.join(targetConfigDir, 'settings.json'), `${JSON.stringify({ env: { [setKey]: secretValue } })}\n`);
+  // the second run leaves settings.json unchanged and must still name the missing key
+  for (const run of ['first', 'second']) {
+    const result = runBootstrapFrom(repoDir, targetConfigDir);
+    assert.equal(result.status, 0, `${run}: ${result.output}`);
+    assert.match(result.output, new RegExp(`set the env value "${missingKey}"`), `${run}: ${result.output}`);
+    assert.doesNotMatch(result.output, new RegExp(`set the env value "${setKey}"`), `${run}: ${result.output}`);
+    assert.ok(!result.output.includes(secretValue), `${run}: a secret value was printed`);
+  }
+});
+
+// Optional installable items a group brings, with the runtimes and tools its members need, computed here from
+// inventory.json on its own, to check the menu count against.
+function groupInstallCount(inventory, groupId) {
+  const items = [...inventory.tools, ...inventory.plugins];
+  const byName = new Map(items.map(item => [item.id.split('@')[0], item]));
+  const pending = items.filter(item => (item.groups || []).includes(groupId)).map(item => item.id.split('@')[0]);
+  const chosen = new Set();
+  while (pending.length > 0) {
+    const name = pending.shift();
+    if (chosen.has(name)) continue;
+    chosen.add(name);
+    const item = byName.get(name);
+    pending.push(...[item.needs || []].flat(), ...(item.with ? [item.with] : []));
+  }
+  const installable = item => item.tier === 'optional' && !['reference', 'included'].includes(item.kind);
+  return {
+    members: items.filter(item => (item.groups || []).includes(groupId) && installable(item)).length,
+    total: [...chosen].filter(name => installable(byName.get(name))).length,
+  };
+}
+
+test('bootstrap\'s menu counts a group\'s needed runtimes in its install count', { skip: noPwsh }, () => {
+  const scripts = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts');
+  const inventoryPath = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'inventory.json');
+  const quoted = text => `'${text.replace(/'/g, "''")}'`;
+  const command = `$ErrorActionPreference = 'Stop'; . ${quoted(path.join(scripts, 'inventory.ps1'))}; `
+    + `$inventory = Get-Content -LiteralPath ${quoted(inventoryPath)} -Raw | ConvertFrom-Json -AsHashtable -Depth 20; `
+    + "foreach ($entry in (Get-MenuEntry $inventory)) { \"$($entry['name'])|$($entry['text'])\" }";
+  const result = runPwsh(['-Command', command]);
+  assert.equal(result.status, 0, result.output);
+  const securityLine = result.output.split(/\r?\n/).find(line => line.startsWith('security|'));
+  const { members, total } = groupInstallCount(readJson(inventoryPath), 'security');
+  assert.ok(total > members, 'the security group should need runtimes outside the group');
+  assert.match(securityLine || '', new RegExp(`\\(${total} to install, ${total - members} of them needed by the group's tools\\)`), result.output);
+});
+
+test('the PATH refresh after installs keeps the session\'s own entries and adds the new registry ones', { skip: noPwsh }, () => {
+  const shared = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'shared.ps1');
+  const command = `$ErrorActionPreference = 'Stop'; . '${shared.replace(/'/g, "''")}'; `
+    + "Join-PathList -SessionPath 'C:\\session-only;C:\\both' -RegistryPath 'c:\\both\\;C:\\new-install;;'";
+  const result = runPwsh(['-Command', command]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.output.trim(), 'C:\\session-only;C:\\both;C:\\new-install');
+});
+
 test('sync.ps1 -DryRun lists its plan and changes nothing in the repo', { skip: noPwsh }, () => {
   const statusBefore = repoStatus();
   const result = runPwsh(['-File', path.join(REPO_DIR, 'sync.ps1'), '-ConfigDir', configDir, '-RepoDir', REPO_DIR, '-DryRun']);
@@ -212,11 +309,24 @@ const analyzerAvailable = pwshAvailable && runPwshQuick('if (Get-Module -ListAva
 test('PSScriptAnalyzer finds no warnings or errors in the PowerShell scripts',
   { skip: analyzerAvailable ? false : 'PSScriptAnalyzer is not installed' }, () => {
     const paths = PS_SCRIPTS.map(script => `'${path.join(REPO_DIR, script).replace(/'/g, "''")}'`).join(',');
-    const command = `$ErrorActionPreference = 'Stop'; $results = @(foreach ($file in @(${paths})) { Invoke-ScriptAnalyzer -Path $file -Severity Warning,Error }); `
+    // CI names the exact version to use (test.yml); without it, the newest one installed
+    const importPinned = 'if ($env:PSSCRIPTANALYZER_VERSION) { Import-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION }; ';
+    const command = `$ErrorActionPreference = 'Stop'; ${importPinned}$results = @(foreach ($file in @(${paths})) { Invoke-ScriptAnalyzer -Path $file -Severity Warning,Error }); `
       + "$results | ForEach-Object { \"$($_.ScriptName):$($_.Line) $($_.RuleName) $($_.Message)\" }; exit $results.Count";
     const result = runPwsh(['-Command', command]);
     assert.equal(result.status, 0, result.output);
   });
+
+test('CI pins its actions to commit SHAs and PSScriptAnalyzer to one version, and runs once per pull request', () => {
+  const workflow = fs.readFileSync(path.join(REPO_DIR, '.github', 'workflows', 'test.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const usesLines = workflow.split('\n').filter(line => /^\s*-?\s*uses:/.test(line));
+  assert.ok(usesLines.length > 0, 'test.yml should use actions');
+  for (const line of usesLines) assert.match(line, /uses:\s*[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, line);
+  assert.match(workflow, /^\s+PSSCRIPTANALYZER_VERSION: \d+\.\d+\.\d+$/m);
+  assert.match(workflow, /Install-Module PSScriptAnalyzer -RequiredVersion \$version/);
+  // a push to a PR branch would run the tests twice (push and pull_request) without the branch filter
+  assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:/m);
+});
 
 // The plugin step (skipped by every other test here) must find its shared helpers. -DryRun writes nothing; a fake
 // `claude` first on PATH answers the list calls with empty JSON.
