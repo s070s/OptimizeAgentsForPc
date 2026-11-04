@@ -20,6 +20,7 @@ Inputs: branch `<br>`, worktree `<wt>`, main checkout `<MAIN>`, implementer's te
 6. `MAIN=<MAIN> bash <skill>/scripts/merge_item.sh <br>`:
    - 0 `MERGED <tip>` -> step 7;
    - 12 `MAIN_MOVED` -> `git rebase main` again (conflicts as in 2), rebuild caches, rerun NEW tests plus any test mentioning a file the new main commits changed (`git diff --name-only <old-main>..main`), retry;
+   - 11 `MISSING_REF <name>` / `MERGE_BASE_FAILED` -> the branch or base does not exist (typo, deleted, wrong `BASE`): do not rebase or retry; report `failed` with the printed line;
    - 10 -> read the printed git error; 13 -> merged, but a machine-local hunk did not re-apply (the file was reset to the committed version): continue with step 7 and report the printed patch path so the owner can restore it.
    Never merge another way; never push; never stage machine-local files.
 7. Verify `git -C <MAIN> log --oneline -1` is the reported tip, then: `git -C <MAIN> worktree remove <wt>` (without `--force`: a refusal means uncommitted files are left; report them instead of discarding); `git -C <MAIN> worktree prune`; `git -C <MAIN> branch -d <br>` (lowercase `-d` refuses unmerged branches: that is the safety net).

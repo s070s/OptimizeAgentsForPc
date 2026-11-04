@@ -88,7 +88,7 @@ function integratePrompt(it, impl) {
 2. Rebuild caches before any test: ${A.CACHE_REBUILD}.
 3. NEW tests (${A.TESTS_NEW}) in every mode; TOUCHED tests (${A.TESTS_TOUCHED}) plus the implementer's list (${listed}). Run them with the parallel runner; judge every line.
 4. Red test: rerun ALONE once; green = load flake (record). Red again: 'git worktree add --detach /tmp/base-${it.id} main', bootstrap it, run the test there, remove it. Red on main = pre-existing (record, do not fix). Green on main = regression: fix at the root in a new commit, rerun. Never weaken an assertion.
-5. Merge ONLY with: ${A.MERGE_ENV} bash ${A.SKILL_SCRIPTS}/merge_item.sh ${br} . Exit 0 = merged. Exit 12 MAIN_MOVED: rebase again, rebuild caches, rerun NEW tests plus tests touched by the new main commits, retry until merged. Exit 10/13: report the printed error.
+5. Merge ONLY with: ${A.MERGE_ENV} bash ${A.SKILL_SCRIPTS}/merge_item.sh ${br} . Exit 0 = merged. Exit 12 MAIN_MOVED: rebase again, rebuild caches, rerun NEW tests plus tests touched by the new main commits, retry until merged. Exit 11 MISSING_REF/MERGE_BASE_FAILED: the branch or base does not exist; do not retry, status failed with the printed line. Exit 10/13: report the printed error.
 6. Verify 'git -C ${A.MAIN} log --oneline -1' shows your tip, THEN (separate commands, never chained to the merge): git -C ${A.MAIN} worktree remove ${wt} (no --force: if it refuses, report the leftover files) ; git -C ${A.MAIN} worktree prune ; git -C ${A.MAIN} branch -d ${br}
 7. Return the structured report; summary = what the ledger needs.`
 }

@@ -192,3 +192,57 @@ test('worktree remove unlinks node_modules junctions at any depth before deletin
   assert.ok(!fs.existsSync(worktree));
   assert.ok(fs.existsSync(path.join(shared, 'keep.txt')), 'the junction target was emptied');
 });
+
+// merge_item.sh with MAIN at a scratch repo; its lock folder goes to TMPDIR in the scratch folder.
+function runMergeItem(repo, branch, extraEnvironment = {}) {
+  const forwardSlashes = text => text.replace(/\\/g, '/');
+  const environment = { ...gitEnvironment, MAIN: forwardSlashes(repo), TMPDIR: forwardSlashes(testDir), ...extraEnvironment };
+  const result = spawnSync(bash, [forwardSlashes(MERGE_ITEM), branch], { encoding: 'utf8', env: environment, timeout: RUN_TIMEOUT_MS });
+  return { code: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+function noBash() {
+  return bash ? false : 'Git Bash was not found next to git';
+}
+
+test('merge_item.sh fast-forwards main to a branch that contains it', { skip: noBash() }, () => {
+  const repo = makeRepo('merge-ok');
+  git(repo, 'switch', '-q', '-c', 'feat/ok');
+  commitFile(repo, 'feature.txt', 'feature\n');
+  git(repo, 'switch', '-q', 'main');
+  const result = runMergeItem(repo, 'feat/ok');
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /^MERGED [0-9a-f]+/m);
+  assert.equal(git(repo, 'rev-parse', 'main'), git(repo, 'rev-parse', 'feat/ok'));
+});
+
+test('merge_item.sh exits 12 MAIN_MOVED when main has commits the branch lacks', { skip: noBash() }, () => {
+  const repo = makeRepo('merge-moved');
+  git(repo, 'switch', '-q', '-c', 'feat/behind');
+  commitFile(repo, 'feature.txt', 'feature\n');
+  git(repo, 'switch', '-q', 'main');
+  commitFile(repo, 'other.txt', 'someone else merged\n');
+  const result = runMergeItem(repo, 'feat/behind');
+  assert.equal(result.code, MAIN_MOVED_EXIT_CODE, result.output);
+  assert.match(result.output, /MAIN_MOVED/);
+});
+
+// A missing ref is no reason to rebase and retry: it must not look like MAIN_MOVED.
+test('merge_item.sh exits 11 MISSING_REF for a branch or base that does not exist', { skip: noBash() }, () => {
+  const repo = makeRepo('merge-missing');
+  const missingBranch = runMergeItem(repo, 'feat/never-created');
+  assert.equal(missingBranch.code, MISSING_REF_EXIT_CODE, missingBranch.output);
+  assert.match(missingBranch.output, /MISSING_REF feat\/never-created/);
+  assert.doesNotMatch(missingBranch.output, /MAIN_MOVED/);
+  const missingBase = runMergeItem(repo, 'main', { BASE: 'trunk' });
+  assert.equal(missingBase.code, MISSING_REF_EXIT_CODE, missingBase.output);
+  assert.match(missingBase.output, /MISSING_REF trunk/);
+});
+
+test('merge_item.sh exits 10 when the main checkout is on another branch', { skip: noBash() }, () => {
+  const repo = makeRepo('merge-wrong-head');
+  git(repo, 'switch', '-q', '-c', 'feat/elsewhere');
+  const result = runMergeItem(repo, 'feat/elsewhere');
+  assert.equal(result.code, MERGE_FAILED_EXIT_CODE, result.output);
+  assert.match(result.output, /not on main/);
+});
