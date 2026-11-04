@@ -70,6 +70,7 @@ $RepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
 $Source = Join-Path $RepoDir 'claude'
 $InventoryPath = Join-Path $Source 'skills\fresh-pc-setup\inventory.json'
 . (Join-Path $Source 'skills\fresh-pc-setup\scripts\inventory.ps1')
+. (Join-Path $Source 'skills\fresh-pc-setup\scripts\shared.ps1')
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
 $MachineRulePath = Join-Path $ConfigDir 'rules\machine.md'
 $ManifestPath = Join-Path $ConfigDir 'repo-files.json'

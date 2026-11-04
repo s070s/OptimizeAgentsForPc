@@ -217,3 +217,18 @@ test('PSScriptAnalyzer finds no warnings or errors in the PowerShell scripts',
     const result = runPwsh(['-Command', command]);
     assert.equal(result.status, 0, result.output);
   });
+
+// The plugin step (skipped by every other test here) must find its shared helpers. -DryRun writes nothing; a fake
+// `claude` first on PATH answers the list calls with empty JSON.
+test('bootstrap: the plugin step runs (dry run, fake claude)', { skip: noPwsh }, () => {
+  const binDir = newConfigDir('fake-claude-bin');
+  fs.writeFileSync(path.join(binDir, 'claude.cmd'), ['@echo off', 'echo []', ''].join('\r\n'));
+  const targetConfigDir = newConfigDir('plugin-dry-run');
+  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, CLAUDE_CONFIG_DIR: targetConfigDir, PATH: `${binDir};${process.env.PATH}` };
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-File', path.join(REPO_DIR, 'bootstrap.ps1'), '-ConfigDir', targetConfigDir,
+    '-Set', 'Essentials', '-SkipToolkit', '-DryRun'], { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS, cwd: REPO_DIR });
+  const output = `${result.stdout || ''}${result.stderr || ''}`;
+  assert.equal(result.status, 0, output);
+  assert.match(output, /--- plugins/);
+  assert.doesNotMatch(output, /not recognized/);
+});
