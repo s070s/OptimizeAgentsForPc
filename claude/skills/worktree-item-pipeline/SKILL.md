@@ -49,8 +49,8 @@ Every agent call sets model and effort (the template's `MODELS`): implement and 
 
 | File | Use |
 |---|---|
-| `scripts/merge_item.sh` | locked, optimistic merge of one rebased branch into the main checkout (env `MAIN`, `LOCAL_FILES`, `MERGE_STYLE=ff|no-ff`) |
-| `scripts/par_run.sh` | run N test commands in parallel in a worktree with per-test locks; refuses the main checkout |
+| `scripts/merge_item.sh` | locked, optimistic merge of one rebased branch into the main checkout (env `MAIN`, `LOCAL_FILES`, `MERGE_STYLE=ff|no-ff`; `LOCAL_FILES` is newline-separated, one path per line, names with spaces are fine, and a space-separated list is read as one path) |
+| `scripts/par_run.sh` | run N test commands in parallel in a worktree with per-test locks; refuses the main checkout; `{}` is replaced by the key as one quoted argument (write `{}` without quotes), and log and lock names carry a checksum of the key |
 | `scripts/item-pipeline.js` | Workflow script template: copy to `<repo>/.claude/workflows/<project>-pipeline.js` (the Workflow tool refuses a `scriptPath` outside the working directory), fill the ADAPTER block, launch with `Workflow({scriptPath, args:[{id,title,notes,agent?,pre?,resume?}]})` |
 | `references/integrator-protocol.md` | the integrator's full steps and report schema |
 | `references/recovery.md` | broken/stale/locked worktrees, lost branches, uncommitted agent work, orphan processes, journals |
