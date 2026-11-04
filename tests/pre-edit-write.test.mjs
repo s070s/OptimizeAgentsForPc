@@ -157,3 +157,29 @@ for (const [name, toolInput, expect] of EDITS) {
     assert.equal(result.status, expect, result.stderr || '(no stderr)');
   });
 }
+
+// NotebookEdit inputs: [name, tool_input fields, expected exit code]. The notebook's cell "a" already holds a noqa.
+const NOTEBOOK = path.join(TEMP_ROOT, 'analysis.ipynb');
+fs.writeFileSync(NOTEBOOK, JSON.stringify({ cells: [{ id: 'a', cell_type: 'code', source: [`x = f()  ${NOQA}\n`] }] }));
+const NOTEBOOK_EDITS = [
+  ['notebook cell gains a noqa', { notebook_path: NOTEBOOK, cell_id: 'b', new_source: `y = g()  ${NOQA}` }, 2],
+  ['notebook cell keeps its noqa', { notebook_path: NOTEBOOK, cell_id: 'a', new_source: `x = f()  ${NOQA}\nz = 1\n` }, 0],
+  ['notebook cell inserted with a noqa', { notebook_path: NOTEBOOK, cell_id: 'a', edit_mode: 'insert', new_source: `x = f()  ${NOQA}` }, 2],
+  ['notebook cell with a test skip', { notebook_path: NOTEBOOK, cell_id: 'a', new_source: PYTEST_SKIP }, 2],
+  ['plain notebook cell', { notebook_path: NOTEBOOK, cell_id: 'a', new_source: 'print(1)\n' }, 0],
+  ['notebook inside node_modules', { notebook_path: path.join(REPO_DIR, 'tests', 'node_modules', 'x.ipynb'), new_source: 'print(1)' }, 2],
+];
+
+for (const [name, toolInput, expect] of NOTEBOOK_EDITS) {
+  test(`${name} -> ${expect}`, () => {
+    const input = { tool_name: 'NotebookEdit', tool_input: toolInput, cwd: REPO_DIR };
+    const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+    assert.equal(result.status, expect, (result.stderr || '').trim() || '(no stderr)');
+  });
+}
+
+test('settings.json runs pre-edit-write.js for NotebookEdit too', () => {
+  const settings = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'claude', 'settings.json'), 'utf8'));
+  const group = settings.hooks.PreToolUse.find(entry => entry.hooks.some(hook => hook.command.includes('pre-edit-write.js')));
+  assert.ok(group.matcher.split('|').includes('NotebookEdit'), group.matcher);
+});

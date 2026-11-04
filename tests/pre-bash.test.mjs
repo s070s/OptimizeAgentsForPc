@@ -1,5 +1,7 @@
 // Runs every case in pre-bash.cases.json through claude/hooks/cc/pre-bash.js and checks its exit code and output.
 // expect: 0 = allowed, 2 = blocked, "ask" = allowed with a confirmation request, "silent" = allowed with no output.
+// Optional: reason = text the block message (or the confirmation reason) must contain, so the case proves which rule
+// fired; cwd = the directory the hook is started in (placeholders allowed), mode = the permission mode.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -59,13 +61,21 @@ function runHook(command, options = {}) {
   return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
 }
 
-function permissionDecision(stdout) {
-  if (stdout.trim() === '') return null;
-  return JSON.parse(stdout).hookSpecificOutput.permissionDecision;
+function hookOutput(stdout) {
+  return stdout.trim() === '' ? null : JSON.parse(stdout).hookSpecificOutput;
 }
 
-function checkResult(result, expect) {
+function permissionDecision(stdout) {
+  const output = hookOutput(stdout);
+  return output ? output.permissionDecision : null;
+}
+
+function checkResult(result, expect, reason) {
   const details = `stderr: ${result.stderr || '(none)'}; stdout: ${result.stdout || '(none)'}`;
+  if (reason !== undefined) {
+    const message = expect === 'ask' ? hookOutput(result.stdout).permissionDecisionReason : result.stderr;
+    assert.ok(message.includes(reason), `expected the message to name "${reason}"; ${details}`);
+  }
   if (expect === 'ask') {
     assert.equal(result.status, 0, details);
     assert.equal(permissionDecision(result.stdout), 'ask', details);
@@ -81,13 +91,27 @@ function checkResult(result, expect) {
 
 for (const testCase of CASES) {
   const command = resolveCommand(testCase.command);
+  const cwd = testCase.cwd === undefined ? undefined : resolveCommand(testCase.cwd);
   const mode = testCase.mode ? ` [${testCase.mode}]` : '';
-  const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`;
-  const skip = command === null ? 'a placeholder has no value on this machine' : false;
+  const where = testCase.cwd ? ` (in ${testCase.cwd})` : '';
+  const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode}${where} -> ${testCase.expect}`;
+  const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
   test(name, { skip }, () => {
-    checkResult(runHook(command, testCase), testCase.expect);
+    checkResult(runHook(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
   });
 }
+
+// A duplicate adds run time and no coverage, and hides which of two copies a later edit was meant for.
+test('pre-bash.cases.json holds no case twice', () => {
+  const seen = new Map();
+  const duplicates = [];
+  CASES.forEach((testCase, index) => {
+    const key = JSON.stringify([testCase.tool, testCase.command, testCase.mode || null, testCase.cwd || null]);
+    if (seen.has(key)) duplicates.push(`case ${index + 1} repeats case ${seen.get(key) + 1}: ${key}`);
+    else seen.set(key, index);
+  });
+  assert.deepEqual(duplicates, []);
+});
 
 const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

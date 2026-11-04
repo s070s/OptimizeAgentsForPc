@@ -1,5 +1,6 @@
 'use strict';
-// PreToolUse for Edit and Write: blocks lockfiles, secret files, generated files and check-silencing code.
+// PreToolUse for Edit, MultiEdit, Write and NotebookEdit: blocks lockfiles, secret files, generated files and
+// check-silencing code.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -16,7 +17,8 @@ const GENERATED_SEGMENTS = new Set(['node_modules', '.next', 'coverage', 'obj'])
 const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/i;
 const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
 const IGNORED_BUT_EDITABLE = /^(CLAUDE\.local\.md|settings\.local\.json)$|\.local\./i;
-const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt']);
+const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt',
+  '.ipynb']);
 // Counted per pattern, so that swapping one silencer for another is still an addition.
 // .skip counts when unconditional: skip(), skip(true, ...), a title string first, or a title then a function
 // (anything but a string). Playwright's conditional skip(condition, 'reason') stays allowed.
@@ -70,7 +72,20 @@ function readCurrentContent(filePath) {
   }
 }
 
+// The current source of a notebook cell; '' when the notebook, the cell or its source cannot be read.
+function readCellSource(notebookPath, cellId) {
+  try {
+    const notebook = JSON.parse(readCurrentContent(notebookPath));
+    const cell = (notebook.cells || []).find(candidate => candidate && candidate.id === cellId);
+    const source = cell ? cell.source : '';
+    return Array.isArray(source) ? source.join('') : String(source || '');
+  } catch {
+    return '';
+  }
+}
+
 // [old, new] text pairs of this tool call: only silencing code that is added counts, an Edit may keep existing one.
+// NotebookEdit replaces (or inserts) one cell: its new_source against that cell's current source.
 function changedTexts(toolInput, filePath) {
   const asText = value => (typeof value === 'string' ? value : '');
   const edits = Array.isArray(toolInput.edits) ? toolInput.edits : [toolInput];
@@ -78,6 +93,10 @@ function changedTexts(toolInput, filePath) {
   const pairs = edits.filter(edit => edit && typeof edit === 'object')
     .map(edit => [asText(edit.old_string), asText(edit.new_string)]);
   if (typeof toolInput.content === 'string') pairs.push([readCurrentContent(filePath), toolInput.content]);
+  if (typeof toolInput.new_source === 'string') {
+    const before = toolInput.edit_mode === 'insert' ? '' : readCellSource(filePath, toolInput.cell_id);
+    pairs.push([before, toolInput.new_source]);
+  }
   return pairs;
 }
 
@@ -140,7 +159,8 @@ function isGenerated(filePath, name) {
 
 lib.main(HOOK, input => {
   const toolInput = lib.field(input, 'tool_input');
-  const filePath = lib.field(toolInput, 'file_path');
+  // NotebookEdit names its file notebook_path
+  const filePath = lib.field(toolInput, 'file_path') || lib.field(toolInput, 'notebook_path');
   if (typeof filePath !== 'string' || filePath === '') return;
   const target = canonical(filePath);
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;

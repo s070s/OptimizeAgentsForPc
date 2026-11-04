@@ -12,6 +12,43 @@ const BUSY_ORPHANS_FILE = path.join(TEMP_DIR, 'busy-orphans.json');
 const SEEN_BUSY_FILE = path.join(TEMP_DIR, 'busy-orphans.seen');
 const BUSY_ORPHANS_NOTE = 'busy orphaned processes left running (not a known leftover, so not stopped; tell the user their PID and name)';
 const DEFAULT_RUN_TIMEOUT_MS = 30000;
+// Each hook's timeout in settings.json (script name plus mode flag): run() ends child processes before Claude Code
+// would kill the hook, which lets the call through and can leave the children running. tests/hook-lib.test.mjs keeps
+// these equal to settings.json.
+const HOOK_TIME_BUDGETS_MS = {
+  'session-start.js': 20000,
+  'sweep.js --report': 30000,
+  'user-prompt-submit.js': 10000,
+  'pre-bash.js': 10000,
+  'sweep.js --quick': 10000,
+  'pre-edit-write.js': 10000,
+  'post-edit-write.js': 60000,
+  'stop.js': 20000,
+  'sweep.js': 60000,
+  // started detached by --quick, so no hook timeout applies; bounded all the same
+  'sweep.js --orphans': 60000,
+};
+// node start-up, output and exit after the last child ends
+const BUDGET_MARGIN_MS = 2000;
+// a child given less time than this could not do anything useful
+const MIN_RUN_MS = 200;
+let deadlineMs = Infinity;
+
+// The hook's time ends `budgetMs` after this process started, less the margin.
+function startTimeBudget(budgetMs) {
+  const processStartMs = Date.now() - process.uptime() * 1000;
+  deadlineMs = processStartMs + budgetMs - BUDGET_MARGIN_MS;
+}
+
+function remainingMs() {
+  return deadlineMs - Date.now();
+}
+
+// 'sweep.js --report' for node sweep.js --report: the script name and its mode flags.
+function budgetKey(argv) {
+  const modes = argv.slice(2).filter(arg => arg.startsWith('--'));
+  return [path.basename(argv[1] || ''), ...modes].join(' ');
+}
 
 function ensureTempDir() {
   fs.mkdirSync(TEMP_DIR, { recursive: true });
@@ -58,15 +95,22 @@ function block(hookName, rule, replacement) {
   process.exit(2);
 }
 
+// cmd expands %NAME% even inside quotes; a % outside them, escaped with ^, reaches the program as a plain %
+// ("100"^%"" is 100%), and the % never pairs with another into a variable name.
 function quoteForCmd(argument) {
-  return /[\s"&|<>^()]/.test(argument) ? `"${argument.replace(/"/g, '""')}"` : argument;
+  if (!/[\s"&|<>^()%]/.test(argument)) return argument;
+  return `"${argument.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
 // Runs a program without a shell; .cmd/.bat files need one, so they get shell: true and quoted arguments.
+// The timeout never reaches past the hook's own (see HOOK_TIME_BUDGETS_MS); without time left nothing runs.
 function run(command, args, options = {}) {
+  // spawnSync takes whole milliseconds only
+  const timeout = Math.floor(Math.min(options.timeout || DEFAULT_RUN_TIMEOUT_MS, remainingMs()));
+  if (timeout < MIN_RUN_MS) return { status: -1, stdout: '', stderr: 'no time left in the hook\'s timeout' };
   const spawnOptions = {
     encoding: 'utf8',
-    timeout: options.timeout || DEFAULT_RUN_TIMEOUT_MS,
+    timeout,
     cwd: options.cwd,
     env: options.env || process.env,
     windowsHide: true,
@@ -131,6 +175,31 @@ function snapshotFilePath(sessionId) {
   return startFile ? startFile.replace(/\.start$/, '.snapshot') : null;
 }
 
+// For files other hooks may read or write at the same moment: the new content goes to a file of its own first and
+// then replaces the old one, so a reader sees the old or the new content, never a part.
+function writeFileAtomic(file, text) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, text);
+  try {
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+// Marks a live session's start and snapshot files as in use: the sweep deletes them only after 7 days untouched.
+function touchSessionFiles(sessionId) {
+  const now = new Date();
+  for (const file of [startFilePath(sessionId), snapshotFilePath(sessionId)]) {
+    try {
+      if (file) fs.utimesSync(file, now, now);
+    } catch {
+      // not written yet
+    }
+  }
+}
+
 // Parses `git status --porcelain -z` output: NUL-separated "XY path" entries, unquoted;
 // a rename or copy is followed by one extra entry holding the old path, which is skipped.
 function parsePorcelainZ(text) {
@@ -191,6 +260,8 @@ function formatDuration(totalSeconds) {
 // Runs a hook body; any error is logged and the hook exits 0 (fail open).
 function main(hookName, handler) {
   try {
+    const budgetMs = HOOK_TIME_BUDGETS_MS[budgetKey(process.argv)];
+    if (budgetMs) startTimeBudget(budgetMs);
     ensureTempDir();
     handler(readInput());
     process.exit(0);
@@ -203,6 +274,7 @@ function main(hookName, handler) {
 module.exports = {
   BUSY_ORPHANS_FILE,
   BUSY_ORPHANS_NOTE,
+  HOOK_TIME_BUDGETS_MS,
   SEEN_BUSY_FILE,
   TEMP_DIR,
   block,
@@ -216,10 +288,14 @@ module.exports = {
   normalizeSlashes,
   readPcProfile,
   readStartSeconds,
+  remainingMs,
   resolveCommand,
   run,
   snapshotFilePath,
   startFilePath,
+  startTimeBudget,
+  touchSessionFiles,
+  writeFileAtomic,
   writeErr,
   writeOut,
 };

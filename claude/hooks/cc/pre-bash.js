@@ -86,9 +86,15 @@ const TEMP_PREFIXES = ['/tmp/claude/', '$tmpc/', '${tmpc}/', '$temp/claude/', '$
   '$tmp/claude/', '${tmp}/claude/', '$env:tmp/claude'];
 // The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/claude/), lowercase.
 const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
-const WRITE_COMMANDS = new Set(['tee', 'set-content', 'out-file', 'add-content']);
+const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content']);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
-const PATH_PARAMETERS = new Set(['-path', '-filepath', '-literalpath']);
+// Parameters of the PowerShell write commands that name the file (with their aliases), and the ones that take any
+// other value, so that value is not taken for the file. Each may be shortened or given as -Name:value.
+const PATH_PARAMETERS = ['-filepath', '-path', '-literalpath', '-pspath', '-lp'];
+const WRITE_VALUE_PARAMETERS = ['-encoding', '-value', '-variable', '-width', '-inputobject', '-filter', '-include',
+  '-exclude', '-credential', '-stream'];
+// cmd's own null device (cmd /c "dir 2>nul"); elsewhere a file named nul is created that Windows cannot delete
+const CMD_NULL_DEVICE = 'nul';
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 // git stash subcommands that only read; every other form (bare git stash included) moves changes away.
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
@@ -169,8 +175,14 @@ const PATTERN_FIRST_COMMANDS = new Map([
   ['jq', { valueFlags: new Set(['-f', '--from-file', '-L', '--indent']), patternFlags: new Set(),
     fileFlags: new Set(['-f', '--from-file']) }],
 ]);
-const PROFILE_TEMP_ASSIGNMENT = /(^|[\s;&|(])(export\s+)?TEMP=("[^"]*browser-profiles[^"]*"|'[^']*browser-profiles[^']*'|[^\s;&|]*browser-profiles)/i;
-const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
+// A browser test run needs both of these pointed at <temp>/browser-profiles, by an assignment before it.
+const PROFILE_VARIABLES = ['TEMP', 'TMP'];
+const PROFILE_FOLDER = /browser-profiles/i;
+// NAME=value (bash, env, export, cmd's set) and PowerShell's $env:NAME=value as one word
+const VARIABLE_ASSIGNMENT = /^(?:\$env:)?([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/i;
+const POWERSHELL_ENV_TARGET = /^\$env:([A-Za-z_][A-Za-z0-9_]*)$/i;
+// Commands whose NAME=value arguments set variables for the rest of the command line
+const EXPORT_COMMANDS = new Set(['export', 'declare', 'typeset']);
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
 const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
@@ -191,6 +203,10 @@ const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri',
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
 // PowerShell list commands (Get-ChildItem and its gci, dir and ls aliases) whose -Recurse walks the tree like fd.
 const POWERSHELL_LIST_COMMANDS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
+// -Depth implies -Recurse; -de is its shortest unambiguous prefix (-di is -Directory)
+const DEPTH_MIN_LENGTH = 3;
+// ls --rec is the shortest prefix GNU ls takes for --recursive (--re could be --reverse)
+const LS_RECURSIVE_MIN_LENGTH = 5;
 const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
 // ps is Get-Process only in PowerShell; in bash it lists every process.
 const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
@@ -227,10 +243,11 @@ const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C'
 
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
-  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
+  // -Recurse:$false turns the switch off
+  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b(?!:\$false\b)/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
   { pattern: /\b(select-string|sls)\b/i, rule: 'Select-String is blocked', use: 'rg' },
   { pattern: /(^|\s)--no-verify\b/i, rule: '--no-verify skips the hooks', use: 'fix the hook failure' },
-  { pattern: /(^|\s)--watch(all)?(?![\w=])|(^|\s)--watch(all)?=(?!false\b)/i, rule: 'watch mode never ends', use: 'run once' },
+  // a --watch word is checked per command (checkCommand), so echo hello --watch stays text
   { pattern: /\bdotnet\s+watch\b/i, rule: 'watch mode never ends', use: 'run once' },
   { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
 ];
@@ -804,9 +821,10 @@ function skipFlags(words, start, valueFlags) {
   return index;
 }
 
-// node [node flags] <...>/heavy.mjs [--pwsh] -- <command>: index of the command (every word after the script when
-// there is no --, as heavy.mjs reads it); -1 when the script is not heavy.mjs. A single word after it is a whole
-// command line in Git Bash or, with --pwsh, PowerShell syntax: it goes to `wrapped`.
+// node [node flags] <...>/heavy.mjs [--pwsh] -- <command>: index of the command; -1 when the script is not heavy.mjs.
+// heavy.mjs refuses a call without --, but the words after the script are still checked as the command then, so a
+// blocked command is never let through by leaving the -- out. A single word after it is a whole command line in Git
+// Bash or, with --pwsh, PowerShell syntax: it goes to `wrapped`.
 function heavyCommandStart(words, index, wrapped) {
   let scriptIndex = index + 1;
   while (scriptIndex < words.length && words[scriptIndex].startsWith('-')) scriptIndex++;
@@ -1026,12 +1044,27 @@ function checkWriteTarget(target, cwd) {
   }
 }
 
-function writeCommandTarget(name, args) {
-  if (name !== 'tee') {
-    const parameterIndex = args.findIndex(arg => PATH_PARAMETERS.has(arg.toLowerCase()));
-    if (parameterIndex >= 0) return args[parameterIndex + 1] || null;
+// Every file a write command writes: bash tee writes each file it names; the PowerShell commands (tee there is
+// Tee-Object) write the value of -FilePath/-Path/-LiteralPath (-FilePath x or -FilePath:x), else their first positional.
+function writeCommandTargets(name, args, dialect) {
+  if (name === 'tee' && dialect !== 'powershell') return args.filter(arg => !arg.startsWith('-'));
+  const named = [];
+  let firstPositional = null;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg.length === 1) {
+      if (firstPositional === null) firstPositional = arg;
+      continue;
+    }
+    const takesPath = PATH_PARAMETERS.some(parameter => psParameterPrefix(arg, parameter));
+    const takesValue = takesPath || WRITE_VALUE_PARAMETERS.some(parameter => psParameterPrefix(arg, parameter));
+    const colon = arg.indexOf(':');
+    let value = colon >= 0 ? arg.slice(colon + 1) : undefined;
+    if (value === undefined && takesValue) value = args[++index];
+    if (takesPath && value !== undefined) named.push(value);
   }
-  return args.find(arg => !arg.startsWith('-')) || null;
+  if (named.length > 0) return named;
+  return firstPositional === null ? [] : [firstPositional];
 }
 
 // The words of a package manager command from its subcommand on: flag values are skipped and
@@ -1422,16 +1455,37 @@ function confirmationReason(name, args) {
   return null;
 }
 
+// The parameter name and its -Name:value value (null without a colon), lower case.
+function splitParameter(word) {
+  const lower = word.toLowerCase();
+  const colon = lower.indexOf(':');
+  return colon < 0 ? { name: lower, value: null } : { name: lower.slice(0, colon), value: lower.slice(colon + 1) };
+}
+
+// Get-ChildItem walks the tree with -Recurse (any prefix, unless -Recurse:$false) or with -Depth above 0.
+function listsRecursively(args) {
+  return args.some((arg, index) => {
+    const { name, value } = splitParameter(arg);
+    if (name.length >= 2 && '-recurse'.startsWith(name)) return value !== '$false';
+    if (name.length < DEPTH_MIN_LENGTH || !'-depth'.startsWith(name)) return false;
+    const depth = value === null ? args[index + 1] : value;
+    return depth !== '0';
+  });
+}
+
 function checkCommand(name, args, context) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
   if (name === 'find') stop('find is blocked', withInstallHint('fd'));
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
-  if (name === 'ls' && shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))) stop('ls -R is blocked', withInstallHint('eza -T'));
+  if (name === 'ls' && (shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))
+    || lowerArgs.some(arg => arg.length >= LS_RECURSIVE_MIN_LENGTH && '--recursive'.startsWith(arg)))) {
+    stop('ls -R is blocked', withInstallHint('eza -T'));
+  }
   if (name === 'dir' && lowerArgs.includes('/s')) stop('dir /s is blocked', withInstallHint('fd'));
-  // PowerShell dir/ls/gci/Get-ChildItem -Recurse (any prefix of -Recurse, any case) walks the tree like Get-ChildItem
-  if (context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name)
-    && args.some(arg => arg.length >= 2 && '-recurse'.startsWith(arg.toLowerCase()))) {
+  // PowerShell dir/ls/gci/Get-ChildItem -Recurse (any prefix, any case, not :$false) or -Depth above 0 walks the
+  // tree like Get-ChildItem
+  if (context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name) && listsRecursively(args)) {
     stop('Get-ChildItem -Recurse is blocked', withInstallHint('fd'));
   }
   if (['grep', 'egrep', 'fgrep'].includes(name)
@@ -1456,14 +1510,8 @@ function checkCommand(name, args, context) {
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
     stop('search root is a drive root or home', 'scope the search to the project folder');
   }
-  if (isBrowserTestRun(name, args) && !PROFILE_TEMP_ASSIGNMENT.test(context.raw) && !PROFILE_TEMP_POWERSHELL.test(context.raw)) {
-    stop('browser run without the profile folder', 'run with TEMP and TMP set to <temp>/browser-profiles');
-  }
   if (isDevServer(name, args)) stop('dev servers are not started from a shell', '.claude/launch.json or preview tools');
-  if (WRITE_COMMANDS.has(name)) {
-    const target = writeCommandTarget(name, args);
-    if (target) checkWriteTarget(target, context.cwd);
-  }
+  if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
   // Remembered, not answered yet: a later block in the same command line must still win.
   if (!context.confirmation) context.confirmation = confirmationReason(name, args);
@@ -1565,8 +1613,63 @@ function analyzeHeredocBodies(command, runsAsScript, context, depth) {
   if (runsAsScript) command.hereStrings.forEach(hereString => analyzeText(hereString, context, depth + 1, 'posix'));
 }
 
+// The value names the profile folder, or a variable already set to it ($TEMP, ${TEMP}, $env:TEMP). cmd's %TEMP% is
+// not followed: cmd expands it when the whole line is read, before an earlier set on that line has run.
+function namesProfileFolder(value, profileVariables) {
+  if (PROFILE_FOLDER.test(value)) return true;
+  const reference = /^\$\{?(?:env:)?([A-Za-z_]\w*)\}?$/i.exec(value);
+  return Boolean(reference) && profileVariables.has(reference[1].toUpperCase());
+}
+
+// Records in `profileVariables` whether each NAME=value assignment sets TEMP or TMP to the profile folder.
+// `known` is what references in the values see: the same set for TEMP=x TMP=$TEMP (bash assigns these one by one),
+// a copy from before the statement for export, whose arguments are all expanded before it runs.
+function recordAssignments(assignments, profileVariables, known = profileVariables) {
+  for (const word of assignments) {
+    const match = VARIABLE_ASSIGNMENT.exec(word);
+    if (!match) continue;
+    const name = match[1].toUpperCase();
+    if (!PROFILE_VARIABLES.includes(name)) continue;
+    if (namesProfileFolder(match[2], known)) profileVariables.add(name);
+    else profileVariables.delete(name);
+  }
+}
+
+// A statement that sets variables for the commands after it: TEMP=x alone, export/declare TEMP=x, cmd's set TEMP=x,
+// PowerShell's $env:TEMP = x.
+function recordStatementAssignments(command, context) {
+  const words = command.words.map(token => token.value);
+  if (words.length === 0) return;
+  const powershellTarget = POWERSHELL_ENV_TARGET.exec(words[0]);
+  if (context.dialect === 'powershell' && powershellTarget && words[1] === '=' && words.length === 3) {
+    recordAssignments([`${powershellTarget[1]}=${words[2]}`], context.profileVariables);
+    return;
+  }
+  const name = commandName(words[0]);
+  if (words.every(word => VARIABLE_ASSIGNMENT.test(word))) {
+    recordAssignments(words, context.profileVariables);
+  } else if (EXPORT_COMMANDS.has(name) || (context.dialect === 'cmd' && name === 'set')) {
+    recordAssignments(words.slice(1), context.profileVariables, new Set(context.profileVariables));
+  }
+}
+
+// A browser test run needs TEMP and TMP set to the profile folder: by an earlier statement of the command line, or
+// by NAME=value words before the command (TEMP=x TMP=y npx playwright test, env TEMP=x ..., heavy.mjs after them).
+function checkBrowserProfile(prefixWords, context) {
+  const profileVariables = new Set(context.profileVariables);
+  recordAssignments(prefixWords, profileVariables);
+  if (!PROFILE_VARIABLES.every(name => profileVariables.has(name))) {
+    stop('browser run without the profile folder', 'run with TEMP and TMP set to <temp>/browser-profiles');
+  }
+}
+
+function isCmdNullDevice(target, dialect) {
+  return dialect === 'cmd' && target.toLowerCase() === CMD_NULL_DEVICE;
+}
+
 function analyzeCommand(command, runsAsScript, context, depth) {
-  command.redirectTargets.forEach(target => checkWriteTarget(target, context.cwd));
+  command.redirectTargets.filter(target => !isCmdNullDevice(target, context.dialect))
+    .forEach(target => checkWriteTarget(target, context.cwd));
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
   const words = command.words.map(token => token.value);
@@ -1582,6 +1685,7 @@ function analyzeCommand(command, runsAsScript, context, depth) {
       return;
     }
     checkCommand(name, words.slice(start + 1), context);
+    if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
     analyzeNestedShell(words, context, depth);
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too
     if (name === 'eval') analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
@@ -1816,6 +1920,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShellAt[index];
     analyzeCommand(command, runsAsScript, context, depth);
+    recordStatementAssignments(command, context);
     analyzeTextPipedToInvokeExpression(commands, index, context, depth);
     checkTextPipedToShell(commands, index, context, depth);
     if (isScriptRunner(command, dialect) && command.after === '$(') insideScriptGroup = true;
@@ -1842,8 +1947,9 @@ lib.main(HOOK, input => {
   }
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
+  // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
-    dialect: null, depth: 0 };
+    dialect: null, depth: 0, profileVariables: new Set() };
   const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;

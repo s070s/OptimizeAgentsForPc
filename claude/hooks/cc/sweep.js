@@ -1,6 +1,6 @@
 'use strict';
-// SessionStart (--report) and SessionEnd: stops orphaned test browsers, find.exe and MCP helpers left by
-// closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
+// SessionStart (--report) and SessionEnd: stops orphaned test browsers, Git's find.exe, MCP helpers and lighthouse runs
+// of this tooling left by closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
 // PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
 // stale find.exe from killed commands or other agents (OpenCode, scripts) are stopped during a long session too.
 // Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin)
@@ -22,6 +22,9 @@ const STALE_AFTER_MS = 60 * 60 * 1000;
 const QUICK_INTERVAL_MS = 5 * 60 * 1000;
 const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
 const LOGGED_COMMAND_CHARS = 200;
+const SECRET_VALUE_PATTERN = /((?:^|\s)(?:-p|--password|--passwd|--token|--api-key|--secret)(?:=|\s+)|authorization[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|\S+)/gi;
+const LONG_WORD_PATTERN = /[A-Za-z0-9+=_-]{32,}/g;
+const MASK = '***';
 // busy = at least a minute of CPU time, averaging a quarter of one core or more since it started
 const BUSY_MIN_CPU_MS = 60 * 1000;
 const BUSY_CORE_SHARE = 0.25;
@@ -43,11 +46,18 @@ const MAX_ANCESTOR_STEPS = 64;
 // both start times come from the same Windows value; the margin only absorbs rounding
 const START_TIME_TOLERANCE_MS = 100;
 const PERSISTENT_FOLDER = 'persistent';
+const PROFILE_ROOT_NAME = 'browser-profiles';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)$/;
+// with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind
+const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)(\.\d+\.tmp)?$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
+// the longest a locked profile folder can hold up its rmSync (maxRetries x retryDelay) after the deadline check
+const PROFILE_DELETE_RETRIES = 3;
+const PROFILE_DELETE_RETRY_DELAY_MS = 2000;
+const PROFILE_DELETE_RESERVE_MS = PROFILE_DELETE_RETRIES * PROFILE_DELETE_RETRY_DELAY_MS + 1000;
+// lib.run cuts each query short when less of the hook's own timeout is left
 const QUERY_TIMEOUT_MS = 20000;
 const BYTES_PER_GB_IN_KB = 1024 * 1024;
 const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
@@ -199,22 +209,48 @@ function isFind(processInfo) {
   return String(processInfo.n || '').toLowerCase() === 'find.exe';
 }
 
-function isSweepTarget(processInfo, temps) {
+function isLighthouse(processInfo) {
+  return String(processInfo.n || '').toLowerCase() === 'node.exe' && String(processInfo.c || '').toLowerCase().includes('lighthouse');
+}
+
+// Lighthouse run the way CLAUDE.md asks (TEMP under browser-profiles) names that folder in its own command line or
+// in its Chrome's --user-data-dir; any other lighthouse may be the user's own.
+function isOwnLighthouse(processInfo, processesById) {
+  const mentionsProfiles = candidate => lib.normalizeSlashes(candidate.c || '').toLowerCase().includes(PROFILE_ROOT_NAME);
+  if (mentionsProfiles(processInfo)) return true;
+  return [...processesById.values()].some(child => child.pp === processInfo.i && mentionsProfiles(child));
+}
+
+// Git's find (usr\bin) only: Windows' own find.exe (System32) and others may be the user's.
+function isGitFind(processInfo) {
+  return isFind(processInfo) && executablePath(processInfo).includes(MSYS_PATH_PATTERN);
+}
+
+function isSweepTarget(processInfo, temps, processesById) {
   const name = String(processInfo.n || '').toLowerCase();
   const commandLine = String(processInfo.c || '').toLowerCase();
-  if (isFind(processInfo)) return true;
+  if (isFind(processInfo)) return isGitFind(processInfo);
   if (BROWSER_NAMES.has(name)) {
     const profile = /--user-data-dir[= ]"?([^"]+?)"?(\s--|$)/.exec(commandLine);
     const profileUnderTemp = profile && temps.some(temp => profile[1].startsWith(temp));
     return commandLine.includes('--headless') || Boolean(profileUnderTemp);
   }
-  if (name === 'node.exe') return commandLine.includes('@playwright/mcp') || commandLine.includes('lighthouse');
+  if (isLighthouse(processInfo)) return isOwnLighthouse(processInfo, processesById);
+  if (name === 'node.exe') return commandLine.includes('@playwright/mcp');
   return false;
 }
 
-// Path and command line in the log show which program started it, so the source can be fixed.
+// hooks.log stays on disk: the value after a password or token flag or an Authorization header is masked, and so is
+// any long word mixing letters and digits (a token, key or hash).
+function redactCommandLine(commandLine) {
+  return commandLine.replace(/\s+/g, ' ')
+    .replace(SECRET_VALUE_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(LONG_WORD_PATTERN, word => (/\d/.test(word) && /[A-Za-z]/.test(word) ? MASK : word));
+}
+
+// Path and the start of the command line in the log show which program started it, so the source can be fixed.
 function describe(target) {
-  const commandLine = String(target.c || '').replace(/\s+/g, ' ').slice(0, LOGGED_COMMAND_CHARS);
+  const commandLine = redactCommandLine(String(target.c || '')).slice(0, LOGGED_COMMAND_CHARS);
   return `${target.i} ${target.n} (${target.p || 'path unknown'}) ${commandLine}`;
 }
 
@@ -256,8 +292,10 @@ function verdict(processInfo, processesById, msysTable, temps) {
     if (leftover && (isFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
     return busy && isReportable(processInfo) ? 'report' : null;
   }
-  if (isSweepTarget(processInfo, temps)) return 'stop';
-  return busy && isReportable(processInfo) ? 'report' : null;
+  if (isSweepTarget(processInfo, temps, processesById)) return 'stop';
+  // an orphaned lighthouse that is not provably ours is the user's to stop
+  if ((busy || isLighthouse(processInfo)) && isReportable(processInfo)) return 'report';
+  return null;
 }
 
 // The process list is a few seconds old by now: a target that exited may have handed its PID to a new program, so
@@ -296,7 +334,7 @@ function firstReports(candidates, processes) {
   const liveKeys = new Set(processes.map(processKey));
   const fresh = candidates.filter(candidate => !seenKeys.has(processKey(candidate)));
   const kept = seen.filter(key => liveKeys.has(key));
-  fs.writeFileSync(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
+  lib.writeFileAtomic(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
   for (const candidate of fresh) lib.log(HOOK, `busy orphan left running ${describe(candidate)}`);
   return fresh.map(candidate => `${candidate.i} ${candidate.n} ${coreSharePercent(candidate)} % of a core (${candidate.p})`);
 }
@@ -310,7 +348,7 @@ function queueReports(reports) {
     // no queue yet
   }
   if (!Array.isArray(queued)) queued = [];
-  fs.writeFileSync(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
+  lib.writeFileAtomic(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
 }
 
 function stopStaleProcesses(processes, dryRun) {
@@ -341,7 +379,7 @@ function stopStaleProcesses(processes, dryRun) {
 }
 
 function profileFolders() {
-  const profileRoot = process.env.CLAUDE_SWEEP_ROOT || path.join(lib.TEMP_DIR, 'browser-profiles');
+  const profileRoot = process.env.CLAUDE_SWEEP_ROOT || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
   const folders = [];
   const addChildren = (root, filter) => {
     try {
@@ -397,7 +435,7 @@ function deleteStaleProfiles(processes, deadline) {
     const inUse = commandLines.includes(lib.normalizeSlashes(folder).toLowerCase());
     if (Date.now() - modified < STALE_AFTER_MS || inUse) continue;
     try {
-      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 2000 });
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: PROFILE_DELETE_RETRIES, retryDelay: PROFILE_DELETE_RETRY_DELAY_MS });
     } catch (error) {
       lib.log(HOOK, `locked ${folder}: ${error.code || error.message}`);
     }
@@ -461,7 +499,8 @@ lib.main(HOOK, () => {
   }
   const report = process.argv.includes('--report');
   const orphansOnly = process.argv.includes('--orphans');
-  const deadline = Date.now() + (report ? REPORT_BUDGET_MS : END_BUDGET_MS);
+  // the last folder may still retry after the deadline: that time must fit in the hook's own timeout too
+  const deadline = Date.now() + Math.min(report ? REPORT_BUDGET_MS : END_BUDGET_MS, lib.remainingMs() - PROFILE_DELETE_RESERVE_MS);
   if (!orphansOnly) deleteOldSessionFiles();
   const state = readSystemState();
   const processes = state && Array.isArray(state.procs) ? state.procs : null;
