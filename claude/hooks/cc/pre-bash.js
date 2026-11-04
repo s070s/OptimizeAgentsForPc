@@ -79,6 +79,33 @@ const FD_VALUE_LETTERS = 'eEtdjcS';
 const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern', '--lang', '--rewrite', '--config',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
+// Shell commands that read or copy a file; secret files are never read from the shell.
+const SECRET_READ_COMMANDS = new Set(['cat', 'type', 'get-content', 'gc', 'more', 'less', 'head', 'tail', 'bat', 'rg',
+  'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi']);
+const SECRET_FILE = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_rsa.*)$/;
+const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/;
+const GREP_SYNTAX = {
+  valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
+    '--after-context', '--before-context']),
+  patternFlags: new Set(['-e', '--regexp']),
+  fileFlags: new Set(['-f', '--file']),
+};
+const AWK_SYNTAX = {
+  valueFlags: new Set(['-f', '-v', '-F', '--file', '--assign', '--field-separator']),
+  patternFlags: new Set(),
+  fileFlags: new Set(['-f', '--file']),
+};
+// How rg, grep, sed and awk take their pattern or script (see secretReadCandidates).
+const PATTERN_FIRST_COMMANDS = new Map([
+  ['rg', { valueFlags: RG_VALUE_FLAGS, patternFlags: new Set(['-e', '--regexp']), fileFlags: new Set(['-f', '--file']) }],
+  ['grep', GREP_SYNTAX],
+  ['egrep', GREP_SYNTAX],
+  ['fgrep', GREP_SYNTAX],
+  ['sed', { valueFlags: new Set(['-f', '-l', '--file', '--line-length']), patternFlags: new Set(['-e', '--expression']),
+    fileFlags: new Set(['-f', '--file']) }],
+  ['awk', AWK_SYNTAX],
+  ['gawk', AWK_SYNTAX],
+]);
 const PROFILE_TEMP_ASSIGNMENT = /(^|[\s;&|(])(export\s+)?TEMP=("[^"]*browser-profiles[^"]*"|'[^']*browser-profiles[^']*'|[^\s;&|]*browser-profiles)/i;
 const PROFILE_TEMP_POWERSHELL = /\$env:TEMP\s*=\s*\S*browser-profiles/i;
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
@@ -813,6 +840,40 @@ function checkGit(args, context) {
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
 }
 
+// A file name that holds secrets: .env and .env.* (not the templates), .envrc, mise.local.toml, *.pem, *.key,
+// id_rsa*. A flag word with a glued value (--file=.env, -Path:.env) is judged by its value.
+function isSecretFile(word) {
+  if (!word) return false;
+  const value = word.startsWith('-') ? word.replace(/^-[^=:]*[=:]/, '') : word;
+  if (value.startsWith('-')) return false;
+  const baseName = lib.normalizeSlashes(value).split('/').pop().toLowerCase();
+  return SECRET_FILE.test(baseName) && !ENV_TEMPLATE.test(baseName);
+}
+
+// The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first
+// positional unless -e/-f gives it, and every -e value), so rg id_rsa src only searches for the text.
+function secretReadCandidates(name, args) {
+  const syntax = PATTERN_FIRST_COMMANDS.get(name);
+  if (!syntax) return args;
+  let patternGiven = args.some(arg => syntax.patternFlags.has(arg) || syntax.fileFlags.has(arg)
+    || /^--(regexp|file|expression)=/.test(arg));
+  const candidates = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (syntax.patternFlags.has(arg)) {
+      index++;
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      candidates.push(arg);
+      if (syntax.valueFlags.has(arg)) candidates.push(args[++index]);
+    } else if (patternGiven) {
+      candidates.push(arg);
+    } else {
+      patternGiven = true;
+    }
+  }
+  return candidates;
+}
+
 function stopByNameBlocked() {
   stop('processes are never stopped by name', 'stop by exact PID, only a process this session started');
 }
@@ -927,6 +988,9 @@ function checkCommand(name, args, context) {
   // the anywhere rules see only unquoted text; a quoted "--no-verify" or "--watch" reaches the program all the same
   if (args.some(arg => NO_VERIFY_WORD.test(arg))) stop('--no-verify skips the hooks', 'fix the hook failure');
   if (args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
+  if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) {
+    stop('never read secrets from the shell', 'leave secret files to me ("Steps only I can do")');
+  }
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
