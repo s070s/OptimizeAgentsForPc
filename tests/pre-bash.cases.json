@@ -488,5 +488,11 @@
   { "tool": "PowerShell", "command": "$m = @'\nit's done\n'@\ngit stash", "expect": 2 },
   { "tool": "PowerShell", "command": "$x = @\"\nvalue $(git stash)\n\"@\necho done", "expect": 2 },
   { "tool": "PowerShell", "command": "$t = @'\ngit stash is only text\n'@\necho ok", "expect": 0 },
-  { "tool": "PowerShell", "command": "$t = @\"\nplain text, no command\n\"@", "expect": 0 }
+  { "tool": "PowerShell", "command": "$t = @\"\nplain text, no command\n\"@", "expect": 0 },
+
+  { "tool": "PowerShell", "command": "echo \"x”; git stash; echo “y\"", "expect": 2 },
+  { "tool": "PowerShell", "command": "echo ‘x’; git reset --hard", "expect": 2 },
+  { "tool": "PowerShell", "command": "echo ‘git stash’", "expect": 0 },
+  { "tool": "PowerShell", "command": "echo “git stash”", "expect": 0 },
+  { "tool": "Bash", "command": "echo “git stash”", "expect": 0 }
 ]

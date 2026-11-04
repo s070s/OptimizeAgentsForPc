@@ -30,6 +30,10 @@ const SCRIPT_RUNNERS = new Set(['eval', 'source', '.']);
 const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
+// PowerShell accepts curly quotes as real quotes: ‘ ’ pair like ' and “ ” like ", straight and curly mixing freely.
+const POWERSHELL_SINGLE_QUOTES = "'‘’";
+const POWERSHELL_DOUBLE_QUOTES = '"“”';
+const POWERSHELL_QUOTE_CHARS = POWERSHELL_SINGLE_QUOTES + POWERSHELL_DOUBLE_QUOTES;
 const ANSI_ESCAPES = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v' };
 // A `cd` is followed only when it starts a statement (or follows &&) and only && comes after it.
 const CD_FOLLOWABLE_BEFORE = new Set(['start', '&&', ';', '\n']);
@@ -332,6 +336,16 @@ function skipHeredocBodies(text, start, pendingHeredocs, insideGroup) {
   return position;
 }
 
+// The straight quote a quote character stands for ('/") so a straight opener can close a curly one in PowerShell;
+// null when the character is no quote in this dialect.
+function normalizedQuote(char, dialect) {
+  if (char === "'" || char === '"') return char;
+  if (dialect !== 'powershell') return null;
+  if (POWERSHELL_SINGLE_QUOTES.includes(char)) return "'";
+  if (POWERSHELL_DOUBLE_QUOTES.includes(char)) return '"';
+  return null;
+}
+
 // Index of the backtick closing the one at `start`; the text length when it is not closed.
 function closingBacktick(text, start) {
   for (let index = start + 1; index < text.length; index++) {
@@ -381,7 +395,7 @@ function readSubstitution(text, index, escapeChar) {
 function lex(text, dialect) {
   const posix = dialect === 'posix';
   const escapeChar = ESCAPE_CHARS[dialect];
-  const quoteChars = dialect === 'cmd' ? '"' : '\'"';
+  const quoteChars = dialect === 'cmd' ? '"' : dialect === 'powershell' ? POWERSHELL_QUOTE_CHARS : '\'"';
   const tokens = [];
   const substitutions = [];
   let masked = '';
@@ -423,7 +437,7 @@ function lex(text, dialect) {
       // bash: \" and \\ inside "..."; PowerShell: the backtick escapes inside "..."
       const quotedEscape = quote === '"' && (posix ? char === '\\' && (next === '"' || next === '\\')
         : dialect === 'powershell' && char === '`' && next !== undefined);
-      if (char === quote) {
+      if (normalizedQuote(char, dialect) === quote) {
         quote = null;
         ansiQuote = false;
       } else if (ansiQuote && char === '\\' && next !== undefined) {
@@ -454,7 +468,7 @@ function lex(text, dialect) {
         word = word.slice(0, -1);
         ansiQuote = char === "'";
       }
-      quote = char;
+      quote = normalizedQuote(char, dialect);
       inWord = true;
       wordQuoted = true;
     } else if (continuesLine) {
