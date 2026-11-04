@@ -12,7 +12,8 @@
 [CmdletBinding()]
 param([string[]]$Only, [switch]$DryRun)
 
-Set-StrictMode -Version Latest
+# 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
+Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 

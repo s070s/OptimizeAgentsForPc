@@ -18,7 +18,8 @@ param(
     # Overwrite repo files that are newer than the live copy (changes bootstrap.ps1 has not applied yet).
     [switch]$Force
 )
-Set-StrictMode -Version Latest
+# 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
+Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
