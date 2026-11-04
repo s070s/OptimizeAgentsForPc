@@ -13,7 +13,7 @@ Inputs: branch `<br>`, worktree `<wt>`, main checkout `<MAIN>`, implementer's te
 3. Rebuild caches in `<wt>` (adapter command). Tolerated exit codes per adapter.
 4. Choose tests:
    - NEW = tests added by the branch: `git diff --name-only --diff-filter=A main...HEAD -- <test dirs>` -> every mode;
-   - TOUCHED = tests that mention any changed source file's basename or class/module name: `git diff --name-only main...HEAD -- <src dirs>`, then `grep -l` over the test dirs -> strict/debug mode (or the default mode if the project has one);
+   - TOUCHED = tests that mention any changed source file's basename or class/module name: `git diff --name-only main...HEAD -- <src dirs>`, then `rg -uu -l -F -e <basename> -e <class or module name> <test dirs>` -> strict/debug mode (or the default mode if the project has one);
    - plus the implementer's list.
    Run them with the parallel runner pointed at `<wt>`; judge each with the verdict rule.
 5. Red test: rerun alone once. Green -> record as a load flake (suite + mode). Red again -> `git worktree add --detach <tmp>/base-<ID> main`, rebuild caches there, run it: red on main = pre-existing (record, do not fix), green on main = regression of this branch (fix at the root in a new commit, rerun the failing and NEW tests). Remove the base worktree. Never weaken an assertion, add a sleep or skip a check to get green.

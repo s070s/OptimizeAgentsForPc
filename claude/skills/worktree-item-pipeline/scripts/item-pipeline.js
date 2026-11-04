@@ -17,7 +17,7 @@ const ADAPTER = {
   PROJECT: '<name, language, framework>',
   MAIN: '<absolute main checkout path, forward slashes>',
   SKILL_SCRIPTS: '<absolute path to worktree-item-pipeline/scripts>',
-  SPEC: 'Your item spec is in <plan path>: grep -n "^#### <ID> " then Read with offset/limit; never edit plan or ledger files.',
+  SPEC: 'Your item spec is in <plan path>: rg -n "^#### <ID> " <plan path> then Read with offset/limit; never edit plan or ledger files.',
   BOOTSTRAP: '<commands to make a fresh worktree runnable, e.g. "npm ci" or "cp -r $MAIN/.godot ./ && <import>">',
   CACHE_REBUILD: '<command to rebuild caches after a rebase, or "none">',
   TEST_ONE: '<bounded command for one test, e.g. timeout 300 npx tsx --test <file> < /dev/null>',
@@ -43,7 +43,7 @@ const MODELS = {
 const RULES = `PROJECT: ${A.PROJECT}. Main checkout ${A.MAIN} (branch main).
 SPEC: ${A.SPEC} VERIFY every claim against the current code before editing; if it is already fixed or false, report status stale or wrong with evidence instead of building it. Fix at the ROOT cause: no suppressed errors, arbitrary delays, disabled checks or weakened assertions.
 TESTS: one test = ${A.TEST_ONE}. ${A.VERDICT}. Modes: ${A.MODES}. A test that calls the consumer directly proves nothing: drive the REAL producer into the REAL consumer. Never kill processes you did not start.
-SHELL: start every command with "cd <your worktree> &&". Run commands in the FOREGROUND and do not end your turn until 'git status' is clean (you get no notifications for background jobs). Use Bash grep inside gitignored folders (search tools skip them).
+SHELL: start every command with "cd <your worktree> &&". Run commands in the FOREGROUND and do not end your turn until 'git status' is clean (you get no notifications for background jobs). To search gitignored folders use rg -uu (the Grep tool and plain rg skip them; recursive grep is blocked).
 GIT: small atomic commits, explicit 'git add <paths>', messages in the repo's style with no AI attribution (no Co-Authored-By or "Generated with" lines). ${A.NEVER}
 ${A.EXTRA_RULES}`
 

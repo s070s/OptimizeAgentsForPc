@@ -1,8 +1,8 @@
 // Checks claude/skills/parallel-helpers/scripts/worktree.mjs (add, list, remove and its refusals) and the exit codes
 // of claude/skills/worktree-item-pipeline/scripts/merge_item.sh. Every repo, worktree and lock lives in
 // <tmp>/claude/test-<random>; git reads an empty global config there, so the user's git config and repos play no part.
-// Static checks keep the pipeline and helper templates free of AI-attribution trailers and make every agent call set
-// model and effort.
+// Static checks keep the pipeline and helper templates free of AI-attribution trailers and recursive grep, and make
+// every agent call set model and effort.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -214,6 +214,18 @@ test('no skill tells agents to add a Co-Authored-By trailer', () => {
     assert.doesNotMatch(text, /Co-Authored-By:/i, `${path.relative(REPO_DIR, filePath)} asks for an attribution trailer`);
   }
   assert.doesNotMatch(fs.readFileSync(ITEM_PIPELINE, 'utf8'), /TRAILER/);
+});
+
+// pre-bash blocks recursive grep; agents told to use it stall. rg -uu also searches gitignored folders.
+test('the pipeline and helper skills prescribe rg -uu, never recursive grep', () => {
+  const ownedSkills = ['parallel-helpers', 'worktree-item-pipeline', 'session-closeout'];
+  for (const skill of ownedSkills) {
+    for (const filePath of filesUnder(path.join(SKILLS_DIR, skill))) {
+      const text = fs.readFileSync(filePath, 'utf8');
+      assert.doesNotMatch(text, /\bgrep\s+-[a-zA-Z]*[rR]|Bash grep/, `${path.relative(REPO_DIR, filePath)} tells agents to grep recursively`);
+    }
+  }
+  assert.match(fs.readFileSync(ITEM_PIPELINE, 'utf8'), /rg -uu/);
 });
 
 // The CLAUDE.md Agents rule: every agent call sets model and effort; whoever reviews or merges into main runs on
