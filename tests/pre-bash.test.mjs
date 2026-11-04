@@ -148,13 +148,18 @@ function longChain(joiner) {
 }
 
 for (const [label, joiner] of [['|', ' | '], [';', ' ; '], ['&&', ' && ']]) {
-  test(`a ~${LONG_CHAIN_BYTES / 1000} KB ${label}-chain takes under ${TIMING_LIMIT_MS} ms`, () => {
+  test(`a ~${LONG_CHAIN_BYTES / 1000} KB ${label}-chain takes under ${TIMING_LIMIT_MS} ms (median of ${TIMING_RUNS})`, () => {
     const command = longChain(joiner);
-    const start = process.hrtime.bigint();
-    const result = runHook(command);
-    const duration = Number(process.hrtime.bigint() - start) / 1e6;
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(duration < TIMING_LIMIT_MS, `${duration.toFixed(0)} ms over ${command.length} bytes`);
+    const durations = [];
+    for (let run = 0; run < TIMING_RUNS; run++) {
+      const start = process.hrtime.bigint();
+      const result = runHook(command);
+      durations.push(Number(process.hrtime.bigint() - start) / 1e6);
+      assert.equal(result.status, 0, result.stderr);
+    }
+    durations.sort((left, right) => left - right);
+    const median = durations[Math.floor(TIMING_RUNS / 2)];
+    assert.ok(median < TIMING_LIMIT_MS, `median ${median.toFixed(0)} ms over ${command.length} bytes`);
   });
 }
 

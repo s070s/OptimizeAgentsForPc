@@ -28,6 +28,8 @@ const VARIABLE_WORD = /^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
 const STDIN_SCRIPT_PATHS = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
 const SCRIPT_RUNNERS = new Set(['eval', 'source', '.']);
 const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
+// Producers whose literal output we can read when it is piped into a shell: echo 'git stash' | bash.
+const SHELL_TEXT_PRODUCERS = new Set(['echo', 'printf', 'write-output', 'write-host']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
 // PowerShell accepts curly quotes as real quotes: ‘ ’ pair like ' and “ ” like ", straight and curly mixing freely.
@@ -1496,6 +1498,55 @@ function commandNameOf(command, dialect) {
   return commandName(words[commandStart(words, null, dialect)] || '');
 }
 
+// The dialect of a shell that runs its script from stdin (so piped text is executed); null when it does not.
+// A posix shell with no -c flag and no script file reads stdin; pwsh/powershell do so with -Command - or a bare -.
+function readsStdinAsScript(command, dialect) {
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words, null, dialect);
+  const name = commandName(words[start] || '');
+  const rest = words.slice(start + 1);
+  if (POSIX_SHELLS.has(name) || name === 'wsl') {
+    const hasCommandFlag = rest.some(word => isNestedCommandFlag(name, word));
+    const hasScriptFile = rest.some(word => !word.startsWith('-') && word !== '-');
+    return hasCommandFlag || hasScriptFile ? null : 'posix';
+  }
+  if (name === 'pwsh' || name === 'powershell') {
+    const readsFromDash = rest.includes('-')
+      || rest.some((word, index) => powershellCommandFlag(word) === 'command' && rest[index + 1] === '-');
+    return readsFromDash ? 'powershell' : null;
+  }
+  return null;
+}
+
+// \n, \t and \r in a producer's literal text (printf 'git reset --hard\n') become the characters a shell would see.
+function applyTextEscapes(text) {
+  return text.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\r/g, '');
+}
+
+// The literal text a producer feeds down a pipe: a lone quoted string, or echo/printf/Write-Output arguments.
+// Null when the producer is anything else (cat, curl, a variable), whose output the hook cannot see.
+function producerScriptText(command, dialect) {
+  if (command.words.length === 1 && command.words[0].quoted) return applyTextEscapes(command.words[0].value);
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words, null, dialect);
+  if (!SHELL_TEXT_PRODUCERS.has(commandName(words[start] || ''))) return null;
+  const args = words.slice(start + 1).filter(word => !(word.startsWith('-') && word.length > 1));
+  return applyTextEscapes(args.join(' '));
+}
+
+// echo 'git stash' | bash, printf '...' | sh, '...' | pwsh -Command - : analyse the producer's literal text as the
+// shell's script; when the producer's output cannot be read (cat, curl, a variable), block instead.
+function checkTextPipedToShell(commands, index, context, depth) {
+  const command = commands[index];
+  if (command.before !== '|' && command.before !== '|&') return;
+  const consumerDialect = readsStdinAsScript(command, context.dialect);
+  const producer = commands[index - 1];
+  if (!consumerDialect || !producer) return;
+  const text = producerScriptText(producer, context.dialect);
+  if (text !== null) analyzeText(text, context, depth + 1, consumerDialect);
+  else stop('a shell runs text piped into it that the hook cannot see', 'run the command directly, not piped into a shell');
+}
+
 // "<text>" | iex: the words of the command before the pipe are the text Invoke-Expression runs.
 function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
   const command = commands[index];
@@ -1595,6 +1646,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShellAt[index];
     analyzeCommand(command, runsAsScript, context, depth);
     analyzeTextPipedToInvokeExpression(commands, index, context, depth);
+    checkTextPipedToShell(commands, index, context, depth);
     if (isScriptRunner(command, dialect) && command.after === '$(') insideScriptGroup = true;
     const changed = directoryAfter(command, context);
     if (changed === undefined) return;
