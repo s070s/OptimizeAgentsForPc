@@ -144,6 +144,22 @@ test('heavy: names each log after its own job, so jobs started together never sh
   assert.match(fs.readFileSync(logPaths[1], 'utf8'), /second/);
 });
 
+test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  // an empty file: the moment between creating the file and writing it
+  const halfWritten = path.join(lockDir(), `${DEAD_PID}.lock.tmp`);
+  fs.writeFileSync(halfWritten, '');
+  try {
+    const result = runHeavy(['--', 'echo ran']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(fs.existsSync(halfWritten), 'a lock being written must not be removed');
+    assert.deepEqual(fs.readdirSync(lockDir()), [path.basename(halfWritten)]);
+  } finally {
+    fs.rmSync(halfWritten, { force: true });
+  }
+});
+
 function runSessionStart() {
   const input = JSON.stringify({ source: 'startup', cwd: testDir });
   return spawnSync(process.execPath, [SESSION_START], { input, env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });

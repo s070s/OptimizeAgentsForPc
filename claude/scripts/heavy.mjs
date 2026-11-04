@@ -27,6 +27,11 @@ const NO_SLOT_EXIT_CODE = 75;
 const TAIL_LINES = 20;
 const BYTES_PER_GB = 1024 ** 3;
 const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
+const LOCK_SUFFIX = '.lock';
+const LOCK_TEMP_SUFFIX = '.tmp';
+const RENAME_ATTEMPTS = 10;
+const RENAME_RETRY_MS = 50;
+const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
 const LOG_DIR = path.join(lib.TEMP_DIR, 'logs');
 const DURATIONS_FILE = path.join(lib.TEMP_DIR, 'durations.jsonl');
 const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
@@ -86,6 +91,7 @@ function liveLocks() {
   const images = runningImages();
   const locks = [];
   for (const name of fs.readdirSync(LOCK_DIR)) {
+    if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
     if (lock && lock.ownerPid === process.pid) {
@@ -99,8 +105,20 @@ function liveLocks() {
   return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
 }
 
-function writeLock(lockPath, fields) {
-  fs.writeFileSync(lockPath, JSON.stringify(fields));
+// Written under a temporary name and then renamed, so another job never reads a half-written lock (and removes it
+// as broken); liveLocks skips the temporary name. An antivirus scan can hold a just-written file for a moment.
+async function writeLock(lockPath, fields) {
+  const temporaryPath = `${lockPath}${LOCK_TEMP_SUFFIX}`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(fields));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(temporaryPath, lockPath);
+      return;
+    } catch (error) {
+      if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.includes(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS));
+    }
+  }
 }
 
 function cpuTotals() {
@@ -140,7 +158,7 @@ async function waitReason(limits) {
 }
 
 async function takeSlot(lockPath, limits) {
-  writeLock(lockPath, { ownerPid: process.pid, takenAt: Date.now() });
+  await writeLock(lockPath, { ownerPid: process.pid, takenAt: Date.now() });
   const deadline = Date.now() + MAX_WAIT_MS;
   let reason = await waitReason(limits);
   while (reason) {
@@ -238,7 +256,7 @@ async function main() {
   }
   for (const directory of [LOCK_DIR, LOG_DIR]) fs.mkdirSync(directory, { recursive: true });
   const limits = readLimits();
-  const lockPath = path.join(LOCK_DIR, `${process.pid}.lock`);
+  const lockPath = path.join(LOCK_DIR, `${process.pid}${LOCK_SUFFIX}`);
   let job = null;
   // Ctrl+C while waiting or running: stop the job by PID and free the slot before exiting
   process.once('SIGINT', () => {
