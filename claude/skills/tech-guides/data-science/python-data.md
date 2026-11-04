@@ -58,8 +58,8 @@ Applies to: NumPy 2.x and pandas 3.0 / 3.1 (rules marked 2.x name the older beha
 | Error or symptom | Severity | Cause | Fix |
 |---|---|---|---|
 | Assignment has no effect, `ChainedAssignmentError` warning | High | Chained assignment under Copy-on-Write | Single `.loc[rows, col] = value` [CoW](https://pandas.pydata.org/docs/user_guide/copy_on_write.html) |
-| `ValueError: The truth value of a Series is ambiguous` | Medium | `if series:`, `and`/`or` on Series | `.any()`, `.all()`, `&`, `|` [gotchas](https://pandas.pydata.org/docs/user_guide/gotchas.html#using-if-truth-statements-with-pandas) |
-| `TypeError` from `pd.NA` in `if`/`and`/`or`/`not` | Medium | `pd.NA` in `if`/`and`/`or` | `isna()`, `&`/`|` [NA](https://pandas.pydata.org/docs/user_guide/missing_data.html#na-in-a-boolean-context) |
+| `ValueError: The truth value of a Series is ambiguous` | Medium | `if series:`, `and`/`or` on Series | `.any()`, `.all()`, `&`, `\|` [gotchas](https://pandas.pydata.org/docs/user_guide/gotchas.html#using-if-truth-statements-with-pandas) |
+| `TypeError` from `pd.NA` in `if`/`and`/`or`/`not` | Medium | `pd.NA` in `if`/`and`/`or` | `isna()`, `&`/`\|` [NA](https://pandas.pydata.org/docs/user_guide/missing_data.html#na-in-a-boolean-context) |
 | `MergeError: Merge keys are not unique in right dataset; not a one-to-one merge` | High | Duplicate keys with `validate=` set (correct detection) | Deduplicate or choose the real cardinality [merge](https://pandas.pydata.org/docs/user_guide/merging.html#merge-key-uniqueness) |
 | Row count grows after merge / MemoryError | High | Many-to-many join | `validate=`, deduplicate keys [merge types](https://pandas.pydata.org/docs/user_guide/merging.html#merge-types) |
 | `ValueError: Mixed timezones detected. Pass utc=True in to_datetime` | Medium | Strings with different UTC offsets | `utc=True` then `tz_convert` [to_datetime](https://pandas.pydata.org/docs/reference/api/pandas.to_datetime.html) |

@@ -51,7 +51,7 @@ Applies to: Bash 5.x (GNU Bash reference manual), ShellCheck wiki, Git Bash / MS
 | Script deletes the wrong tree | Critical | Empty variable in `rm -rf "$x/"*` | `"${x:?}/"*` ([SC2115](https://www.shellcheck.net/wiki/SC2115)) |
 | `unbound variable` | Medium | `set -u` and a variable never set | Set a default `${var:-}` where empty is valid, else fix the source ([Set builtin](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)) |
 | Script continues after a failed pipeline stage | High | No `pipefail`; non-final stage status ignored | `set -o pipefail` ([Set builtin](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)) |
-| `set -e` did not stop the script | High | Failure was in a condition, `&&`/`||` list, or non-final pipeline stage | Test status explicitly with `if` or `|| exit` ([Set builtin](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)) |
+| `set -e` did not stop the script | High | Failure was in a condition, `&&`/`\|\|` list, or non-final pipeline stage | Test status explicitly with `if` or `\|\| exit` ([Set builtin](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)) |
 | Counter or variable is 0/empty after a `while read` loop | Medium | Loop ran in a pipeline subshell | `done < <(cmd)` ([SC2031](https://www.shellcheck.net/wiki/SC2031)) |
 | Filenames with spaces split into several arguments | High | Unquoted expansion or `find \| xargs` without NUL | Quote; `-print0`/`-0` ([SC2086](https://www.shellcheck.net/wiki/SC2086), [SC2038](https://www.shellcheck.net/wiki/SC2038)) |
 | Loop runs once with the literal `*.log` | Medium | Glob matched nothing | `shopt -s nullglob` ([Shopt builtin](https://www.gnu.org/software/bash/manual/html_node/The-Shopt-Builtin.html)) |
@@ -98,3 +98,4 @@ Applies to: Bash 5.x (GNU Bash reference manual), ShellCheck wiki, Git Bash / MS
 ## Verify
 - `shellcheck script.sh` on every script; it reports the SC codes cited above. [ShellCheck wiki](https://www.shellcheck.net/wiki/SC2086)
 - Test with filenames containing spaces, a leading `-`, a newline and `*`; and with an empty and an unset variable. See [testing](../cross-cutting/testing.md).
+- The `find`, `wc` and `ls` shown above are fine inside scripts; the Claude Code pre-bash hook blocks them as direct agent commands (use `fd`, `rg -c`).
