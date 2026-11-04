@@ -1,0 +1,315 @@
+{
+  "roles": ["tests", "coverage", "analyze", "security", "cpu", "memory", "benchmark", "load", "page"],
+  "programs": { "python": "cpython", "node": "node", "npm": "node", "npx": "node", "pwsh": "pwsh", "bash": "git", "dotnet": "dotnet-sdk", "cargo": "cargo" },
+  "stacks": [
+    {
+      "id": "dotnet",
+      "name": ".NET",
+      "markers": ["*.csproj", "*.fsproj", "*.sln", "*.slnx", "global.json"],
+      "manifests": ["*.csproj", "*.fsproj", "Directory.Packages.props"],
+      "guides": ["software/csharp-dotnet.md", "full-stack/aspnet-core.md", "databases/ef-core.md"],
+      "options": {
+        "tests": [
+          { "tool": "dotnet-test", "bin": "dotnet", "run": "dotnet test -c Release --nologo" }
+        ],
+        "coverage": [
+          { "tool": "coverlet", "bin": "dotnet", "dependency": "coverlet.collector", "run": "dotnet test -c Release --collect:\"XPlat Code Coverage\" --results-directory <temp>/coverage" },
+          { "tool": "reportgenerator", "bin": "reportgenerator", "run": "reportgenerator -reports:<temp>/coverage/**/coverage.cobertura.xml -targetdir:<temp>/coverage/report -reporttypes:TextSummary", "dependency": "coverlet.collector" }
+        ],
+        "analyze": [
+          { "tool": "dotnet-sdk-analyzers", "bin": "dotnet", "run": "dotnet build -c Release -warnaserror -p:AnalysisMode=All" },
+          { "tool": "dotnet-format", "bin": "dotnet", "run": "dotnet format --verify-no-changes" },
+          { "tool": "roslynator", "bin": "roslynator", "run": "roslynator analyze" }
+        ],
+        "security": [
+          { "tool": "dotnet-list-vulnerable", "bin": "dotnet", "run": "dotnet package list --vulnerable --include-transitive" }
+        ],
+        "cpu": [
+          { "tool": "dotnet-trace", "bin": "dotnet-trace", "run": "dotnet-trace collect --format Speedscope -o <temp>/trace.nettrace -- <app>", "note": "a running server: dotnet-trace collect -p <pid> --duration 00:00:30 --format Speedscope -o <temp>/trace.nettrace" },
+          { "tool": "dotnet-counters", "bin": "dotnet-counters", "run": "dotnet-counters collect -p <pid> --duration 00:00:30 --format csv -o <temp>/counters.csv" }
+        ],
+        "memory": [
+          { "tool": "dotnet-gcdump", "bin": "dotnet-gcdump", "run": "dotnet-gcdump collect -p <pid> -o <temp>/heap.gcdump" }
+        ],
+        "benchmark": [
+          { "tool": "benchmarkdotnet", "dependency": "BenchmarkDotNet", "run": "dotnet run -c Release --project <benchmark project> -- --filter \"*\" --memory" }
+        ],
+        "load": [
+          { "tool": "oha", "bin": "oha", "run": "oha -z 30s -c 50 --no-tui <url>" },
+          { "tool": "k6", "bin": "k6", "run": "k6 run --vus 50 --duration 30s <script.js>" },
+          { "tool": "bombardier", "bin": "bombardier", "run": "bombardier -c 50 -d 30s <url>" }
+        ]
+      }
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "markers": ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "uv.lock", "Pipfile"],
+      "manifests": ["pyproject.toml", "requirements*.txt"],
+      "guides": ["software/python.md", "data-science/python-data.md", "data-science/ml-evaluation.md", "software/pyside6-qt.md"],
+      "options": {
+        "tests": [
+          { "tool": "pytest", "bin": "pytest", "run": "pytest -q" }
+        ],
+        "coverage": [
+          { "tool": "pytest", "bin": "pytest", "dependency": "pytest-cov", "run": "pytest -q --cov --cov-report=term-missing:skip-covered" },
+          { "tool": "coverage-py", "bin": "python", "dependency": "coverage", "run": "python -m coverage run -m pytest -q && python -m coverage report -m --skip-covered" }
+        ],
+        "analyze": [
+          { "tool": "ruff", "bin": "ruff", "run": "ruff check ." },
+          { "tool": "mypy", "bin": "mypy", "run": "mypy ." },
+          { "tool": "pyright", "bin": "pyright", "run": "pyright" }
+        ],
+        "security": [
+          { "tool": "bandit", "bin": "bandit", "run": "bandit -r . -q -x ./.venv,./tests" },
+          { "tool": "pip-audit", "bin": "pip-audit", "run": "pip-audit" }
+        ],
+        "cpu": [
+          { "tool": "py-spy", "bin": "py-spy", "run": "py-spy record -f speedscope -o <temp>/profile.speedscope.json -- python <app>" },
+          { "tool": "cprofile", "bin": "python", "run": "python -m cProfile -o <temp>/profile.pstats <app>", "note": "read it: python -m pstats <temp>/profile.pstats, then sort cumulative, stats 30" },
+          { "tool": "pyinstrument", "bin": "pyinstrument", "run": "pyinstrument -r html -o <temp>/profile.html <app>" }
+        ],
+        "memory": [
+          { "tool": "scalene", "bin": "scalene", "run": "scalene run --memory -o <temp>/scalene-profile.json <app>", "note": "then read it with scalene view --cli (scalene view --help shows how to pass the profile file); memory profiling on Windows needs Scalene 2.0 or newer" },
+          { "tool": "cpython", "bin": "python", "run": "python -X tracemalloc=25 <app>", "note": "compare tracemalloc.take_snapshot() before and after the suspect code" }
+        ],
+        "benchmark": [
+          { "tool": "pytest-benchmark", "dependency": "pytest-benchmark", "run": "pytest --benchmark-only --benchmark-autosave", "bin": "pytest" },
+          { "tool": "pyperf", "bin": "pyperf", "run": "pyperf timeit -s \"<setup>\" \"<statement>\"" },
+          { "tool": "hyperfine", "bin": ["hyperfine", "python"], "run": "hyperfine -N -w 3 -r 10 \"python <app>\"" }
+        ],
+        "load": [
+          { "tool": "locust", "bin": "locust", "run": "locust -f <locustfile.py> --headless -u 50 -r 10 -t 30s --host <url>" },
+          { "tool": "oha", "bin": "oha", "run": "oha -z 30s -c 50 --no-tui <url>" },
+          { "tool": "k6", "bin": "k6", "run": "k6 run --vus 50 --duration 30s <script.js>" }
+        ]
+      }
+    },
+    {
+      "id": "node",
+      "name": "Node.js, TypeScript, JavaScript",
+      "markers": ["package.json"],
+      "manifests": ["/package.json"],
+      "guides": ["software/typescript-javascript.md", "full-stack/node.md", "full-stack/react.md", "full-stack/nextjs.md"],
+      "options": {
+        "tests": [
+          { "tool": "js-test-runners", "bin": "vitest", "dependency": "vitest", "when": ["vitest"], "projectBin": true, "run": "npx vitest run" },
+          { "tool": "js-test-runners", "bin": "jest", "dependency": "jest", "when": ["jest"], "projectBin": true, "run": "npx jest --ci" },
+          { "tool": "js-test-runners", "bin": "mocha", "dependency": "mocha", "when": ["mocha"], "projectBin": true, "run": "npx mocha" },
+          { "tool": "node", "bin": "node", "unless": ["vitest", "jest", "mocha"], "run": "node --test" }
+        ],
+        "coverage": [
+          { "tool": "js-test-runners", "bin": "vitest", "dependency": "@vitest/coverage-v8", "when": ["vitest"], "projectBin": true, "run": "npx vitest run --coverage" },
+          { "tool": "js-test-runners", "bin": "jest", "dependency": "jest", "when": ["jest"], "projectBin": true, "run": "npx jest --ci --coverage" },
+          { "tool": "c8", "bin": "c8", "package": "c8", "when": ["mocha"], "run": "c8 --reporter=text-summary npx mocha" },
+          { "tool": "c8", "bin": "c8", "package": "c8", "unless": ["vitest", "jest", "mocha"], "run": "c8 --reporter=text-summary node --test" },
+          { "tool": "node", "bin": "node", "unless": ["vitest", "jest", "mocha"], "run": "node --test --experimental-test-coverage" }
+        ],
+        "analyze": [
+          { "tool": "tsc", "bin": "tsc", "package": "typescript", "run": "npx tsc --noEmit", "path": "tsconfig.json" },
+          { "tool": "eslint", "bin": "eslint", "run": "npx eslint .", "dependency": "eslint", "projectBin": true },
+          { "tool": "biome", "bin": "biome", "run": "npx biome check .", "dependency": "@biomejs/biome", "projectBin": true },
+          { "tool": "oxlint", "bin": "oxlint", "run": "oxlint", "dependency": "oxlint", "projectBin": true }
+        ],
+        "security": [
+          { "tool": "node", "bin": "npm", "path": "package-lock.json", "run": "npm audit --omit=dev" },
+          { "tool": "pnpm", "bin": "pnpm", "path": "pnpm-lock.yaml", "run": "pnpm audit --prod" }
+        ],
+        "cpu": [
+          { "tool": "node-profilers", "bin": "node", "run": "node --cpu-prof --cpu-prof-dir=<temp>/prof <app.js>", "note": "the profile is written only on a clean exit (a forced kill writes none): end a server through a shutdown path; open the .cpuprofile in Chrome DevTools Performance or speedscope" }
+        ],
+        "memory": [
+          { "tool": "node-profilers", "bin": "node", "run": "node --heap-prof --heap-prof-dir=<temp>/prof <app.js>", "note": "written only on a clean exit; a leak shows as heap that grows across repeated runs of the same work: compare heap snapshots" }
+        ],
+        "benchmark": [
+          { "tool": "js-bench-libraries", "dependency": "tinybench", "run": "node <bench file>" },
+          { "tool": "js-bench-libraries", "dependency": "mitata", "run": "node <bench file>" },
+          { "tool": "hyperfine", "bin": ["hyperfine", "node"], "run": "hyperfine -N -w 3 -r 10 \"node <app.js>\"" }
+        ],
+        "load": [
+          { "tool": "autocannon", "bin": "autocannon", "run": "autocannon -c 50 -d 30 <url>" },
+          { "tool": "oha", "bin": "oha", "run": "oha -z 30s -c 50 --no-tui <url>" },
+          { "tool": "k6", "bin": "k6", "run": "k6 run --vus 50 --duration 30s <script.js>" }
+        ]
+      }
+    },
+    {
+      "id": "web",
+      "name": "Web pages",
+      "markers": ["/index.html", "next.config.*", "vite.config.*"],
+      "manifests": [],
+      "guides": ["full-stack/html-css.md", "cross-cutting/ux-ui-accessibility.md"],
+      "options": {
+        "page": [
+          { "tool": "lighthouse", "bin": "npx", "run": "skill lighthouse on the production build's preview URL" },
+          { "tool": "sitespeed", "bin": "sitespeed.io", "run": "sitespeed.io <url> -n 5 --outputFolder <temp>/sitespeed" }
+        ],
+        "analyze": [
+          { "tool": "axe-cli", "bin": "axe", "run": "axe <url> --exit" },
+          { "tool": "pa11y", "bin": "pa11y", "run": "pa11y <url>" }
+        ],
+        "tests": [
+          { "tool": "browser-test-tools", "bin": "playwright", "run": "npx playwright test --reporter=line" }
+        ]
+      }
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "markers": ["Cargo.toml"],
+      "manifests": ["Cargo.toml"],
+      "guides": ["low-level/rust.md"],
+      "options": {
+        "tests": [
+          { "tool": "cargo-nextest", "bin": "cargo-nextest", "run": "cargo nextest run" },
+          { "tool": "cargo", "bin": "cargo", "run": "cargo test --all-targets" }
+        ],
+        "coverage": [
+          { "tool": "llvm-cov", "bin": "llvm-cov", "run": "RUSTFLAGS=\"-C instrument-coverage\" LLVM_PROFILE_FILE=\"<temp>/cov/%p-%m.profraw\" cargo test, then llvm-profdata merge -sparse <temp>/cov/*.profraw -o <temp>/cov.profdata and llvm-cov report --instr-profile=<temp>/cov.profdata --object <test binary>" }
+        ],
+        "analyze": [
+          { "tool": "clippy", "bin": "cargo-clippy", "run": "cargo clippy --all-targets --all-features -- -D warnings" },
+          { "tool": "cargo-fmt", "bin": "cargo-fmt", "run": "cargo fmt --check" },
+          { "tool": "cargo-machete", "bin": "cargo-machete", "run": "cargo machete" }
+        ],
+        "security": [
+          { "tool": "cargo-audit", "bin": "cargo-audit", "run": "cargo audit" },
+          { "tool": "cargo-deny", "bin": "cargo-deny", "run": "cargo deny check" }
+        ],
+        "cpu": [
+          { "tool": "samply", "bin": "samply", "run": "samply record --save-only -o <temp>/profile.json.gz -- <target/release/app>", "note": "release build with debug = true under [profile.release] for symbols (since Rust 1.77 a profile without debuginfo strips it)" }
+        ],
+        "benchmark": [
+          { "tool": "criterion-rs", "dependency": "criterion", "run": "cargo bench" },
+          { "tool": "hyperfine", "bin": "hyperfine", "run": "hyperfine -N -w 3 -r 10 \"<target/release/app>\"" }
+        ]
+      }
+    },
+    {
+      "id": "cpp",
+      "name": "C and C++",
+      "markers": ["CMakeLists.txt", "meson.build", "*.vcxproj"],
+      "manifests": ["CMakeLists.txt", "vcpkg.json", "conanfile.txt"],
+      "guides": ["low-level/c-cpp.md"],
+      "options": {
+        "tests": [
+          { "tool": "cmake", "bin": "ctest", "path": "CMakeLists.txt", "run": "ctest --test-dir build --output-on-failure" },
+          { "tool": "meson", "bin": "meson", "path": "meson.build", "run": "meson test -C build --print-errorlogs" }
+        ],
+        "analyze": [
+          { "tool": "clang-tidy", "bin": "clang-tidy", "run": "clang-tidy -p build <files>", "note": "needs build/compile_commands.json: configure with -DCMAKE_EXPORT_COMPILE_COMMANDS=ON" },
+          { "tool": "cppcheck", "bin": "cppcheck", "run": "cppcheck --project=build/compile_commands.json --enable=warning,performance,portability --error-exitcode=1 -q" }
+        ],
+        "security": [
+          { "tool": "address-sanitizer", "bin": "clang", "run": "build and run the tests with -fsanitize=address,undefined (clang) or /fsanitize=address (MSVC)" }
+        ],
+        "coverage": [
+          { "tool": "llvm-cov", "bin": "llvm-cov", "run": "build with -fprofile-instr-generate -fcoverage-mapping, run, then llvm-profdata merge -o <temp>/cov.profdata default.profraw and llvm-cov report <exe> -instr-profile=<temp>/cov.profdata" }
+        ],
+        "cpu": [
+          { "tool": "samply", "bin": "samply", "run": "samply record --save-only -o <temp>/profile.json.gz -- <exe>", "note": "RelWithDebInfo build so the profile has symbols" }
+        ],
+        "benchmark": [
+          { "tool": "google-benchmark", "dependency": "benchmark", "run": "<bench exe> --benchmark_repetitions=10 --benchmark_report_aggregates_only=true --benchmark_out=<temp>/bench.json --benchmark_out_format=json" },
+          { "tool": "hyperfine", "bin": "hyperfine", "run": "hyperfine -N -w 3 -r 10 \"<exe>\"" }
+        ]
+      }
+    },
+    {
+      "id": "godot",
+      "name": "Godot",
+      "markers": ["project.godot"],
+      "manifests": [],
+      "guides": ["games/godot.md", "games/game-dev.md"],
+      "options": {
+        "tests": [
+          { "tool": "godot", "bin": "godot", "path": "addons/gut", "run": "godot --headless --path . -s addons/gut/gut_cmdln.gd -gexit", "note": "test folders come from .gutconfig.json; without one add -gdir=res://<test folder>" }
+        ],
+        "analyze": [
+          { "tool": "godot", "bin": "godot", "run": "godot --headless --path . --check-only --script <file.gd>" }
+        ],
+        "cpu": [
+          { "tool": "godot", "bin": "godot", "run": "editor Debugger > Profiler and Monitors while the scene runs; headless: read Performance.get_monitor() values from a script" }
+        ],
+        "benchmark": [
+          { "tool": "godot", "bin": "godot", "run": "godot --path . --benchmark-file <temp>/godot-benchmark.json --quit-after 600", "note": "--benchmark measures engine startup and the scene's first frames" }
+        ]
+      }
+    },
+    {
+      "id": "unity",
+      "name": "Unity",
+      "markers": ["ProjectSettings/ProjectVersion.txt"],
+      "manifests": [],
+      "guides": ["games/unity.md", "games/game-dev.md"],
+      "options": {
+        "tests": [
+          { "tool": "unity-cli", "bin": "Unity", "run": "\"<Unity.exe>\" -batchmode -nographics -projectPath . -runTests -testPlatform EditMode -testResults <temp>/unity-tests.xml -logFile <temp>/unity.log", "note": "-runTests quits when done: no -quit; PlayMode tests: -testPlatform PlayMode" }
+        ],
+        "cpu": [
+          { "tool": "unity-cli", "bin": "Unity", "run": "Unity Profiler (Window > Analysis > Profiler) on a development build with Autoconnect Profiler" }
+        ],
+        "memory": [
+          { "tool": "unity-cli", "bin": "Unity", "run": "Memory Profiler package (com.unity.memoryprofiler): compare two snapshots" }
+        ]
+      }
+    },
+    {
+      "id": "powershell",
+      "name": "PowerShell",
+      "markers": ["*.ps1", "*.psm1"],
+      "manifests": [],
+      "guides": ["command-line/powershell.md"],
+      "options": {
+        "analyze": [
+          { "tool": "psscriptanalyzer", "bin": "pwsh", "run": "pwsh -NoProfile -NonInteractive -Command \"Invoke-ScriptAnalyzer -Path . -Recurse -Severity Warning,Error\"", "module": {"name": "PSScriptAnalyzer", "minimumMajor": 1} }
+        ],
+        "tests": [
+          { "tool": "pester", "bin": "pwsh", "run": "pwsh -NoProfile -NonInteractive -Command \"Import-Module Pester -MinimumVersion 5.0.0; Invoke-Pester -CI\"", "module": {"name": "Pester", "minimumMajor": 5} }
+        ],
+        "benchmark": [
+          { "tool": "hyperfine", "bin": ["hyperfine", "pwsh"], "run": "hyperfine -N -w 3 -r 10 \"pwsh -NoProfile -File <script.ps1>\"" }
+        ]
+      }
+    },
+    {
+      "id": "bash",
+      "name": "Bash",
+      "markers": ["*.sh", "*.bash", "*.bats"],
+      "manifests": [],
+      "guides": ["command-line/bash.md"],
+      "options": {
+        "analyze": [
+          { "tool": "shellcheck", "bin": "shellcheck", "run": "shellcheck -x <files>" },
+          { "tool": "shfmt", "bin": "shfmt", "run": "shfmt -d ." }
+        ],
+        "tests": [
+          { "tool": "bats", "bin": "bats", "run": "bats <test folder>" }
+        ],
+        "benchmark": [
+          { "tool": "hyperfine", "bin": ["hyperfine", "bash"], "run": "hyperfine -N -w 3 -r 10 \"bash <script.sh>\"" }
+        ]
+      }
+    },
+    {
+      "id": "sql",
+      "name": "SQL databases",
+      "markers": ["*.sql", "*.db", "*.sqlite", "*.sqlite3"],
+      "manifests": [],
+      "guides": ["databases/sql.md", "databases/sqlite.md", "databases/postgresql.md", "databases/sql-server.md"],
+      "options": {
+        "analyze": [
+          { "tool": "sqlfluff", "bin": "sqlfluff", "run": "sqlfluff lint --dialect <ansi|tsql|postgres|sqlite> <files>" }
+        ],
+        "cpu": [
+          { "tool": "sqlite", "bin": "sqlite3", "run": "sqlite3 <file.db> \"EXPLAIN QUERY PLAN <query>\"" },
+          { "tool": "postgresql", "bin": "psql", "run": "psql <connection> -c \"EXPLAIN (ANALYZE, BUFFERS) <query>\"", "note": "runs the query: only on a local or test copy; wrap writes in BEGIN; ... ROLLBACK;" },
+          { "tool": "sqlcmd", "bin": "sqlcmd", "run": "sqlcmd -S <server> -d <database> -Q \"SET STATISTICS IO, TIME ON; <query>\"", "note": "runs the query: only on a local or test copy; wrap writes in BEGIN TRAN; ... ROLLBACK;" }
+        ],
+        "load": [
+          { "tool": "postgresql", "bin": "pgbench", "run": "pgbench -n -c 10 -T 30 -f <script.sql> <database>", "note": "runs the query: only on a local or test copy; wrap writes in BEGIN; ... ROLLBACK; -n skips the vacuum of the standard pgbench tables, which a custom script does not use" }
+        ]
+      }
+    }
+  ]
+}
