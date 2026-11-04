@@ -23,6 +23,11 @@ $ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
 # winget exit codes that mean "nothing to do": already installed, no applicable update
 $WingetOkCodes = @(0, -1978335135, -1978335189)
+# 0x8A150109 INSTALL_REBOOT_REQUIRED_TO_FINISH: installed; Windows finishes it at the next restart
+$WingetRebootCode = -1978334967
+# --no-upgrade: a package already installed (Git, PowerShell) is left alone; upgrading it asks for admin and replaces
+# files in use. Upgrades are the user's call (winget upgrade).
+$WingetInstallArguments = @('install', '-e', '--no-upgrade', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
 $GitSettings = [ordered]@{
     'core.longpaths'      = 'true'
     'merge.conflictStyle' = 'zdiff3'
@@ -94,9 +99,10 @@ function Add-RegistryPathToSession {
 
 function Install-WingetPackage {
     param([string]$Id)
-    Invoke-Step "winget install -e --disable-interactivity --accept-package-agreements --accept-source-agreements $Id" {
+    Invoke-Step "winget $($WingetInstallArguments -join ' ') $Id" {
         $PSNativeCommandUseErrorActionPreference = $false
-        winget install -e --disable-interactivity --accept-package-agreements --accept-source-agreements $Id | Out-Null
+        winget @WingetInstallArguments $Id | Out-Null
+        if ($LASTEXITCODE -eq $WingetRebootCode) { Write-Output "note: restart Windows to finish installing $Id"; return }
         if ($LASTEXITCODE -notin $WingetOkCodes) { throw "winget exit code $LASTEXITCODE" }
     }
 }

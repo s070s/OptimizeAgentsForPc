@@ -152,6 +152,35 @@ test('bootstrap keeps the PC\'s own keys, env and hooks, drops its own retired h
     assert.deepEqual(fileHashes(targetConfigDir), before, 'a second run must not change or add a file');
   });
 
+function runSetupDryRun(targetConfigDir, extraArgs = []) {
+  const setup = path.join(REPO_DIR, 'claude', 'skills', 'fresh-pc-setup', 'scripts', 'setup.ps1');
+  return runPwsh(['-File', setup, '-DryRun', ...extraArgs], targetConfigDir);
+}
+
+function listedTools(output) {
+  const line = output.split(/\r?\n/).find(text => text.startsWith('tools: '));
+  return line ? line.slice('tools: '.length).split(', ') : [];
+}
+
+test('setup.ps1 -DryRun lists the essentials plus the chosen tools, and installs without upgrading', { skip: noPwsh }, () => {
+  const targetConfigDir = newConfigDir('setup-config');
+  const chosen = runSetupDryRun(targetConfigDir, ['-Only', 'hyperfine']);
+  assert.equal(chosen.status, 0, chosen.output);
+  for (const tool of ['git', 'pwsh', 'node', 'psscriptanalyzer', 'hyperfine']) assert.ok(listedTools(chosen.output).includes(tool), chosen.output);
+  assert.ok(!listedTools(chosen.output).includes('dotnet-sdk'), chosen.output);
+  assert.match(chosen.output, /DRY RUN: winget install -e --no-upgrade [^\r\n]* sharkdp\.hyperfine/);
+  assert.match(chosen.output, /DRY RUN: winget install -e --no-upgrade [^\r\n]* Git\.Git/);
+
+  // without -Only: the optional tools this PC chose earlier (pc-profile.json), else the essentials only
+  const essentialsOnly = runSetupDryRun(targetConfigDir);
+  assert.equal(essentialsOnly.status, 0, essentialsOnly.output);
+  assert.ok(!listedTools(essentialsOnly.output).includes('hyperfine'), essentialsOnly.output);
+  fs.writeFileSync(path.join(targetConfigDir, 'pc-profile.json'), JSON.stringify({ selection: { chosen: ['hyperfine'], optional: ['hyperfine'] } }));
+  const remembered = runSetupDryRun(targetConfigDir);
+  assert.equal(remembered.status, 0, remembered.output);
+  assert.ok(listedTools(remembered.output).includes('hyperfine'), remembered.output);
+});
+
 test('setup.ps1 profile lines start on a new line and use LF in a POSIX profile', { skip: noPwsh }, () => {
   const profilePath = path.join(newConfigDir('profiles'), '.bashrc');
   fs.writeFileSync(profilePath, 'export EXISTING=1');
