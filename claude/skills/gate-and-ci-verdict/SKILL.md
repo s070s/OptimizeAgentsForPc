@@ -19,7 +19,7 @@ REQUIRED BACKGROUND: `finish-checklist` (evidence before claims). This skill sup
 4. Never judge by one pass string: runners print several formats (four different pass formats coexisted in one project).
 5. Debug/strict modes (adapter, e.g. Godot `-d`, `NODE_OPTIONS=--trace-warnings`, `-Werror`) belong in the local gate, under timeout; they turn errors into hangs, so CI stays on the plain mode.
 
-`scripts/verdict.sh` implements 1-3: `verdict.sh -t 300 -e '^SCRIPT ERROR|debug>' -- <cmd...>` prints `VERDICT PASS|FAIL (<reason>) log=<path>` and exits 0/1. A run that reports 0 tests fails unless told otherwise.
+`scripts/verdict.sh` implements 1-3: `verdict.sh -t 300 -e '^SCRIPT ERROR|debug>' -- <cmd...>` prints `VERDICT PASS|FAIL (<reason>) log=<path>` and exits 0/1. A run that reports 0 tests fails, even with exit 0, unless `-z` allows it.
 
 ### Shell traps that fake an exit code
 

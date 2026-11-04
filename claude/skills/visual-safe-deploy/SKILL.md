@@ -35,7 +35,8 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
    version). Run it a second time with `--color-scheme dark` when the profile's colour guard covers dark, the site has
    a dark theme, or the change touches colours. In Git Bash prefix the command with `MSYS_NO_PATHCONV=1`. The script sets its own `TEMP`/`TMP` for the browser.
 4. **Read the result.** Exit 0 and `N/N identical` = every page loaded on both sides and its texts, attributes, image
-   sources, fonts, computed colours and layout signal (element left edges and widths, page height) match. It is not
+   sources, fonts, computed colours and layout signal (element left and top edges and widths, page height) match, in the same order; a visible element
+   with no partner on the other side, or one that is shown on one side only, counts as a difference. It is not
    a pixel compare: for layout work (section variants, alignment, spacing) also look at the `--shots` pairs. Exit 1 =
    a difference, `FAIL … NOT LOADED`, or no pages (sitemap missing or empty). **NOT LOADED is never a pass**, however
    "basically identical" the rest is: rerun the same command once (failed live grabs are not cached, so only they

@@ -42,7 +42,7 @@ Then do the printed "steps only you can do": sign in (`claude` then `/login`, `g
 
 Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay. A file an earlier run installed that the repo has since removed (for example a deleted skill) is moved to such a backup, unless you changed it on this PC; `~/.claude/repo-files.json` records what was installed.
 
-`sync.ps1` refuses to run while repo files are newer than the live copy or missing from it (changes pulled but not yet applied with `bootstrap.ps1`), so it never reverts them; `-Force` overrides. `-DryRun` lists every file it would copy into the repo or delete from it.
+`sync.ps1` refuses to run while repo files are newer than the live copy or missing from it (changes pulled but not yet applied with `bootstrap.ps1`), so it never reverts them, and refuses to overwrite a repo `settings.json` or `plugins.json` that differs from what it would write and is newer than every live file it is built from; `-Force` overrides. `-DryRun` lists every file it would copy into the repo or delete from it.
 
 ## Fitted to each PC
 
@@ -66,4 +66,4 @@ Claude Code shows a dialog for every `permissions.ask` rule even in Bypass permi
 
 ## Never in the repo
 
-`.claude.json`, credentials, `projects/`, history, todos, shell snapshots, plugin caches, `*.bak-*`, the per-PC `autoMode` profile, `rules/machine.md`, `pc-profile.json`, the two PC-derived env keys, and any `settings.json` env key whose name looks like a secret (`settings.meta.json` lists the names to set again).
+`.claude.json`, credentials, `projects/`, history, todos, shell snapshots, plugin caches, `*.bak-*`, the per-PC `autoMode` profile, `rules/machine.md`, `pc-profile.json`, the two PC-derived env keys, secret files (`.env`, `.env.*`, `.envrc`, `mise.local.toml`, `*.pem`, `*.key`, `id_rsa*`, `credentials.json`, `settings.local.json`; the root `.gitignore` ignores them too), and any `settings.json` env value whose name (KEY, TOKEN, SECRET, PASSWORD, PAT, CRED, AUTH, COOKIE, SESSION, DSN, CONN …) or value (`Bearer`/`Basic`, a URL with user:password@, a known token prefix, a JWT, one 32+ character word) looks secret (`settings.meta.json` lists the names to set again).
