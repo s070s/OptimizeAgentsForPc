@@ -3,6 +3,7 @@
 # Runs cmd N times sequentially (the "alone" proof), judging each run with gate-and-ci-verdict's verdict.sh
 # when VERDICT_SH points at it (else exit code + VERDICT_ERROR_RE). With -P K, K extra copies of the same
 # command run concurrently as background load during every measured run (the "under load" proof).
+# Each noise copy has the same timeout (VERDICT_TIMEOUT, default 300 s) and is stopped with all its child processes.
 # Prints one line per run and a tally "PASS x/N"; exits 0 only when all N passed.
 set -uo pipefail
 n=${1:?N}; shift; noise=0
@@ -11,9 +12,23 @@ n=${1:?N}; shift; noise=0
 [ $# -gt 0 ] || { echo "usage: repeat_run.sh N [-P K] -- cmd..." >&2; exit 2; }
 t=${VERDICT_TIMEOUT:-300}; err=${VERDICT_ERROR_RE:-}
 pass=0
+
+# Stops a process and everything it started. On Windows (Git Bash/MSYS) a plain kill misses native children such as
+# node or npx, so the whole Windows process tree goes (taskkill /T); elsewhere the children are stopped first.
+kill_tree() {
+  local pid=$1 child winpid
+  if [ -r "/proc/$pid/winpid" ]; then
+    winpid=$(cat "/proc/$pid/winpid")
+    MSYS_NO_PATHCONV=1 taskkill /T /F /PID "$winpid" > /dev/null 2>&1
+  else
+    for child in $(pgrep -P "$pid" 2> /dev/null); do kill_tree "$child"; done
+  fi
+  kill "$pid" 2> /dev/null
+}
+
 for i in $(seq 1 "$n"); do
   pids=()
-  for _ in $(seq 1 "$noise"); do ( "$@" < /dev/null > /dev/null 2>&1 ) & pids+=($!); done
+  for _ in $(seq 1 "$noise"); do ( timeout --kill-after=10 "$t" "$@" < /dev/null > /dev/null 2>&1 ) & pids+=($!); done
   log=$(mktemp "${TMPDIR:-/tmp}/repeat.$i.XXXX.log")
   if [ -n "${VERDICT_SH:-}" ]; then
     line=$(bash "$VERDICT_SH" -t "$t" ${err:+-e "$err"} -l "$log" -- "$@"); rc=$?
@@ -22,7 +37,7 @@ for i in $(seq 1 "$n"); do
     if [ $rc -eq 0 ] && [ -n "$err" ] && sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qE -- "$err"; then rc=1; fi
     line="rc=$rc log=$log"
   fi
-  for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null
+  for p in "${pids[@]+"${pids[@]}"}"; do kill_tree "$p"; done; wait 2>/dev/null
   [ $rc -eq 0 ] && pass=$((pass+1))
   echo "run $i/$n: $line"
 done
