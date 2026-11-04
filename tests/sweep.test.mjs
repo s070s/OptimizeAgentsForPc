@@ -83,20 +83,39 @@ function resetReports() {
   fs.rmSync(claudeFile('busy-orphans.seen'), { force: true });
 }
 
-test('sweep: stops orphaned find.exe, keeps one with a live parent however old, and other programs', () => {
+test('sweep: stops an orphaned Git find.exe, never Windows\' own or another find, nor one with a live parent', () => {
+  resetReports();
+  const systemFind = { p: 'C:\\Windows\\System32\\find.exe' };
   writeState([
     processInfo(200, MISSING_PARENT, 'bash.exe', 120 * MINUTE_MS),
-    processInfo(101, MISSING_PARENT, 'find.exe', MINUTE_MS),
-    processInfo(102, 200, 'find.exe', 90 * MINUTE_MS, { p: 'C:\\Windows\\System32\\find.exe' }),
-    processInfo(103, 200, 'find.exe', MINUTE_MS),
+    processInfo(101, MISSING_PARENT, 'find.exe', MINUTE_MS, systemFind),
+    processInfo(102, 200, 'find.exe', 90 * MINUTE_MS, systemFind),
+    processInfo(103, MISSING_PARENT, 'find.exe', MINUTE_MS),
     processInfo(104, MISSING_PARENT, 'notepad.exe', 90 * MINUTE_MS),
-    // parent 201 started after its child: the PID was reused, so the find is an orphan
+    // its launcher 201 started after it: the PID was reused, so this Git find is an orphan
     processInfo(201, MISSING_PARENT, 'bash.exe', 0),
-    processInfo(105, 201, 'find.exe', MINUTE_MS),
+    gitTool(105, 'find.exe', MINUTE_MS, { pp: 201 }),
+  ], [[40, 105, MSYS_INIT, 40]]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(stoppedIds(result.stdout), [105]);
+});
+
+test('sweep: stops an orphaned lighthouse of this tooling (browser-profiles), only reports any other', () => {
+  resetReports();
+  const node = { p: 'C:\\Program Files\\nodejs\\node.exe' };
+  const lighthouse = 'node C:\\x\\node_modules\\lighthouse\\cli\\index.js https://a.test';
+  writeState([
+    processInfo(601, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
+    processInfo(602, 601, 'chrome.exe', MINUTE_MS, { c: 'chrome.exe --user-data-dir=C:\\t\\claude\\browser-profiles\\lighthouse.1 --remote-debugging-port=9222' }),
+    processInfo(603, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=C:/t/claude/browser-profiles/lh` }),
+    processInfo(604, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
   ]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(stoppedIds(result.stdout), [101, 105]);
+  assert.deepEqual(stoppedIds(result.stdout), [601, 603]);
+  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [604]);
 });
 
 test('sweep: judges Git Bash programs by Git Bash\'s table, not by their exited Windows parent', () => {
@@ -252,10 +271,11 @@ test('sweep: stops a real target only while its start time still matches (a reus
   const keptDone = new Promise(resolve => kept.on('close', resolve));
   const stoppedDone = new Promise(resolve => stopped.on('close', resolve));
   try {
-    // listed as orphaned find.exe; the first with a start time that no longer matches, as after PID reuse
+    // listed as orphaned Playwright MCP helpers; the first with a start time that no longer matches, as after PID reuse
+    const mcpHelper = { c: 'node C:\\x\\npx\\node_modules\\@playwright/mcp\\cli.js' };
     writeState([
-      processInfo(kept.pid, MISSING_PARENT, 'find.exe', 0, { t: startTime(kept.pid) - 5000 }),
-      processInfo(stopped.pid, MISSING_PARENT, 'find.exe', 0, { t: startTime(stopped.pid) }),
+      processInfo(kept.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(kept.pid) - 5000 }),
+      processInfo(stopped.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(stopped.pid) }),
     ]);
     const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), CLAUDE_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
     assert.equal(result.status, 0, result.stderr);
