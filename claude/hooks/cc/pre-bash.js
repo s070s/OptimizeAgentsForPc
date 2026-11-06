@@ -757,14 +757,20 @@ function opensQuotedSubstitution(text, index, dialect) {
 
 // Groups tokens into simple commands: words, redirection targets, heredocs and here-strings. `before` and `after`
 // name the separator joining a command to its neighbours: one operator, 'mixed' for several different ones, 'start'/'end'.
+// `opensBefore` and `closesAfter` count the posix ( ) subshells that open right before a command and close right
+// after it (a 'mixed' link hides them).
 function splitCommands(tokens) {
   const newCommand = () => ({ words: [], redirectTargets: [], inputs: [], heredocs: [], hereStrings: [], before: 'start',
-    after: 'end' });
+    after: 'end', opensBefore: 0, closesAfter: 0 });
   const all = [];
   let current = newCommand();
+  const tracker = subshellTracker();
+  let previousOp = null;
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token.type === 'op' && SEPARATOR_OPS.has(token.value)) {
+      tracker.finish(current);
+      tracker.operator(token.value, previousOp);
       all.push(current, token.value);
       current = newCommand();
     } else if (token.type === 'op' && token.value === 'redir') {
@@ -786,37 +792,71 @@ function splitCommands(tokens) {
         index++;
       }
     } else if (token.type === 'word') {
+      if (current.words.length === 0) tracker.firstWord(token.value);
       current.words.push(token);
     } else if (token.type === 'heredoc') {
       current.heredocs.push(token.heredoc);
     }
+    previousOp = token.type === 'op' ? token.value : null;
   }
+  tracker.finish(current);
   all.push(current);
   const commands = [];
   let operators = [];
-  // how many ( open right before a command and ) close right after it, which a 'mixed' link hides
-  const countOf = value => operators.filter(operator => operator === value).length;
   all.forEach(item => {
     if (typeof item === 'string') {
       operators.push(item);
       return;
     }
-    if (item.words.length === 0 && item.redirectTargets.length === 0 && item.inputs.length === 0
-      && item.heredocs.length === 0 && item.hereStrings.length === 0) return;
+    if (isEmptyCommand(item)) return;
     const link = operators.length > 0 && operators.every(operator => operator === operators[0]) ? operators[0] : 'mixed';
     const previous = commands[commands.length - 1];
-    if (previous) {
-      previous.after = link;
-      previous.closesAfter = countOf(')');
-    }
+    if (previous) previous.after = link;
     if (previous || operators.length > 0) item.before = link;
-    item.opensBefore = countOf('(');
-    item.closesAfter = 0;
     operators = [];
     commands.push(item);
   });
-  if (commands.length > 0) commands[commands.length - 1].closesAfter = countOf(')');
   return commands;
+}
+
+function isEmptyCommand(command) {
+  return command.words.length === 0 && command.redirectTargets.length === 0 && command.inputs.length === 0
+    && command.heredocs.length === 0 && command.hereStrings.length === 0;
+}
+
+// Counts posix subshells for splitCommands. A ( opens one; the ( and ) of $( ), <( ), >( ) and $(( )) do not, and
+// neither does the ) ending a case pattern (case x in a) ...) or a stray ), so only a subshell's own ) closes one.
+function subshellTracker() {
+  const frames = [{ subshell: false, openCases: 0 }];
+  let opensPending = 0;
+  let lastCommand = null;
+  return {
+    // a command ends: the subshells opened since the last command with content open before it
+    finish(command) {
+      if (isEmptyCommand(command)) return;
+      command.opensBefore = opensPending;
+      opensPending = 0;
+      lastCommand = command;
+    },
+    firstWord(word) {
+      const frame = frames[frames.length - 1];
+      if (word === 'case') frame.openCases++;
+      else if (word === 'esac' && frame.openCases > 0) frame.openCases--;
+    },
+    operator(value, previousOp) {
+      const frame = frames[frames.length - 1];
+      if (value === '(' || value === '$(') {
+        // the second ( of $(( belongs to the substitution
+        const subshell = value === '(' && previousOp !== '$(';
+        frames.push({ subshell, openCases: 0 });
+        if (subshell) opensPending++;
+        return;
+      }
+      if (value !== ')' || frame.openCases > 0 || frames.length === 1) return;
+      frames.pop();
+      if (frame.subshell && lastCommand) lastCommand.closesAfter++;
+    },
+  };
 }
 
 function skipFlags(words, start, valueFlags) {
