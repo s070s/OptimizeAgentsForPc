@@ -40,8 +40,9 @@ const USAGE_EXIT_CODE = 2;
 const START_FAILED_EXIT_CODE = 127;
 const KNOWN_OPTIONS = ['--pwsh'];
 const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] -- <command>';
-// A lock's stored owner start time and the one Windows reports differ by the moment node needs to start up.
-const START_TIME_TOLERANCE_MS = 3000;
+// A lock's stored owner start time and the one Windows reports differ by the moment node needs to start up, which
+// an antivirus scan of node.exe can stretch to many seconds; a reused PID would also need a node started this close.
+const START_TIME_TOLERANCE_MS = 30000;
 const START_TIME_TIMEOUT_MS = 15000;
 const TAIL_LINES = 20;
 const BYTES_PER_GB = 1024 ** 3;
@@ -55,6 +56,9 @@ const LOG_DIR = path.join(lib.TEMP_DIR, 'logs');
 const DURATIONS_FILE = path.join(lib.TEMP_DIR, 'durations.jsonl');
 // durations.jsonl keeps the last lines only; each names the program and a short hash of the command line.
 const MAX_DURATION_LINES = 2000;
+const DURATIONS_LOCK_WAIT_MS = 2000;
+const DURATIONS_LOCK_RETRY_MS = 20;
+const DURATIONS_LOCK_STALE_MS = 10000;
 const COMMAND_HASH_LENGTH = 12;
 const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 
@@ -341,11 +345,41 @@ function trimDurations() {
   fs.writeFileSync(DURATIONS_FILE, kept.join('\n') + '\n');
 }
 
+function pauseMs(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+// Runs the action while holding durations.jsonl.lock, so a job's trim never rewrites the file over another job's
+// line appended meanwhile. A lock older than DURATIONS_LOCK_STALE_MS is from a killed job; after
+// DURATIONS_LOCK_WAIT_MS the action runs anyway, since a lost duration line beats a job that never reports.
+function withDurationsLock(action) {
+  const lockPath = `${DURATIONS_FILE}.lock`;
+  let held = false;
+  for (let waited = 0; !held && waited < DURATIONS_LOCK_WAIT_MS; waited += DURATIONS_LOCK_RETRY_MS) {
+    try {
+      fs.closeSync(fs.openSync(lockPath, 'wx'));
+      held = true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') break;
+      const age = Date.now() - (fs.statSync(lockPath, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+      if (age > DURATIONS_LOCK_STALE_MS) fs.rmSync(lockPath, { force: true });
+      else pauseMs(DURATIONS_LOCK_RETRY_MS);
+    }
+  }
+  try {
+    action();
+  } finally {
+    if (held) fs.rmSync(lockPath, { force: true });
+  }
+}
+
 // One line per run: the program and a short hash tell repeated runs of one command apart without storing it.
 function recordDuration(command, seconds, code) {
   const entry = { at: new Date().toISOString(), program: firstWordOf(command), commandHash: commandHash(command), seconds, exitCode: code };
-  fs.appendFileSync(DURATIONS_FILE, JSON.stringify(entry) + '\n');
-  trimDurations();
+  withDurationsLock(() => {
+    fs.appendFileSync(DURATIONS_FILE, JSON.stringify(entry) + '\n');
+    trimDurations();
+  });
 }
 
 async function main() {

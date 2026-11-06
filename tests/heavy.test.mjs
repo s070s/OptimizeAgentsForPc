@@ -132,6 +132,37 @@ test('heavy: a lock whose PID now belongs to another node process does not hold 
   }
 });
 
+test('heavy: a lock whose owner started up slowly (antivirus) still holds the slot', async () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  const spawnedAt = Date.now();
+  const idle = startIdleNode(30);
+  try {
+    // the owner wrote a start time 10 s after Windows started its process
+    const lockPath = path.join(lockDir(), `${idle.child.pid}.lock`);
+    fs.writeFileSync(lockPath, JSON.stringify({ ownerPid: idle.child.pid, startedAt: spawnedAt + 10000, takenAt: 1, running: true }));
+    const result = runHeavy(['--', 'echo ran'], { HEAVY_MAX_WAIT_MS: '1000' });
+    assert.equal(result.status, NO_SLOT_EXIT_CODE, result.stdout + result.stderr);
+    assert.ok(fs.existsSync(lockPath), 'the live lock should stay');
+  } finally {
+    idle.child.kill();
+    await idle.done;
+  }
+});
+
+test('heavy: a durations lock a killed job left is cleared, and the run is still recorded', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const durationsPath = path.join(tempDir, 'claude', 'durations.jsonl');
+  const durationsLock = `${durationsPath}.lock`;
+  fs.writeFileSync(durationsLock, '');
+  const longAgo = new Date(Date.now() - HOUR_MS);
+  fs.utimesSync(durationsLock, longAgo, longAgo);
+  const result = runHeavy(['--', 'echo', 'recorded-run']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(!fs.existsSync(durationsLock), 'the stale durations lock should be removed');
+  assert.equal(JSON.parse(fs.readFileSync(durationsPath, 'utf8').trim().split('\n').at(-1)).program, 'echo');
+});
+
 test('heavy: a second job waits for the only slot, and gives up with 75 after the wait limit', async () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
   const first = spawn(process.execPath, [HEAVY, '--', 'sleep 8'], { env: testEnvironment(), stdio: 'ignore' });
