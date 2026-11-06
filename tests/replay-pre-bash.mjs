@@ -4,7 +4,8 @@
 // Local only, never in CI: it reads the transcripts under <config dir>/projects (CLAUDE_CONFIG_DIR or ~/.claude).
 //
 // usage: node tests/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]
-// Exit 0 = no new blocks; 1 = new blocks found; 2 = bad arguments or the base hook could not be read.
+// Exit 0 = no new blocks; 1 = new blocks or new timeouts (a hook run past its 10 s) found; 2 = bad arguments or
+// the base hook could not be read.
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -17,6 +18,8 @@ const HOOK_FILES = ['pre-bash.js', 'lib.js'];
 const CURRENT_HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
 const DEFAULT_LIMIT = 2000;
 const CONCURRENCY = 4;
+// the pre-bash timeout in claude/settings.json
+const HOOK_TIMEOUT_MS = 10000;
 const SHOWN_COMMAND_CHARS = 200;
 const SHOWN_REASON_CHARS = 160;
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
@@ -76,26 +79,31 @@ function collectFromTranscript(filePath, time, seen) {
   }
 }
 
-// One hook run: exit code, whether it asked, and its first stderr line (the rule).
+// One hook run: exit code, whether it asked, its first stderr line (the rule), and whether it ran out of the
+// hook's timeout in settings.json (Claude Code then lets the command run).
 function runHook(hookPath, tool, command) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [hookPath], { cwd: REPO_DIR });
+    const child = spawn(process.execPath, [hookPath], { cwd: REPO_DIR, timeout: HOOK_TIMEOUT_MS });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('close', code => resolve({ code, asks: stdout.includes('"ask"'), reason: stderr.trim().split('\n')[0] || '' }));
+    child.on('close', (code, signal) => resolve({ code, timedOut: signal !== null, asks: stdout.includes('"ask"'),
+      reason: signal !== null ? `no verdict within ${HOOK_TIMEOUT_MS / 1000} s` : stderr.trim().split('\n')[0] || '' }));
+    // a hook that exits before reading all of stdin closes the pipe: the write error is not a result
+    child.stdin.on('error', () => {});
     child.stdin.end(JSON.stringify({ tool_name: tool, tool_input: { command }, cwd: REPO_DIR, permission_mode: 'default' }));
   });
 }
 
 function verdict(result) {
+  if (result.timedOut) return 'timeout';
   if (result.code === 2) return 'block';
   return result.asks ? 'ask' : 'allow';
 }
 
 async function compareAll(cases, baseHook) {
-  const changes = { 'new blocks': [], 'new asks': [], 'new allows': [] };
+  const changes = { 'new blocks': [], 'new timeouts': [], 'new asks': [], 'new allows': [] };
   let next = 0;
   const worker = async () => {
     while (next < cases.length) {
@@ -107,6 +115,7 @@ async function compareAll(cases, baseHook) {
       if (was === now) continue;
       const shown = `${current.tool} | ${current.command.replace(/\s+/g, ' ').slice(0, SHOWN_COMMAND_CHARS)}`;
       if (now === 'block') changes['new blocks'].push(`${shown}\n    -> ${after.reason.slice(0, SHOWN_REASON_CHARS)}`);
+      else if (now === 'timeout') changes['new timeouts'].push(`${shown} (was ${was})`);
       else if (now === 'ask') changes['new asks'].push(`${shown} (was ${was})`);
       else changes['new allows'].push(`${shown} (was ${was}: ${before.reason.slice(0, SHOWN_REASON_CHARS)})`);
     }
@@ -131,7 +140,7 @@ try {
     const changes = await compareAll(cases, baseHook);
     console.log(`replayed ${cases.length} unique commands: ${options.base} hook vs working tree`);
     for (const [label, lines] of Object.entries(changes)) console.log(`\n${label.toUpperCase()} (${lines.length})${lines.length ? `:\n${lines.join('\n')}` : ''}`);
-    process.exitCode = changes['new blocks'].length > 0 ? 1 : 0;
+    process.exitCode = changes['new blocks'].length + changes['new timeouts'].length > 0 ? 1 : 0;
   }
 } finally {
   fs.rmSync(tempFolder, { recursive: true, force: true });
