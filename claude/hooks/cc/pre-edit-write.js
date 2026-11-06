@@ -72,11 +72,24 @@ function readCurrentContent(filePath) {
   }
 }
 
+// cell-N: how NotebookEdit names the Nth cell (from 0) of a notebook whose cells have no id (nbformat 4.4)
+const CELL_INDEX_ID = /^cell-(\d+)$/;
+
+// The cell a NotebookEdit cell_id names: by its id, else by its cell-N place; null when none matches.
+function findCell(cells, cellId) {
+  if (typeof cellId !== 'string' || cellId === '') return null;
+  const byId = cells.find(candidate => candidate && candidate.id === cellId);
+  if (byId) return byId;
+  const index = CELL_INDEX_ID.exec(cellId);
+  const byIndex = index ? cells[Number(index[1])] : null;
+  return byIndex && !byIndex.id ? byIndex : null;
+}
+
 // The current source of a notebook cell; '' when the notebook, the cell or its source cannot be read.
 function readCellSource(notebookPath, cellId) {
   try {
     const notebook = JSON.parse(readCurrentContent(notebookPath));
-    const cell = (notebook.cells || []).find(candidate => candidate && candidate.id === cellId);
+    const cell = findCell(Array.isArray(notebook.cells) ? notebook.cells : [], cellId);
     const source = cell ? cell.source : '';
     return Array.isArray(source) ? source.join('') : String(source || '');
   } catch {

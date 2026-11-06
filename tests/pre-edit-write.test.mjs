@@ -161,7 +161,14 @@ for (const [name, toolInput, expect] of EDITS) {
 // NotebookEdit inputs: [name, tool_input fields, expected exit code]. The notebook's cell "a" already holds a noqa.
 const NOTEBOOK = path.join(TEMP_ROOT, 'analysis.ipynb');
 fs.writeFileSync(NOTEBOOK, JSON.stringify({ cells: [{ id: 'a', cell_type: 'code', source: [`x = f()  ${NOQA}\n`] }] }));
+// An nbformat 4.4 notebook has no cell ids: NotebookEdit names its cells cell-0, cell-1, ...; cell-0 holds a noqa.
+const OLD_NOTEBOOK = path.join(TEMP_ROOT, 'old-format.ipynb');
+fs.writeFileSync(OLD_NOTEBOOK, JSON.stringify({ cells: [
+  { cell_type: 'code', source: [`x = f()  ${NOQA}\n`] }, { cell_type: 'code', source: ['print(1)\n'] }] }));
 const NOTEBOOK_EDITS = [
+  ['cell without id keeps its noqa', { notebook_path: OLD_NOTEBOOK, cell_id: 'cell-0', new_source: `x = f()  ${NOQA}\nz = 1\n` }, 0],
+  ['cell without id gains a noqa', { notebook_path: OLD_NOTEBOOK, cell_id: 'cell-1', new_source: `y = g()  ${NOQA}` }, 2],
+  ['edit naming no cell adds a noqa', { notebook_path: OLD_NOTEBOOK, new_source: `x = f()  ${NOQA}` }, 2],
   ['notebook cell gains a noqa', { notebook_path: NOTEBOOK, cell_id: 'b', new_source: `y = g()  ${NOQA}` }, 2],
   ['notebook cell keeps its noqa', { notebook_path: NOTEBOOK, cell_id: 'a', new_source: `x = f()  ${NOQA}\nz = 1\n` }, 0],
   ['notebook cell inserted with a noqa', { notebook_path: NOTEBOOK, cell_id: 'a', edit_mode: 'insert', new_source: `x = f()  ${NOQA}` }, 2],
