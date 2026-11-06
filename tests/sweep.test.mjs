@@ -297,6 +297,20 @@ test('sweep: the 7-day cleanup keeps the files of a session that is still in use
   assert.equal(fs.readFileSync(claudeFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
 });
 
+test('sweep: the 7-day cleanup deletes the temp files a killed save of the busy-orphan files left, not those files', () => {
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+  const leftovers = ['busy-orphans.json.123.tmp', 'busy-orphans.seen.456.tmp'];
+  for (const name of [...leftovers, 'busy-orphans.json']) {
+    fs.writeFileSync(claudeFile(name), '[]');
+    fs.utimesSync(claudeFile(name), eightDaysAgo, eightDaysAgo);
+  }
+  writeState([]);
+  const end = runHook(SWEEP, []);
+  assert.equal(end.status, 0, end.stderr);
+  assert.deepEqual(leftovers.map(name => fs.existsSync(claudeFile(name))), [false, false]);
+  assert.ok(fs.existsSync(claudeFile('busy-orphans.json')));
+});
+
 test('prompt: a queue too old to show is dropped, and its processes can be reported again', () => {
   fs.writeFileSync(claudeFile('busy-orphans.json'), JSON.stringify(['204 game.exe 90 % of a core (C:\\Games\\game.exe)']));
   fs.writeFileSync(claudeFile('busy-orphans.seen'), '204:1');

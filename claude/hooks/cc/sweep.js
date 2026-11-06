@@ -52,8 +52,8 @@ const START_TIME_TOLERANCE_MS = 100;
 const PERSISTENT_FOLDER = 'persistent';
 const PROFILE_ROOT_NAME = 'browser-profiles';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-// with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind
-const SESSION_FILE_PATTERN = /^session-.*\.(start|snapshot)(\.\d+\.tmp)?$/;
+// with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind, also next to the busy-orphan files
+const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp)$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;

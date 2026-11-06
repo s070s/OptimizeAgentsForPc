@@ -69,3 +69,33 @@ test('run() ends a child that would outlast the hook\'s time budget', () => {
   assert.ok(outcome.ms < 5 * SECOND_MS, `run took ${outcome.ms} ms`);
   assert.notEqual(outcome.status, 0);
 });
+
+// fs.renameSync failing as Windows does while antivirus holds the target, `failures` times, then the real rename
+function withBusyRename(failures, action) {
+  const realRename = fs.renameSync;
+  let calls = 0;
+  fs.renameSync = (...args) => {
+    calls += 1;
+    if (calls <= failures) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+    return realRename(...args);
+  };
+  try {
+    return action();
+  } finally {
+    fs.renameSync = realRename;
+  }
+}
+
+test('writeFileAtomic retries a rename the target briefly refuses and leaves no temp file either way', () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-atomic-'));
+  try {
+    const file = path.join(folder, 'queue.json');
+    withBusyRename(2, () => lib.writeFileAtomic(file, 'saved'));
+    assert.equal(fs.readFileSync(file, 'utf8'), 'saved');
+    assert.throws(() => withBusyRename(99, () => lib.writeFileAtomic(file, 'lost')), /busy/);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'saved');
+    assert.deepEqual(fs.readdirSync(folder), ['queue.json']);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
