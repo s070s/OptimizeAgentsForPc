@@ -244,7 +244,7 @@ const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C'
 // "Anywhere" rules: tested on the command text with quoted parts blanked out.
 const ANYWHERE_RULES = [
   // -Recurse:$false turns the switch off
-  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b(?!:\$false\b)/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
+  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b(?!:\s*\$false\b)/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
   { pattern: /\b(select-string|sls)\b/i, rule: 'Select-String is blocked', use: 'rg' },
   { pattern: /(^|\s)--no-verify\b/i, rule: '--no-verify skips the hooks', use: 'fix the hook failure' },
   // a --watch word is checked per command (checkCommand), so echo hello --watch stays text
@@ -794,6 +794,8 @@ function splitCommands(tokens) {
   all.push(current);
   const commands = [];
   let operators = [];
+  // how many ( open right before a command and ) close right after it, which a 'mixed' link hides
+  const countOf = value => operators.filter(operator => operator === value).length;
   all.forEach(item => {
     if (typeof item === 'string') {
       operators.push(item);
@@ -803,11 +805,17 @@ function splitCommands(tokens) {
       && item.heredocs.length === 0 && item.hereStrings.length === 0) return;
     const link = operators.length > 0 && operators.every(operator => operator === operators[0]) ? operators[0] : 'mixed';
     const previous = commands[commands.length - 1];
-    if (previous) previous.after = link;
+    if (previous) {
+      previous.after = link;
+      previous.closesAfter = countOf(')');
+    }
     if (previous || operators.length > 0) item.before = link;
+    item.opensBefore = countOf('(');
+    item.closesAfter = 0;
     operators = [];
     commands.push(item);
   });
+  if (commands.length > 0) commands[commands.length - 1].closesAfter = countOf(')');
   return commands;
 }
 
@@ -1465,7 +1473,9 @@ function splitParameter(word) {
 // Get-ChildItem walks the tree with -Recurse (any prefix, unless -Recurse:$false) or with -Depth above 0.
 function listsRecursively(args) {
   return args.some((arg, index) => {
-    const { name, value } = splitParameter(arg);
+    const { name, value: ownValue } = splitParameter(arg);
+    // -Recurse: $false and -Depth: 2 put the value in the next word, as -Depth 2 does
+    const value = ownValue === '' ? (args[index + 1] || '').toLowerCase() : ownValue;
     if (name.length >= 2 && '-recurse'.startsWith(name)) return value !== '$false';
     if (name.length < DEPTH_MIN_LENGTH || !'-depth'.startsWith(name)) return false;
     const depth = value === null ? args[index + 1] : value;
@@ -1650,6 +1660,8 @@ function recordStatementAssignments(command, context) {
     recordAssignments(words, context.profileVariables);
   } else if (EXPORT_COMMANDS.has(name) || (context.dialect === 'cmd' && name === 'set')) {
     recordAssignments(words.slice(1), context.profileVariables, new Set(context.profileVariables));
+  } else if (name === 'unset' && context.dialect === 'posix') {
+    words.slice(1).forEach(word => context.profileVariables.delete(word.toUpperCase()));
   }
 }
 
@@ -1923,14 +1935,22 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   let followedCd = false;
   // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
   let insideScriptGroup = false;
+  // a posix ( ) subshell's TEMP=x or export ends with it: the variables as they were before each open (
+  const subshellProfileVariables = [];
   commands.forEach((command, index) => {
     if (command.before !== '&&' && followedCd) {
       context.cwd = null;
       followedCd = false;
     }
+    for (let open = 0; dialect === 'posix' && open < command.opensBefore; open++) {
+      subshellProfileVariables.push(new Set(context.profileVariables));
+    }
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShellAt[index];
     analyzeCommand(command, runsAsScript, context, depth);
     recordStatementAssignments(command, context);
+    for (let close = 0; dialect === 'posix' && close < command.closesAfter && subshellProfileVariables.length > 0; close++) {
+      context.profileVariables = subshellProfileVariables.pop();
+    }
     analyzeTextPipedToInvokeExpression(commands, index, context, depth);
     checkTextPipedToShell(commands, index, context, depth);
     if (isScriptRunner(command, dialect) && command.after === '$(') insideScriptGroup = true;
