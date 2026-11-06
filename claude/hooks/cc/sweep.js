@@ -22,7 +22,11 @@ const STALE_AFTER_MS = 60 * 60 * 1000;
 const QUICK_INTERVAL_MS = 5 * 60 * 1000;
 const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
 const LOGGED_COMMAND_CHARS = 200;
-const SECRET_VALUE_PATTERN = /((?:^|\s)(?:-p|--password|--passwd|--token|--api-key|--secret)(?:=|\s+)|authorization[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|\S+)/gi;
+// the value after a flag naming a password, token, secret, key or credential (--access-token, --client-secret …),
+// after mysql's -pVALUE (attached: -p 3000 and mkdir -p are not secrets), or after an Authorization header
+const SECRET_VALUE_PATTERN = /((?:^|\s)--?[\w-]*(?:password|passwd|token|secret|api-?key|credential)s?(?:=|\s+)|(?:^|\s)-p(?=[^\s-])|authorization[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|\S+)/gi;
+// the password of a user:password@host URL
+const URL_PASSWORD_PATTERN = /(\b[a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
 const LONG_WORD_PATTERN = /[A-Za-z0-9+=_-]{32,}/g;
 const MASK = '***';
 // busy = at least a minute of CPU time, averaging a quarter of one core or more since it started
@@ -245,6 +249,7 @@ function isSweepTarget(processInfo, temps, processesById) {
 function redactCommandLine(commandLine) {
   return commandLine.replace(/\s+/g, ' ')
     .replace(SECRET_VALUE_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(URL_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}@`)
     .replace(LONG_WORD_PATTERN, word => (/\d/.test(word) && /[A-Za-z]/.test(word) ? MASK : word));
 }
 

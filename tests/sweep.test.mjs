@@ -241,13 +241,23 @@ test('sweep: hooks.log names a busy orphan by its path with secrets in its comma
   const age = 5 * MINUTE_MS;
   const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
   const commandLine = `tool.exe --token tk-one --password=pw-two -H "Authorization: Bearer bearer-three" ${token} --name visible`;
-  writeState([processInfo(204, MISSING_PARENT, 'tool.exe', age, { p: 'C:\\Tools\\tool.exe', c: commandLine, ...busyFor(age) })]);
+  // a second line, as the log keeps only the first 200 characters of each
+  const moreSecrets = 'other.exe --access-token at-four --client-secret=cs-five -psix-pw https://user:url-seven@db.example/x -p 3000 -p kept-dir';
+  writeState([
+    processInfo(204, MISSING_PARENT, 'tool.exe', age, { p: 'C:\\Tools\\tool.exe', c: commandLine, ...busyFor(age) }),
+    processInfo(205, MISSING_PARENT, 'other.exe', age, { p: 'C:\\Tools\\other.exe', c: moreSecrets, ...busyFor(age) }),
+  ]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
-  const logLine = fs.readFileSync(claudeFile('hooks.log'), 'utf8').split('\n').filter(line => line.includes('204 tool.exe')).pop();
+  const logLines = fs.readFileSync(claudeFile('hooks.log'), 'utf8').split('\n');
+  const logLine = logLines.filter(line => line.includes('204 tool.exe')).pop();
+  const otherLine = logLines.filter(line => line.includes('205 other.exe')).pop();
   assert.match(logLine, /C:\\Tools\\tool\.exe/);
   assert.match(logLine, /--name visible/);
+  // -p with a space before its value is a port or mkdir's flag, not mysql's attached password
+  assert.match(otherLine, /-p 3000 -p kept-dir/);
   for (const secret of ['tk-one', 'pw-two', 'bearer-three', token]) assert.ok(!logLine.includes(secret), `${secret} in: ${logLine}`);
+  for (const secret of ['at-four', 'cs-five', 'six-pw', 'url-seven']) assert.ok(!otherLine.includes(secret), `${secret} in: ${otherLine}`);
 });
 
 test('sweep: replaces the busy-orphan files instead of rewriting them in place, so a reader never sees half a file', () => {
