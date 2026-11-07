@@ -40,7 +40,7 @@ Relation to `gated-ship`: gated-ship executes "check, then push, then look at CI
 | Item | new tests (both modes) + every test that references a changed file or class | before review and before merge |
 | After each merge | union of the tests touched by every item merged since the last gate | parallel branches pass alone and still break together |
 | Phase gate | full suite, both modes, in a **detached gate worktree** (`git worktree add --detach <dir> main`, rebuild caches there) | phase end, before a release, before a stable stop |
-| CI | the pushed SHA, watched to completion | after every push that changes code |
+| CI | the pushed SHA, watched to completion | after every push that changes code, only with `ci=github-actions` (Settings in CLAUDE.md); `ci=off` → no CI level, report "CI: off by setting" |
 
 Rerun any red alone 3 times before calling it a flake, then treat it with `flake-triage`. Never run gates in the main checkout when its caches go stale between merges (adapter), and never run two sweeps over the same tests at once if they share state on disk.
 

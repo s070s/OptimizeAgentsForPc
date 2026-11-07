@@ -29,8 +29,8 @@ stray message cannot be taken back.
    Say "live on the site" only after the deploy was verified live; work that is saved but not deployed is "ready,
    not on the live site yet".
    - **Changes** — what is different for them now (where they will see it).
-   - **Issues** — problems related to this work, and what you did or suggest.
-   - **Human Clarification Questions** — decisions only they can make.
+   - **Human Clarification Questions** — decisions only they can make. A problem found during the work is fixed
+     before the report and named under Changes; there is no issues or follow-up section and no offer of more work.
    - **Human Only Steps** — things you may not or cannot do (logins, payments, keys, legal).
 3. **Questions:** one decision per question, numbered so they can answer "1a, 2b". Options as letters; the
    **recommended option first**, marked "(recommended)"; each option says what they will see, gain or lose (a

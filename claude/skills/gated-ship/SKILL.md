@@ -67,7 +67,8 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    "tracked files changed" — commit the regenerated files and rerun. A local `--no-ff` merge stays unpushed meanwhile:
    fix forward (commit the fix on top, rerun). To abandon the merge instead, ask first, then
    `git reset --keep origin/<branch>` — the feature branch keeps its commits.
-6. **Watch CI once** after a real push:
+6. **Watch CI once** after a real push, only with `ci=github-actions` (Settings in `~/.claude/CLAUDE.md` or the
+   project's CLAUDE.md); with `ci=off` skip this step and report "CI: off by setting", never "CI unchecked":
    ```
    node "$HOME/.claude/skills/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"] [--timeout <minutes>]
    ```
@@ -89,7 +90,7 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
 ## Done checklist
 - [ ] Repo/branch confirmed; not a production deploy (else visual-safe-deploy); go to push confirmed
 - [ ] Gate summary: all steps passed, e2e N/N, `pushed: true`
-- [ ] CI checked once; a known flake retried at most once; final result stated (dry run: "CI not watched, nothing pushed")
+- [ ] CI checked once; a known flake retried at most once; final result stated (dry run: "CI not watched, nothing pushed"; `ci=off`: "CI: off by setting")
 - [ ] Only untracked files this job or its helpers created deleted, each named; the rest listed and asked about
 - [ ] e2e server ran from the detached `<Repo>-wt-e2e` worktree, never in `--repo` where the chain builds
 - [ ] e2e server stopped by PID, its worktree removed and pruned, temp folders removed
