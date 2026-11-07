@@ -185,6 +185,8 @@ const POWERSHELL_ENV_TARGET = /^\$env:([A-Za-z_][A-Za-z0-9_]*)$/i;
 const EXPORT_COMMANDS = new Set(['export', 'declare', 'typeset']);
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
+// Plan mode is read-only and permission-request.js approves its dialogs, so a confirmation there is a refusal.
+const READ_ONLY_MODE = 'plan';
 const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
 // npm install, ci and add with the aliases npm itself accepts
 const NPM_INSTALL_WORDS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal',
@@ -2004,6 +2006,21 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   context.depth = startDepth;
 }
 
+// Bypass: no output; plan mode: refused until the plan is approved; any other mode: a confirmation dialog.
+function confirmationDecision(confirmation, mode) {
+  if (mode === MODE_WITHOUT_CONFIRMATIONS) return null;
+  if (mode === READ_ONLY_MODE) {
+    return {
+      permissionDecision: 'deny',
+      permissionDecisionReason: `plan mode is read-only: ${confirmation} runs after the plan is approved`,
+    };
+  }
+  return {
+    permissionDecision: 'ask',
+    permissionDecisionReason: `${confirmation} needs your confirmation (skipped in Bypass permissions mode)`,
+  };
+}
+
 lib.main(HOOK, input => {
   const command = lib.field(lib.field(input, 'tool_input'), 'command');
   if (typeof command !== 'string' || command.trim() === '') return;
@@ -2022,13 +2039,7 @@ lib.main(HOOK, input => {
     dialect: null, depth: 0, profileVariables: new Set() };
   const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
   analyzeText(command, context, 0, dialect);
-  if (!context.confirmation || lib.field(input, 'permission_mode') === MODE_WITHOUT_CONFIRMATIONS) return;
-  const decision = {
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'ask',
-      permissionDecisionReason: `${context.confirmation} needs your confirmation (skipped in Bypass permissions mode)`,
-    },
-  };
-  lib.writeOut(JSON.stringify(decision));
+  if (!context.confirmation) return;
+  const decision = confirmationDecision(context.confirmation, lib.field(input, 'permission_mode'));
+  if (decision) lib.writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...decision } }));
 });

@@ -1,5 +1,6 @@
 // Runs every case in pre-bash.cases.json through claude/hooks/cc/pre-bash.js and checks its exit code and output.
-// expect: 0 = allowed, 2 = blocked, "ask" = allowed with a confirmation request, "silent" = allowed with no output.
+// expect: 0 = allowed, 2 = blocked, "ask" = allowed with a confirmation request, "deny" = refused by a permission
+// decision (plan mode), "silent" = allowed with no output.
 // Optional: reason = text the block message (or the confirmation reason) must contain, so the case proves which rule
 // fired; cwd = the directory the hook is started in (placeholders allowed), mode = the permission mode.
 import { test } from 'node:test';
@@ -16,8 +17,8 @@ const CASES = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
 const TIMING_RUNS = 5;
-// whole node start-up is timed; a shared CI runner gets more room than this PC
-const TIMING_LIMIT_MS = process.env.GITHUB_ACTIONS ? 1000 : 200;
+// whole node start-up is timed
+const TIMING_LIMIT_MS = 200;
 const TIMING_COMMAND_BYTES = 5000;
 
 const toForwardSlashes = text => text.replace(/\\/g, '/');
@@ -73,12 +74,13 @@ function permissionDecision(stdout) {
 function checkResult(result, expect, reason) {
   const details = `stderr: ${result.stderr || '(none)'}; stdout: ${result.stdout || '(none)'}`;
   if (reason !== undefined) {
-    const message = expect === 'ask' ? hookOutput(result.stdout).permissionDecisionReason : result.stderr;
+    const decided = expect === 'ask' || expect === 'deny';
+    const message = decided ? hookOutput(result.stdout).permissionDecisionReason : result.stderr;
     assert.ok(message.includes(reason), `expected the message to name "${reason}"; ${details}`);
   }
-  if (expect === 'ask') {
+  if (expect === 'ask' || expect === 'deny') {
     assert.equal(result.status, 0, details);
-    assert.equal(permissionDecision(result.stdout), 'ask', details);
+    assert.equal(permissionDecision(result.stdout), expect, details);
   } else if (expect === 'silent') {
     assert.equal(result.status, 0, details);
     assert.equal(result.stdout, '', details);

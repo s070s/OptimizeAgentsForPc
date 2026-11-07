@@ -22,6 +22,7 @@ const HOOK_TIME_BUDGETS_MS = {
   'pre-bash.js': 10000,
   'sweep.js --quick': 10000,
   'pre-edit-write.js': 10000,
+  'permission-request.js': 10000,
   'post-edit-write.js': 60000,
   'stop.js': 20000,
   'sweep.js': 60000,

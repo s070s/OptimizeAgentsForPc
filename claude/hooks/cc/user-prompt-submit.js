@@ -9,6 +9,8 @@ const lib = require('./lib');
 
 // older entries may name processes that have exited (or PIDs reused) since
 const BUSY_REPORT_MAX_AGE_MS = 60 * 60 * 1000;
+const BYPASS_MODE = 'bypassPermissions';
+const BYPASS_NOTE = 'mode bypassPermissions: ask-first items are approved\n';
 
 function takeBusyReports() {
   let reports = [];
@@ -42,6 +44,8 @@ lib.main('user-prompt-submit', input => {
   }
   const elapsedSeconds = Math.max(0, nowSeconds - startSeconds);
   lib.writeOut(`now ${lib.localIso(now)} | session elapsed (wall clock, incl. idle) ${lib.formatDuration(elapsedSeconds)}\n`);
+  // CLAUDE.md's ask-first items count as approved while this line shows
+  if (lib.field(input, 'permission_mode') === BYPASS_MODE) lib.writeOut(BYPASS_NOTE);
   const reports = takeBusyReports();
   if (reports.length > 0) lib.writeOut(`${lib.BUSY_ORPHANS_NOTE}: ${reports.join('; ')}\n`);
 });
