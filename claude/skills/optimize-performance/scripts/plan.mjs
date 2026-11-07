@@ -1,8 +1,11 @@
 // Prints the test, analysis and profiling plan for a project, with no reasoning needed: which stacks its files show,
-// the guides to read, and per role (tests, coverage, analyze, security, cpu, memory, benchmark, load, page) the
-// first tool that is ready here with its command, plus the tools still missing and how to install them. Usage:
-//   node plan.mjs [project folder]
-// Exit code: 0, or 1 when the folder does not exist.
+// the guides to read, and per role (tests, coverage, mutation, analyze, security, secrets, sast, outdated, cpu, memory,
+// benchmark, load, page) the first tool that is ready here with its command, plus the tools still missing and how to
+// install them. Usage:
+//   node plan.mjs [project folder] [--roles tests,analyze]
+// --roles prints only those roles (names as in stacks.json), anywhere in the arguments; the folder is the first
+// argument that is not a flag and defaults to '.'.
+// Exit code: 0, or 1 when the folder does not exist or a role is unknown.
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -94,10 +97,15 @@ function markerFolder(marker, files) {
 }
 
 // One entry per stack found: the shallowest folder any of its markers shows (a root .sln beats src/App/App.csproj).
+// A stack flagged "always" (tools every repository gets: secret and vulnerability scanners) is listed at the root.
 function detectStacks(stacks, files) {
   const detected = [];
   const depth = folder => (folder === '.' ? 0 : folder.split('/').length);
   for (const stack of stacks) {
+    if (stack.always) {
+      detected.push({ stack, folder: '.', marker: 'always' });
+      continue;
+    }
     const found = stack.markers
       .map(marker => ({ stack, folder: markerFolder(marker, files), marker }))
       .filter(entry => entry.folder !== null)
@@ -446,6 +454,8 @@ function printRole(role, allOptions, context, installs) {
 
 function printStack(entry, roles, shared, installs) {
   const { stack, folder, marker } = entry;
+  // With --roles, a stack that has no tool for them stays out of the output.
+  if (!roles.some(role => (stack.options[role] || []).length > 0)) return;
   const stackDir = path.join(shared.projectDir, folder);
   const pathFolders = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
   const binFolders = [...LOCAL_BIN_FOLDERS.map(local => path.join(stackDir, local)), ...pathFolders];
@@ -453,7 +463,7 @@ function printStack(entry, roles, shared, installs) {
   const unity = stack.id === 'unity' ? unityEditor(stackDir) : null;
   const context = { ...shared, folder, stackDir, binFolders, declared, unityEditor: unity };
   console.log(`\n${stack.name} in ${folder} (${marker})`);
-  console.log(`  guides: ${stack.guides.map(guide => path.join(GUIDES_DIR, guide)).join(', ')}`);
+  if (stack.guides.length > 0) console.log(`  guides: ${stack.guides.map(guide => path.join(GUIDES_DIR, guide)).join(', ')}`);
   const scripts = stack.id === 'node' ? packageScripts(stackDir) : [];
   if (scripts.length > 0) console.log(`  package.json scripts (the project's own come first): ${scripts.join(', ')}`);
   for (const role of roles) {
@@ -470,22 +480,45 @@ function printInstalls(installs) {
   for (const [tool, reason] of installs.byHand) console.log(`by hand: ${tool}: ${reason}`);
 }
 
+// The folder (first non-flag argument) and the --roles list (--roles a,b or --roles=a,b), or null for all roles.
+function parseArguments(argv) {
+  const parsed = { folder: '.', roles: null };
+  let folderGiven = false;
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    if (argument === '--roles') parsed.roles = (argv[++index] || '').split(',');
+    else if (argument.startsWith('--roles=')) parsed.roles = argument.slice('--roles='.length).split(',');
+    else if (!argument.startsWith('--') && !folderGiven) {
+      parsed.folder = argument;
+      folderGiven = true;
+    }
+  }
+  return parsed;
+}
+
 function main() {
-  const projectDir = path.resolve(process.argv[2] || '.');
+  const { folder, roles: requestedRoles } = parseArguments(process.argv.slice(2));
+  const projectDir = path.resolve(folder);
   if (!fs.existsSync(projectDir) || !fs.statSync(projectDir).isDirectory()) {
     console.log(`plan: no folder ${projectDir}`);
     return 1;
   }
-  const { roles, programs, stacks } = readJson(STACKS_PATH);
+  const { roles: knownRoles, programs, stacks } = readJson(STACKS_PATH);
+  const unknownRole = (requestedRoles || []).find(role => !knownRoles.includes(role));
+  if (unknownRole !== undefined) {
+    console.log(`plan: unknown role ${unknownRole} (roles: ${knownRoles.join(', ')})`);
+    return 1;
+  }
+  const roles = requestedRoles ? knownRoles.filter(role => requestedRoles.includes(role)) : knownRoles;
   const inventory = readJson(INVENTORY_PATH);
   const inventoryById = new Map([...inventory.tools, ...inventory.plugins].map(item => [item.id, item]));
   const selection = lib.readPcProfile()?.selection || {};
   const chosen = new Set([...(selection.chosen || []), ...(selection.optional || [])]);
   const files = projectFiles(projectDir);
   const detected = detectStacks(stacks, files);
-  if (detected.length === 0) {
-    console.log(`plan: no known stack in ${projectDir} (markers: stacks.json)`);
-    return 0;
+  // a docs-only or unknown project still gets the repository-wide scanners (secrets, vulnerabilities)
+  if (detected.every(entry => entry.stack.always)) {
+    console.log(`plan: no known stack in ${projectDir} (markers: stacks.json); repository-wide tools only`);
   }
   const installs = { install: new Set(), ask: new Set(), dependencies: new Set(), byHand: new Map() };
   const shared = { projectDir, files, inventoryById, chosen, programs };

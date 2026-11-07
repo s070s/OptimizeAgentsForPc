@@ -70,12 +70,19 @@ function testEnvironment(overrides) {
   return { ...Object.fromEntries(kept), ...overrides };
 }
 
-function runPlan(folder, pathDir = binDir) {
-  const env = testEnvironment({
+function planEnvironment(pathDir) {
+  return testEnvironment({
     Path: pathDir, PATHEXT: '.EXE;.CMD', PSModulePath: moduleDir, CLAUDE_CONFIG_DIR: configDir,
     USERPROFILE: homeDir, HOME: homeDir, OneDrive: oneDriveDir,
   });
-  const result = spawnSync(process.execPath, [PLAN, folder], { encoding: 'utf8', env, timeout: RUN_TIMEOUT_MS });
+}
+
+function runPlanWith(planArguments, pathDir = binDir) {
+  return spawnSync(process.execPath, [PLAN, ...planArguments], { encoding: 'utf8', env: planEnvironment(pathDir), timeout: RUN_TIMEOUT_MS });
+}
+
+function runPlan(folder, pathDir = binDir) {
+  const result = runPlanWith([folder], pathDir);
   assert.equal(result.status, 0, result.stderr);
   return result.stdout;
 }
@@ -94,7 +101,7 @@ test('stacks.json names only inventory tools, known roles and existing tech guid
   const ids = new Set([...inventory.tools, ...inventory.plugins].map(item => item.id));
   for (const [bin, tool] of Object.entries(programs)) assert.ok(ids.has(tool), `programs.${bin}: ${tool} is not in inventory.json`);
   for (const stack of stacks) {
-    assert.ok(stack.markers.length > 0, `${stack.id} has no markers`);
+    assert.ok(stack.always || stack.markers.length > 0, `${stack.id} has no markers`);
     for (const guide of stack.guides) assert.ok(fs.existsSync(path.join(SKILLS_DIR, 'tech-guides', guide)), `${stack.id}: missing guide ${guide}`);
     for (const [role, options] of Object.entries(stack.options)) {
       assert.ok(roles.includes(role), `${stack.id}: unknown role ${role}`);
@@ -277,6 +284,39 @@ test('plan: markers in dependency, build and report folders are not stacks; odd 
   const missing = spawnSync(process.execPath, [PLAN, path.join(testDir, 'does-not-exist')], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /plan: no folder/);
+});
+
+test('plan --roles: prints only those roles, with the folder anywhere among the arguments', () => {
+  const projectDir = project('roles', { 'package.json': JSON.stringify({ name: 'app' }), 'package-lock.json': '{}', 'run.ps1': 'Write-Output 1' });
+  const result = runPlanWith(['--roles', 'tests,outdated', projectDir]);
+  assert.equal(result.status, 0, result.stderr);
+  const node = stackBlock(result.stdout, 'Node.js, TypeScript, JavaScript in . (package.json)');
+  assert.match(node, /tests {5}ready {4}node --test/);
+  assert.match(node, /outdated {2}ready {4}npm outdated/);
+  assert.doesNotMatch(node, /analyze|security|coverage/);
+  assert.match(result.stdout, /PowerShell in/);
+  assert.doesNotMatch(runPlanWith(['--roles', 'outdated', projectDir]).stdout, /PowerShell in/);
+  assert.doesNotMatch(result.stdout, /Any repository/);
+  assert.equal(runPlanWith(['--roles=tests', projectDir]).stdout.includes('outdated'), false);
+});
+
+test('plan --roles: an unknown role names the known ones and exits 1', () => {
+  const result = runPlanWith([project('bad-role', { 'package.json': '{}' }), '--roles', 'tests,bogus']);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /^plan: unknown role bogus \(roles: tests, coverage, mutation, [^)]*\)\n$/);
+});
+
+test('plan: the always stack lists the cross-stack scanners, and alone it still lists them as no known stack', () => {
+  const output = runPlan(project('any', { 'package.json': '{}' }));
+  const any = stackBlock(output, 'Any repository in . (always)');
+  assert.match(any, /security {2}missing {2}osv-scanner: program osv-scanner;/);
+  assert.match(any, /secrets {3}missing {2}gitleaks: program gitleaks;/);
+  assert.match(any, /sast {6}missing {2}semgrep: program semgrep;/);
+  assert.doesNotMatch(any, /guides:/);
+  assert.match(output, /only after the user agrees \(optional, not chosen\): [^\n]*-Only [^\n]*\bgitleaks\b/);
+  const docsOnly = runPlan(project('empty-any', { 'notes.txt': 'x' }));
+  assert.match(docsOnly, /plan: no known stack .*repository-wide tools only/);
+  assert.match(stackBlock(docsOnly, 'Any repository in . (always)'), /secrets {3}missing {2}gitleaks/);
 });
 
 test('declaredNames reads each manifest format, not free text', async () => {

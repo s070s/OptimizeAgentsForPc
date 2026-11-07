@@ -1,5 +1,5 @@
 {
-  "roles": ["tests", "coverage", "analyze", "security", "cpu", "memory", "benchmark", "load", "page"],
+  "roles": ["tests", "coverage", "mutation", "analyze", "security", "secrets", "sast", "outdated", "cpu", "memory", "benchmark", "load", "page"],
   "programs": { "python": "cpython", "node": "node", "npm": "node", "npx": "node", "pwsh": "pwsh", "bash": "git", "dotnet": "dotnet-sdk", "cargo": "cargo" },
   "stacks": [
     {
@@ -23,6 +23,12 @@
         ],
         "security": [
           { "tool": "dotnet-list-vulnerable", "bin": "dotnet", "run": "dotnet package list --vulnerable --include-transitive" }
+        ],
+        "outdated": [
+          { "tool": "dotnet-sdk", "bin": "dotnet", "run": "dotnet package list --outdated --include-transitive" }
+        ],
+        "mutation": [
+          { "tool": "dotnet-stryker", "bin": "dotnet-stryker", "run": "dotnet stryker --output <temp>/stryker", "note": "run it in the test project's folder" }
         ],
         "cpu": [
           { "tool": "dotnet-trace", "bin": "dotnet-trace", "run": "dotnet-trace collect --format Speedscope -o <temp>/trace.nettrace -- <app>", "note": "a running server: dotnet-trace collect -p <pid> --duration 00:00:30 --format Speedscope -o <temp>/trace.nettrace" },
@@ -63,6 +69,12 @@
         "security": [
           { "tool": "bandit", "bin": "bandit", "run": "bandit -r . -q -x ./.venv,./tests" },
           { "tool": "pip-audit", "bin": "pip-audit", "run": "pip-audit" }
+        ],
+        "outdated": [
+          { "tool": "uv", "bin": "uv", "run": "uv pip list --outdated" }
+        ],
+        "mutation": [
+          { "tool": "mutation-testing-jvm-py", "bin": "mutmut", "run": "mutmut run", "note": "needs Linux or macOS (WSL on Windows)" }
         ],
         "cpu": [
           { "tool": "py-spy", "bin": "py-spy", "run": "py-spy record -f speedscope -o <temp>/profile.speedscope.json -- python <app>" },
@@ -115,6 +127,13 @@
           { "tool": "node", "bin": "npm", "path": "package-lock.json", "run": "npm audit --omit=dev" },
           { "tool": "pnpm", "bin": "pnpm", "path": "pnpm-lock.yaml", "run": "pnpm audit --prod" }
         ],
+        "outdated": [
+          { "tool": "node", "bin": "npm", "path": "package-lock.json", "run": "npm outdated", "note": "exit code 1 only means something is outdated" },
+          { "tool": "pnpm", "bin": "pnpm", "path": "pnpm-lock.yaml", "run": "pnpm outdated" }
+        ],
+        "mutation": [
+          { "tool": "stryker-js", "bin": "stryker", "dependency": "@stryker-mutator/core", "projectBin": true, "run": "npx stryker run --reporters clear-text,progress" }
+        ],
         "cpu": [
           { "tool": "node-profilers", "bin": "node", "run": "node --cpu-prof --cpu-prof-dir=<temp>/prof <app.js>", "note": "the profile is written only on a clean exit (a forced kill writes none): end a server through a shutdown path; open the .cpuprofile in Chrome DevTools Performance or speedscope" }
         ],
@@ -130,6 +149,27 @@
           { "tool": "autocannon", "bin": "autocannon", "run": "autocannon -c 50 -d 30 <url>" },
           { "tool": "oha", "bin": "oha", "run": "oha -z 30s -c 50 --no-tui <url>" },
           { "tool": "k6", "bin": "k6", "run": "k6 run --vus 50 --duration 30s <script.js>" }
+        ]
+      }
+    },
+    {
+      "id": "any",
+      "name": "Any repository",
+      "always": true,
+      "markers": [],
+      "manifests": [],
+      "guides": [],
+      "options": {
+        "security": [
+          { "tool": "osv-scanner", "bin": "osv-scanner", "run": "osv-scanner scan source -r ." },
+          { "tool": "trivy", "bin": "trivy", "run": "trivy fs --scanners vuln,misconfig ." }
+        ],
+        "secrets": [
+          { "tool": "gitleaks", "bin": "gitleaks", "run": "gitleaks git --redact --no-banner --report-format json --report-path <temp>/gitleaks.json .", "note": "scans the git history; uncommitted files: gitleaks dir; before 8.19 both were gitleaks detect (check gitleaks --help)" },
+          { "tool": "trufflehog", "bin": "trufflehog", "run": "trufflehog filesystem . --no-update --fail", "note": "its output holds the raw secret: never read or print it, report file and line only" }
+        ],
+        "sast": [
+          { "tool": "semgrep", "bin": "semgrep", "run": "semgrep scan --config p/default --metrics off --error --quiet" }
         ]
       }
     },
