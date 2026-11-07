@@ -309,23 +309,14 @@ const analyzerAvailable = pwshAvailable && runPwshQuick('if (Get-Module -ListAva
 test('PSScriptAnalyzer finds no warnings or errors in the PowerShell scripts',
   { skip: analyzerAvailable ? false : 'PSScriptAnalyzer is not installed' }, () => {
     const paths = PS_SCRIPTS.map(script => `'${path.join(REPO_DIR, script).replace(/'/g, "''")}'`).join(',');
-    // CI names the exact version to use (test.yml); without it, the newest one installed
-    const importPinned = 'if ($env:PSSCRIPTANALYZER_VERSION) { Import-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION }; ';
-    const command = `$ErrorActionPreference = 'Stop'; ${importPinned}$results = @(foreach ($file in @(${paths})) { Invoke-ScriptAnalyzer -Path $file -Severity Warning,Error }); `
+    const command = `$ErrorActionPreference = 'Stop'; $results = @(foreach ($file in @(${paths})) { Invoke-ScriptAnalyzer -Path $file -Severity Warning,Error }); `
       + "$results | ForEach-Object { \"$($_.ScriptName):$($_.Line) $($_.RuleName) $($_.Message)\" }; exit $results.Count";
     const result = runPwsh(['-Command', command]);
     assert.equal(result.status, 0, result.output);
   });
 
-test('CI pins its actions to commit SHAs and PSScriptAnalyzer to one version, and runs once per pull request', () => {
-  const workflow = fs.readFileSync(path.join(REPO_DIR, '.github', 'workflows', 'test.yml'), 'utf8').replace(/\r\n/g, '\n');
-  const usesLines = workflow.split('\n').filter(line => /^\s*-?\s*uses:/.test(line));
-  assert.ok(usesLines.length > 0, 'test.yml should use actions');
-  for (const line of usesLines) assert.match(line, /uses:\s*[\w.-]+\/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, line);
-  assert.match(workflow, /^\s+PSSCRIPTANALYZER_VERSION: \d+\.\d+\.\d+$/m);
-  assert.match(workflow, /Install-Module PSScriptAnalyzer -RequiredVersion \$version/);
-  // a push to a PR branch would run the tests twice (push and pull_request) without the branch filter
-  assert.match(workflow, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:/m);
+test('the repo has no CI workflows: every check runs locally', () => {
+  assert.ok(!fs.existsSync(path.join(REPO_DIR, '.github', 'workflows')), '.github/workflows must not come back');
 });
 
 // The plugin step (skipped by every other test here) must find its shared helpers. -DryRun writes nothing; a fake
