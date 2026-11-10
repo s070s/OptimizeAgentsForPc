@@ -6,7 +6,10 @@
 // into the base branch of --repo under a short lock, only when the branch still contains the base (else exit 12: main
 // moved, redo the merge and the gate); (4) push, never forced; (5) run --post in --repo; (6) remove the worktree from
 // a cwd outside it and delete a leftover folder; (7) delete the branch locally and, when it exists on the remote and
-// the push worked, there. --post and the gate run through the shell with a timeout.
+// the push worked and its tip is already merged, there (a lease on that tip, never a force). --gate and --post run through
+// bash (Git Bash on Windows) with a timeout, so $HOME, ~ and single quotes work. Run this script from a folder outside the
+// worktree: a parent process whose cwd is inside it keeps Windows from deleting it; the script then reports the exact
+// command to run instead of crashing.
 // --push-helper gh:<user> pushes with `gh auth token -u <user>` as the password (the helper list is reset first).
 // JSON fields: ok, failedStep, state (what the repo looks like now), detail, mergeSha, gateExit, pushOk (null = not
 // attempted), postExit (null = not run), cleanupOk (null = not reached). Exit: 0 landed, 1 refused or failed, 2 usage,
@@ -28,6 +31,8 @@ const LOCK_WAIT_MS = 60000;
 const LOCK_STALE_MS = 600000;
 const LOCK_POLL_MS = 500;
 const DETAIL_MAX_CHARS = 600;
+const COMMAND_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+const IS_WINDOWS = process.platform === 'win32';
 const HELPER_USER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 const KEEP_BOTH_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'merge-keep-both.mjs');
 const USAGE_TEXT = 'usage: node land.mjs --repo <path> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] '
@@ -43,7 +48,7 @@ class Stop extends Error {
   constructor(step, state, detail, exitCode = FAILED_EXIT_CODE) {
     super(detail);
     this.step = step;
-    this.state = state;
+    this.state = state; // null keeps the state the run had reached
     this.exitCode = exitCode;
   }
 }
@@ -75,7 +80,7 @@ function parseArgs(argv) {
 }
 
 // gh:<user> becomes git -c options; the user is checked because it ends up inside a shell helper string.
-function buildHelperArgs(pushHelper) {
+export function buildHelperArgs(pushHelper) {
   if (!pushHelper) return [];
   const match = /^gh:(.+)$/.exec(pushHelper);
   if (!match || !HELPER_USER_PATTERN.test(match[1])) {
@@ -84,6 +89,12 @@ function buildHelperArgs(pushHelper) {
   const user = match[1];
   const helper = `!f(){ echo username=${user}; echo "password=$(gh auth token -u ${user})"; }; f`;
   return ['-c', 'credential.helper=', '-c', `credential.helper=${helper}`];
+}
+
+// Windows paths differ in case only; elsewhere case matters.
+function samePath(first, second) {
+  const normalize = filePath => (IS_WINDOWS ? path.resolve(filePath).toLowerCase() : path.resolve(filePath));
+  return normalize(first) === normalize(second);
 }
 
 function tail(text) {
@@ -119,7 +130,7 @@ function findWorktree(repo, branch) {
 function runChecks(options) {
   const { repo, branch, baseBranch, remote } = options;
   const toplevel = gitOrStop('checks', 'nothing changed', repo, ['rev-parse', '--show-toplevel']);
-  if (path.resolve(toplevel) !== path.resolve(repo)) throw new Stop('checks', 'nothing changed', `--repo ${repo} is not the root of a checkout`);
+  if (!samePath(toplevel, repo)) throw new Stop('checks', 'nothing changed', `--repo ${repo} is not the root of a checkout`);
   const current = gitOrStop('checks', 'nothing changed', repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (current !== baseBranch) throw new Stop('checks', 'nothing changed', `the main checkout is on ${current}, not ${baseBranch}`);
   if (gitOrStop('checks', 'nothing changed', repo, ['status', '--porcelain', '--untracked-files=no']) !== '') {
@@ -134,7 +145,7 @@ function runChecks(options) {
     throw new Stop('checks', 'nothing changed', `${branch} is not ahead of ${baseBranch}: nothing to land`);
   }
   const worktree = findWorktree(repo, branch);
-  if (!worktree || worktree === path.resolve(repo)) throw new Stop('checks', 'nothing changed', `${branch} is not checked out in a separate worktree`);
+  if (!worktree || samePath(worktree, repo)) throw new Stop('checks', 'nothing changed', `${branch} is not checked out in a separate worktree`);
   if (gitOrStop('checks', 'nothing changed', worktree, ['status', '--porcelain']) !== '') {
     throw new Stop('checks', 'nothing changed', `the worktree ${worktree} has uncommitted or untracked files: commit them or move them away`);
   }
@@ -170,12 +181,31 @@ function mergeBaseIntoBranch(options, worktree) {
   }
 }
 
-// Runs a shell command (gate, post) with a timeout; returns { status, output }.
+// Git's bash on Windows (a bare "bash" there can be the WSL launcher); "bash" elsewhere.
+function findBash() {
+  if (!IS_WINDOWS) return 'bash';
+  const execPath = git(process.cwd(), ['--exec-path']).out;
+  const gitBash = execPath ? path.resolve(execPath, '..', '..', '..', 'bin', 'bash.exe') : '';
+  return gitBash && fs.existsSync(gitBash) ? gitBash : 'bash';
+}
+
+// Runs a bash command (gate, post) with a timeout; returns { status, output }.
 function runShell(command, cwd, timeoutMinutes) {
-  const run = spawnSync(command, { cwd, shell: true, encoding: 'utf8', timeout: timeoutMinutes * 60000 });
+  const run = spawnSync(findBash(), ['-c', command], {
+    cwd, encoding: 'utf8', timeout: timeoutMinutes * 60000, maxBuffer: COMMAND_MAX_BUFFER_BYTES,
+  });
   const timedOut = run.error?.code === 'ETIMEDOUT';
   const status = run.status ?? (timedOut ? 124 : -1);
   return { status, output: tail(`${run.stdout || ''}\n${run.stderr || ''}${run.error ? `\n${run.error.message}` : ''}`) };
+}
+
+// Best effort: a stale lock that cannot be removed keeps the next try waiting until the wait ends.
+function removeStaleLock(lockDir) {
+  try {
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  } catch {
+    // the wait loop reports the held lock when its time is up
+  }
 }
 
 function acquireLock(repo) {
@@ -186,34 +216,44 @@ function acquireLock(repo) {
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(lockDir);
-      return () => fs.rmSync(lockDir, { recursive: true, force: true });
+      return () => {
+        try {
+          fs.rmSync(lockDir, { recursive: true, force: true });
+        } catch (error) {
+          // a stale lock is cleared by the next run after LOCK_STALE_MS
+          result.warnings = [...(result.warnings || []), `lock folder ${lockDir} not removed: ${error.code || error.message}`];
+        }
+      };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const ageMs = Date.now() - fs.statSync(lockDir, { throwIfNoEntry: false })?.mtimeMs;
-      if (ageMs > LOCK_STALE_MS) fs.rmSync(lockDir, { recursive: true, force: true });
+      if (ageMs > LOCK_STALE_MS) removeStaleLock(lockDir);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
     }
   }
-  throw new Stop('merge', 'nothing changed', `another landing holds the lock ${lockDir}`);
+  throw new Stop('merge', null, `another landing holds the lock ${lockDir}`);
 }
 
 // Step 3: optimistic merge under a short lock: the branch must already contain the base (merge_item.sh protocol).
+// The lock is this script's own, so the base's tip is read under it and the new merge commit must have that tip as its
+// first parent: a landing that skipped the lock shows up as exit 12 instead of a silent mix.
 function mergeIntoBase(options) {
   const { repo, branch, baseBranch, message } = options;
   const release = acquireLock(repo);
   try {
-    const contains = git(repo, ['merge-base', '--is-ancestor', baseBranch, branch]).status;
+    const baseTip = git(repo, ['rev-parse', 'HEAD']).out;
+    const contains = git(repo, ['merge-base', '--is-ancestor', baseTip, branch]).status;
     if (contains === 1) {
       throw new Stop('merge', `main moved: ${baseBranch} has new commits, nothing merged; redo the merge into ${branch} and the gate`, `${baseBranch} moved after ${branch} was prepared`, MAIN_MOVED_EXIT_CODE);
     }
-    if (contains !== 0) throw new Stop('merge', 'nothing changed', `git merge-base could not compare ${baseBranch} and ${branch}`);
+    if (contains !== 0) throw new Stop('merge', null, `git merge-base could not compare ${baseBranch} and ${branch}`);
     if (git(repo, ['status', '--porcelain', '--untracked-files=no']).out !== '') {
-      throw new Stop('merge', 'nothing merged', `${baseBranch} got uncommitted changes while the gate ran`);
+      throw new Stop('merge', null, `${baseBranch} got uncommitted changes while the gate ran`);
     }
     const merge = git(repo, ['merge', '--no-ff', '-m', message, branch]);
-    if (merge.status !== 0) {
-      git(repo, ['merge', '--abort']);
-      throw new Stop('merge', `merge aborted, ${baseBranch} unchanged`, `merge --no-ff ${branch}: ${merge.err}`);
+    if (merge.status !== 0) throw failedMergeStop(options, baseTip, merge.err);
+    if (git(repo, ['rev-parse', 'HEAD^1']).out !== baseTip) {
+      throw new Stop('merge', `${baseBranch} moved while merging: the merge commit's first parent is not ${baseTip}; check git log in ${repo}`, `${baseBranch} moved during the merge`, MAIN_MOVED_EXIT_CODE);
     }
     return git(repo, ['rev-parse', '--short', 'HEAD']).out;
   } finally {
@@ -221,42 +261,81 @@ function mergeIntoBase(options) {
   }
 }
 
-function pushBase(options) {
+// A merge that failed partway may leave no MERGE_HEAD for --abort: reset --merge is safe because the base was clean.
+function failedMergeStop(options, baseTip, mergeError) {
+  const { repo, baseBranch, branch } = options;
+  git(repo, ['reset', '--merge']);
+  const restored = git(repo, ['rev-parse', 'HEAD']).out === baseTip && git(repo, ['status', '--porcelain', '--untracked-files=no']).out === '';
+  const state = restored
+    ? `${baseBranch} unchanged and clean; ${branch} has ${baseBranch} merged in; worktree kept`
+    : `${baseBranch} is NOT clean after the failed merge: run git status in ${repo} (it was at ${baseTip})`;
+  return new Stop('merge', state, `merge --no-ff ${branch}: ${mergeError}`);
+}
+
+// The commands that finish a landing by hand, for the state text after a stop.
+function remainingCommands(options, worktree, steps) {
+  const { repo, branch, remote, baseBranch } = options;
+  const commands = [];
+  if (steps.push) commands.push(`git -C "${repo}" push ${remote} ${baseBranch}`);
+  if (steps.post && options.post) commands.push(`post command: ${options.post} (in ${repo})`);
+  commands.push(`git -C "${repo}" worktree remove --force "${worktree}"`, `git -C "${repo}" branch -d ${branch}`);
+  if (!options.noPush) commands.push(`git -C "${repo}" push ${remote} --delete ${branch} (only when it exists on ${remote} and is merged)`);
+  return commands.join('; ');
+}
+
+function pushBase(options, worktree) {
   const { repo, remote, baseBranch, helperArgs } = options;
   const push = git(repo, [...helperArgs, 'push', remote, baseBranch], PUSH_TIMEOUT_MS);
   result.pushOk = push.status === 0;
   if (!result.pushOk) {
-    throw new Stop('push', `merged locally, not pushed: ${baseBranch} holds the merge ${result.mergeSha}; worktree and branch kept; fix the push and run git push ${remote} ${baseBranch}`, push.err);
+    throw new Stop('push', `merged locally, not pushed: ${baseBranch} holds the merge ${result.mergeSha}; worktree and branch kept; a rerun stops at "not ahead", so run by hand: ${remainingCommands(options, worktree, { push: true, post: true })}`, push.err);
   }
+}
+
+// Deletes the branch on the remote only when its tip is already in the base; the lease names that tip, so a push from
+// elsewhere in between makes the delete fail instead of losing commits. Returns a problem text or null.
+function deleteRemoteBranch(options) {
+  const { repo, branch, remote, baseBranch, helperArgs } = options;
+  const ref = `refs/heads/${branch}`;
+  const onRemote = git(repo, [...helperArgs, 'ls-remote', '--exit-code', '--heads', remote, ref], PUSH_TIMEOUT_MS);
+  if (onRemote.status === 2) return null;
+  if (onRemote.status !== 0) return `ls-remote: ${onRemote.err}`;
+  const remoteTip = onRemote.out.split(/\s+/)[0];
+  if (git(repo, ['merge-base', '--is-ancestor', remoteTip, 'HEAD']).status !== 0) {
+    return `${remote}/${branch} (${remoteTip.slice(0, 8)}) has commits that are not merged into ${baseBranch}: kept; look at them, then delete it by hand`;
+  }
+  const deleted = git(repo, [...helperArgs, 'push', remote, '--delete', branch, `--force-with-lease=${ref}:${remoteTip}`], PUSH_TIMEOUT_MS);
+  return deleted.status === 0 ? null : `remote branch delete: ${deleted.err}`;
 }
 
 // Removes the worktree and deletes the branch locally and, after a successful push, on the remote.
 function cleanUp(options, worktree) {
-  const { repo, branch, remote, helperArgs } = options;
+  const { repo, branch } = options;
   const problems = [];
-  // A process whose cwd is inside the worktree keeps Windows from deleting it.
+  // Our own cwd must not be inside the worktree; a parent process's cwd cannot be moved, that case is reported below.
   process.chdir(repo);
+  const removeCommand = `git -C "${repo}" worktree remove --force "${worktree}" (run it from a folder outside the worktree), then git -C "${repo}" worktree prune`;
   const remove = git(repo, ['worktree', 'remove', '--force', worktree]);
-  if (remove.status !== 0) problems.push(`worktree remove: ${remove.err}`);
-  if (fs.existsSync(worktree) && remove.status === 0) {
-    fs.rmSync(worktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  if (remove.status !== 0) problems.push(`worktree remove failed (${remove.err}); run: ${removeCommand}`);
+  if (remove.status === 0 && fs.existsSync(worktree)) {
+    try {
+      fs.rmSync(worktree, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch (error) {
+      problems.push(`the folder ${worktree} could not be deleted (${error.code || error.message}); delete it by hand`);
+    }
   }
   git(repo, ['worktree', 'prune']);
-  if (fs.existsSync(worktree)) problems.push(`the folder ${worktree} is still there`);
+  if (fs.existsSync(worktree) && remove.status === 0 && problems.length === 0) problems.push(`the folder ${worktree} is still there`);
   const deleteLocal = git(repo, ['branch', '-d', branch]);
-  if (deleteLocal.status !== 0) problems.push(`branch -d: ${deleteLocal.err}`);
+  if (deleteLocal.status !== 0) problems.push(`branch -d ${branch} failed (${deleteLocal.err}); run it again after the worktree is gone`);
   if (result.pushOk === true) {
-    const onRemote = git(repo, [...helperArgs, 'ls-remote', '--exit-code', '--heads', remote, branch], PUSH_TIMEOUT_MS);
-    if (onRemote.status === 0) {
-      const deleteRemote = git(repo, [...helperArgs, 'push', remote, '--delete', branch], PUSH_TIMEOUT_MS);
-      if (deleteRemote.status !== 0) problems.push(`remote branch delete: ${deleteRemote.err}`);
-    } else if (onRemote.status !== 2) {
-      problems.push(`ls-remote: ${onRemote.err}`);
-    }
+    const remoteProblem = deleteRemoteBranch(options);
+    if (remoteProblem) problems.push(remoteProblem);
   }
   result.cleanupOk = problems.length === 0;
   if (problems.length > 0) {
-    throw new Stop('cleanup', `landed and pushed, but cleanup is incomplete: ${problems.join('; ')}`, problems.join('; '));
+    const how = options.noPush ? 'locally (--no-push)' : 'and pushed';
+    throw new Stop('cleanup', `landed ${how}, but cleanup is incomplete`, problems.join('; '));
   }
 }
 
@@ -272,10 +351,10 @@ function land(options) {
 
   result.mergeSha = mergeIntoBase(options);
   result.state = `merged locally, not pushed: ${options.baseBranch} holds the merge ${result.mergeSha}`;
-  if (!options.noPush) pushBase(options);
+  if (!options.noPush) pushBase(options, worktree);
 
   if (options.post) {
-    result.state = `merged${options.noPush ? '' : ' and pushed'}; the post command failed; worktree and branches kept`;
+    result.state = `merged${options.noPush ? ' locally' : ' and pushed'}; the post command failed; worktree and branches kept; a rerun stops at "not ahead", so run by hand: ${remainingCommands(options, worktree, { post: true })}`;
     const post = runShell(options.post, options.repo, options.timeoutMinutes);
     result.postExit = post.status;
     if (post.status !== 0) throw new Stop('post', result.state, `post exited ${post.status}: ${post.output}`);
@@ -286,18 +365,28 @@ function land(options) {
 }
 
 function main() {
-  let exitCode = 0;
+  let exitCode = FAILED_EXIT_CODE;
   try {
     land(parseArgs(process.argv.slice(2)));
+    exitCode = 0;
   } catch (error) {
-    if (!(error instanceof Stop)) throw error;
-    result.failedStep = error.step;
-    result.detail = error.message;
-    result.state = error.state;
-    exitCode = error.exitCode;
+    if (error instanceof Stop) {
+      result.failedStep = error.step;
+      result.detail = error.message;
+      if (error.state !== null) result.state = error.state;
+      exitCode = error.exitCode;
+    } else {
+      // Anything unexpected (a locked folder, a full disk) still ends in a JSON line with the state reached so far.
+      result.failedStep = 'internal';
+      result.detail = tail(error?.stack || String(error));
+      result.state = `${result.state}; an internal error stopped the run: check git status in the repo`;
+    }
   }
   console.log(JSON.stringify(result));
   return exitCode;
 }
 
-process.exitCode = main();
+// Importing the file (for its helper builder, in tests) must not start a landing.
+if (path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1] || '').toLowerCase()) {
+  process.exitCode = main();
+}

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(REPO_DIR, 'claude', 'scripts', 'land.mjs');
@@ -16,6 +16,9 @@ const FAILED_EXIT_CODE = 1;
 const USAGE_EXIT_CODE = 2;
 const MAIN_MOVED_EXIT_CODE = 12;
 const BRANCH = 'feature';
+
+// Gate and post commands run through bash, where backslashes in a path are escapes: pass forward slashes.
+const slash = filePath => filePath.replace(/\\/g, '/');
 
 let testDir;
 let gatePass;
@@ -74,6 +77,7 @@ function land(fixture, extraArgs = [], options = {}) {
   const args = ['--repo', fixture.main, '--branch', BRANCH, ...extraArgs];
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: options.cwd || fixture.main,
+    env: { ...process.env, ...options.env },
     encoding: 'utf8',
     timeout: RUN_TIMEOUT_MS,
   });
@@ -97,8 +101,8 @@ test('success: merges with a no-ff commit and the message, pushes, runs post, re
   const gateMarkerFile = path.join(fixture.root, 'gate.txt');
   const worktreeReal = fs.realpathSync(fixture.worktree);
   const { status, json } = land(fixture, [
-    '--gate', `node "${gateMarker}" "${gateMarkerFile}"`,
-    '--post', `node "${gateMarker}" "${postMarker}"`,
+    '--gate', `node "${slash(gateMarker)}" "${slash(gateMarkerFile)}"`,
+    '--post', `node "${slash(gateMarker)}" "${slash(postMarker)}"`,
     '--message', 'Land the feature',
   ]);
   assert.equal(status, 0, JSON.stringify(json));
@@ -176,6 +180,9 @@ test('push failure: main holds the finished merge locally, nothing is deleted, n
   assert.equal(json.failedStep, 'push');
   assert.equal(json.pushOk, false);
   assert.equal(json.postExit, null, 'post does not run after a failed push');
+  for (const remaining of ['push origin main', 'worktree remove --force', 'branch -d', 'push origin --delete']) {
+    assert.ok(json.state.includes(remaining), `state lists the remaining command: ${remaining}`);
+  }
   assert.match(json.state, /merged locally, not pushed/);
   assert.equal(json.mergeSha, git(fixture.main, 'rev-parse', '--short', 'HEAD'));
   assert.notEqual(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
@@ -193,6 +200,7 @@ test('post failure: pushed merge stays, worktree and branches are kept', () => {
   assert.equal(json.postExit, 3);
   assert.equal(json.pushOk, true);
   assert.equal(json.cleanupOk, null);
+  assert.ok(json.state.includes('worktree remove --force') && json.state.includes('branch -d'), json.state);
   assert.equal(fs.existsSync(fixture.worktree), true);
   assert.equal(branchExists(fixture.main, BRANCH), true);
 });
@@ -204,7 +212,7 @@ test('non-append conflict: the merge is aborted, main and the branch are unchang
   const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
   const branchBefore = git(fixture.worktree, 'rev-parse', 'HEAD');
   const gateMarkerFile = path.join(fixture.root, 'gate.txt');
-  const { status, json } = land(fixture, ['--gate', `node "${gateMarker}" "${gateMarkerFile}"`]);
+  const { status, json } = land(fixture, ['--gate', `node "${slash(gateMarker)}" "${slash(gateMarkerFile)}"`]);
   assert.equal(status, FAILED_EXIT_CODE);
   assert.equal(json.failedStep, 'merge-main');
   assert.match(json.state, /merge aborted/);
@@ -238,7 +246,7 @@ test('main moved after the branch was prepared (not an ancestor under the lock):
     `const cwd = ${JSON.stringify(fixture.main)};`,
     'spawnSync("git", ["commit", "-q", "--allow-empty", "-m", "someone else landed"], { cwd });',
   ].join('\n'));
-  const { status, json } = land(fixture, ['--gate', `node "${mover}"`]);
+  const { status, json } = land(fixture, ['--gate', `node "${slash(mover)}"`]);
   assert.equal(status, MAIN_MOVED_EXIT_CODE, JSON.stringify(json));
   assert.equal(json.failedStep, 'merge');
   assert.match(json.state, /main moved/);
@@ -251,7 +259,7 @@ test('dirty main: refuses before anything runs', () => {
   const fixture = makeFixture();
   fs.writeFileSync(path.join(fixture.main, 'readme.txt'), 'uncommitted\n');
   const gateMarkerFile = path.join(fixture.root, 'gate.txt');
-  const { status, json } = land(fixture, ['--gate', `node "${gateMarker}" "${gateMarkerFile}"`]);
+  const { status, json } = land(fixture, ['--gate', `node "${slash(gateMarker)}" "${slash(gateMarkerFile)}"`]);
   assert.equal(status, FAILED_EXIT_CODE);
   assert.equal(json.failedStep, 'checks');
   assert.match(json.detail, /uncommitted/);
@@ -294,4 +302,122 @@ test('usage: missing --gate or --branch is exit 2 with one JSON line', () => {
   const result = spawnSync(process.execPath, [SCRIPT, '--repo', testDir], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
   assert.equal(result.status, USAGE_EXIT_CODE);
   assert.equal(JSON.parse(result.stdout.trim()).ok, false);
+});
+
+// A gate script that changes the main checkout while the gate runs, as another session could.
+function mainMoverGate(fixture, name, body) {
+  const script = path.join(fixture.root, name);
+  fs.writeFileSync(script, `import fs from "node:fs";\nimport path from "node:path";\nconst main = ${JSON.stringify(fixture.main)};\n${body}\n`);
+  return `node "${slash(script)}"`;
+}
+
+test('origin branch with a commit that is not merged: the remote branch is kept and the problem is reported', () => {
+  const fixture = makeFixture();
+  git(fixture.main, 'push', '-q', 'origin', BRANCH);
+  const other = path.join(fixture.root, 'other');
+  git(fixture.root, 'clone', '-q', fixture.origin, other);
+  git(other, 'config', 'user.name', 'Other');
+  git(other, 'config', 'user.email', 'other@example.com');
+  git(other, 'checkout', '-q', BRANCH);
+  commitFile(other, 'extra.txt', 'pushed from elsewhere\n', 'extra work');
+  git(other, 'push', '-q', 'origin', BRANCH);
+  const extraSha = git(other, 'rev-parse', 'HEAD');
+  const { status, json } = land(fixture, ['--gate', gatePass]);
+  assert.equal(status, FAILED_EXIT_CODE);
+  assert.equal(json.failedStep, 'cleanup');
+  assert.equal(json.cleanupOk, false);
+  assert.match(json.detail, /not merged/);
+  assert.equal(git(fixture.origin, 'rev-parse', BRANCH), extraSha, 'the extra commit is still on origin');
+  assert.equal(git(fixture.origin, 'rev-parse', 'main'), git(fixture.main, 'rev-parse', 'HEAD'));
+});
+
+test('a passing gate that prints 2 MB is not reported as a failure', () => {
+  const fixture = makeFixture();
+  const { status, json } = land(fixture, ['--gate', `node -e "process.stdout.write('x'.repeat(2 * 1024 * 1024))"`]);
+  assert.equal(status, 0, JSON.stringify(json).slice(0, 500));
+  assert.equal(json.gateExit, 0);
+});
+
+test('gate and post run through bash: $HOME, ~ and single quotes work', () => {
+  const fixture = makeFixture();
+  const { status, json } = land(fixture, [
+    '--gate', `[ -n "$HOME" ] && [ -d ~ ] && [ 'a b' = "a b" ]`,
+    '--post', `echo 'post ran' > /dev/null`,
+  ]);
+  assert.equal(status, 0, JSON.stringify(json));
+  assert.equal(json.gateExit, 0);
+  assert.equal(json.postExit, 0);
+});
+
+test('an unexpected error after the gate becomes a JSON line with failedStep internal, not a stack trace', () => {
+  const fixture = makeFixture();
+  const notAFolder = path.join(fixture.root, 'temp-is-a-file');
+  fs.writeFileSync(notAFolder, 'x');
+  const { status, json } = land(fixture, ['--gate', gatePass], { env: { TEMP: notAFolder, TMP: notAFolder } });
+  assert.equal(status, FAILED_EXIT_CODE);
+  assert.equal(json.ok, false);
+  assert.equal(json.failedStep, 'internal');
+  assert.equal(typeof json.detail, 'string');
+  assert.match(json.state, /main unchanged/);
+});
+
+test('main gets an uncommitted change during the gate: the state keeps saying the branch has main merged in', () => {
+  const fixture = makeFixture();
+  const gate = mainMoverGate(fixture, 'dirty-main.mjs', 'fs.writeFileSync(path.join(main, "readme.txt"), "dirty\\n");');
+  const { status, json } = land(fixture, ['--gate', gate]);
+  assert.equal(status, FAILED_EXIT_CODE);
+  assert.equal(json.failedStep, 'merge');
+  assert.match(json.state, /has main merged in/);
+});
+
+test('a merge that fails inside main (untracked file in the way) leaves main clean and unchanged', () => {
+  const fixture = makeFixture();
+  const gate = mainMoverGate(fixture, 'block-merge.mjs', 'fs.writeFileSync(path.join(main, "feature.txt"), "in the way\\n");');
+  const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+  const { status, json } = land(fixture, ['--gate', gate]);
+  assert.equal(status, FAILED_EXIT_CODE);
+  assert.equal(json.failedStep, 'merge');
+  assert.match(json.state, /main unchanged/);
+  assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+  assert.equal(git(fixture.main, 'status', '--porcelain', '--untracked-files=no'), '');
+  assert.equal(fs.readFileSync(path.join(fixture.main, 'feature.txt'), 'utf8'), 'in the way\n');
+});
+
+test('--repo in another letter case lands on Windows (paths compare case-insensitively there)', { skip: process.platform !== 'win32' }, () => {
+  const fixture = makeFixture();
+  const shouted = { ...fixture, main: fixture.main.toUpperCase() };
+  const { status, json } = land(shouted, ['--gate', gatePass]);
+  assert.equal(status, 0, JSON.stringify(json));
+});
+
+test('a native parent (cmd) whose cwd is inside the worktree: the failed removal is reported with the command to run, no crash', { skip: process.platform !== 'win32' }, () => {
+  const fixture = makeFixture();
+  const run = spawnSync('cmd.exe', ['/d', '/c', 'node', SCRIPT, '--repo', fixture.main, '--branch', BRANCH, '--gate', 'true', '--no-push'], {
+    cwd: fixture.worktree, encoding: 'utf8', timeout: RUN_TIMEOUT_MS,
+  });
+  const json = JSON.parse(run.stdout.trim().split(/\r?\n/).filter(Boolean).pop());
+  assert.equal(run.status, FAILED_EXIT_CODE, run.stdout + run.stderr);
+  assert.equal(json.failedStep, 'cleanup');
+  assert.equal(json.cleanupOk, false);
+  assert.match(json.state, /landed locally/);
+  assert.doesNotMatch(json.state, /pushed/);
+  assert.match(json.detail, /worktree remove --force/);
+  assert.ok(json.mergeSha);
+});
+
+test('the gh credential helper, run through git credential fill with a fake gh, hands out the token', async () => {
+  const { buildHelperArgs } = await import(pathToFileURL(SCRIPT).href);
+  const fakeBin = path.join(testDir, 'fake-gh-bin');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  fs.writeFileSync(path.join(fakeBin, 'gh'), '#!/bin/sh\necho FAKE-TOKEN\n');
+  fs.chmodSync(path.join(fakeBin, 'gh'), 0o755);
+  const run = spawnSync('git', [...buildHelperArgs('gh:some-user'), 'credential', 'fill'], {
+    input: 'protocol=https\nhost=example.com\n\n',
+    encoding: 'utf8',
+    timeout: RUN_TIMEOUT_MS,
+    env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`, GIT_TERMINAL_PROMPT: '0' },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^username=some-user$/m);
+  assert.match(run.stdout, /^password=FAKE-TOKEN$/m);
 });
