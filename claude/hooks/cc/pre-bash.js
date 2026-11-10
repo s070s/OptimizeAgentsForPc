@@ -206,10 +206,13 @@ const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
 // prose such as "the /tmp path" stays allowed.
 const NODE_CODE_FLAGS = new Set(['-e', '-p', '-pe', '--eval', '--print']);
 // node options whose value is the next word, so that word is not the script
-const NODE_VALUE_OPTIONS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--input-type']);
+const NODE_VALUE_OPTIONS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--input-type',
+  '-C', '--conditions']);
 // python options whose value is the next word
 const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X']);
 const GIT_BASH_TMP_PATH = /[^\w.:/\\$~-]\/tmp(?=\/|['"`)]|$)/;
+// In PowerShell code a statement or pipeline also ends a path: Get-ChildItem /tmp; ... or /tmp | ...
+const GIT_BASH_TMP_PATH_PWSH = /[^\w.:/\\$~-]\/tmp(?=[\/'"`)]|\s*[;|,]|\s*$)/;
 // Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
 const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
@@ -1596,7 +1599,8 @@ function stopGitBashTmp(dialect) {
 function checkCommand(name, args, context, argTokens = []) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
-  if (codeStringsOf(name, argTokens).some(code => GIT_BASH_TMP_PATH.test(code))) stopGitBashTmp(context.dialect);
+  const tmpPattern = name === 'pwsh' || name === 'powershell' ? GIT_BASH_TMP_PATH_PWSH : GIT_BASH_TMP_PATH;
+  if (codeStringsOf(name, argTokens).some(code => tmpPattern.test(code))) stopGitBashTmp(context.dialect);
   if (name === 'find') stop('find is blocked', withInstallHint('fd'));
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
   if (name === 'ls' && (shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))
