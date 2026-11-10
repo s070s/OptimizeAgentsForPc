@@ -152,8 +152,14 @@ function writeAll(results) {
   try {
     for (const { file, resolvedText } of results) {
       const temp = file + TEMP_SUFFIX;
-      fs.writeFileSync(temp, resolvedText, 'utf8');
+      // Something already at the temp path is not ours to overwrite or remove.
+      if (fs.existsSync(temp)) {
+        removeTemps(temps);
+        return `${temp} already exists, no file was changed`;
+      }
+      // Listed before the write, so a write that fails after creating the file (disk full) leaves no temp behind.
       temps.push(temp);
+      fs.writeFileSync(temp, resolvedText, 'utf8');
     }
   } catch (error) {
     removeTemps(temps);
