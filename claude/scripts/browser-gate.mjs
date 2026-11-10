@@ -3,13 +3,17 @@
 //     [--summary "<js fn(results) -> {total, pass, failures:[{name, detail}]}>"] [--viewport 1280x720] [--timeout <s>]
 // --ready is polled in the page until truthy; --run is then evaluated in the page; without --summary its result must be an
 // array of {name, pass, detail}. Dialogs are accepted. --timeout (default 60 s) covers load, ready and run together; the
-// summary function runs in this process. Exit: 0 everything passed, 1 a failure, a timeout or a page error in the run,
-// 2 usage error. Uncaught page errors are listed under pageErrors but do not fail the gate by themselves.
-// The browser always closes in finally (also on timeout, Ctrl+C and SIGTERM); TEMP/TMP point to
-// <temp>/claude/browser-profiles, created first, so Chromium's profile folders never land anywhere else.
+// summary function runs in this process. Exit: 0 everything passed, 1 a failure, a timeout or a throw inside --run,
+// 2 usage error. Uncaught page errors are listed under pageErrors (first 10) with their number in pageErrorCount, but
+// they do not fail the gate: the self-test result decides.
+// The browser always closes in finally (also on timeout, Ctrl+C and SIGTERM); a close that takes longer than 10 s is
+// followed by killing that browser process (the one this script started, by its handle). TEMP/TMP point to
+// <temp>/claude/browser-profiles, created first, so Chromium's profile folders never land anywhere else; a TEMP that
+// already ends in browser-profiles is used as it is.
 // Playwright is not a dependency of this repo: it is found, in order, at $PLAYWRIGHT_CORE_DIR (the playwright-core
 // folder; used alone when set), from the current folder, in `npm root -g`, then in the npx cache. A candidate counts only
-// when the Chromium revision it wants is installed under %PLAYWRIGHT_BROWSERS_PATH% (default %LOCALAPPDATA%\ms-playwright).
+// when the headless shell of the Chromium revision it wants is installed under %PLAYWRIGHT_BROWSERS_PATH% (default
+// %LOCALAPPDATA%ms-playwright); a headless launch needs it, the full Chromium alone is not enough.
 // When none qualifies the gate fails with stage "playwright" and installs nothing.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,6 +30,8 @@ const READY_POLL_MS = 100;
 const DETAIL_MAX_CHARS = 200;
 const PAGE_ERRORS_MAX = 10;
 const EXIT_FALLBACK_MS = 5000;
+const CLOSE_TIMEOUT_MS = 10000;
+const PROFILES_FOLDER_NAME = 'browser-profiles';
 const USAGE_TEXT = 'usage: node browser-gate.mjs --url <url> --ready "<js expr>" --run "<js expr>" '
   + '[--summary "<js fn>"] [--viewport 1280x720] [--timeout <seconds>]';
 
@@ -66,7 +72,7 @@ function browsersRoot() {
   return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright');
 }
 
-// True when the Chromium revision the playwright-core folder wants is installed (headless shell or full Chromium).
+// True when the headless shell of the Chromium revision the playwright-core folder wants is installed.
 function hasMatchingBrowser(coreDir) {
   let browsers;
   try {
@@ -74,8 +80,8 @@ function hasMatchingBrowser(coreDir) {
   } catch {
     return false;
   }
-  const wanted = ['chromium-headless-shell', 'chromium'].map(name => browsers.find(entry => entry.name === name)).filter(Boolean);
-  return wanted.some(entry => fs.existsSync(path.join(browsersRoot(), `${entry.name.replace(/-/g, '_')}-${entry.revision}`)));
+  const headlessShell = browsers.find(entry => entry.name === 'chromium-headless-shell');
+  return Boolean(headlessShell) && fs.existsSync(path.join(browsersRoot(), `chromium_headless_shell-${headlessShell.revision}`));
 }
 
 function globalNpmRoot() {
@@ -147,10 +153,11 @@ function summarize(results, summaryFunction) {
   return { total: results.length, pass: results.length - failures.length, failures };
 }
 
-async function runInPage(page, options, pageErrors) {
+async function runInPage(page, options, pageErrors, countPageError) {
   const deadlineMs = Date.now() + options.timeoutSeconds * 1000;
   page.on('dialog', dialog => dialog.accept().catch(() => {}));
   page.on('pageerror', error => {
+    countPageError();
     if (pageErrors.length < PAGE_ERRORS_MAX) pageErrors.push(short(error.message));
   });
   await withDeadline('load', deadlineMs, remainingMs => page.goto(options.url, { timeout: remainingMs })).catch(error => {
@@ -167,28 +174,31 @@ async function runInPage(page, options, pageErrors) {
 }
 
 // Kept at module level so the signal handlers see the browser once it has launched.
-let activeBrowser = null;
+let activeServer = null;
 
 async function main() {
   const pageErrors = [];
+  let pageErrorCount = 0;
   const startedMs = Date.now();
-  let browser = null;
+  let server = null;
   let outcome;
   try {
     const options = parseArgs(process.argv.slice(2));
     const chromium = loadChromium();
     // Chromium's profile folders go to os.tmpdir(): keep them in the browser-profiles folder, created first.
-    const profilesDir = path.join(os.tmpdir(), 'claude', 'browser-profiles');
+    const profilesDir = path.basename(os.tmpdir()) === PROFILES_FOLDER_NAME ? os.tmpdir() : path.join(os.tmpdir(), 'claude', PROFILES_FOLDER_NAME);
     fs.mkdirSync(profilesDir, { recursive: true });
     process.env.TEMP = profilesDir;
     process.env.TMP = profilesDir;
     process.once('SIGINT', closeAndExit);
     process.once('SIGTERM', closeAndExit);
-    browser = await chromium.launch({ headless: true, env: { ...process.env, TEMP: profilesDir, TMP: profilesDir } });
-    activeBrowser = browser;
+    // A server handle gives the browser process itself, so a hung close can be followed by a kill of exactly that process.
+    server = await chromium.launchServer({ headless: true, env: { ...process.env, TEMP: profilesDir, TMP: profilesDir } });
+    activeServer = server;
+    const browser = await chromium.connect(server.wsEndpoint());
     const context = await browser.newContext({ viewport: options.viewportSize });
     const page = await context.newPage();
-    const summary = await runInPage(page, options, pageErrors);
+    const summary = await runInPage(page, options, pageErrors, () => { pageErrorCount++; });
     const passed = summary.total > 0 && summary.pass === summary.total && (summary.failures || []).length === 0;
     outcome = { ok: passed, total: summary.total, pass: summary.pass, failures: summary.failures || [] };
     if (summary.total === 0) outcome.error = 'no tests ran';
@@ -196,20 +206,28 @@ async function main() {
     const stage = error instanceof GateError ? error.stage : 'browser';
     outcome = { ok: false, stage, error: short(error.message) };
   } finally {
-    if (browser) await browser.close().catch(() => {});
+    await closeBrowser(server);
   }
   outcome.pageErrors = pageErrors;
+  outcome.pageErrorCount = pageErrorCount;
   outcome.seconds = Math.round((Date.now() - startedMs) / 100) / 10;
   console.log(JSON.stringify(outcome));
   if (outcome.stage === 'usage') return USAGE_EXIT_CODE;
   return outcome.ok ? 0 : FAILED_EXIT_CODE;
 }
 
+// Closes the browser; when that takes longer than CLOSE_TIMEOUT_MS the browser process is killed.
+async function closeBrowser(server) {
+  if (!server) return;
+  const closed = server.close().then(() => true, () => true);
+  const timedOut = new Promise(resolve => setTimeout(() => resolve(false), CLOSE_TIMEOUT_MS).unref());
+  if (await Promise.race([closed, timedOut])) return;
+  await server.kill().catch(() => {});
+}
+
 // Ctrl+C or a stop request: close the browser first, then leave.
 function closeAndExit() {
-  const finish = () => process.exit(SIGINT_EXIT_CODE);
-  if (!activeBrowser) finish();
-  else activeBrowser.close().then(finish, finish);
+  closeBrowser(activeServer).finally(() => process.exit(SIGINT_EXIT_CODE));
 }
 
 process.exitCode = await main();

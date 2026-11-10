@@ -57,8 +57,8 @@ function browserProcessesLeft() {
 }
 
 const PASSING_PAGE = `<!doctype html><title>t</title><script>
-  alert('a dialog the gate must accept');
-  setTimeout(() => { window.READY = true; }, 200);
+  // true only when the gate accepts the dialog: Playwright dismisses a dialog nobody handles
+  window.READY = confirm('a dialog the gate must accept');
   window.runTests = async () => {
     await new Promise(resolve => setTimeout(resolve, 100));
     return [{ name: 'one', pass: true, detail: '' }, { name: 'two', pass: true, detail: '' }];
@@ -73,6 +73,7 @@ test('all pass: one JSON summary, exit 0, a dialog on the page is accepted', () 
   assert.equal(json.total, 2);
   assert.equal(json.pass, 2);
   assert.deepEqual(json.failures, []);
+  assert.equal(json.pageErrorCount, 0);
 });
 
 test('a failing test: exit 1 with the failing name and detail', () => {
@@ -117,6 +118,8 @@ test('a page that throws: the run error and the page error are reported, exit 1'
   assert.equal(json.stage, 'run');
   assert.match(json.error, /run blew up/);
   assert.ok(json.pageErrors.some(message => message.includes('page blew up')), JSON.stringify(json.pageErrors));
+  assert.equal(json.pageErrorCount, json.pageErrors.length);
+  assert.ok(json.pageErrorCount >= 1);
 });
 
 test('results that are not an array and no --summary: exit 1 with a clear error', () => {
@@ -134,6 +137,32 @@ test('usage: missing --url is exit 2; an unusable PLAYWRIGHT_CORE_DIR is a clear
   assert.equal(noPlaywright.status, FAILED_EXIT_CODE);
   assert.equal(noPlaywright.json.stage, 'playwright');
   assert.ok(noPlaywright.json.error.includes(nowhere));
+});
+
+test('a Playwright copy whose Chromium revision is installed only as full chromium (no headless shell) is not usable', () => {
+  const fakeCore = path.join(testDir, 'fake-core');
+  fs.mkdirSync(fakeCore, { recursive: true });
+  fs.writeFileSync(path.join(fakeCore, 'browsers.json'), JSON.stringify({ browsers: [
+    { name: 'chromium', revision: '1' }, { name: 'chromium-headless-shell', revision: '1' },
+  ] }));
+  const fakeBrowsers = path.join(testDir, 'fake-browsers');
+  fs.mkdirSync(path.join(fakeBrowsers, 'chromium-1'), { recursive: true });
+  const { status, json } = gate(['--url', 'about:blank', '--ready', 'true', '--run', '[]'],
+    { PLAYWRIGHT_CORE_DIR: fakeCore, PLAYWRIGHT_BROWSERS_PATH: fakeBrowsers });
+  assert.equal(status, FAILED_EXIT_CODE);
+  assert.equal(json.stage, 'playwright');
+  assert.match(json.error, /no matching Chromium/);
+});
+
+test('TEMP that already ends in browser-profiles is used as it is, not nested again', () => {
+  const profiles = path.join(testDir, 'own', 'browser-profiles');
+  fs.mkdirSync(profiles, { recursive: true });
+  const url = writePage('already.html', '<p>x</p>');
+  const { status } = gate(['--url', url, '--ready', 'true', '--run', '[{"name":"a","pass":true}]'], { TEMP: profiles, TMP: profiles });
+  assert.equal(status, 0);
+  assert.equal(fs.existsSync(path.join(profiles, 'claude')), false, 'no nested claude/browser-profiles folder');
+  // Node's own compile cache may sit in TEMP; a browser profile folder is named playwright_*.
+  assert.deepEqual(fs.readdirSync(profiles).filter(name => name.startsWith('playwright')), [], 'no profile folder left');
 });
 
 test('no browser process and no profile folder is left after all runs above (also after the timeout and throw runs)', () => {
