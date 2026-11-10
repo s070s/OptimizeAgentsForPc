@@ -201,9 +201,15 @@ const PACKAGE_INSTALL_WORDS = new Map([
 const PIP_COMMANDS = new Set(['pip', 'pip3']);
 const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
 // Git Bash turns a plain /tmp/x argument into a Windows path, but not one inside the code string of node -e,
-// python -c or pwsh -Command: there the program resolves it to C:\tmp\x.
+// python -c or pwsh -Command: there the program resolves it to C:\tmp\x. The path must follow some character (a
+// quote, a space, a paren: a word that starts with it is a plain argument) and end the name /tmp (/tmp/, '/tmp'):
+// prose such as "the /tmp path" stays allowed.
 const NODE_CODE_FLAGS = new Set(['-e', '-p', '-pe', '--eval', '--print']);
-const GIT_BASH_TMP_PATH = /(^|[^\w.:/\\$~-])\/tmp\//;
+// node options whose value is the next word, so that word is not the script
+const NODE_VALUE_OPTIONS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--input-type']);
+// python options whose value is the next word
+const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X']);
+const GIT_BASH_TMP_PATH = /[^\w.:/\\$~-]\/tmp(?=\/|['"`)]|$)/;
 // Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
 const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
@@ -460,6 +466,7 @@ function lex(text, dialect) {
   let word = '';
   let inWord = false;
   let wordQuoted = false;
+  let wordExpansions = [];
   let quote = null;
   let ansiQuote = false;
   let dollarIndex = -1;
@@ -469,10 +476,11 @@ function lex(text, dialect) {
   const groups = [];
   const inExpansion = () => groups.some(group => group !== 'group' && group !== 'block');
   const pushWord = () => {
-    if (inWord) tokens.push({ type: 'word', value: word, quoted: wordQuoted });
+    if (inWord) tokens.push({ type: 'word', value: word, quoted: wordQuoted, expansions: wordExpansions });
     word = '';
     inWord = false;
     wordQuoted = false;
+    wordExpansions = [];
   };
   const pushOp = value => {
     pushWord();
@@ -482,6 +490,8 @@ function lex(text, dialect) {
   const takeSubstitution = index => {
     const { end, body } = readSubstitution(text, index, escapeChar);
     substitutions.push(body);
+    // kept as written in the word, and listed: bash replaces it by its output before the program starts
+    wordExpansions.push(text.slice(index, end + 1));
     word += text.slice(index, end + 1);
     inWord = true;
     masked += text.slice(index + 1, end + 1).replace(/[^\n]/g, ' ');
@@ -1529,32 +1539,64 @@ function listsRecursively(args) {
   });
 }
 
-// The code string a program runs from its own flag (node -e, python -c, pwsh -Command ...); '' when it has none.
-function codeStringOf(name, args) {
-  if (name === 'node') {
-    const flagIndex = args.findIndex(arg => NODE_CODE_FLAGS.has(arg) || /^--(eval|print)=/.test(arg));
-    if (flagIndex < 0) return '';
-    return args[flagIndex].includes('=') ? args[flagIndex] : args[flagIndex + 1] || '';
+// Index of the code word after the interpreter's own options: node -e/-p/--eval=; -1 when there is none. The first
+// non-option word is the script: a later -p is the script's own flag.
+function nodeCodeIndex(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (/^--(eval|print)=/.test(arg)) return index;
+    if (NODE_CODE_FLAGS.has(arg)) return index + 1;
+    if (!arg.startsWith('-') || arg === '-' || arg === '--') return -1;
+    if (NODE_VALUE_OPTIONS.has(arg)) index++;
   }
-  if (PYTHON_COMMANDS.has(name)) {
-    const flagIndex = args.indexOf('-c');
-    return flagIndex < 0 ? '' : args[flagIndex + 1] || '';
-  }
-  if (name === 'pwsh' || name === 'powershell') {
-    const flagIndex = args.findIndex(arg => powershellCommandFlag(arg) === 'command');
-    return flagIndex < 0 ? '' : args.slice(flagIndex + 1).join(' ');
-  }
-  return '';
+  return -1;
 }
 
-function checkCommand(name, args, context) {
+// python -c, also in a group such as -Ic; -1 when there is none. A script, - or -m ends the interpreter's options.
+function pythonCodeIndex(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (/^-[A-Za-z]*c$/.test(arg)) return index + 1;
+    if (/^-[A-Za-z]*m$/.test(arg) || !arg.startsWith('-') || arg === '-') return -1;
+    if (PYTHON_VALUE_OPTIONS.has(arg)) index++;
+  }
+  return -1;
+}
+
+// The code words a program runs from its own flag (node -e, python -c, pwsh -Command ...), without the $( ) that
+// bash expands in them; [] when it has none. pwsh -Command takes every word after it: each is tested on its own,
+// because a word that is a bare /tmp path is a plain argument.
+function codeStringsOf(name, argTokens) {
+  const args = argTokens.map(token => token.value);
+  let first = -1;
+  let end = -1;
+  if (name === 'node') first = nodeCodeIndex(args);
+  else if (PYTHON_COMMANDS.has(name)) first = pythonCodeIndex(args);
+  else if (name === 'pwsh' || name === 'powershell') {
+    const flagIndex = args.findIndex(arg => powershellCommandFlag(arg) === 'command');
+    first = flagIndex < 0 ? -1 : flagIndex + 1;
+    end = args.length;
+  }
+  if (first < 0 || first >= args.length) return [];
+  if (end < 0) end = first + 1;
+  return argTokens.slice(first, end).map(token => (token.expansions || [])
+    .reduce((text, expansion) => text.split(expansion).join(''), token.value));
+}
+
+function stopGitBashTmp(dialect) {
+  if (dialect === 'powershell') {
+    stop('a /tmp path inside the code string of node -e, python -c or pwsh -Command resolves to C:\\tmp there',
+      'a plain argument (node -e "...process.argv[1]" $env:TEMP\\claude\\x), or process.env.TEMP / os.environ["TEMP"] in the code');
+  }
+  stop('a Git Bash /tmp path inside the code string of node -e, python -c or pwsh -Command resolves to C:\\tmp there',
+    'a plain argument (node -e "...process.argv[1]" /tmp/claude/x; Git Bash converts it), process.env.TEMP or '
+    + 'os.environ["TEMP"] in the code, or "$(cygpath -m /tmp/claude/x)" (forward slashes; backslashes break JS and Python strings)');
+}
+
+function checkCommand(name, args, context, argTokens = []) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
-  // a $(cygpath -w /tmp/x) in the string is the fix itself: bash expands it before the program starts
-  if (GIT_BASH_TMP_PATH.test(codeStringOf(name, args).replace(/\$\([^)]*\)/g, ''))) {
-    stop('a Git Bash /tmp path inside node -e, python -c or pwsh -Command resolves to C:\\tmp there',
-      'the Windows form: $TEMP/claude/... (or "$(cygpath -w /tmp/claude/x)")');
-  }
+  if (codeStringsOf(name, argTokens).some(code => GIT_BASH_TMP_PATH.test(code))) stopGitBashTmp(context.dialect);
   if (name === 'find') stop('find is blocked', withInstallHint('fd'));
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
   if (name === 'ls' && (shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))
@@ -1773,7 +1815,7 @@ function analyzeCommand(command, runsAsScript, context, depth) {
       analyzeCommand(dotSourced, runsAsScript, context, depth);
       return;
     }
-    checkCommand(name, words.slice(start + 1), context);
+    checkCommand(name, words.slice(start + 1), context, command.words.slice(start + 1));
     if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
     // TEMP=x TMP=y before bash -c, eval or heavy.mjs -- "<text>" also hold for the commands in that text
     context = withPrefixAssignments(words.slice(0, start), context);
