@@ -40,7 +40,8 @@ $DeltaGitSettings = [ordered]@{
 }
 $PwshProfileLines = @{
     mise   = 'mise activate pwsh | Out-String | Invoke-Expression'
-    direnv = 'Invoke-Expression "$(direnv hook pwsh)"'
+    # direnv on Windows needs HOME (for its config folder) and a bash; pwsh sets neither
+    direnv = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$env:ProgramFiles\Git\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression'
 }
 $BashProfileLines = @{
     mise   = 'eval "$(mise activate bash)"'
