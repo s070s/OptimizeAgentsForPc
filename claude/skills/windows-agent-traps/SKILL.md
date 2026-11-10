@@ -34,6 +34,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 | Git Bash rewrites a leading-slash argument into a Windows path (`git grep '/root/X'` matches nothing) | `MSYS_NO_PATHCONV=1`, or drop the leading slash (`-e root/X`) |
 | A bare `/` argument is rewritten too: `rg --path-separator /` received `C:/Program Files/Git/` and failed (2026-10-25) | double it (`//`), or `MSYS_NO_PATHCONV=1` |
 | Git Bash `/tmp` is not the Windows `/tmp` Python sees | use `<temp>` (`$env:TEMP\claude`); pass `"$(cygpath -w "$p")"` to native tools |
+| `/tmp/...` inside the quoted code of `node -e`, `python -c` or `pwsh -Command`: Git Bash converts plain arguments only, so the program reads `C:\tmp\...` (ENOENT, 2026-11-10; the pre-bash hook blocks it) | `$TEMP/claude/...` or `"$(cygpath -w /tmp/claude/x)"`; a plain `node /tmp/x.js` argument is fine |
 | PowerShell vs Bash syntax mixed up (`rm -rf` in PowerShell, `$env:X` in Bash) | check which tool runs the command; PowerShell: `Remove-Item -Recurse -Force`, Bash: `rm -rf` |
 | `rm -rf "$VAR"/*` blocked by a safety check (unset var = `/`) | literal absolute paths, or `"${VAR:?}"/*`; never retry through another tool to get around a block |
 | `robocopy` exit 1-7 | success codes; only >= 8 is failure |

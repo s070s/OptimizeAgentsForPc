@@ -200,6 +200,10 @@ const PACKAGE_INSTALL_WORDS = new Map([
 ]);
 const PIP_COMMANDS = new Set(['pip', 'pip3']);
 const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
+// Git Bash turns a plain /tmp/x argument into a Windows path, but not one inside the code string of node -e,
+// python -c or pwsh -Command: there the program resolves it to C:\tmp\x.
+const NODE_CODE_FLAGS = new Set(['-e', '-p', '-pe', '--eval', '--print']);
+const GIT_BASH_TMP_PATH = /(^|[^\w.:/\\$~-])\/tmp\//;
 // Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
 const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
 const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
@@ -1525,9 +1529,32 @@ function listsRecursively(args) {
   });
 }
 
+// The code string a program runs from its own flag (node -e, python -c, pwsh -Command ...); '' when it has none.
+function codeStringOf(name, args) {
+  if (name === 'node') {
+    const flagIndex = args.findIndex(arg => NODE_CODE_FLAGS.has(arg) || /^--(eval|print)=/.test(arg));
+    if (flagIndex < 0) return '';
+    return args[flagIndex].includes('=') ? args[flagIndex] : args[flagIndex + 1] || '';
+  }
+  if (PYTHON_COMMANDS.has(name)) {
+    const flagIndex = args.indexOf('-c');
+    return flagIndex < 0 ? '' : args[flagIndex + 1] || '';
+  }
+  if (name === 'pwsh' || name === 'powershell') {
+    const flagIndex = args.findIndex(arg => powershellCommandFlag(arg) === 'command');
+    return flagIndex < 0 ? '' : args.slice(flagIndex + 1).join(' ');
+  }
+  return '';
+}
+
 function checkCommand(name, args, context) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
+  // a $(cygpath -w /tmp/x) in the string is the fix itself: bash expands it before the program starts
+  if (GIT_BASH_TMP_PATH.test(codeStringOf(name, args).replace(/\$\([^)]*\)/g, ''))) {
+    stop('a Git Bash /tmp path inside node -e, python -c or pwsh -Command resolves to C:\\tmp there',
+      'the Windows form: $TEMP/claude/... (or "$(cygpath -w /tmp/claude/x)")');
+  }
   if (name === 'find') stop('find is blocked', withInstallHint('fd'));
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
   if (name === 'ls' && (shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))
