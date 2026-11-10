@@ -13,7 +13,7 @@
 // Playwright is not a dependency of this repo: it is found, in order, at $PLAYWRIGHT_CORE_DIR (the playwright-core
 // folder; used alone when set), from the current folder, in `npm root -g`, then in the npx cache. A candidate counts only
 // when the headless shell of the Chromium revision it wants is installed under %PLAYWRIGHT_BROWSERS_PATH% (default
-// %LOCALAPPDATA%ms-playwright); a headless launch needs it, the full Chromium alone is not enough.
+// %LOCALAPPDATA%\ms-playwright); a headless launch needs it, the full Chromium alone is not enough.
 // When none qualifies the gate fails with stage "playwright" and installs nothing.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -193,7 +193,8 @@ async function main() {
     process.once('SIGINT', closeAndExit);
     process.once('SIGTERM', closeAndExit);
     // A server handle gives the browser process itself, so a hung close can be followed by a kill of exactly that process.
-    server = await chromium.launchServer({ headless: true, env: { ...process.env, TEMP: profilesDir, TMP: profilesDir } });
+    // host pinned: older Playwright copies listen on every address by default (firewall prompt, exposed browser).
+    server = await chromium.launchServer({ headless: true, host: '127.0.0.1', env: { ...process.env, TEMP: profilesDir, TMP: profilesDir } });
     activeServer = server;
     const browser = await chromium.connect(server.wsEndpoint());
     const context = await browser.newContext({ viewport: options.viewportSize });
