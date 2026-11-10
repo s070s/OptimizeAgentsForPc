@@ -102,6 +102,7 @@ test('two-way markers (no base section) are refused with the diff3 hint, file un
   const result = run([file]);
   assert.equal(result.status, REFUSED_EXIT_CODE);
   assert.ok(result.stderr.includes('merge.conflictStyle=diff3'), result.stderr);
+  assert.ok(result.stderr.includes('git checkout --conflict=diff3'), result.stderr);
   assert.equal(fs.readFileSync(file, 'utf8'), content);
 });
 
@@ -124,13 +125,56 @@ test('with several files, one refusal leaves every file unchanged', () => {
   assert.equal(fs.readFileSync(badFile, 'utf8'), bad);
 });
 
-test('a lone ======= line outside a block is text and stays', () => {
+test('a file with no conflict block is refused, not reported as resolved, and stays unchanged', () => {
   const content = 'Title\n=======\nbody\n';
   const file = writeFile('setext.md', content);
   const result = run([file]);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, REFUSED_EXIT_CODE);
+  assert.ok(result.stderr.includes(file), result.stderr);
+  assert.match(result.stderr, /no conflict block/);
   assert.equal(fs.readFileSync(file, 'utf8'), content);
-  assert.match(result.stdout, /0 blocks/);
+});
+
+test('markers of another size (conflict-marker-size) leave no block: refused, file unchanged', () => {
+  const content = '<<<<<<<<<< HEAD\nours\n|||||||||| base\n==========\ntheirs\n>>>>>>>>>> feature\n';
+  const file = writeFile('size.txt', content);
+  const result = run([file]);
+  assert.equal(result.status, REFUSED_EXIT_CODE);
+  assert.equal(fs.readFileSync(file, 'utf8'), content);
+});
+
+test('a stray >>>>>>> or ||||||| line outside a block is refused, file unchanged', () => {
+  for (const stray of ['>>>>>>> leftover', '||||||| leftover']) {
+    const content = block({ ours: ['o'], theirs: ['t'] }) + stray + '\n';
+    const file = writeFile('stray.txt', content);
+    const result = run([file]);
+    assert.equal(result.status, REFUSED_EXIT_CODE, stray);
+    assert.match(result.stderr, /:7\b/, 'names the stray line');
+    assert.equal(fs.readFileSync(file, 'utf8'), content);
+  }
+});
+
+test('a theirs line that looks like a closing marker leaves a stray marker: refused, file unchanged', () => {
+  const content = block({ ours: ['o'], theirs: ['t', '>>>>>>> quoted', 'more'] });
+  const file = writeFile('quoted.txt', content);
+  const result = run([file]);
+  assert.equal(result.status, REFUSED_EXIT_CODE);
+  assert.equal(fs.readFileSync(file, 'utf8'), content);
+});
+
+test('a failed write leaves every file unchanged, with a message and no stack trace', () => {
+  const content = block({ ours: ['o'], theirs: ['t'] });
+  const first = writeFile('first.txt', content);
+  const second = writeFile('second.txt', content);
+  // a folder where the temp file of the second file belongs makes only that write fail
+  fs.mkdirSync(second + '.merge-keep-both.tmp');
+  const result = run([first, second]);
+  assert.equal(result.status, REFUSED_EXIT_CODE);
+  assert.match(result.stderr, /no file was changed/);
+  assert.doesNotMatch(result.stderr, /\n\s+at /);
+  assert.equal(fs.readFileSync(first, 'utf8'), content);
+  assert.equal(fs.readFileSync(second, 'utf8'), content);
+  assert.equal(fs.existsSync(first + '.merge-keep-both.tmp'), false, 'no temp file is left behind');
 });
 
 test('no file argument is a usage error', () => {
