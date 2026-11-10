@@ -37,7 +37,13 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    helper's report or your own commands); list every other one and ask — it may be the user's unsaved work, which
    exists nowhere else. Land branches with
    `git merge --no-ff` (busy main checkout: a detached temp worktree, parallel-helpers step 4.2). Don't run a build in
-   a checkout whose dev server is running.
+   a checkout whose dev server is running. A reviewed worktree branch lands in one call with
+   `node "$HOME/.claude/scripts/land.mjs" --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] [--push-helper gh:<user>] [--no-push]`:
+   it merges main in (append-only conflicts via merge-keep-both.mjs, anything else aborts), runs the gate in the
+   worktree, merges `--no-ff` under a lock (exit 12 = main moved: rerun), pushes without force, runs `--post`, removes
+   the worktree from a safe cwd and deletes the branch locally and on origin. It prints one JSON line (`ok`,
+   `failedStep`, `state`, `mergeSha`, `gateExit`, `pushOk`, `postExit`, `cleanupOk`); report from it. It does not
+   replace this skill's gate for a project with a profile: pass that gate's chain as `--gate`.
 3. **Prepare the e2e environment** the profile describes (server on a free port, temp data folders, temp secrets file
    that does not exist). The e2e server never runs in `--repo`: the chain's build (e.g. `npm run build`) would break a
    server running in the same checkout or give false e2e failures. Start it from a second, detached checkout of the
