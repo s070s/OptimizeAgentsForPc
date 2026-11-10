@@ -241,6 +241,11 @@ function mergeIntoBase(options) {
   const { repo, branch, baseBranch, message } = options;
   const release = acquireLock(repo);
   try {
+    // Someone may have switched the main checkout during the gate: merge only into the base branch.
+    const current = git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).out;
+    if (current !== baseBranch) {
+      throw new Stop('merge', null, `the main checkout switched to ${current} while the gate ran, not ${baseBranch}: nothing merged`);
+    }
     const baseTip = git(repo, ['rev-parse', 'HEAD']).out;
     const contains = git(repo, ['merge-base', '--is-ancestor', baseTip, branch]).status;
     if (contains === 1) {
@@ -253,7 +258,9 @@ function mergeIntoBase(options) {
     const merge = git(repo, ['merge', '--no-ff', '-m', message, branch]);
     if (merge.status !== 0) throw failedMergeStop(options, baseTip, merge.err);
     if (git(repo, ['rev-parse', 'HEAD^1']).out !== baseTip) {
-      throw new Stop('merge', `${baseBranch} moved while merging: the merge commit's first parent is not ${baseTip}; check git log in ${repo}`, `${baseBranch} moved during the merge`, MAIN_MOVED_EXIT_CODE);
+      // A merge commit already sits on the base, so this is not "nothing merged" (exit 12): say how to undo it.
+      result.mergeSha = git(repo, ['rev-parse', '--short', 'HEAD']).out;
+      throw new Stop('merge', `${baseBranch} moved while merging: it now holds the merge ${result.mergeSha} onto a moved ${baseBranch}, not gated and not pushed; undo with git -C "${repo}" reset --keep ${baseTip}, then land again`, `${baseBranch} moved during the merge`);
     }
     return git(repo, ['rev-parse', '--short', 'HEAD']).out;
   } finally {

@@ -255,6 +255,23 @@ test('main moved after the branch was prepared (not an ancestor under the lock):
   assert.equal(branchExists(fixture.main, BRANCH), true);
 });
 
+test('main checkout switched to another branch during the gate: nothing is merged into it', () => {
+  const fixture = makeFixture();
+  const switcher = path.join(fixture.root, 'switch-branch.mjs');
+  fs.writeFileSync(switcher, [
+    'import { spawnSync } from "node:child_process";',
+    `const cwd = ${JSON.stringify(fixture.main)};`,
+    'spawnSync("git", ["switch", "-q", "-c", "elsewhere"], { cwd });',
+  ].join('\n'));
+  const { status, json } = land(fixture, ['--gate', `node "${slash(switcher)}"`]);
+  assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+  assert.equal(json.failedStep, 'merge');
+  assert.match(json.detail, /switched to elsewhere/);
+  assert.equal(git(fixture.main, 'rev-parse', '--abbrev-ref', 'HEAD'), 'elsewhere');
+  assert.equal(git(fixture.main, 'rev-parse', 'elsewhere'), git(fixture.main, 'rev-parse', 'main'));
+  assert.equal(branchExists(fixture.main, BRANCH), true);
+});
+
 test('dirty main: refuses before anything runs', () => {
   const fixture = makeFixture();
   fs.writeFileSync(path.join(fixture.main, 'readme.txt'), 'uncommitted\n');
