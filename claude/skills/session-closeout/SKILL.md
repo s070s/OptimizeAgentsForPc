@@ -63,6 +63,8 @@ is left (else rewrite its list to the current truth).
    - the project instructions' "Current state" lines (short; point to records, don't duplicate them);
    - the project context file (a new short section per milestone);
    - the plan's record (`PLAN.md` result / `RESUME.md` for resumable jobs);
+   - a `wip.md` or ledger that stays: its in-flight table true (rows of landed tasks removed, every running agent's
+     id, worktree and next step present; format in program-ledger "In-flight table"), or `wip.md` deleted when done;
    - if the profile keeps a deploy baseline: confirm the last deploy was verified live and the baseline re-recorded;
      if not, it becomes a pending item.
 5. **Update memory** — one fact per file, with frontmatter (`name`, `description`, `metadata.type`), **Why:** and

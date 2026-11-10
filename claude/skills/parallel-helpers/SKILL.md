@@ -70,7 +70,8 @@ check it has each line before launching — these are the ones that went missing
 - [ ] safety: the profile's Forbidden section; no push, no merge into main, no git/build in the main checkouts
 - [ ] code style and commit format, with no AI attribution (no `Co-Authored-By` or "Generated with" lines: the
       CLAUDE.md Git rule; a profile that asks for a trailer is outdated)
-- [ ] report format, ≤ 40 lines
+- [ ] report format, ≤ 40 lines, with the evidence table (one row per requirement: claim | evidence | measured or
+      predicted) and a "Not verified" list
 
 ## 3. Start the helpers
 - Create worktrees yourself or let each helper do it:

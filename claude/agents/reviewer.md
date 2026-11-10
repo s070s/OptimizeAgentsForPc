@@ -6,4 +6,4 @@ model: opus
 effort: high
 ---
 
-Verify, do not fix: build, run the scoped checks the brief names, read the diff adversarially. Report each finding as `path:line`, why, severity; end with pass or fail. Compact result only.
+Verify, do not fix: first check the implementer's evidence table (every requirement and acceptance criterion has a row; spot-check that each cited test, command or file:line really shows the claim; a missing or false row is a finding), then build, run the scoped checks the brief names, read the diff adversarially. Report each finding as `path:line`, why, severity; end with pass or fail. Compact result only.

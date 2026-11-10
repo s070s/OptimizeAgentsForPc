@@ -58,8 +58,11 @@ const IMPL = {
     red_runs: { type: 'array', items: { type: 'string' } }, green_runs: { type: 'array', items: { type: 'string' } },
     tests_to_rerun: { type: 'array', items: { type: 'string' } },
     deviations: { type: 'string' }, open_concerns: { type: 'string' },
+    // One row per requirement / acceptance criterion: an unproven claim shows up here, not in a failed review round.
+    evidence: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, evidence: { type: 'string' }, measured: { type: 'boolean' } }, required: ['claim', 'evidence', 'measured'] } },
+    not_verified: { type: 'array', items: { type: 'string' } },
   },
-  required: ['worktree_path', 'branch', 'status', 'commits', 'red_runs', 'green_runs', 'tests_to_rerun', 'deviations', 'open_concerns'],
+  required: ['worktree_path', 'branch', 'status', 'commits', 'red_runs', 'green_runs', 'tests_to_rerun', 'deviations', 'open_concerns', 'evidence', 'not_verified'],
 }
 const REVIEW = {
   type: 'object',
@@ -81,11 +84,11 @@ const INTEG = {
   required: ['merged', 'status', 'conflicts_resolved', 'flakes', 'preexisting_failures', 'summary'],
 }
 
-const implPrompt = it => `${RULES}\n\n${PARTEXT}\n\nYOU ARE IN AN ISOLATED GIT WORKTREE created from main. First: report 'git rev-parse --abbrev-ref HEAD' and 'pwd'; run 'git merge --ff-only main' (worktrees can start from a STALE commit) and verify HEAD == main; then: ${A.BOOTSTRAP}.\n\nITEM ${it.id}: ${it.title}\n${it.notes || ''}\n\nMETHOD: read the spec, verify it against current code, write the regression test FIRST and record its red run, fix at the root, run it green in every mode, run every test that references what you changed, commit atomically, update docs the spec names. Return the structured report.`
+const implPrompt = it => `${RULES}\n\n${PARTEXT}\n\nYOU ARE IN AN ISOLATED GIT WORKTREE created from main. First: report 'git rev-parse --abbrev-ref HEAD' and 'pwd'; run 'git merge --ff-only main' (worktrees can start from a STALE commit) and verify HEAD == main; then: ${A.BOOTSTRAP}.\n\nITEM ${it.id}: ${it.title}\n${it.notes || ''}\n\nMETHOD: read the spec, verify it against current code, write the regression test FIRST and record its red run, fix at the root, run it green in every mode, run every test that references what you changed, commit atomically, update docs the spec names. Before returning, map every spec line and acceptance criterion to evidence (test, command and result, or file:line) in the evidence field; verify each claim that has none or list it in not_verified. Return the structured report.`
 
-const reviewPrompt = (it, impl, round) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}: read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec. Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. RE-RUN the key tests yourself. Approve only if correct and complete.\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
+const reviewPrompt = (it, impl, round) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}: read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec. Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). RE-RUN the key tests yourself. Approve only if correct and complete.\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
 
-const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every blocker and major (minors if cheap) at the root, red-then-green for missed defects, rerun the item's tests in every mode, add NEW commits (no history rewrite). Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
+const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every problem of every severity in this one round, at the root, red-then-green for missed defects, rerun the item's tests in every mode, add NEW commits (no history rewrite). Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
 
 function integratePrompt(it, impl) {
   const wt = impl.worktree_path, br = impl.branch
