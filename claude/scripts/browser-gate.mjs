@@ -85,7 +85,8 @@ function hasMatchingBrowser(coreDir) {
 }
 
 function globalNpmRoot() {
-  const run = spawnSync('npm', ['root', '-g'], { shell: true, encoding: 'utf8', timeout: 30000 });
+  // One command string: npm is a .cmd on Windows (needs the shell), and args next to shell: true are deprecated (DEP0190).
+  const run = spawnSync('npm root -g', { shell: true, encoding: 'utf8', timeout: 30000 });
   return run.status === 0 ? run.stdout.trim() : null;
 }
 
@@ -197,7 +198,8 @@ async function main() {
     server = await chromium.launchServer({ headless: true, host: '127.0.0.1', env: { ...process.env, TEMP: profilesDir, TMP: profilesDir } });
     activeServer = server;
     const browser = await chromium.connect(server.wsEndpoint());
-    const context = await browser.newContext({ viewport: options.viewportSize });
+    // bypassCSP: --ready and --run are strings Playwright evaluates, which a page's CSP without 'unsafe-eval' refuses.
+    const context = await browser.newContext({ viewport: options.viewportSize, bypassCSP: true });
     const page = await context.newPage();
     const summary = await runInPage(page, options, pageErrors, () => { pageErrorCount++; });
     const passed = summary.total > 0 && summary.pass === summary.total && (summary.failures || []).length === 0;

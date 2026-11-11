@@ -88,6 +88,20 @@ test('a failing test: exit 1 with the failing name and detail', () => {
   assert.deepEqual(json.failures, [{ name: 'bad one', detail: 'expected 3 got 4' }]);
 });
 
+test('a page whose CSP forbids eval still runs the --ready and --run strings', () => {
+  const url = writePage('csp.html', `<!doctype html>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+    <script>
+      window.runTests = () => [{ name: 'csp', pass: true, detail: '' }];
+      // ready later, so the gate polls: Playwright's polling compiles the --ready string inside the page
+      setTimeout(() => { window.READY = true; }, 300);
+    </script>`);
+  const { status, json } = gate(['--url', url, '--ready', 'window.READY === true', '--run', 'window.runTests()']);
+  assert.equal(status, 0, JSON.stringify(json));
+  assert.equal(json.total, 1);
+  assert.equal(json.pass, 1);
+});
+
 test('--summary turns a custom result shape into the summary; --viewport sets the window size', () => {
   const url = writePage('custom.html', '<p>x</p>');
   const run = '({ checks: 4, broken: [{ name: "w", why: innerWidth + "x" + innerHeight }] })';
