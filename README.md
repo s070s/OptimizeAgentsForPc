@@ -16,7 +16,6 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 | `claude/skills/code-health/`, `security-audit/`, `dependency-upgrades/`, `test-coverage/` | the same planner for analyzers, linters and type checks; vulnerable packages, secrets and static security scans; outdated packages upgraded one at a time; coverage and mutation gaps; each fixes what it finds |
 | `bootstrap.ps1` | new or existing PC: reads the PC's hardware, toolkit install, config tree, `settings.json` merge, plugins; prints the steps only a person can do |
 | `sync.ps1` | source PC: copies the live `~/.claude` back into `claude/`, so `git status` shows the drift |
-| `Final Set Up Prompt.md` | the original generator (a Claude Code prompt that built the tree); reference only, `claude/` has moved on |
 | `CLAUDE.md.template` | the original rules text the generator split into `claude/`; reference only |
 
 ## New PC
@@ -72,7 +71,7 @@ The `pre-bash` hook reads the command text, so it guards against mistakes, not a
 
 ## Changing the configuration
 
-1. Edit a file under `claude/` (then `bootstrap.ps1` applies it here) or under `~/.claude` directly (then step 2). `claude/` is the only source of the rules: `CLAUDE.md.template` and `Final Set Up Prompt.md` are the original generator, kept for reference; running it again would overwrite later changes.
+1. Edit a file under `claude/` (then `bootstrap.ps1` applies it here) or under `~/.claude` directly (then step 2). `claude/` is the only source of the rules: `CLAUDE.md.template` is the original rules text, kept for reference; the old generator prompt was deleted (git history keeps it), and splitting the template again would overwrite later changes.
 2. `pwsh -NoProfile -NonInteractive -File .\sync.ps1`, review `git status` (new untracked files) and `git diff`, commit.
 3. Other PCs: `git pull`, then `bootstrap.ps1`.
 
