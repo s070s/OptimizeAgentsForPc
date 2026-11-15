@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 7.3
 <#
 .SYNOPSIS
 Applies this repo's opencode/ folder to a PC: toolkit, OpenCode CLI, config tree, opencode.json merge.
@@ -383,7 +383,7 @@ function ConvertFrom-PortableNode($Node) {
     if ($Node -is [string]) { return $Node.Replace($ForwardToken, $ConfigDir.Replace('\', '/')).Replace($BackslashToken, $ConfigDir.Replace('/', '\')) }
     if ($Node -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
-        foreach ($key in @($Node.Keys)) { $copy[$key] = ConvertFrom-PortableNode $Node[$key] }
+        foreach ($key in @($Node.Keys)) { $copy[(ConvertFrom-PortableNode $key)] = ConvertFrom-PortableNode $Node[$key] }
         return $copy
     }
     if ($Node -is [System.Collections.IList]) {
@@ -427,7 +427,20 @@ function Merge-Permission($Existing, $Incoming) {
     if ($Existing -is [System.Collections.IDictionary]) {
         foreach ($tool in @($Existing.Keys | Where-Object { -not $merged.Contains($_) })) { $merged[$tool] = $Existing[$tool] }
     }
+    Clear-RetiredPermission $merged $Incoming
     return $merged
+}
+
+# Rules an earlier version of this repo wrote that it no longer defines. A top-level "edit": "allow" comes after the plan
+# agent's own "edit deny" (the last match wins) and lets the plan agent edit; "*": "ask" in external_directory comes
+# after OpenCode's own allow rules for its folders and turns them into dialogs. Only these exact values are removed.
+function Clear-RetiredPermission($Merged, $Incoming) {
+    if ($Merged.Contains('edit') -and "$($Merged['edit'])" -eq 'allow' -and -not $Incoming.Contains('edit')) { $Merged.Remove('edit') }
+    $external = if ($Merged.Contains('external_directory')) { $Merged['external_directory'] } else { $null }
+    $incomingExternal = if ($Incoming.Contains('external_directory')) { $Incoming['external_directory'] } else { $null }
+    if ($external -is [System.Collections.IDictionary] -and $incomingExternal -is [System.Collections.IDictionary]) {
+        if ($external.Contains('*') -and "$($external['*'])" -eq 'ask' -and -not $incomingExternal.Contains('*')) { $external.Remove('*') }
+    }
 }
 
 # The repo's server definitions replace this PC's; its own servers stay, and so does its enabled/disabled choice for

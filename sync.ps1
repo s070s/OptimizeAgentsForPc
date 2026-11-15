@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 7.3
 <#
 .SYNOPSIS
 Copies the live OpenCode config (~/.config/opencode) into this repo's opencode/ folder, so git shows what changed.
@@ -6,7 +6,7 @@ Copies the live OpenCode config (~/.config/opencode) into this repo's opencode/ 
 Run it on the PC whose config is the source of truth, then review `git status` and commit.
 No secret reaches the repo: values of opencode.json mcp headers/environment and of env.json whose name or value looks
 secret are left out (their names go to opencode/opencode.meta.json), the per-PC keys (model, small_model, provider,
-enabled_providers, disabled_providers and each agent's model and variant) are left out, and this PC's config-dir path is
+enabled_providers, disabled_providers, username and each agent's model and variant) are left out, and this PC's config-dir path is
 replaced by the tokens <CFG> and <CFGW>.
 Never copied: auth.json and every other file of OpenCode's data folder (it is not in the config dir), node_modules,
 package.json and bun.lock (OpenCode's own plugin installs), rules/machine.md, pc-profile.json, repo-files.json, *.bak-* files.
@@ -53,8 +53,9 @@ $LongWordPattern = '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}
 $ReferencePattern = '\{(env|file):[^}]*\}'
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
-# Per-PC keys of opencode.json: providers and models differ on every PC (credentials are in OpenCode's data folder).
-$NonPortableTopLevelKeys = @('model', 'small_model', 'provider', 'enabled_providers', 'disabled_providers')
+# Per-PC keys of opencode.json: providers and models differ on every PC (credentials are in OpenCode's data folder),
+# and username is the person.
+$NonPortableTopLevelKeys = @('model', 'small_model', 'provider', 'enabled_providers', 'disabled_providers', 'username')
 $NonPortableAgentKeys = @('model', 'variant')
 
 $ConfigDirAsGiven = $ConfigDir.TrimEnd('\', '/')
@@ -146,7 +147,7 @@ function ConvertTo-PortableNode($Node) {
     }
     if ($Node -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
-        foreach ($key in @($Node.Keys)) { $copy[$key] = ConvertTo-PortableNode $Node[$key] }
+        foreach ($key in @($Node.Keys)) { $copy[(ConvertTo-PortableNode $key)] = ConvertTo-PortableNode $Node[$key] }
         return $copy
     }
     if ($Node -is [System.Collections.IList]) {

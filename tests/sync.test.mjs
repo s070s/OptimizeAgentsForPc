@@ -125,7 +125,7 @@ test('sync: leaves out the per-PC keys (model, providers, each agent\'s model an
   const scratch = newCase();
   writeLive(scratch, 'opencode.json', {
     model: 'p/main', small_model: 'p/small', provider: { p: { options: { apiKey: 'x' } } },
-    enabled_providers: ['p'], disabled_providers: ['q'],
+    enabled_providers: ['p'], disabled_providers: ['q'], username: 'someone',
     agent: { searcher: { model: 'p/s', variant: 'low' }, reviewer: { model: 'p/r', steps: 40 }, build: { steps: 10 } },
     autoupdate: 'notify',
   });
@@ -133,6 +133,15 @@ test('sync: leaves out the per-PC keys (model, providers, each agent\'s model an
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(scratch.repoOpencode, 'opencode.json'));
   assert.deepEqual(config, { agent: { reviewer: { steps: 40 }, build: { steps: 10 } }, autoupdate: 'notify' });
+});
+
+test('sync: the config dir becomes a token in object keys too', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const forward = scratch.configDir.replace(/\\/g, '/');
+  writeLive(scratch, 'opencode.json', { permission: { external_directory: { [`${forward}/cache/*`]: 'allow' } } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(path.join(scratch.repoOpencode, 'opencode.json')), { permission: { external_directory: { '<CFG>/cache/*': 'allow' } } });
 });
 
 test('sync: replaces the config dir by tokens only as a whole path, not inside a sibling path', { skip: noPwsh }, () => {

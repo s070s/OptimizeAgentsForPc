@@ -125,7 +125,7 @@ test('bootstrap keeps the PC\'s own keys, model, providers, MCP servers and patt
   assert.deepEqual(config.provider, seeded.provider);
   assert.doesNotMatch(first.output, /set the model in opencode\.json/, 'a PC that has a model is not asked for one');
   // the repo's rules win per key, its patterns come first, the PC's own patterns after them
-  assert.equal(config.permission.edit, 'allow');
+  assert.equal(config.permission.edit, 'ask', 'the repo defines no edit rule, so the PC\'s own stays');
   assert.equal(config.permission.custom_tool, 'deny');
   const patterns = Object.keys(config.permission.bash);
   assert.equal(patterns[0], '*');
@@ -147,6 +147,18 @@ test('bootstrap keeps the PC\'s own keys, model, providers, MCP servers and patt
   assert.match(second.output, /unchanged: opencode\.json/);
   assert.match(second.output, /summary: 0 created, 0 replaced/);
   assert.deepEqual(fileHashes(targetConfigDir), before, 'a second run must not change or add a file');
+});
+
+test('bootstrap removes the rules an earlier version of the repo wrote and no longer defines, and nothing else', { skip: noPwsh }, () => {
+  const targetConfigDir = newConfigDir('retired-rules-config');
+  const seeded = { permission: { edit: 'allow', external_directory: { '*': 'ask', 'D:/mine/*': 'allow' }, webfetch: 'ask' } };
+  fs.writeFileSync(path.join(targetConfigDir, 'opencode.json'), `${JSON.stringify(seeded, null, 2)}\n`);
+  const result = runBootstrap(targetConfigDir);
+  assert.equal(result.status, 0, result.output);
+  const config = readJson(path.join(targetConfigDir, 'opencode.json'));
+  assert.ok(!('edit' in config.permission), 'the old top-level edit allow would let the plan agent edit');
+  assert.deepEqual(Object.keys(config.permission.external_directory), ['*/Temp/claude/*', '*/.config/opencode/*', 'D:/mine/*']);
+  assert.equal(config.permission.webfetch, 'allow', 'a rule the repo still defines is the repo\'s');
 });
 
 test('bootstrap -Model and -AgentModel write the models; a malformed model is refused before anything is written', { skip: noPwsh }, () => {
