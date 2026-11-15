@@ -31,7 +31,7 @@ The most expensive defect class in a mature codebase is a system that is **built
 ## 3. Prove it with the right test
 
 - The red test drives the **real producer into the real consumer** and reads what the user would see or hold: boot the real scene/page/zone, fire the real input, assert the outcome. A test that calls the consumer directly, joins the group itself, emits the signal itself, or asserts a hard-coded list where code decides, proves nothing.
-- Prove teeth: A/B the fix (save your fix with `git diff > <temp>/fix.patch`, revert it with the Edit tool, watch the test go red, re-apply the patch; `git stash` and restore are blocked, and only your own edits are touched). Long end-to-end tests get a liveness assertion (the scenario actually ran).
+- Prove teeth: A/B the fix (save your fix with `git diff > <temp>/fix.patch`, revert it with the edit tool, watch the test go red, re-apply the patch; `git stash` and restore are blocked, and only your own edits are touched). Long end-to-end tests get a liveness assertion (the scenario actually ran).
 - If a fix turns other tests red, first ask whether they passed only because of the bug (an "unarmed victim" test was unarmed only because NPC weapons were never assigned). Do not revert the fix or weaken those tests: rewrite them to the real invariant.
 
 ## 4. Arming a dormant system: checklist

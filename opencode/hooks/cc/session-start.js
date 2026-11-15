@@ -1,6 +1,6 @@
 'use strict';
 // Session start: time, git state and task list into context; records the session start time. The plugin runs it on
-// session.created and adds its output to the system prompt.
+// the first chat.message of a primary agent and adds its output to the system prompt.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
