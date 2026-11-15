@@ -99,9 +99,10 @@ const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${im
 function integratePrompt(it, impl, review) {
   const wt = impl.worktree_path, br = impl.branch
   const listed = (impl.tests_to_rerun || []).join(' ')
-  // an approval may list minor problems: the integrator fixes them before it rebases
-  const minors = ((review && review.problems) || []).filter(problem => problem.severity === 'minor')
-  const minorText = minors.length ? `\n0. First fix these minor review problems in new commits, then rerun the tests they touch: ${JSON.stringify(minors, null, 1)}` : ''
+  // an approval may list problems (minors, and late ones from code a fix did not touch, any severity): the integrator
+  // fixes every one before it rebases
+  const followUps = (review && review.problems) || []
+  const minorText = followUps.length ? `\n0. First fix these review problems (minor ones and late ones from code the fix did not touch) in new commits, then rerun the tests they touch: ${JSON.stringify(followUps, null, 1)}` : ''
   return `${RULES}\n\n${PARTEXT}\n\nYOU ARE THE INTEGRATOR for ${it.id} (${it.title}): approved branch ${br} in ${wt}. Other integrators merge concurrently; main moves under you. In order:${minorText}
 1. cd ${wt}; 'git status --short' must be clean (else status failed). 'git rebase main'. Conflicts: read both sides ('git diff --diff-filter=U', 'git log main -5 -- <file>'), keep BOTH intents; same behaviour twice -> keep one; docs: keep both, renumber, counts fixed once at the end; generated/binary files: regenerate, do not hand-merge. A design collision you cannot judge: 'git rebase --abort', status needs_owner, question in summary.
 2. Rebuild caches before any test: ${A.CACHE_REBUILD}.
