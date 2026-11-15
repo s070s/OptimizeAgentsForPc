@@ -149,24 +149,30 @@ test('commandSegments: one segment per command node, as OpenCode checks them', (
   assert.deepEqual(segments('cd sub && npm install'), ['npm install']);
   assert.deepEqual(segments('npm run build && bash -c "npm install left-pad"'), ['npm run build', 'bash -c "npm install left-pad"']);
   assert.deepEqual(segments('git -C . fetch && bash -c "git push"'), ['git -C . fetch', 'bash -c "git push"']);
-  assert.deepEqual(segments('echo $(git push) done'), ['git push', 'echo $(git push) done']);
-  assert.deepEqual(segments('echo $(echo $(npm install x))'), ['npm install x', 'echo $(npm install x)', 'echo $(echo $(npm install x))']);
-  assert.deepEqual(segments('echo `git push` ok'), ['git push', 'echo `git push` ok']);
   assert.deepEqual(segments('echo "a; b" && echo \'c && d\' ; echo e\\;f'), ['echo "a; b"', "echo 'c && d'", 'echo e\\;f']);
+  assert.deepEqual(segments('git push 2>&1 | tail'), ['git push 2>&1', 'tail'], 'the & of a redirection is no separator');
+  assert.deepEqual(segments('npm install &> log; echo x >&2'), ['npm install &> log', 'echo x >&2']);
+  assert.deepEqual(segments('git -C ${D} push'), ['git -C ${D} push']);
+  assert.deepEqual(segments('!yarn ; bash -c "git push"'), ['!yarn', 'bash -c "git push"'], '!yarn is a word, not negation');
   assert.deepEqual(segments('a | b || c & d\ne'), ['a', 'b', 'c', 'd', 'e']);
   assert.deepEqual(segments('cd x; pushd z; popd; chdir q; ls'), ['ls']);
   assert.deepEqual(segments('CD x; ls'), ['CD x', 'ls'], 'bash: OpenCode compares the first word as written');
   assert.deepEqual(segments(''), []);
-  assert.deepEqual(segments('(git push)'), ['git push']);
-  assert.deepEqual(segments('{ git push; }'), ['git push']);
-  assert.deepEqual(segments('if true; then git push; fi'), ['true', 'git push']);
-  assert.deepEqual(segments('for x in a; do npm install; done'), ['for x in a', 'npm install']);
-  assert.deepEqual(segments('! git push'), ['git push']);
-  assert.deepEqual(segments('echo $(date) && (cd a && git push)'), ['date', 'echo $(date)', 'git push']);
-  assert.deepEqual(segments('echo "`git push`"'), ['git push', 'echo "`git push`"']);
-  assert.deepEqual(segments('bash <<EOF\ngit push\nEOF'), ['bash <<EOF\ngit push\nEOF'], 'a heredoc body is no command');
-  assert.deepEqual(segments("cat <<'EOF' | sh\nnpm install left-pad\nEOF"), ["cat <<'EOF' | sh\nnpm install left-pad\nEOF"]);
-  assert.deepEqual(segments('grep x <<< "a; b" && git push'), ['grep x <<< "a; b"', 'git push'], 'a here-string is no heredoc');
+});
+
+// Syntax the splitter does not model gives no segments, so a command pre-bash asks about is refused (fail closed).
+const UNMODELLED_COMMANDS = [
+  'echo $(git push) done', 'echo `git push` ok', 'echo "`git push`"', 'echo "$(git push)"', '(git push)',
+  '{ git push; }', '{yarn; bash -c "git push"', 'yarn} ; bash -c "git push"', 'if true; then git push; fi',
+  'for x in a; do npm install; done', 'case $x in a) git push;; esac', '! git push', 'time git push',
+  'time npm install', 'bash <<EOF\ngit push\nEOF', "cat <<'EOF' | sh\nnpm install left-pad\nEOF",
+  'git -C d status <<EOF\nx\nEOF\nbash -c "git push"', 'grep x <<< "a; b" && git push',
+  'bash -c "git push" # ; yarn', '# note\ngit push', "bash -c $'a\\'; git push'", 'diff <(git push) x',
+];
+
+test('commandSegments: syntax it does not model gives no segments', () => {
+  for (const command of UNMODELLED_COMMANDS) assert.deepEqual(core.commandSegments(command), [], command);
+  assert.deepEqual(core.commandSegments('echo a#b; git push'), ['echo a#b', 'git push'], 'a # inside a word is no comment');
 });
 
 test('commandSegments: PowerShell compares the skipped first words in lower case', () => {
@@ -187,15 +193,17 @@ test('commands OpenCode splits are judged per segment: wrong refusals are left t
     assert.ok(core.anySegmentAsks(command, bashRules), command);
     await beforeCall(hooks, 'bash', { command });
   }
-  for (const command of ['(git push)', 'if true; then git push; fi']) {
-    assert.ok(core.anySegmentAsks(command, bashRules), command);
-    await beforeCall(hooks, 'bash', { command });
-  }
   for (const command of ['npm run build && bash -c "npm install left-pad"', 'git -C . fetch && bash -c "git push"',
-    'bash <<EOF\ngit push\nEOF', 'cat <<EOF | sh\ngit push\nEOF']) {
+    // pre-bash (the Claude hook, unchanged) does not ask about the $'…' form, so only the splitter test covers it.
+    '!yarn ; bash -c "git push"', 'git push 2>&1 | tail', ...UNMODELLED_COMMANDS.filter(command => !command.includes("$'"))]) {
+    if (command === 'git push 2>&1 | tail') {
+      assert.ok(core.anySegmentAsks(command, bashRules), command);
+      await beforeCall(hooks, 'bash', { command });
+      continue;
+    }
     assert.ok(!core.anySegmentAsks(command, bashRules), command);
-    // A script piped into a shell is refused by pre-bash itself; the others by the ask-coverage check.
-    await assert.rejects(beforeCall(hooks, 'bash', { command }), /OpenCode shows no dialog for this form|piped into a shell/, command);
+    // pre-bash asks about each (a push or an install): the ask-coverage check refuses it, or pre-bash itself does.
+    await assert.rejects(beforeCall(hooks, 'bash', { command }), /hook pre-bash:/, command);
   }
 });
 

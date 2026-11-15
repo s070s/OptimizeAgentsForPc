@@ -197,75 +197,76 @@ export function effectiveBashAction(command, rules) {
 }
 
 const SKIPPED_FIRST_WORDS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location']);
-// Shell keywords that start a segment before the real command (`if git push; then ...`); OpenCode checks the command.
-const LEADING_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', 'time']);
-// Segments that only close a block or a group: no command node.
-const CLOSING_WORDS = new Set([')', '}', 'fi', 'done', 'esac']);
+// First words that make a segment shell syntax (blocks, loops, functions, negation, timing, tests) instead of a plain
+// command: OpenCode's parser builds other nodes for these, so the splitter does not try to match them.
+const SYNTAX_FIRST_WORDS = new Set([
+  'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', 'case', 'esac', 'select', 'function',
+  'time', 'coproc', '!', '[[', ']]',
+]);
+// Unquoted characters that start syntax the splitter does not model: groups and subshells, command substitution,
+// process substitution.
+const UNMODELLED_CHARACTERS = new Set(['(', ')', '{', '}', '`']);
 
-function countOf(text, char) {
-  return text.split(char).length - 1;
+// True when the `#` at `index` starts a comment: it begins a word (start of text, after a space or an operator).
+function startsComment(text, index) {
+  return text[index] === '#' && (index === 0 || /[\s;&|]/.test(text[index - 1]));
 }
 
-// The command inside a segment: leading `(`, `{`, `!` and keywords removed, and a `)` or `}` that closes a group opened
-// before this segment.
-function commandOfSegment(text) {
-  let segment = text.trim();
-  let previous = null;
-  while (segment !== previous) {
-    previous = segment;
-    if (/^[({!]/.test(segment)) segment = segment.slice(1).trim();
-    const firstWord = segment.split(/\s+/)[0];
-    if (LEADING_KEYWORDS.has(firstWord)) segment = segment.slice(firstWord.length).trim();
-  }
-  while (segment.endsWith(')') && countOf(segment, ')') > countOf(segment, '(')) segment = segment.slice(0, -1).trim();
-  while (segment.endsWith('}') && countOf(segment, '}') > countOf(segment, '{')) segment = segment.slice(0, -1).trim();
-  return segment;
+// True when the `&` at `index` belongs to a redirection (`2>&1`, `>&2`, `&>`), not a separator.
+function isRedirectionAmpersand(text, index) {
+  return text[index - 1] === '>' || text[index - 1] === '<' || text[index + 1] === '>';
 }
 
-// Adds the finished segment of a command to `segments` unless it is empty, only closes a block or only changes the
-// directory. OpenCode compares that first word in lower case only for PowerShell (and cmd), as written for bash.
-function addSegment(segments, text) {
-  const segment = commandOfSegment(text);
-  if (!segment || CLOSING_WORDS.has(segment)) return;
+// The index just after the `}` that closes the `${` starting at `index`; -1 when it never closes.
+function parameterEnd(text, index) {
+  const close = text.indexOf('}', index + 2);
+  return close === -1 ? -1 : close + 1;
+}
+
+const UNMODELLED = Symbol('unmodelled shell syntax');
+
+// The finished segment unless it only changes the directory (null), or the syntax marker when it is shell syntax.
+// OpenCode compares the first word in lower case only for PowerShell (and cmd), as written for bash.
+function segmentOf(text) {
+  const segment = text.trim();
+  if (!segment) return null;
   const firstWord = segment.split(/\s+/)[0];
+  if (SYNTAX_FIRST_WORDS.has(firstWord)) return UNMODELLED;
   const comparedWord = process.env[DIALECT_ENV] === 'powershell' ? firstWord.toLowerCase() : firstWord;
-  if (!SKIPPED_FIRST_WORDS.has(comparedWord)) segments.push(segment);
-}
-
-// True when the text has an unquoted heredoc (`<<`, `<<-`; not the `<<<` here-string) at `index`.
-function startsHeredoc(text, index) {
-  return text[index] === '<' && text[index + 1] === '<' && text[index + 2] !== '<' && text[index - 1] !== '<';
-}
-
-// The index of the `)` that closes a `$(` whose content starts at `start`; -1 when it never closes.
-function closingParenthesis(command, start) {
-  let depth = 1;
-  for (let index = start; index < command.length; index += 1) {
-    if (command[index] === '(') depth += 1;
-    if (command[index] === ')') depth -= 1;
-    if (depth === 0) return index;
-  }
-  return -1;
+  return SKIPPED_FIRST_WORDS.has(comparedWord) ? null : segment;
 }
 
 // Why: OpenCode 1.19.5 checks its bash permission patterns once per command node of the parsed command line (not on the
-// whole text) and skips directory changes; a dialog shows if any one of them resolves to `ask`. This splits the same way:
-// at unquoted `&&`, `||`, `;`, `|`, `&` and line breaks, with `$( ... )` and backtick contents scanned too. Quoted text
-// (as in `bash -c "npm install x"`) stays inside its segment, as an argument. A command line with a heredoc is one
-// segment: OpenCode matches the redirected statement with its body as one text, so a body line such as `git push`
-// must not count as a command of its own (fail closed: the whole text rarely matches an ask pattern, so it is refused).
+// whole text) and skips directory changes; a dialog shows if any one of them resolves to `ask`. This splits a plain
+// command line the same way: at unquoted `&&`, `||`, `;`, `|`, `&` (not the `&` of `2>&1`) and line breaks; quoted
+// text (as in `bash -c "npm install x"`) stays inside its segment, as an argument. Anything it does not model exactly
+// (groups, subshells, `$( )`, backticks, comments, heredocs and here-strings, block keywords) returns [] instead: no
+// segment asks, so a command that pre-bash asks about is refused rather than guessed (fail closed). Earlier attempts to
+// model that syntax each let a command through that OpenCode runs without a dialog.
 export function commandSegments(command) {
   const text = String(command);
   const segments = [];
   let current = '';
   let index = 0;
+  const finishSegment = () => {
+    const segment = segmentOf(current);
+    current = '';
+    if (segment === UNMODELLED) return false;
+    if (segment) segments.push(segment);
+    return true;
+  };
   while (index < text.length) {
     const char = text[index];
-    if (startsHeredoc(text, index)) {
-      const whole = commandOfSegment(text);
-      return whole ? [whole] : [];
-    }
-    if (char === '\\') {
+    if (UNMODELLED_CHARACTERS.has(char) || startsComment(text, index)) return [];
+    if (char === '<' && text[index + 1] === '<') return [];
+    // `$( )` substitutes a command; `$' '` quoting has its own escapes (`\'` does not end it).
+    if (char === '$' && (text[index + 1] === '(' || text[index + 1] === "'")) return [];
+    if (char === '$' && text[index + 1] === '{') {
+      const end = parameterEnd(text, index);
+      if (end === -1) return [];
+      current += text.slice(index, end);
+      index = end;
+    } else if (char === '\\') {
       current += text.slice(index, index + 2);
       index += 2;
     } else if (char === "'") {
@@ -274,54 +275,33 @@ export function commandSegments(command) {
       current += text.slice(index, stop);
       index = stop;
     } else if (char === '"') {
+      const stop = doubleQuotedEnd(text, index);
+      if (stop === -1) return [];
+      current += text.slice(index, stop);
+      index = stop;
+    } else if (char === '&' && isRedirectionAmpersand(text, index)) {
       current += char;
       index += 1;
-      while (index < text.length && text[index] !== '"') {
-        const step = text[index] === '\\' ? 2 : 1;
-        if (text[index] === '$' && text[index + 1] === '(') {
-          const close = closingParenthesis(text, index + 2);
-          const stop = close === -1 ? text.length : close;
-          segments.push(...commandSegments(text.slice(index + 2, stop)));
-          current += text.slice(index, stop + 1);
-          index = stop + 1;
-          continue;
-        }
-        if (text[index] === '`') {
-          const end = text.indexOf('`', index + 1);
-          const stop = end === -1 ? text.length : end;
-          segments.push(...commandSegments(text.slice(index + 1, stop)));
-          current += text.slice(index, stop + 1);
-          index = stop + 1;
-          continue;
-        }
-        current += text.slice(index, index + step);
-        index += step;
-      }
-      current += text.slice(index, index + 1);
-      index += 1;
-    } else if (char === '$' && text[index + 1] === '(') {
-      const close = closingParenthesis(text, index + 2);
-      const stop = close === -1 ? text.length : close;
-      segments.push(...commandSegments(text.slice(index + 2, stop)));
-      current += text.slice(index, stop + 1);
-      index = stop + 1;
-    } else if (char === '`') {
-      const end = text.indexOf('`', index + 1);
-      const stop = end === -1 ? text.length : end;
-      segments.push(...commandSegments(text.slice(index + 1, stop)));
-      current += text.slice(index, stop + 1);
-      index = stop + 1;
     } else if (char === '&' || char === '|' || char === ';' || char === '\n' || char === '\r') {
-      addSegment(segments, current);
-      current = '';
+      if (!finishSegment()) return [];
       index += 1;
     } else {
       current += char;
       index += 1;
     }
   }
-  addSegment(segments, current);
-  return segments;
+  return finishSegment() ? segments : [];
+}
+
+// The index just after the `"` that closes the double-quoted text starting at `index`; -1 when the text holds a command
+// substitution (`$(` or a backtick), which the splitter does not model.
+function doubleQuotedEnd(text, index) {
+  let position = index + 1;
+  while (position < text.length && text[position] !== '"') {
+    if (text[position] === '`' || (text[position] === '$' && text[position + 1] === '(')) return -1;
+    position += text[position] === '\\' ? 2 : 1;
+  }
+  return Math.min(position + 1, text.length);
 }
 
 // True when OpenCode would show its dialog for at least one command of the command line.
