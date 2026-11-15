@@ -86,14 +86,23 @@ const INTEG = {
 
 const implPrompt = it => `${RULES}\n\n${PARTEXT}\n\nYOU ARE IN AN ISOLATED GIT WORKTREE created from main. First: report 'git rev-parse --abbrev-ref HEAD' and 'pwd'; run 'git merge --ff-only main' (worktrees can start from a STALE commit) and verify HEAD == main; then: ${A.BOOTSTRAP}.\n\nITEM ${it.id}: ${it.title}\n${it.notes || ''}\n\nMETHOD: read the spec, verify it against current code, write the regression test FIRST and record its red run, fix at the root, run it green in every mode, run every test that references what you changed, commit atomically, update docs the spec names. Before returning, map every spec line and acceptance criterion to evidence (test, command and result, or file:line) in the evidence field; verify each claim that has none or list it in not_verified. Return the structured report.`
 
-const reviewPrompt = (it, impl, round) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}: read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec. Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). RE-RUN the key tests yourself. Approve only if correct and complete.\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
+// Round 1 reads the whole diff and reports every problem at once; later rounds judge only the earlier problems and the
+// fix diff, so a re-review cannot open a new loop on code the fix did not touch (loops of 5 and 6 rounds, 2026-11-15).
+const reviewScope = (impl, previous) => previous
+  ? `This is a RE-REVIEW. Judge only (a) whether each earlier problem below is fixed and (b) whether the fix diff adds a defect: 'git -C ${impl.worktree_path} diff <R>..HEAD', where <R> is the newest of the already reviewed commits ${previous.reviewedShas.join(' ') || 'main'} (find it with 'git log --format=%H main..HEAD'). A problem in code the fix did not touch is a late problem: list it, but it blocks approval only as a blocker. Earlier problems:\n${JSON.stringify(previous.review.problems, null, 1)}\n`
+  : `Read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec in full before reporting, and report every problem at once: a problem held back to a later round costs a whole round. `
 
-const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every problem of every severity in this one round, at the root, red-then-green for missed defects, rerun the item's tests in every mode, add NEW commits (no history rewrite). Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
+const reviewPrompt = (it, impl, round, previous) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}. ${reviewScope(impl, previous)}Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). RE-RUN the key tests yourself through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' (a pass the implementer already got on this commit is reprinted, not rerun). Approve unless a blocker or major problem remains; minor problems alone are an approval with the minors listed (the integrator fixes them).\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
 
-function integratePrompt(it, impl) {
+const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every problem of every severity in this one round, at the root, red-then-green for missed defects, add NEW commits (no history rewrite), then rerun the item's tests in every mode on the committed tree through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' so the reviewer reuses that pass. Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
+
+function integratePrompt(it, impl, review) {
   const wt = impl.worktree_path, br = impl.branch
   const listed = (impl.tests_to_rerun || []).join(' ')
-  return `${RULES}\n\n${PARTEXT}\n\nYOU ARE THE INTEGRATOR for ${it.id} (${it.title}): approved branch ${br} in ${wt}. Other integrators merge concurrently; main moves under you. In order:
+  // an approval may list minor problems: the integrator fixes them before it rebases
+  const minors = ((review && review.problems) || []).filter(problem => problem.severity === 'minor')
+  const minorText = minors.length ? `\n0. First fix these minor review problems in new commits, then rerun the tests they touch: ${JSON.stringify(minors, null, 1)}` : ''
+  return `${RULES}\n\n${PARTEXT}\n\nYOU ARE THE INTEGRATOR for ${it.id} (${it.title}): approved branch ${br} in ${wt}. Other integrators merge concurrently; main moves under you. In order:${minorText}
 1. cd ${wt}; 'git status --short' must be clean (else status failed). 'git rebase main'. Conflicts: read both sides ('git diff --diff-filter=U', 'git log main -5 -- <file>'), keep BOTH intents; same behaviour twice -> keep one; docs: keep both, renumber, counts fixed once at the end; generated/binary files: regenerate, do not hand-merge. A design collision you cannot judge: 'git rebase --abort', status needs_owner, question in summary.
 2. Rebuild caches before any test: ${A.CACHE_REBUILD}.
 3. NEW tests (${A.TESTS_NEW}) in every mode; TOUCHED tests (${A.TESTS_TOUCHED}) plus the implementer's list (${listed}). Run them with the parallel runner; judge every line.
@@ -126,21 +135,23 @@ const results = await pipeline(
     if (!impl) return { item: it, status: 'impl_failed' }
     if (impl.status !== 'done') return { item: it, status: impl.status, impl }
     if (impl.preapproved) return { item: it, status: 'approved', impl, rounds: 0 }
-    let cur = impl, rev = null
+    let cur = impl, rev = null, previous = null
     for (let round = 1; round <= 3; round++) {
-      rev = await agent(reviewPrompt(it, cur, round), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, ...MODELS.review })
+      rev = await agent(reviewPrompt(it, cur, round, previous),{ phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, ...MODELS.review })
       if (!rev) break
       if (rev.approve) return { item: it, status: 'approved', impl: cur, review: rev, rounds: round }
       if (round === 3) break
       const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...MODELS.implement, ...withAgent(it) })
       if (!fixed) break
+      // the re-review reads only what this fix added on top of the reviewed head
+      previous = { review: rev, reviewedShas: (cur.commits || []).map(commit => commit.sha) }
       cur = fixed
     }
     return { item: it, status: 'not_approved', impl: cur, review: rev }
   },
   async (r, it) => {
     if (!r || r.status !== 'approved') return compact(r, it, null)
-    const integ = await agent(integratePrompt(it, r.impl), { phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG, ...MODELS.integrate })
+    const integ = await agent(integratePrompt(it, r.impl, r.review),{ phase: 'Integrate', label: `integrate:${it.id}`, schema: INTEG, ...MODELS.integrate })
     return compact(r, it, integ)
   },
 )

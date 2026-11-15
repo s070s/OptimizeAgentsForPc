@@ -393,24 +393,34 @@ function recordDuration(command, seconds, code) {
   });
 }
 
+// GIT_OPTIONAL_LOCKS=0: git status must not take index.lock, which would make another session's commit fail.
+function gitRun(args) {
+  const run = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+  return { output: run.status === 0 ? (run.stdout || '').trim() : null, error: run.error };
+}
+
 function gitOutput(args) {
-  const run = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS });
-  return run.status === 0 ? (run.stdout || '').trim() : null;
+  return gitRun(args).output;
 }
 
 // What a cached result is filed under, or why the cache is off for this run: the tree hash only describes the files
-// when nothing is uncommitted or untracked (ignored files, such as build output, do not count).
+// when nothing is uncommitted or untracked (ignored files, such as build output, do not count). The status flags
+// override a repo's own settings that would hide untracked files or changed submodules.
 function cacheKeyFor(command, usePwsh) {
-  const toplevel = gitOutput(['rev-parse', '--show-toplevel']);
+  const top = gitRun(['rev-parse', '--show-toplevel']);
+  if (top.error) return { reason: `git could not run (${top.error.code || top.error.message})` };
+  const toplevel = top.output;
   if (toplevel === null) return { reason: 'not inside a git checkout' };
-  const status = gitOutput(['status', '--porcelain']);
+  const status = gitOutput(['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
   if (status === null) return { reason: 'git status failed' };
   if (status !== '') return { reason: 'uncommitted or untracked files' };
   const tree = gitOutput(['rev-parse', 'HEAD^{tree}']);
   if (tree === null) return { reason: 'no commit yet' };
   const relativeCwd = path.relative(path.resolve(toplevel), process.cwd()).split(path.sep).join('/');
   const shell = usePwsh ? 'pwsh' : 'bash';
-  const key = crypto.createHash('sha256').update([tree, relativeCwd, shell, command].join('\n')).digest('hex').slice(0, CACHE_KEY_LENGTH);
+  // the environment that commonly changes what a suite does: CI mode, NODE_ENV and the Node version
+  const environment = [process.env.CI || '', process.env.NODE_ENV || '', process.version];
+  const key = crypto.createHash('sha256').update([tree, relativeCwd, shell, command, ...environment].join('\n')).digest('hex').slice(0, CACHE_KEY_LENGTH);
   return { key, tree };
 }
 

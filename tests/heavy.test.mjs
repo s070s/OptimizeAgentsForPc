@@ -374,6 +374,15 @@ test('heavy --cache: uncommitted or untracked files, a failure, an expired entry
   assert.equal(runCount(countFile), 7);
 });
 
+test('heavy --cache: an untracked file is seen even when the repo hides untracked files from git status', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const { checkout, countFile } = makeCheckout('cache-hidden-untracked');
+  git(checkout, 'config', 'status.showUntrackedFiles', 'no');
+  fs.writeFileSync(path.join(checkout, 'new.txt'), 'untracked\n');
+  const run = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  assert.match(run.stdout, /cache off for this run \(uncommitted or untracked files\)/);
+});
+
 test('heavy --cache: a job that changes a tracked file is not cached, and outside git the cache is off', () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
   const { checkout, countFile } = makeCheckout('cache-edit');
