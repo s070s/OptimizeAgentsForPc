@@ -217,10 +217,16 @@ function isRedirectionAmpersand(text, index) {
   return text[index - 1] === '>' || text[index - 1] === '<' || text[index + 1] === '>';
 }
 
-// The index just after the `}` that closes the `${` starting at `index`; -1 when it never closes.
+// The index just after the `}` that closes the `${` starting at `index`; -1 when it never closes or holds quotes,
+// escapes or nested expansions (bash keeps those inside the one word, the splitter does not model them).
 function parameterEnd(text, index) {
   const close = text.indexOf('}', index + 2);
-  return close === -1 ? -1 : close + 1;
+  if (close === -1) return -1;
+  return /["'`\\${]/.test(text.slice(index + 2, close)) ? -1 : close + 1;
+}
+
+function isPowershell() {
+  return process.env[DIALECT_ENV] === 'powershell';
 }
 
 const UNMODELLED = Symbol('unmodelled shell syntax');
@@ -232,7 +238,7 @@ function segmentOf(text) {
   if (!segment) return null;
   const firstWord = segment.split(/\s+/)[0];
   if (SYNTAX_FIRST_WORDS.has(firstWord)) return UNMODELLED;
-  const comparedWord = process.env[DIALECT_ENV] === 'powershell' ? firstWord.toLowerCase() : firstWord;
+  const comparedWord = isPowershell() ? firstWord.toLowerCase() : firstWord;
   return SKIPPED_FIRST_WORDS.has(comparedWord) ? null : segment;
 }
 
@@ -261,7 +267,17 @@ export function commandSegments(command) {
     if (char === '<' && text[index + 1] === '<') return [];
     // `$( )` substitutes a command; `$' '` quoting has its own escapes (`\'` does not end it).
     if (char === '$' && (text[index + 1] === '(' || text[index + 1] === "'")) return [];
-    if (char === '$' && text[index + 1] === '{') {
+    // A bare carriage return is whitespace to the bash parser, not a line break.
+    if (char === '\r' && text[index + 1] !== '\n') return [];
+    // PowerShell: `\` is a plain character and `&` the call operator, which this splitter does not model.
+    if (isPowershell() && (char === '\\' || char === '&')) return [];
+    if (char === '\r') {
+      index += 1;
+    } else if (char === '|' && text[index - 1] === '>') {
+      // `>|` is one redirection (overwrite even with noclobber), not a pipe.
+      current += char;
+      index += 1;
+    } else if (char === '$' && text[index + 1] === '{') {
       const end = parameterEnd(text, index);
       if (end === -1) return [];
       current += text.slice(index, end);
@@ -282,7 +298,7 @@ export function commandSegments(command) {
     } else if (char === '&' && isRedirectionAmpersand(text, index)) {
       current += char;
       index += 1;
-    } else if (char === '&' || char === '|' || char === ';' || char === '\n' || char === '\r') {
+    } else if (char === '&' || char === '|' || char === ';' || char === '\n') {
       if (!finishSegment()) return [];
       index += 1;
     } else {
@@ -294,11 +310,18 @@ export function commandSegments(command) {
 }
 
 // The index just after the `"` that closes the double-quoted text starting at `index`; -1 when the text holds a command
-// substitution (`$(` or a backtick), which the splitter does not model.
+// substitution (`$(` or a backtick), a `${` expansion the splitter does not model, or (PowerShell) a backslash.
 function doubleQuotedEnd(text, index) {
   let position = index + 1;
   while (position < text.length && text[position] !== '"') {
     if (text[position] === '`' || (text[position] === '$' && text[position + 1] === '(')) return -1;
+    if (text[position] === '\\' && isPowershell()) return -1;
+    if (text[position] === '$' && text[position + 1] === '{') {
+      const end = parameterEnd(text, position);
+      if (end === -1) return -1;
+      position = end;
+      continue;
+    }
     position += text[position] === '\\' ? 2 : 1;
   }
   return Math.min(position + 1, text.length);

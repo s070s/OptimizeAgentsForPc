@@ -168,11 +168,15 @@ const UNMODELLED_COMMANDS = [
   'time npm install', 'bash <<EOF\ngit push\nEOF', "cat <<'EOF' | sh\nnpm install left-pad\nEOF",
   'git -C d status <<EOF\nx\nEOF\nbash -c "git push"', 'grep x <<< "a; b" && git push',
   'bash -c "git push" # ; yarn', '# note\ngit push', "bash -c $'a\\'; git push'", 'diff <(git push) x',
+  'bash -c "git push; :"\rgit push', 'bash -c "${X:-":; git push "}"', 'eval ${X:-":}; git push "}',
 ];
 
 test('commandSegments: syntax it does not model gives no segments', () => {
   for (const command of UNMODELLED_COMMANDS) assert.deepEqual(core.commandSegments(command), [], command);
   assert.deepEqual(core.commandSegments('echo a#b; git push'), ['echo a#b', 'git push'], 'a # inside a word is no comment');
+  assert.deepEqual(core.commandSegments('git add -A\r\ngit push'), ['git add -A', 'git push'], 'CRLF is a line break');
+  assert.deepEqual(core.commandSegments('bash -c "git push" >|rm x'), ['bash -c "git push" >|rm x'], '>| is a redirection');
+  assert.deepEqual(core.commandSegments('echo "${HOME}" && git push'), ['echo "${HOME}"', 'git push']);
 });
 
 test('commandSegments: PowerShell compares the skipped first words in lower case', () => {
@@ -180,6 +184,8 @@ test('commandSegments: PowerShell compares the skipped first words in lower case
   process.env.OPENCODE_GUARDS_DIALECT = 'powershell';
   try {
     assert.deepEqual(core.commandSegments('CD x; Set-Location y; push-location r; ls'), ['ls']);
+    assert.deepEqual(core.commandSegments('bash -c a\\" ; git push "'), [], 'a backslash is no escape in PowerShell');
+    assert.deepEqual(core.commandSegments('& git push'), [], '& is the call operator');
   } finally {
     if (previous === undefined) delete process.env.OPENCODE_GUARDS_DIALECT;
     else process.env.OPENCODE_GUARDS_DIALECT = previous;
