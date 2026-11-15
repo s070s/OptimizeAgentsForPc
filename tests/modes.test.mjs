@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USER_PROMPT_SUBMIT = path.join(REPO_DIR, 'opencode', 'hooks', 'cc', 'user-prompt-submit.js');
 const HOOK_TIMEOUT_MS = 10000;
-const { effectiveBashAction, wildcardMatches } = await import(pathToFileURL(path.join(REPO_DIR, 'opencode', 'hooks', 'guard-core.mjs')).href);
+const { anySegmentAsks, effectiveBashAction, wildcardMatches } = await import(pathToFileURL(path.join(REPO_DIR, 'opencode', 'hooks', 'guard-core.mjs')).href);
 const BYPASS_LINE = /^mode bypassPermissions: ask-first items are approved$/m;
 
 let testDir;
@@ -58,6 +58,9 @@ test('opencode.json: the ask patterns reach the wrapped and flagged forms, the d
   }
   for (const command of ['git checkout -- a', 'git clean', 'git clean -fd', 'git reset --hard HEAD~1']) assert.equal(action(command), 'deny', command);
   for (const command of ['git status', 'git log -n 3', 'yarn run build', 'npm run build', 'npm test', 'git branch', 'echo push']) assert.equal(action(command), 'allow', command);
+  // OpenCode checks every command of a command line on its own
+  for (const command of ['git add -A && git commit -m x && git push', 'cd sub && npm install']) assert.ok(anySegmentAsks(command, rules), command);
+  for (const command of ['npm run build && bash -c "npm install left-pad"', 'git -C . fetch && bash -c "git push"', 'npm run install-hooks']) assert.ok(!anySegmentAsks(command, rules), command);
   // what the matcher cannot see through: the guard refuses these (tests/guard-core.test.mjs)
   for (const command of ['bash -c "git push"', 'xargs rm', 'pwsh -Command "rm x"']) assert.equal(action(command), 'allow', command);
   assert.equal(config.permission.read['*.env'], 'deny');

@@ -143,6 +143,34 @@ test('an ask-first command that opencode.json does not ask for is refused, one i
   }
 });
 
+test('commandSegments: one segment per command node, as OpenCode checks them', () => {
+  const segments = core.commandSegments;
+  assert.deepEqual(segments('git add -A && git commit -m x && git push'), ['git add -A', 'git commit -m x', 'git push']);
+  assert.deepEqual(segments('cd sub && npm install'), ['npm install']);
+  assert.deepEqual(segments('npm run build && bash -c "npm install left-pad"'), ['npm run build', 'bash -c "npm install left-pad"']);
+  assert.deepEqual(segments('git -C . fetch && bash -c "git push"'), ['git -C . fetch', 'bash -c "git push"']);
+  assert.deepEqual(segments('echo $(git push) done'), ['git push', 'echo $(git push) done']);
+  assert.deepEqual(segments('echo $(echo $(npm install x))'), ['npm install x', 'echo $(npm install x)', 'echo $(echo $(npm install x))']);
+  assert.deepEqual(segments('echo `git push` ok'), ['git push', 'echo `git push` ok']);
+  assert.deepEqual(segments('echo "a; b" && echo \'c && d\' ; echo e\\;f'), ['echo "a; b"', "echo 'c && d'", 'echo e\\;f']);
+  assert.deepEqual(segments('a | b || c & d\ne'), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(segments('CD x; Set-Location y; pushd z; popd; chdir q; push-location r; ls'), ['ls']);
+  assert.deepEqual(segments(''), []);
+});
+
+test('commands OpenCode splits are judged per segment: wrong refusals are left to OpenCode, lost asks are refused', async () => {
+  const hooks = await newHooks();
+  for (const command of ['git add -A && git commit -m x && git push', 'cd sub && npm install']) {
+    assert.equal(core.effectiveBashAction(command, bashRules), 'allow', `${command} resolves allow as a whole`);
+    assert.ok(core.anySegmentAsks(command, bashRules), command);
+    await beforeCall(hooks, 'bash', { command });
+  }
+  for (const command of ['npm run build && bash -c "npm install left-pad"', 'git -C . fetch && bash -c "git push"']) {
+    assert.ok(!core.anySegmentAsks(command, bashRules), command);
+    await assert.rejects(beforeCall(hooks, 'bash', { command }), /OpenCode shows no dialog for this form/, command);
+  }
+});
+
 // Every command the guard asks about must either hit an `ask` pattern (OpenCode's dialog) or be refused: never run silently.
 test('the ask cases of pre-bash.cases.json are covered by an ask pattern or refused, never silent', async () => {
   const cases = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.cases.json'), 'utf8'))
@@ -154,7 +182,7 @@ test('the ask cases of pre-bash.cases.json are covered by an ask pattern or refu
     for (const testCase of cases) {
       if (testCase.tool === 'PowerShell') process.env.OPENCODE_GUARDS_DIALECT = 'powershell';
       else delete process.env.OPENCODE_GUARDS_DIALECT;
-      const asks = core.effectiveBashAction(testCase.command, bashRules) === 'ask';
+      const asks = core.anySegmentAsks(testCase.command, bashRules);
       let refusal = null;
       try {
         await beforeCall(hooks, 'bash', { command: testCase.command });

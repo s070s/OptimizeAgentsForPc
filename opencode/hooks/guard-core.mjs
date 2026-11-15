@@ -196,6 +196,93 @@ export function effectiveBashAction(command, rules) {
   return action;
 }
 
+const SKIPPED_FIRST_WORDS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location']);
+
+// Adds the finished segment of a command to `segments` unless it is empty or only changes the directory.
+function addSegment(segments, text) {
+  const segment = text.trim();
+  const firstWord = segment.split(/\s+/)[0].toLowerCase();
+  if (segment && !SKIPPED_FIRST_WORDS.has(firstWord)) segments.push(segment);
+}
+
+// The index of the `)` that closes a `$(` whose content starts at `start`; -1 when it never closes.
+function closingParenthesis(command, start) {
+  let depth = 1;
+  for (let index = start; index < command.length; index += 1) {
+    if (command[index] === '(') depth += 1;
+    if (command[index] === ')') depth -= 1;
+    if (depth === 0) return index;
+  }
+  return -1;
+}
+
+// Why: OpenCode 1.19.5 checks its bash permission patterns once per command node of the parsed command line (not on the
+// whole text) and skips directory changes; a dialog shows if any one of them resolves to `ask`. This splits the same way:
+// at unquoted `&&`, `||`, `;`, `|`, `&` and line breaks, with `$( ... )` and backtick contents scanned too. Quoted text
+// (as in `bash -c "npm install x"`) stays inside its segment, as an argument.
+export function commandSegments(command) {
+  const text = String(command);
+  const segments = [];
+  let current = '';
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === '\\') {
+      current += text.slice(index, index + 2);
+      index += 2;
+    } else if (char === "'") {
+      const end = text.indexOf("'", index + 1);
+      const stop = end === -1 ? text.length : end + 1;
+      current += text.slice(index, stop);
+      index = stop;
+    } else if (char === '"') {
+      current += char;
+      index += 1;
+      while (index < text.length && text[index] !== '"') {
+        const step = text[index] === '\\' ? 2 : 1;
+        if (text[index] === '$' && text[index + 1] === '(') {
+          const close = closingParenthesis(text, index + 2);
+          const stop = close === -1 ? text.length : close;
+          segments.push(...commandSegments(text.slice(index + 2, stop)));
+          current += text.slice(index, stop + 1);
+          index = stop + 1;
+          continue;
+        }
+        current += text.slice(index, index + step);
+        index += step;
+      }
+      current += text.slice(index, index + 1);
+      index += 1;
+    } else if (char === '$' && text[index + 1] === '(') {
+      const close = closingParenthesis(text, index + 2);
+      const stop = close === -1 ? text.length : close;
+      segments.push(...commandSegments(text.slice(index + 2, stop)));
+      current += text.slice(index, stop + 1);
+      index = stop + 1;
+    } else if (char === '`') {
+      const end = text.indexOf('`', index + 1);
+      const stop = end === -1 ? text.length : end;
+      segments.push(...commandSegments(text.slice(index + 1, stop)));
+      current += text.slice(index, stop + 1);
+      index = stop + 1;
+    } else if (char === '&' || char === '|' || char === ';' || char === '\n' || char === '\r') {
+      addSegment(segments, current);
+      current = '';
+      index += 1;
+    } else {
+      current += char;
+      index += 1;
+    }
+  }
+  addSegment(segments, current);
+  return segments;
+}
+
+// True when OpenCode would show its dialog for at least one command of the command line.
+export function anySegmentAsks(command, rules) {
+  return commandSegments(command).some(segment => effectiveBashAction(segment, rules) === 'ask');
+}
+
 // File paths and the added and removed lines of an apply_patch text ("*** Update File: path", "*** Move to: path",
 // "+added", "-removed").
 export function parsePatch(patchText) {
@@ -329,7 +416,7 @@ export function createGuards({ configDir, directory, client, nodeCommand = null 
         const result = await run('pre-bash.js', [], payload);
         refusal = refusalOf(result);
         const ask = refusal ? null : askOf(result);
-        if (ask && effectiveBashAction(String(command), loadBashRules(configDir)) !== 'ask') refusal = uncoveredAskMessage(ask);
+        if (ask && !anySegmentAsks(String(command), loadBashRules(configDir))) refusal = uncoveredAskMessage(ask);
         if (!refusal) await run('sweep.js', ['--quick'], payload);
       } else if (EDIT_TOOLS.has(tool)) {
         for (const payload of editPayloads(tool, output.args, directory)) {
