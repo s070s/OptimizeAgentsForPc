@@ -210,9 +210,15 @@ test('opencode.json: 1.x keys only, valid permission actions, no per-PC or secre
   const config = readJson(path.join(OPENCODE_DIR, 'opencode.json'));
   assert.equal(config.$schema, 'https://opencode.ai/config.json');
   for (const key of V2_ONLY_KEYS) assert.ok(!(key in config), `${key} is a 2.x key`);
-  for (const key of ['model', 'small_model', 'provider', 'enabled_providers', 'disabled_providers']) {
+  for (const key of ['model', 'small_model', 'provider', 'enabled_providers', 'disabled_providers', 'username']) {
     assert.ok(!(key in config), `${key} is per PC: bootstrap.ps1 -Model / the owner sets it`);
   }
+  // A top-level edit rule comes after the plan and explore agents' own "edit deny" (the last match wins) and would let
+  // them edit; the build agent allows edits by default. external_directory keeps OpenCode's own allow rules for its folders
+  // (a "*" rule here would come after them).
+  assert.notEqual(config.permission.edit, 'allow', 'permission.edit must not be "allow" at the top level');
+  assert.ok(!('edit' in config.permission), 'no top-level edit rule');
+  assert.ok(!('*' in config.permission.external_directory), 'no catch-all in external_directory (the default already asks)');
   for (const [tool, rule] of Object.entries(config.permission)) {
     const actions = typeof rule === 'string' ? [rule] : Object.values(rule);
     for (const action of actions) assert.ok(PERMISSION_ACTIONS.includes(action), `permission.${tool}: ${action}`);

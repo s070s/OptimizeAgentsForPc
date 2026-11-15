@@ -14,11 +14,10 @@
       "*.envrc": "deny",
       "*mise.local.toml": "deny"
     },
-    "edit": "allow",
     "webfetch": "allow",
     "external_directory": {
-      "*": "ask",
-      "*/Temp/claude/*": "allow"
+      "*/Temp/claude/*": "allow",
+      "*/.config/opencode/*": "allow"
     },
     "bash": {
       "*": "allow",
@@ -28,6 +27,8 @@
       "git reset --hard*": "deny",
       "git push": "ask",
       "git push *": "ask",
+      "git -C * push*": "ask",
+      "git -c * push*": "ask",
       "git branch -D *": "ask",
       "git branch -d *": "ask",
       "git branch --delete *": "ask",
@@ -35,6 +36,8 @@
       "mise use *": "ask",
       "npm install": "ask",
       "npm install *": "ask",
+      "npm * install*": "ask",
+      "npm * i *": "ask",
       "npm i *": "ask",
       "npm ci": "ask",
       "npm ci *": "ask",
@@ -42,6 +45,7 @@
       "pnpm install": "ask",
       "pnpm install *": "ask",
       "pnpm add *": "ask",
+      "yarn": "ask",
       "yarn install": "ask",
       "yarn add *": "ask",
       "bun install": "ask",
@@ -50,6 +54,7 @@
       "pip install *": "ask",
       "pip3 install *": "ask",
       "python -m pip install *": "ask",
+      "* -m pip install*": "ask",
       "uv add *": "ask",
       "uv pip install *": "ask",
       "rm *": "ask",
