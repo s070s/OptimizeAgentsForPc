@@ -77,6 +77,14 @@ Re-running is safe: identical files are skipped, changed files are backed up as 
 
 `sync.ps1` refuses to run while repo files are newer than the live copy or missing from it (changes pulled but not yet applied with `bootstrap.ps1`), so it never reverts them, and refuses to overwrite a repo `settings.json` or `plugins.json` that differs from what it would write and is newer than every live file it is built from; `-Force` overrides. Inventory plugins this PC did not install keep their repo entries in `plugins.json` and `settings.json`, and permission rules keep the repo's order, so a sync from a PC with fewer plugins changes nothing it does not have to. `-DryRun` lists every file it would copy into the repo or delete from it.
 
+## Next to OpenCode
+
+The OpenCode counterpart `OptimizeOpenCodeForPc` can be installed on the same PC; it installs into `~/.config/opencode`, this repo into `~/.claude`, and neither writes into the other's folder.
+
+- **Order:** either order works. Run the toolkit once: the two inventories install the same tools, so the second bootstrap can take `-SkipToolkit`.
+- **Shared on purpose:** `%TEMP%\claude` (heavy-job slots, logs, `--cache` results, browser profiles, the sweep). Both `heavy.mjs` copies use the same lock format, so the heavy-job budget is PC-wide across both tools; each tool's sweep stops only orphans (processes whose parent is gone), never the other tool's live browsers or shells.
+- **Rules and skills:** OpenCode 2 (what OpenCode Desktop runs) reads `AGENTS.md` only, never `~/.claude/CLAUDE.md`. It also reads `~/.claude/skills`, but every skill of this repo has a same-named copy in the OpenCode repo, and OpenCode loads that one.
+
 ## Fitted to each PC
 
 Nothing about the source PC's hardware is copied. `bootstrap.ps1` reads the PC it runs on (Windows version, CPU cores and threads, RAM, drive types, antivirus, pwsh version, Git Bash path) and writes:
