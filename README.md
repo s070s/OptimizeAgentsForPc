@@ -18,27 +18,60 @@ One source of truth for the global Claude Code configuration (`~/.claude`): rule
 | `sync.ps1` | source PC: copies the live `~/.claude` back into `claude/`, so `git status` shows the drift |
 | `CLAUDE.md.template` | the original rules text the generator split into `claude/`; reference only |
 
-## New PC
+## New PC, step by step
 
-A fresh Windows install has no Git, PowerShell 7 or Claude Code. Install them first from any PowerShell window, then open a new window so they are on PATH:
+Windows 10 or 11 with `winget` (App Installer, present on current Windows). A normal user account is enough; only some optional tools (Docker Desktop, PostgreSQL, MySQL) ask for admin.
 
-```powershell
-winget install -e --accept-package-agreements --accept-source-agreements Git.Git Microsoft.PowerShell Anthropic.ClaudeCode
-winget install -e --accept-package-agreements --accept-source-agreements Anthropic.Claude  # optional: Claude Desktop
-```
+1. **Install the four prerequisites.** Open Windows PowerShell (Start, type `powershell`) and run:
 
-Then, in the new window:
+   ```powershell
+   winget install -e --accept-package-agreements --accept-source-agreements Git.Git Microsoft.PowerShell GitHub.cli Anthropic.ClaudeCode
+   ```
 
-```powershell
-git clone https://github.com/s070s/OptimizeClaudeForPC.git
-cd OptimizeClaudeForPC
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
-```
+   Optional, the desktop app: `winget install -e --accept-package-agreements --accept-source-agreements Anthropic.Claude`.
+
+2. **Close that window and open a new one** with PowerShell 7 (Start, type `pwsh`), so the new programs are on PATH. Check: `git --version`, `gh --version`, `claude --version` each print a version.
+
+3. **Sign in to GitHub** (the repo is private): `gh auth login` (GitHub.com, HTTPS, log in with a web browser), then `gh auth setup-git`, so `git clone` and `git push` use that login.
+
+4. **Sign in to Claude:** run `claude`, type `/login`, finish in the browser, then `/exit`. Doing this before step 6 lets the same run install the plugins (without it, step 6 skips them and asks you to run it again).
+
+5. **Get the repo:**
+
+   ```powershell
+   cd $HOME
+   gh repo clone s070s/OptimizeClaudeForPC
+   cd OptimizeClaudeForPC
+   ```
+
+6. **Preview, then apply:**
+
+   ```powershell
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -DryRun
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
+   ```
+
+   The dry run changes nothing and lists what would be installed and written. The real run takes from a few minutes (essentials) to an hour or more (everything).
+
+7. **Do the printed "steps only you can do"**, at the end of the output. Always: quit Claude Desktop completely (tray icon, Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload. Sometimes: env values to set again (secrets are never in the repo), an optional antivirus exclusion for `%TEMP%\claude` and the toolchain folders.
+
+8. **Check:** in a new `pwsh` window, `Get-Content $HOME\.claude\rules\machine.md` shows this PC's hardware and heavy-job slots, and `claude plugin list` lists the plugins (the heavy ones switched off).
+
+### What step 6 asks
 
 It asks what to install: `1` everything (many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), `2` essentials only (the default), or `3` essentials plus the groups you pick from a numbered list (single tool names work too). Without a console, choose with parameters instead: `-Set All`, `-Set Essentials`, or `-Optional python,hyperfine,unity` (group or item names from `inventory.json`; plugins by their short name). A chosen group or tool brings the runtime it needs (`needs`), e.g. `rust` brings rustup and cargo-binstall. A non-interactive run without either reuses the PC's last choice, else installs the essentials only. Items left out are never uninstalled. Plugins that add a lot of text to every session (playwright, superpowers, unity, microsoft-docs, modern-web-guidance, github) install switched off; turn one on in a project that needs it with `claude plugin enable <id> --scope project`.
 
-Then do the printed "steps only you can do": sign in (`claude` then `/login`, `gh auth login` then `gh auth setup-git` so `git push` uses that login), quit and relaunch Claude, optional antivirus exclusion. `-SkipToolkit` and `-SkipPlugins` skip those steps.
+`-SkipToolkit` and `-SkipPlugins` skip those two parts (config files and settings are still applied).
+
+### Updating a PC that already has it
+
+```powershell
+cd $HOME\OptimizeClaudeForPC
+git pull
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
+```
+
+Then quit and relaunch Claude as in step 7.
 
 Re-running is safe: identical files are skipped, changed files are backed up as `<file>.bak-<timestamp>`, files that exist only on the PC stay. A file an earlier run installed that the repo has since removed (for example a deleted skill) is moved to such a backup, unless you changed it on this PC; `~/.claude/repo-files.json` records what was installed.
 
