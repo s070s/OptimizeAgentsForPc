@@ -1,14 +1,15 @@
-// The logic of plugins/guards.js. Kept out of plugins/ because OpenCode calls every export of a plugin file as a
-// plugin; tests import this module directly.
+// The logic of plugins/guards.js. Kept out of plugins/ so the plugin file stays a thin wrapper; tests import this module
+// directly.
 //
-// OpenCode (1.19.5) has no hook processes. It runs this plugin inside its own process, and the plugin hands each event to
-// the guard scripts in hooks/cc/ (the decision code Claude Code's hooks use, unchanged): it sends the JSON payload those
+// OpenCode 2 has no hook processes. It runs this plugin inside its own process, and the plugin hands each event to the
+// guard scripts in hooks/cc/ (the decision code Claude Code's hooks use, unchanged): it sends the JSON payload those
 // hooks read on stdin, and turns their answer into what OpenCode understands:
-//   exit code 2 + stderr message          -> throw an Error from tool.execute.before (OpenCode shows it to the model)
+//   exit code 2 + stderr message          -> throw an Error from the tool "execute.before" hook (the model gets it as
+//                                            the tool's error)
 //   {"permissionDecision": "deny", ...}   -> the same
-//   {"permissionDecision": "ask", ...}    -> nothing when opencode.json's own `ask` patterns cover the command (OpenCode shows
-//                                            its dialog), else a thrown Error: without a dialog the ask would be lost
-//   stdout text                           -> session start: system prompt; prompt note: a text part on the user message
+//   {"permissionDecision": "ask", ...}    -> the permission "evaluate" hook of the same tool call raises its effect to
+//                                            "ask", so OpenCode shows its own permission dialog with the reason
+//   stdout text                           -> session start: system prompt; prompt note: a text part on its user message
 // Scripts run as asynchronous child processes, so a slow script never blocks OpenCode's event loop.
 // Every internal failure fails open (logged to <temp>/claude/hooks.log), as the Claude hooks do.
 import { spawn } from 'node:child_process';
@@ -22,13 +23,18 @@ const LOG_FILE = path.join(TEMP_DIR, 'hooks.log');
 const KILL_MARGIN_MS = 1000;
 const SECOND_MS = 1000;
 const PLAN_AGENT = 'plan';
-const ABORTED_ERROR = 'MessageAbortedError';
 // the child scripts read this to find pc-profile.json, projects/<slug>/memory/wip.md and so on
 const CONFIG_DIR_ENV = 'OPENCODE_GUARDS_CONFIG_DIR';
 const DIALECT_ENV = 'OPENCODE_GUARDS_DIALECT';
+const SHELL_TOOL = 'shell';
+// OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check.
 const SUBAGENT_NAMES = new Set(['searcher', 'implementer', 'reviewer', 'general', 'explore']);
-const EDIT_TOOLS = new Set(['edit', 'write', 'multiedit', 'apply_patch', 'patch']);
-const MAX_TRANSCRIPT_MESSAGES = 12;
+// Hidden agents OpenCode runs for its own bookkeeping (session titles, summaries, compaction).
+const INTERNAL_AGENTS = new Set(['title', 'summary', 'compaction']);
+const EDIT_TOOLS = new Set(['edit', 'write', 'patch']);
+// The key of the prompt note in a user message's stored metadata (never shown in the chat).
+export const NOTE_METADATA_KEY = 'opencodeGuardsNote';
+const MAX_TRANSCRIPT_ENTRIES = 40;
 const GUARDS_INACTIVE_NOTE = 'guards inactive: node was not found on PATH, so none of the guard scripts (shell, edit, stop checks) ran; '
   + 'install Node.js (mise use -g node@lts) and restart OpenCode';
 
@@ -58,7 +64,7 @@ function describeError(error) {
   return error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ') : String(error);
 }
 
-// OpenCode runs plugins inside its own executable, so process.execPath is not node there.
+// OpenCode runs plugins inside its own executable (opencode-cli.exe), so process.execPath is not node there.
 function nodeExecutable() {
   return /^node(\.exe)?$/i.test(path.basename(process.execPath)) ? process.execPath : 'node';
 }
@@ -167,172 +173,7 @@ export function contextOf(result) {
   return decision && typeof decision.additionalContext === 'string' ? decision.additionalContext : '';
 }
 
-// OpenCode's wildcard test for permission patterns (1.19.5): backslashes count as slashes, `*` is any text, `?` one
-// character, a pattern ending in " *" also matches the bare command, case-insensitive, `.` matches line breaks.
-export function wildcardMatches(text, pattern) {
-  const value = String(text).replace(/\\/g, '/');
-  const source = String(pattern).replace(/\\/g, '/');
-  let escaped = source.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  if (escaped.endsWith(' .*')) escaped = `${escaped.slice(0, -3)}( .*)?`;
-  return new RegExp(`^${escaped}$`, 'si').test(value);
-}
-
-// The bash rules of the live opencode.json as [pattern, action] pairs in file order; [] when unreadable.
-export function loadBashRules(configDir) {
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(configDir, 'opencode.json'), 'utf8').replace(/^﻿/, ''));
-    const bash = config.permission && config.permission.bash;
-    if (typeof bash === 'string') return [['*', bash]];
-    return bash && typeof bash === 'object' ? Object.entries(bash) : [];
-  } catch {
-    return [];
-  }
-}
-
-// What OpenCode would do with a command under these rules: the last matching pattern wins; null without a match.
-export function effectiveBashAction(command, rules) {
-  let action = null;
-  for (const [pattern, value] of rules) if (wildcardMatches(command, pattern)) action = value;
-  return action;
-}
-
-const SKIPPED_FIRST_WORDS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location']);
-// First words that make a segment shell syntax (blocks, loops, functions, negation, timing, tests) instead of a plain
-// command: OpenCode's parser builds other nodes for these, so the splitter does not try to match them.
-const SYNTAX_FIRST_WORDS = new Set([
-  'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', 'case', 'esac', 'select', 'function',
-  'time', 'coproc', '!', '[[', ']]',
-]);
-// Unquoted characters that start syntax the splitter does not model: groups and subshells, command substitution,
-// process substitution.
-const UNMODELLED_CHARACTERS = new Set(['(', ')', '{', '}', '`']);
-
-// True when the `#` at `index` starts a comment: it begins a word (start of text, after a space or an operator).
-function startsComment(text, index) {
-  return text[index] === '#' && (index === 0 || /[\s;&|]/.test(text[index - 1]));
-}
-
-// True when the `&` at `index` belongs to a redirection (`2>&1`, `>&2`, `&>`), not a separator.
-function isRedirectionAmpersand(text, index) {
-  return text[index - 1] === '>' || text[index - 1] === '<' || text[index + 1] === '>';
-}
-
-// The index just after the `}` that closes the `${` starting at `index`; -1 when it never closes or holds quotes,
-// escapes or nested expansions (bash keeps those inside the one word, the splitter does not model them).
-function parameterEnd(text, index) {
-  const close = text.indexOf('}', index + 2);
-  if (close === -1) return -1;
-  return /["'`\\${]/.test(text.slice(index + 2, close)) ? -1 : close + 1;
-}
-
-function isPowershell() {
-  return process.env[DIALECT_ENV] === 'powershell';
-}
-
-const UNMODELLED = Symbol('unmodelled shell syntax');
-
-// The finished segment unless it only changes the directory (null), or the syntax marker when it is shell syntax.
-// OpenCode compares the first word in lower case only for PowerShell (and cmd), as written for bash.
-function segmentOf(text) {
-  const segment = text.trim();
-  if (!segment) return null;
-  const firstWord = segment.split(/\s+/)[0];
-  if (SYNTAX_FIRST_WORDS.has(firstWord)) return UNMODELLED;
-  const comparedWord = isPowershell() ? firstWord.toLowerCase() : firstWord;
-  return SKIPPED_FIRST_WORDS.has(comparedWord) ? null : segment;
-}
-
-// Why: OpenCode 1.19.5 checks its bash permission patterns once per command node of the parsed command line (not on the
-// whole text) and skips directory changes; a dialog shows if any one of them resolves to `ask`. This splits a plain
-// command line the same way: at unquoted `&&`, `||`, `;`, `|`, `&` (not the `&` of `2>&1`) and line breaks; quoted
-// text (as in `bash -c "npm install x"`) stays inside its segment, as an argument. Anything it does not model exactly
-// (groups, subshells, `$( )`, backticks, comments, heredocs and here-strings, block keywords) returns [] instead: no
-// segment asks, so a command that pre-bash asks about is refused rather than guessed (fail closed). Earlier attempts to
-// model that syntax each let a command through that OpenCode runs without a dialog.
-export function commandSegments(command) {
-  const text = String(command);
-  const segments = [];
-  let current = '';
-  let index = 0;
-  const finishSegment = () => {
-    const segment = segmentOf(current);
-    current = '';
-    if (segment === UNMODELLED) return false;
-    if (segment) segments.push(segment);
-    return true;
-  };
-  while (index < text.length) {
-    const char = text[index];
-    if (UNMODELLED_CHARACTERS.has(char) || startsComment(text, index)) return [];
-    if (char === '<' && text[index + 1] === '<') return [];
-    // `$( )` substitutes a command; `$' '` quoting has its own escapes (`\'` does not end it).
-    if (char === '$' && (text[index + 1] === '(' || text[index + 1] === "'")) return [];
-    // A bare carriage return is whitespace to the bash parser, not a line break.
-    if (char === '\r' && text[index + 1] !== '\n') return [];
-    // PowerShell: `\` is a plain character and `&` the call operator, which this splitter does not model.
-    if (isPowershell() && (char === '\\' || char === '&')) return [];
-    if (char === '\r') {
-      index += 1;
-    } else if (char === '|' && text[index - 1] === '>') {
-      // `>|` is one redirection (overwrite even with noclobber), not a pipe.
-      current += char;
-      index += 1;
-    } else if (char === '$' && text[index + 1] === '{') {
-      const end = parameterEnd(text, index);
-      if (end === -1) return [];
-      current += text.slice(index, end);
-      index = end;
-    } else if (char === '\\') {
-      current += text.slice(index, index + 2);
-      index += 2;
-    } else if (char === "'") {
-      const end = text.indexOf("'", index + 1);
-      const stop = end === -1 ? text.length : end + 1;
-      current += text.slice(index, stop);
-      index = stop;
-    } else if (char === '"') {
-      const stop = doubleQuotedEnd(text, index);
-      if (stop === -1) return [];
-      current += text.slice(index, stop);
-      index = stop;
-    } else if (char === '&' && isRedirectionAmpersand(text, index)) {
-      current += char;
-      index += 1;
-    } else if (char === '&' || char === '|' || char === ';' || char === '\n') {
-      if (!finishSegment()) return [];
-      index += 1;
-    } else {
-      current += char;
-      index += 1;
-    }
-  }
-  return finishSegment() ? segments : [];
-}
-
-// The index just after the `"` that closes the double-quoted text starting at `index`; -1 when the text holds a command
-// substitution (`$(` or a backtick), a `${` expansion the splitter does not model, or (PowerShell) a backslash.
-function doubleQuotedEnd(text, index) {
-  let position = index + 1;
-  while (position < text.length && text[position] !== '"') {
-    if (text[position] === '`' || (text[position] === '$' && text[position + 1] === '(')) return -1;
-    if (text[position] === '\\' && isPowershell()) return -1;
-    if (text[position] === '$' && text[position + 1] === '{') {
-      const end = parameterEnd(text, position);
-      if (end === -1) return -1;
-      position = end;
-      continue;
-    }
-    position += text[position] === '\\' ? 2 : 1;
-  }
-  return Math.min(position + 1, text.length);
-}
-
-// True when OpenCode would show its dialog for at least one command of the command line.
-export function anySegmentAsks(command, rules) {
-  return commandSegments(command).some(segment => effectiveBashAction(segment, rules) === 'ask');
-}
-
-// File paths and the added and removed lines of an apply_patch text ("*** Update File: path", "*** Move to: path",
+// File paths and the added and removed lines of a patch text ("*** Update File: path", "*** Move to: path",
 // "+added", "-removed").
 export function parsePatch(patchText) {
   const files = [];
@@ -362,20 +203,21 @@ function resolveFrom(directory, filePath) {
   return path.resolve(directory, filePath);
 }
 
+// The file an edit or write call names: `path` in OpenCode 2 (`filePath` was OpenCode 1's name).
+function targetOf(input) {
+  return typeof input.path === 'string' ? input.path : input.filePath;
+}
+
 // Claude-hook payloads (tool_name, tool_input) for one OpenCode edit-type tool call; one per file (a patch that moves a
 // file also yields one for the target).
-export function editPayloads(tool, args, directory) {
-  if (!args || typeof args !== 'object') return [];
+export function editPayloads(tool, input, directory) {
+  if (!input || typeof input !== 'object') return [];
   if (tool === 'edit') {
-    return [{ tool_name: 'Edit', tool_input: { file_path: resolveFrom(directory, args.filePath), old_string: args.oldString, new_string: args.newString } }];
+    return [{ tool_name: 'Edit', tool_input: { file_path: resolveFrom(directory, targetOf(input)), old_string: input.oldString, new_string: input.newString } }];
   }
-  if (tool === 'write') return [{ tool_name: 'Write', tool_input: { file_path: resolveFrom(directory, args.filePath), content: args.content } }];
-  if (tool === 'multiedit') {
-    const edits = (Array.isArray(args.edits) ? args.edits : []).map(edit => ({ old_string: edit && edit.oldString, new_string: edit && edit.newString }));
-    return [{ tool_name: 'MultiEdit', tool_input: { file_path: resolveFrom(directory, args.filePath), edits } }];
-  }
-  if (tool === 'apply_patch' || tool === 'patch') {
-    return parsePatch(args.patchText).flatMap(file => [file.filePath, file.moveTo].filter(Boolean).map(target => ({
+  if (tool === 'write') return [{ tool_name: 'Write', tool_input: { file_path: resolveFrom(directory, targetOf(input)), content: input.content } }];
+  if (tool === 'patch') {
+    return parsePatch(input.patchText).flatMap(file => [file.filePath, file.moveTo].filter(Boolean).map(target => ({
       tool_name: 'Edit',
       tool_input: { file_path: resolveFrom(directory, target), old_string: file.removed.join('\n'), new_string: file.added.join('\n') },
     })));
@@ -383,29 +225,33 @@ export function editPayloads(tool, args, directory) {
   return [];
 }
 
-// The transcript file stop.js reads, in the shape Claude Code writes: one JSON object per line.
-export function buildTranscript(messages) {
-  const entries = [];
-  for (const message of (Array.isArray(messages) ? messages : []).slice(-MAX_TRANSCRIPT_MESSAGES)) {
-    const role = message && message.info && message.info.role;
-    const content = [];
-    for (const part of (message && message.parts) || []) {
-      if (!part) continue;
-      if (part.type === 'text' && !part.synthetic) content.push({ type: 'text', text: String(part.text || '') });
-      if (part.type === 'tool') content.push({ type: 'tool_use', name: part.tool, input: (part.state && part.state.input) || {} });
-    }
-    if (role === 'user' || role === 'assistant') entries.push({ type: role, message: { content } });
+// The transcript file stop.js reads, in the shape Claude Code writes: one JSON object per line. Entries are what the
+// plugin saw of the session: { role: 'user', text } for a prompt, { role: 'assistant', text } for a finished text block,
+// { role: 'assistant', tool, input } for a tool call.
+export function buildTranscript(entries) {
+  const lines = [];
+  for (const entry of (Array.isArray(entries) ? entries : []).slice(-MAX_TRANSCRIPT_ENTRIES)) {
+    if (!entry || (entry.role !== 'user' && entry.role !== 'assistant')) continue;
+    const block = entry.tool
+      ? { type: 'tool_use', name: entry.tool, input: entry.input || {} }
+      : { type: 'text', text: String(entry.text || '') };
+    lines.push(JSON.stringify({ type: entry.role, message: { content: [block] } }));
   }
-  return entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
+  return lines.join('\n') + '\n';
 }
 
 // OpenCode's agent as the permission mode the guard scripts know: the plan agent is read-only (they refuse the ask-first
-// commands); every other agent is "default" (they answer "ask", which becomes OpenCode's own dialog or a refusal).
+// commands); every other agent is "default" (they answer "ask", which becomes OpenCode's own permission dialog).
 export function modeForAgent(agentName) {
   return agentName === PLAN_AGENT ? 'plan' : 'default';
 }
 
-// Environment for every command the bash tool runs: <configDir>/env.json (the repo's env section), nothing else.
+// True for an agent the user talks to (build, plan, a custom primary): the session-level guards run only for these.
+export function isUserFacingAgent(agentName) {
+  return typeof agentName === 'string' && !SUBAGENT_NAMES.has(agentName) && !INTERNAL_AGENTS.has(agentName);
+}
+
+// Environment for every command the shell tool runs: <configDir>/env.json (the repo's env section), nothing else.
 export function readShellEnv(configDir) {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(configDir, 'env.json'), 'utf8').replace(/^﻿/, ''));
@@ -416,29 +262,23 @@ export function readShellEnv(configDir) {
   }
 }
 
-function lastWithRole(messages, role) {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (messages[index] && messages[index].info && messages[index].info.role === role) return messages[index];
-  }
-  return null;
-}
-
-// The ask text for a command OpenCode's own `ask` patterns do not cover.
-function uncoveredAskMessage(reason) {
-  return `hook pre-bash: ${reason}. OpenCode shows no dialog for this form of the command (opencode.json asks only for plain `
-    + 'forms), so it is refused here: rerun it as a plain top-level command (no bash -c or pwsh -Command wrapper, no xargs, '
-    + 'no git -C or -c, no env prefix) and the confirmation dialog appears.';
-}
-
-// The hooks object of the plugin. `client` is OpenCode's SDK client (null in tests that need none).
-export function createGuards({ configDir, directory, client, nodeCommand = null }) {
+// The guard as OpenCode 2 plugin hooks. `ctx` is the plugin context (location, tool, shell, session, permission, event
+// domains); tests pass a fake with the same shape. Resolves to the cleanup function OpenCode calls at unload.
+export async function createGuards({ configDir, ctx, nodeCommand = null }) {
+  const directory = ctx.location && ctx.location.directory;
   const sessions = new Map();
-  let lastSessionId = null;
+  // pre-bash "ask" answers by tool call id, until that call's permission evaluation turns them into a dialog
+  const pendingAsks = new Map();
   let nodeMissing = false;
 
   function sessionState(sessionId) {
-    if (!sessions.has(sessionId)) sessions.set(sessionId, { agent: null, startText: '', notes: new Map(), stopPromptSent: false });
+    if (!sessions.has(sessionId)) sessions.set(sessionId, { agent: null, startText: '', transcript: [], stopPromptSent: false });
     return sessions.get(sessionId);
+  }
+
+  function remember(state, entry) {
+    state.transcript.push(entry);
+    if (state.transcript.length > MAX_TRANSCRIPT_ENTRIES) state.transcript.splice(0, state.transcript.length - MAX_TRANSCRIPT_ENTRIES);
   }
 
   async function run(scriptName, args, payload) {
@@ -447,29 +287,33 @@ export function createGuards({ configDir, directory, client, nodeCommand = null 
     return result;
   }
 
-  // Throws the refusal; any other problem is logged and the call goes ahead.
-  async function beforeTool(input, output) {
-    const tool = input.tool;
+  // Throws the refusal; an "ask" waits for the call's permission evaluation; any other problem is logged and the call
+  // goes ahead.
+  async function beforeTool(event) {
+    const tool = event.tool;
+    const input = event.input && typeof event.input === 'object' ? event.input : {};
     let refusal = null;
     try {
-      const state = sessionState(input.sessionID);
-      if (tool === 'bash') {
-        const command = output.args && output.args.command;
+      const state = sessionState(event.sessionID);
+      state.agent = event.agent || state.agent;
+      remember(state, { role: 'assistant', tool, input });
+      if (tool === SHELL_TOOL) {
         const dialect = process.env[DIALECT_ENV] === 'powershell' ? 'PowerShell' : 'Bash';
         const payload = {
           tool_name: dialect,
-          tool_input: { command },
-          cwd: resolveFrom(directory, output.args && output.args.workdir) || directory,
-          permission_mode: modeForAgent(state.agent),
+          tool_input: { command: input.command },
+          cwd: resolveFrom(directory, input.workdir) || directory,
+          permission_mode: modeForAgent(event.agent),
+          session_id: event.sessionID,
         };
         const result = await run('pre-bash.js', [], payload);
         refusal = refusalOf(result);
         const ask = refusal ? null : askOf(result);
-        if (ask && !anySegmentAsks(String(command), loadBashRules(configDir))) refusal = uncoveredAskMessage(ask);
+        if (ask) pendingAsks.set(event.id, `hook pre-bash: ${ask}`);
         if (!refusal) await run('sweep.js', ['--quick'], payload);
       } else if (EDIT_TOOLS.has(tool)) {
-        for (const payload of editPayloads(tool, output.args, directory)) {
-          refusal = refusalOf(await run('pre-edit-write.js', [], { ...payload, cwd: directory }));
+        for (const payload of editPayloads(tool, input, directory)) {
+          refusal = refusalOf(await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID }));
           if (refusal) break;
         }
       }
@@ -479,89 +323,96 @@ export function createGuards({ configDir, directory, client, nodeCommand = null 
     if (refusal) throw new Error(refusal);
   }
 
-  // The lint/fix step of the project; a failure or finding is added to the tool's output, where the model reads it.
-  async function afterTool(input, output) {
-    if (!EDIT_TOOLS.has(input.tool)) return;
+  // OpenCode asks for permission after execute.before: a pending "ask" of the same call becomes its dialog. A rule that
+  // already denies stays a denial; one that already asks keeps its dialog, now with the guard's reason.
+  function evaluatePermission(event) {
+    const callId = event.source && event.source.id;
+    if (!callId || !pendingAsks.has(callId)) return;
+    const reason = pendingAsks.get(callId);
+    pendingAsks.delete(callId);
+    if (event.effect === 'deny') return;
+    event.effect = 'ask';
+    event.message = reason;
+  }
+
+  // The lint/fix step of the project; a failure or finding is added to the tool's result, where the model reads it.
+  async function afterTool(event) {
+    pendingAsks.delete(event.id);
+    if (!EDIT_TOOLS.has(event.tool) || event.status !== 'completed' || !event.result) return;
     try {
-      for (const payload of editPayloads(input.tool, input.args, directory)) {
-        const result = await run('post-edit-write.js', [], { ...payload, cwd: directory });
+      for (const payload of editPayloads(event.tool, event.input, directory)) {
+        const result = await run('post-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
         const text = result.status === EXIT_BLOCK ? result.stderr.trim() : contextOf(result);
-        if (text) output.output = `${output.output || ''}\n${text}`;
+        if (!text) continue;
+        if (!Array.isArray(event.result.content)) event.result.content = [];
+        event.result.content.push({ type: 'text', text });
       }
     } catch (error) {
-      log(`after ${input.tool}: ${describeError(error)}`);
+      log(`after ${event.tool}: ${describeError(error)}`);
     }
   }
 
-  // A new user message: remember the agent; a primary agent's first message gathers the session-start context, and each
-  // message gets its prompt note (time), kept per message id so the history the model sees never changes afterwards.
-  async function chatMessage(input, output) {
+  // A new user message: its prompt note (time, session time, busy orphans) is stored in the message's metadata, so
+  // every later request shows the model the same text (the provider's prompt cache holds) and the chat never shows it.
+  async function prompt(event) {
     try {
-      const sessionId = input.sessionID;
-      lastSessionId = sessionId;
-      const state = sessionState(sessionId);
-      state.agent = input.agent || state.agent;
-      if (SUBAGENT_NAMES.has(state.agent)) return;
-      const base = { session_id: sessionId, cwd: directory };
-      if (!state.startText) state.startText = (await run('session-start.js', [], { ...base, source: 'startup' })).stdout.trim();
-      const messageId = (output && output.message && output.message.id) || input.messageID;
-      const note = (await run('user-prompt-submit.js', [], { ...base, permission_mode: 'default' })).stdout.trim();
-      if (messageId && note) state.notes.set(messageId, note);
+      const state = sessionState(event.sessionID);
+      const text = event.prompt && typeof event.prompt.text === 'string' ? event.prompt.text : '';
+      remember(state, { role: 'user', text });
+      state.stopPromptSent = false;
+      if (state.agent && !isUserFacingAgent(state.agent)) return;
+      const note = (await run('user-prompt-submit.js', [], { session_id: event.sessionID, cwd: directory, permission_mode: 'default' })).stdout.trim();
+      if (note) event.metadata = { ...(event.metadata || {}), [NOTE_METADATA_KEY]: note };
     } catch (error) {
-      log(`chat.message: ${describeError(error)}`);
+      log(`prompt: ${describeError(error)}`);
     }
   }
 
-  // Only text that stays the same all session goes into the system prompt, so the provider's prompt cache holds.
-  async function systemTransform(input, output) {
-    const state = sessions.get((input && input.sessionID) || lastSessionId);
-    if (state && state.startText) output.system.push(state.startText);
-    if (nodeMissing) output.system.push(GUARDS_INACTIVE_NOTE);
-  }
-
-  // The per-prompt note (time, busy orphans) rides on its user message as a text part.
-  async function messagesTransform(_input, output) {
-    for (const message of output.messages || []) {
-      const info = message && message.info;
-      if (!info || info.role !== 'user' || !Array.isArray(message.parts)) continue;
-      const state = sessions.get(info.sessionID);
-      const note = state && state.notes.get(info.id);
-      const partId = `prt_guardnote_${info.id}`;
-      if (!note || message.parts.some(part => part && part.id === partId)) continue;
-      message.parts.push({ id: partId, sessionID: info.sessionID, messageID: info.id, type: 'text', text: note, synthetic: true });
-    }
-  }
-
-  async function compacting(input, output) {
+  // Every model request of a user-facing agent: the session-start text (gathered once per session; only text that
+  // stays the same all session goes into the system prompt) and each user message's stored prompt note.
+  async function context(event) {
     try {
-      const result = await run('session-start.js', [], { session_id: input.sessionID, cwd: directory, source: 'compact' });
+      const state = sessionState(event.sessionID);
+      state.agent = event.agent || state.agent;
+      if (!isUserFacingAgent(event.agent)) return;
+      if (!state.startText) state.startText = (await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'startup' })).stdout.trim();
+      if (state.startText) event.system.push({ type: 'text', text: state.startText });
+      if (nodeMissing) event.system.push({ type: 'text', text: GUARDS_INACTIVE_NOTE });
+      for (const message of event.messages || []) {
+        const note = message && message.role === 'user' && message.metadata && message.metadata[NOTE_METADATA_KEY];
+        if (typeof note === 'string' && Array.isArray(message.content)) message.content.push({ type: 'text', text: note });
+      }
+    } catch (error) {
+      log(`context: ${describeError(error)}`);
+    }
+  }
+
+  // Compaction: the wip note goes into the compaction request, so the summary keeps it; the session-start facts are
+  // gathered again for the compacted session.
+  async function compaction(event) {
+    try {
+      const result = await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'compact' });
       const note = result.stdout.split('\n').find(line => line.startsWith('Context was compacted'));
-      if (note) output.context.push(note);
-      // the compacted session keeps its start-of-session facts out of the new summary: gather them again next prompt
-      sessionState(input.sessionID).startText = '';
+      if (note) event.system.push({ type: 'text', text: note });
+      sessionState(event.sessionID).startText = '';
     } catch (error) {
-      log(`compacting: ${describeError(error)}`);
+      log(`compaction: ${describeError(error)}`);
     }
   }
 
-  // The session went idle: the Stop guard. A refusal becomes one follow-up prompt (in the agent and model of the newest
-  // user message, so a plan session stays in plan); the next idle runs with stop_hook_active, so the check runs once.
-  // A turn the user ended with Esc also goes idle: it is left alone.
-  async function sessionIdle(sessionId) {
+  // A turn finished (OpenCode reports no success for a turn the user stopped): the Stop guard. A refusal becomes one
+  // follow-up message in the same session (its agent stays, so a plan session stays in plan); the next finish runs with
+  // stop_hook_active, so the check runs once.
+  async function turnFinished(sessionId) {
     const state = sessions.get(sessionId);
-    if (!state || SUBAGENT_NAMES.has(state.agent) || !client) return;
+    if (!state || !isUserFacingAgent(state.agent)) return;
     const stopHookActive = state.stopPromptSent;
     state.stopPromptSent = false;
     let transcriptPath = null;
     try {
-      const listed = await client.session.messages({ path: { id: sessionId }, query: { limit: MAX_TRANSCRIPT_MESSAGES } });
-      const messages = (listed && listed.data) || [];
-      const assistant = lastWithRole(messages, 'assistant');
-      const assistantInfo = assistant && assistant.info;
-      if (assistantInfo && ((assistantInfo.error && assistantInfo.error.name === ABORTED_ERROR) || !(assistantInfo.time && assistantInfo.time.completed))) return;
       fs.mkdirSync(TEMP_DIR, { recursive: true });
       transcriptPath = path.join(TEMP_DIR, `opencode-transcript-${String(sessionId).replace(/[^A-Za-z0-9_-]/g, '')}.jsonl`);
-      fs.writeFileSync(transcriptPath, buildTranscript(messages));
+      fs.writeFileSync(transcriptPath, buildTranscript(state.transcript));
       const result = await run('stop.js', [], {
         session_id: sessionId,
         cwd: directory,
@@ -571,15 +422,37 @@ export function createGuards({ configDir, directory, client, nodeCommand = null 
       const refusal = refusalOf(result);
       if (!refusal) return;
       state.stopPromptSent = true;
-      const userInfo = (lastWithRole(messages, 'user') || {}).info || {};
-      const body = { parts: [{ type: 'text', text: refusal }] };
-      if (userInfo.agent) body.agent = userInfo.agent;
-      if (userInfo.model) body.model = userInfo.model;
-      await client.session.promptAsync({ path: { id: sessionId }, body });
+      await ctx.session.synthetic({ sessionID: sessionId, text: refusal });
     } catch (error) {
-      log(`session.idle: ${describeError(error)}`);
+      log(`turn finished: ${describeError(error)}`);
     } finally {
       if (transcriptPath) fs.rmSync(transcriptPath, { force: true });
+    }
+  }
+
+  // Stop checks still running: the cleanup waits for them before its sweep.
+  const pendingChecks = new Set();
+
+  // The event stream: finished assistant text joins the transcript; a finished turn runs the Stop guard.
+  function onEvent(event) {
+    const properties = (event && (event.properties || event.data)) || {};
+    const sessionId = properties.sessionID;
+    if (!sessionId) return;
+    if (event.type === 'session.text.ended' && typeof properties.text === 'string') {
+      remember(sessionState(sessionId), { role: 'assistant', text: properties.text });
+    } else if (event.type === 'session.execution.succeeded') {
+      const check = turnFinished(sessionId).catch(error => log(`turn finished: ${describeError(error)}`));
+      pendingChecks.add(check);
+      check.finally(() => pendingChecks.delete(check));
+    }
+  }
+
+  const controller = new AbortController();
+  async function followEvents() {
+    try {
+      for await (const event of ctx.event.subscribe({ signal: controller.signal })) onEvent(event);
+    } catch (error) {
+      if (!controller.signal.aborted) log(`events: ${describeError(error)}`);
     }
   }
 
@@ -587,21 +460,22 @@ export function createGuards({ configDir, directory, client, nodeCommand = null 
   // Started and left alone (the plugin must not hold up OpenCode's start for the process listing).
   startDetachedSweep(configDir, code => { if (code === 'ENOENT') nodeMissing = true; }, nodeCommand);
 
-  return {
-    'shell.env': async (_input, output) => {
-      Object.assign(output.env, readShellEnv(configDir));
-    },
-    'chat.message': chatMessage,
-    'experimental.chat.system.transform': systemTransform,
-    'experimental.chat.messages.transform': messagesTransform,
-    'experimental.session.compacting': compacting,
-    'tool.execute.before': beforeTool,
-    'tool.execute.after': afterTool,
-    event: async ({ event }) => {
-      if (event && event.type === 'session.idle') await sessionIdle(event.properties.sessionID);
-    },
-    dispose: async () => {
-      await run('sweep.js', [], { cwd: directory });
-    },
+  await ctx.tool.hook('execute.before', beforeTool);
+  await ctx.tool.hook('execute.after', afterTool);
+  await ctx.permission.hook('evaluate', evaluatePermission);
+  await ctx.shell.hook('create.before', event => { Object.assign(event.env, readShellEnv(configDir)); });
+  await ctx.session.hook('prompt', prompt);
+  await ctx.session.hook('context', context);
+  await ctx.session.hook('compaction', compaction);
+  followEvents();
+
+  const whenIdle = () => Promise.allSettled([...pendingChecks]);
+  const cleanup = async () => {
+    controller.abort();
+    await whenIdle();
+    await run('sweep.js', [], { cwd: directory });
   };
+  // tests wait for the stop checks an event started
+  cleanup.whenIdle = whenIdle;
+  return cleanup;
 }

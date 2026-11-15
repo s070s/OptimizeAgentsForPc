@@ -51,7 +51,7 @@ Every agent call names the agent (AGENTS.md Agents rule): implement and fix = im
 |---|---|
 | `scripts/merge_item.sh` | locked, optimistic merge of one rebased branch into the main checkout (env `MAIN`, `LOCAL_FILES`, `MERGE_STYLE=ff|no-ff`; `LOCAL_FILES` is newline-separated, one path per line, names with spaces are fine, and a space-separated list is read as one path) |
 | `scripts/par_run.sh` | run N test commands in parallel in a worktree with per-test locks; refuses the main checkout; `{}` is replaced by the key as one quoted argument (write `{}` without quotes), and log and lock names carry a checksum of the key |
-| (no workflow script) | Claude Code's Workflow tool has no OpenCode counterpart: the coordinator starts one implementer, one reviewer and one integrator per item with the `task` tool, using the briefs above |
+| (no workflow script) | Claude Code's Workflow tool has no OpenCode counterpart: the coordinator starts one implementer, one reviewer and one integrator per item with the `subagent` tool, using the briefs above |
 | `references/integrator-protocol.md` | the integrator's full steps and report schema |
 | `references/recovery.md` | broken/stale/locked worktrees, lost branches, uncommitted agent work, orphan processes, journals |
 

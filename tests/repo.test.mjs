@@ -201,36 +201,43 @@ test('inventory.json: unique ids, and every needs, with and group reference exis
   }
 });
 
-// OpenCode 1.19.5 reads the 1.x schema: "permission", "agent", "command", "plugin". The 2.x names are rejected at start
-// ("V2 permissions are not supported by OpenCode V1"), so a config written for 2.x would stop OpenCode.
-const V2_ONLY_KEYS = ['permissions', 'agents', 'commands', 'plugins', 'providers', 'policies', 'skills_dir'];
-const PERMISSION_ACTIONS = ['allow', 'ask', 'deny'];
+// OpenCode 2 (the version OpenCode Desktop bundles) reads its own key names; the OpenCode 1 names are deprecated there,
+// and an entry must not mix the two formats, so the repo writes only the 2.x names.
+const V1_ONLY_KEYS = ['permission', 'agent', 'mode', 'command', 'plugin', 'autoupdate', 'provider', 'tools', 'snapshot', 'attachment', 'reference', 'autoshare'];
+const PERMISSION_EFFECTS = ['allow', 'ask', 'deny'];
+// OpenCode 2 Core permission actions (docs/OPENCODE-FACTS.md); bash, task, write and patch were OpenCode 1's names.
+const PERMISSION_ACTIONS = ['read', 'edit', 'glob', 'grep', 'shell', 'subagent', 'skill', 'question', 'webfetch', 'websearch', 'external_directory', 'execute'];
 
-test('opencode.json: 1.x keys only, valid permission actions, no per-PC or secret values', () => {
+test('opencode.json: 2.x keys only, valid permission rules, no per-PC or secret values', () => {
   const config = readJson(path.join(OPENCODE_DIR, 'opencode.json'));
   assert.equal(config.$schema, 'https://opencode.ai/config.json');
-  for (const key of V2_ONLY_KEYS) assert.ok(!(key in config), `${key} is a 2.x key`);
-  for (const key of ['model', 'small_model', 'provider', 'enabled_providers', 'disabled_providers', 'username']) {
-    assert.ok(!(key in config), `${key} is per PC: bootstrap.ps1 -Model / the owner sets it`);
+  for (const key of V1_ONLY_KEYS) assert.ok(!(key in config), `${key} is an OpenCode 1 key`);
+  for (const key of ['model', 'small_model', 'provider', 'providers', 'enabled_providers', 'disabled_providers', 'username', 'shell', 'agents']) {
+    assert.ok(!(key in config), `${key} is per PC: bootstrap.ps1 (-Model, -AgentModel, Git Bash) or the owner sets it`);
   }
-  // A top-level edit rule comes after the plan and explore agents' own "edit deny" (the last match wins) and would let
-  // them edit; the build agent allows edits by default. external_directory keeps OpenCode's own allow rules for its folders
-  // (a "*" rule here would come after them).
-  assert.notEqual(config.permission.edit, 'allow', 'permission.edit must not be "allow" at the top level');
-  assert.ok(!('edit' in config.permission), 'no top-level edit rule');
-  assert.ok(!('*' in config.permission.external_directory), 'no catch-all in external_directory (the default already asks)');
-  for (const [tool, rule] of Object.entries(config.permission)) {
-    const actions = typeof rule === 'string' ? [rule] : Object.values(rule);
-    for (const action of actions) assert.ok(PERMISSION_ACTIONS.includes(action), `permission.${tool}: ${action}`);
+  assert.equal(config.update, 'notify');
+  assert.ok(Array.isArray(config.permissions), 'permissions is an ordered list');
+  for (const rule of config.permissions) {
+    assert.deepEqual(Object.keys(rule).sort(), ['action', 'effect', 'resource'], JSON.stringify(rule));
+    assert.ok(PERMISSION_ACTIONS.includes(rule.action), `action ${rule.action}`);
+    assert.ok(PERMISSION_EFFECTS.includes(rule.effect), `effect ${rule.effect}`);
+    assert.equal(typeof rule.resource, 'string');
   }
-  for (const [name, server] of Object.entries(config.mcp)) {
-    assert.ok(['local', 'remote'].includes(server.type), `mcp.${name} needs a type`);
-    assert.equal(server.enabled, false, `mcp.${name} stays off until a project needs it`);
-    if (server.type === 'local') assert.ok(Array.isArray(server.command), `mcp.${name}.command is an array`);
-    for (const value of Object.values(server.headers || {})) assert.match(value, /\{env:[A-Z0-9_]+\}/, `mcp.${name} headers use an {env:} reference`);
+  // An edit allow-all comes after the plan and explore agents' own edit deny (the last match wins) and would let them
+  // edit; the build agent allows edits by default. An external_directory catch-all would come after OpenCode's own
+  // allow rules for its folders.
+  assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'no top-level edit rule');
+  assert.ok(!config.permissions.some(rule => rule.action === 'external_directory' && rule.resource === '*'), 'no catch-all in external_directory');
+  assert.deepEqual(Object.keys(config.mcp), ['servers']);
+  for (const [name, server] of Object.entries(config.mcp.servers)) {
+    assert.ok(['local', 'remote'].includes(server.type), `mcp.servers.${name} needs a type`);
+    assert.equal(server.disabled, true, `mcp.servers.${name} stays off until a project needs it`);
+    assert.ok(!('enabled' in server), `mcp.servers.${name}: "enabled" is the OpenCode 1 name`);
+    if (server.type === 'local') assert.ok(Array.isArray(server.command), `mcp.servers.${name}.command is an array`);
+    for (const value of Object.values(server.headers || {})) assert.match(value, /\{env:[A-Z0-9_]+\}/, `mcp.servers.${name} headers use an {env:} reference`);
   }
   const inventory = readJson(INVENTORY_PATH);
-  assert.deepEqual(Object.keys(config.mcp).sort(), inventory.mcp.map(server => server.id).sort(), 'opencode.json mcp = inventory mcp');
+  assert.deepEqual(Object.keys(config.mcp.servers).sort(), inventory.mcp.map(server => server.id).sort(), 'opencode.json mcp servers = inventory mcp');
   assert.deepEqual(config.instructions, ['<CFG>/rules/machine.md']);
 });
 
@@ -252,7 +259,7 @@ test('every skill folder name is a valid OpenCode skill id and equals the name i
   }
 });
 
-test('agents: a description, mode subagent, no model (per PC), read-only roles deny edits', () => {
+test('agents: a description, mode subagent, no model (per PC), 2.x permission rules, read-only roles deny edits', () => {
   const agentsDir = path.join(OPENCODE_DIR, 'agents');
   const names = fs.readdirSync(agentsDir).map(name => name.replace(/\.md$/, '')).sort();
   assert.deepEqual(names, ['implementer', 'reviewer', 'searcher']);
@@ -262,14 +269,20 @@ test('agents: a description, mode subagent, no model (per PC), read-only roles d
     assert.ok(frontmatter, name);
     assert.match(frontmatter[1], /^description: ".+"$/m, name);
     assert.match(frontmatter[1], /^mode: subagent$/m, name);
-    assert.doesNotMatch(frontmatter[1], /^(model|variant|temperature|tools):/m, `${name}: model and variant are set in opencode.json`);
-    assert.match(frontmatter[1], /^permission:$/m, name);
+    assert.doesNotMatch(frontmatter[1], /^(model|variant|temperature|tools|permission|prompt|maxSteps):/m, `${name}: no OpenCode 1 key, no per-PC model`);
+    assert.match(frontmatter[1], /^permissions:$/m, name);
+    // a file that mixes the formats is read as 2.x and its 1.x fields are dropped: every rule is a 2.x rule
+    for (const line of frontmatter[1].split('\n').filter(entry => /^\s+- /.test(entry))) {
+      const rule = /^\s+- \{ action: ([a-z_]+), resource: "([^"]*)", effect: (allow|ask|deny) \}$/.exec(line);
+      assert.ok(rule, `${name}: ${line}`);
+      assert.ok(PERMISSION_ACTIONS.includes(rule[1]), `${name}: action ${rule[1]}`);
+    }
   }
   const permissionOf = name => fs.readFileSync(path.join(agentsDir, `${name}.md`), 'utf8');
-  assert.match(permissionOf('searcher'), /edit: deny/);
-  assert.match(permissionOf('searcher'), /bash: deny/);
-  assert.match(permissionOf('reviewer'), /edit: deny/);
-  assert.doesNotMatch(permissionOf('implementer'), /edit: deny/);
+  assert.match(permissionOf('searcher'), /action: edit, resource: "\*", effect: deny/);
+  assert.match(permissionOf('searcher'), /action: shell, resource: "\*", effect: deny/);
+  assert.match(permissionOf('reviewer'), /action: edit, resource: "\*", effect: deny/);
+  assert.doesNotMatch(permissionOf('implementer'), /action: edit, resource: "\*", effect: deny/);
 });
 
 test('commands: each has a description and a body', () => {

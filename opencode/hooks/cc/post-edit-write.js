@@ -1,6 +1,6 @@
 'use strict';
-// After the edit and write tools: runs the formatter/linter the project already has on the changed file. OpenCode 1.19.5
-// logs "all formatters are disabled" unless the config enables them, so this is the formatter: prettier, eslint --fix,
+// After the edit and write tools: runs the formatter/linter the project already has on the changed file. OpenCode
+// formats nothing unless the config enables its formatters, so this is the formatter: prettier, eslint --fix,
 // biome, ruff, rustfmt, gofmt, plus PSScriptAnalyzer findings.
 const fs = require('fs');
 const os = require('os');

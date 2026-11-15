@@ -1,5 +1,6 @@
 // Runs bootstrap.ps1 and sync.ps1 against a scratch config dir, and PSScriptAnalyzer on the repo's scripts.
-// With -SkipToolkit -SkipCli bootstrap.ps1 writes only below -ConfigDir, plus %TEMP%\claude\browser-profiles;
+// With -SkipToolkit -SkipCli (the old name of -SkipOpenCode, still accepted) bootstrap.ps1 writes only below -ConfigDir,
+// plus %TEMP%\claude\browser-profiles;
 // TEMP/TMP point into the scratch dir, so nothing outside it is written. The real OpenCode config dir is never read.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -84,11 +85,13 @@ test('bootstrap installs the tree, the merged opencode.json and the per-PC files
   const config = readJson(path.join(targetConfigDir, 'opencode.json'));
   // <CFG> becomes this config dir as a forward-slash path
   assert.deepEqual(config.instructions, [`${targetConfigDir.replace(/\\/g, '/')}/rules/machine.md`]);
-  assert.equal(config.permission.bash['*'], 'allow');
+  assert.deepEqual(config.permissions.find(rule => rule.action === 'shell'), { action: 'shell', resource: '*', effect: 'allow' });
+  assert.equal(config.update, 'notify');
   assert.ok(!('model' in config), 'no model is invented');
-  assert.deepEqual(Object.keys(config.mcp), ['playwright'], 'only the essential MCP server of the inventory');
-  assert.match(result.output, /set the model in opencode\.json/);
-  assert.match(result.output, /opencode auth login/);
+  assert.deepEqual(Object.keys(config.mcp.servers), ['playwright'], 'only the essential MCP server of the inventory');
+  assert.match(config.shell || '', /bash\.exe$/i, 'the shell tool runs this PC\'s Git Bash');
+  assert.match(result.output, /choose the model in OpenCode Desktop or set it in opencode\.json/);
+  assert.match(result.output, /sign in to a model provider in OpenCode Desktop/);
   assert.ok(!fs.existsSync(path.join(targetConfigDir, 'opencode.meta.json')), 'the meta file stays in the repo');
   const machine = fs.readFileSync(path.join(targetConfigDir, 'rules', 'machine.md'), 'utf8');
   assert.match(machine, /^# This PC$/m);
@@ -96,7 +99,8 @@ test('bootstrap installs the tree, the merged opencode.json and the per-PC files
   assert.ok(!fs.existsSync(path.join(targetConfigDir, 'auth.json')));
 });
 
-test('bootstrap keeps the PC\'s own keys, model, providers, MCP servers and patterns, and a second run changes nothing', { skip: noPwsh }, () => {
+// An opencode.json an OpenCode 1 set-up wrote: its keys move to the OpenCode 2 names, the PC's own values stay.
+test('bootstrap moves an OpenCode 1 config to 2.x and keeps the PC\'s own keys, model, providers, servers and rules; a second run changes nothing', { skip: noPwsh }, () => {
   const targetConfigDir = newConfigDir('merge-config');
   const seeded = {
     myOwnKey: 'kept',
@@ -114,6 +118,8 @@ test('bootstrap keeps the PC\'s own keys, model, providers, MCP servers and patt
       github: { type: 'remote', url: 'https://old.example', enabled: true },
     },
     instructions: ['my-rules.md'],
+    autoupdate: false,
+    shell: 'C:\\my\\own\\shell.exe',
   };
   fs.writeFileSync(path.join(targetConfigDir, 'opencode.json'), `${JSON.stringify(seeded, null, 2)}\n`);
   const first = runBootstrap(targetConfigDir);
@@ -121,23 +127,27 @@ test('bootstrap keeps the PC\'s own keys, model, providers, MCP servers and patt
   const config = readJson(path.join(targetConfigDir, 'opencode.json'));
   assert.equal(config.myOwnKey, 'kept');
   assert.equal(config.model, 'someprovider/some-model');
-  assert.deepEqual(config.agent, seeded.agent);
-  assert.deepEqual(config.provider, seeded.provider);
-  assert.doesNotMatch(first.output, /set the model in opencode\.json/, 'a PC that has a model is not asked for one');
-  // the repo's rules win per key, its patterns come first, the PC's own patterns after them
-  assert.equal(config.permission.edit, 'ask', 'the repo defines no edit rule, so the PC\'s own stays');
-  assert.equal(config.permission.custom_tool, 'deny');
-  const patterns = Object.keys(config.permission.bash);
-  assert.equal(patterns[0], '*');
-  assert.equal(config.permission.bash['*'], 'allow');
-  assert.equal(config.permission.bash['git push *'], 'ask', 'the repo\'s value for a pattern both define');
-  assert.equal(config.permission.bash['my-own-tool --wipe *'], 'deny');
-  assert.ok(patterns.indexOf('my-own-tool --wipe *') > patterns.indexOf('git push *'), 'own patterns come after the repo\'s');
-  // MCP: own server stays, the repo's definition replaces the old one but the PC's enabled choice stays, an unchosen inventory server goes
-  assert.ok(config.mcp['my-server']);
-  assert.deepEqual(config.mcp.playwright.command.slice(0, 2), ['npx', '-y']);
-  assert.equal(config.mcp.playwright.enabled, true);
-  assert.ok(!('github' in config.mcp), 'github is optional and was not chosen');
+  assert.deepEqual(config.provider, seeded.provider, 'OpenCode 2 still reads provider: left as it is');
+  for (const key of ['permission', 'agent', 'autoupdate']) assert.ok(!(key in config), `${key} moved to its OpenCode 2 name`);
+  assert.deepEqual(config.agents, { reviewer: { model: 'someprovider/big-model#high' } }, 'model and variant become provider/model#variant');
+  assert.equal(config.update, 'notify', 'the repo defines update');
+  assert.equal(config.shell, 'C:\\my\\own\\shell.exe', 'a shell the PC chose stays');
+  assert.doesNotMatch(first.output, /choose the model in OpenCode Desktop/, 'a PC that has a model is not asked for one');
+  // the repo's rules come first and win for an action and resource both have; the PC's own rules come after them
+  const key = rule => `${rule.action}|${rule.resource}|${rule.effect}`;
+  const keys = config.permissions.map(key);
+  assert.equal(keys.find(entry => entry.startsWith('shell|*|')), 'shell|*|allow', 'the repo\'s catch-all, not the PC\'s');
+  assert.ok(!keys.includes('shell|*|ask'));
+  assert.ok(keys.includes('shell|git push *|ask') && !keys.includes('shell|git push *|deny'), 'the repo\'s effect for a rule both define');
+  assert.ok(keys.includes('edit|*|ask'), 'the repo defines no edit rule, so the PC\'s own stays');
+  assert.ok(keys.includes('custom_tool|*|deny'));
+  assert.ok(keys.indexOf('shell|my-own-tool --wipe *|deny') > keys.indexOf('shell|git push *|ask'), 'own rules come after the repo\'s');
+  // MCP: own server stays, the repo's definition replaces the old one but the PC's on/off choice stays, an unchosen inventory server goes
+  assert.deepEqual(Object.keys(config.mcp), ['servers']);
+  assert.deepEqual(config.mcp.servers['my-server'], { type: 'local', command: ['my-server'], disabled: false });
+  assert.deepEqual(config.mcp.servers.playwright.command.slice(0, 2), ['npx', '-y']);
+  assert.equal(config.mcp.servers.playwright.disabled, false);
+  assert.ok(!('github' in config.mcp.servers), 'github is optional and was not chosen');
   assert.deepEqual(config.instructions.length, 2);
   assert.ok(config.instructions.includes('my-rules.md'));
 
@@ -156,24 +166,36 @@ test('bootstrap removes the rules an earlier version of the repo wrote and no lo
   const result = runBootstrap(targetConfigDir);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(targetConfigDir, 'opencode.json'));
-  assert.ok(!('edit' in config.permission), 'the old top-level edit allow would let the plan agent edit');
-  assert.deepEqual(Object.keys(config.permission.external_directory), ['*/Temp/claude/*', '*/.config/opencode/*', 'D:/mine/*']);
-  assert.equal(config.permission.webfetch, 'allow', 'a rule the repo still defines is the repo\'s');
+  assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'the old top-level edit allow would let the plan agent edit');
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/claude/*', '*/.config/opencode/*', 'D:/mine/*']);
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['allow'], 'a rule the repo still defines is the repo\'s');
+  // the same retired rules written in the OpenCode 2 shape go too
+  const native = newConfigDir('retired-rules-v2-config');
+  const rule = (action, resource, effect) => ({ action, resource, effect });
+  fs.writeFileSync(path.join(native, 'opencode.json'), `${JSON.stringify({ permissions: [rule('edit', '*', 'allow'), rule('external_directory', '*', 'ask'), rule('my_action', '*', 'deny')] }, null, 2)}\n`);
+  const second = runBootstrap(native);
+  assert.equal(second.status, 0, second.output);
+  const nativeKeys = readJson(path.join(native, 'opencode.json')).permissions.map(entry => `${entry.action}|${entry.resource}|${entry.effect}`);
+  assert.ok(!nativeKeys.includes('edit|*|allow') && !nativeKeys.includes('external_directory|*|ask'));
+  assert.equal(nativeKeys[nativeKeys.length - 1], 'my_action|*|deny');
 });
 
 test('bootstrap -Model and -AgentModel write the models; a malformed model is refused before anything is written', { skip: noPwsh }, () => {
   const targetConfigDir = newConfigDir('model-config');
-  const bad = runBootstrap(targetConfigDir, ['-Model', 'no-slash-here']);
-  assert.notEqual(bad.status, 0, bad.output);
-  assert.match(bad.output, /must look like provider\/model-id/);
-  assert.deepEqual(fs.readdirSync(targetConfigDir), []);
-  const good = runBootstrap(targetConfigDir, ['-Model', 'p/main', '-AgentModel', 'searcher=p/small,reviewer=p/big']);
+  for (const model of ['no-slash-here', 'p/m#a#b']) {
+    const bad = runBootstrap(targetConfigDir, ['-Model', model]);
+    assert.notEqual(bad.status, 0, bad.output);
+    assert.match(bad.output, /must look like provider\/model-id/);
+    assert.deepEqual(fs.readdirSync(targetConfigDir), []);
+  }
+  const good = runBootstrap(targetConfigDir, ['-Model', 'p/main', '-AgentModel', 'searcher=p/small#low,reviewer=p/big']);
   assert.equal(good.status, 0, good.output);
   const config = readJson(path.join(targetConfigDir, 'opencode.json'));
   assert.equal(config.model, 'p/main');
-  assert.equal(config.agent.searcher.model, 'p/small');
-  assert.equal(config.agent.reviewer.model, 'p/big');
-  assert.doesNotMatch(good.output, /set the model in opencode\.json/);
+  assert.equal(config.agents.searcher.model, 'p/small#low');
+  assert.equal(config.agents.reviewer.model, 'p/big');
+  assert.ok(!('agent' in config));
+  assert.doesNotMatch(good.output, /choose the model in OpenCode Desktop/);
 });
 
 test('bootstrap leaves an opencode.json with comments alone and reports it', { skip: noPwsh }, () => {
@@ -297,19 +319,19 @@ test('bootstrap asks only for the secret values this PC has not set, and never p
   const secretValue = `value-${suffix}`;
   const repoDir = newMinimalRepo('secret-repo', {
     secretEnvKeys: [setKey, missingKey],
-    secretConfigKeys: ['mcp.custom.headers.Authorization', 'mcp.other.environment.TOKEN'],
+    secretConfigKeys: ['mcp.servers.custom.headers.Authorization', 'mcp.servers.other.environment.TOKEN'],
   });
   const targetConfigDir = newConfigDir('secret-config');
   // this PC has one config value set already (the second path stays unset)
-  fs.writeFileSync(path.join(targetConfigDir, 'opencode.json'), `${JSON.stringify({ mcp: { custom: { headers: { Authorization: secretValue } } } })}\n`);
+  fs.writeFileSync(path.join(targetConfigDir, 'opencode.json'), `${JSON.stringify({ mcp: { servers: { custom: { type: 'remote', url: 'https://x.example', headers: { Authorization: secretValue } } } } })}\n`);
   // the second run leaves opencode.json unchanged and must still name what is missing
   for (const run of ['first', 'second']) {
     const result = runBootstrapFrom(repoDir, targetConfigDir, { [setKey]: secretValue });
     assert.equal(result.status, 0, `${run}: ${result.output}`);
     assert.match(result.output, new RegExp(`set the user environment variable "${missingKey}"`), `${run}: ${result.output}`);
     assert.doesNotMatch(result.output, new RegExp(`environment variable "${setKey}"`), `${run}: ${result.output}`);
-    assert.match(result.output, /set "mcp\.other\.environment\.TOKEN" in opencode\.json/, `${run}: ${result.output}`);
-    assert.doesNotMatch(result.output, /mcp\.custom\.headers\.Authorization/, `${run}: ${result.output}`);
+    assert.match(result.output, /set "mcp\.servers\.other\.environment\.TOKEN" in opencode\.json/, `${run}: ${result.output}`);
+    assert.doesNotMatch(result.output, /mcp\.servers\.custom\.headers\.Authorization/, `${run}: ${result.output}`);
     assert.ok(!result.output.includes(secretValue), `${run}: a secret value was printed`);
   }
 });
@@ -359,40 +381,49 @@ test('the PATH refresh after installs keeps the session\'s own entries and adds 
   assert.equal(result.output.trim(), 'C:\\session-only;C:\\both;C:\\new-install');
 });
 
-// pwsh.exe's full path from the real PATH, for runs that replace PATH.
+// pwsh.exe's full path from the real PATH, for runs that replace PATH. lstat, not existsSync: the Microsoft Store
+// PowerShell is an app execution alias in WindowsApps, a reparse point existsSync reports as missing.
 function pwshPath() {
   for (const folder of (process.env.PATH || process.env.Path || '').split(path.delimiter)) {
     const candidate = path.join(folder, 'pwsh.exe');
-    if (folder && fs.existsSync(candidate)) return candidate;
+    if (folder && fs.lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
   }
   return 'pwsh';
 }
 
-// The CLI step with fake programs first on PATH (and no other opencode or npm): .cmd files that print a version.
-function cliStepOutput(files, extraArgs = []) {
+// The OpenCode step with fake programs first on PATH (and no other opencode): .cmd files that print a version, and a
+// scratch LOCALAPPDATA that holds a stand-in for OpenCode Desktop's bundled CLI when `desktop` is set.
+function openCodeStepOutput(files, { desktop = false } = {}) {
   const binDir = newConfigDir(`fake-bin-${crypto.randomBytes(3).toString('hex')}`);
   for (const [name, lines] of Object.entries(files)) fs.writeFileSync(path.join(binDir, name), ['@echo off', ...lines, ''].join('\r\n'));
-  const targetConfigDir = newConfigDir(`cli-config-${crypto.randomBytes(3).toString('hex')}`);
+  const localAppData = newConfigDir(`local-app-data-${crypto.randomBytes(3).toString('hex')}`);
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, PATH: `${binDir};${systemRoot}\\System32` };
+  if (desktop) {
+    const resources = path.join(localAppData, 'Programs', '@opencodedesktop', 'resources');
+    fs.mkdirSync(resources, { recursive: true });
+    // any small program stands in: the step only needs the file and reads the first line it prints
+    fs.copyFileSync(path.join(systemRoot, 'System32', 'whoami.exe'), path.join(resources, 'opencode-cli.exe'));
+  }
+  const targetConfigDir = newConfigDir(`cli-config-${crypto.randomBytes(3).toString('hex')}`);
+  const env = { ...process.env, TEMP: tempDir, TMP: tempDir, LOCALAPPDATA: localAppData, PATH: `${binDir};${systemRoot}\\System32` };
   const args = [...PWSH_ARGS, '-File', path.join(REPO_DIR, 'bootstrap.ps1'), '-ConfigDir', targetConfigDir, '-Set', 'Essentials',
-    '-SkipToolkit', '-DryRun', ...extraArgs];
+    '-SkipToolkit', '-DryRun'];
   const result = spawnSync(pwshPath(), args, { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS, cwd: REPO_DIR });
   return `${result.stdout || ''}${result.stderr || ''}`;
 }
 
-test('bootstrap: the CLI step installs opencode-ai 1.x with npm (dry run), keeps a present 1.x and warns about 2.x', { skip: noPwsh }, () => {
-  const missing = cliStepOutput({ 'npm.cmd': ['exit /b 0'] });
-  assert.match(missing, /--- OpenCode CLI\r?\ndry-run: npm install -g opencode-ai@1\.19\.5/);
-  const pinned = cliStepOutput({ 'npm.cmd': ['exit /b 0'] }, ['-OpenCodeVersion', '1.20.0']);
-  assert.match(pinned, /dry-run: npm install -g opencode-ai@1\.20\.0/);
-  const noNpm = cliStepOutput({});
-  assert.match(noNpm, /install the OpenCode CLI once Node\.js is on PATH[^\r\n]*opencode-ai@1\.19\.5/);
-  const present = cliStepOutput({ 'opencode.cmd': ['echo 1.19.5'], 'npm.cmd': ['exit /b 0'] });
-  assert.match(present, /present: opencode 1\.19\.5/);
-  assert.doesNotMatch(present, /npm install -g/);
-  const two = cliStepOutput({ 'opencode.cmd': ['echo 2.2.7'] });
-  assert.match(two, /opencode 2\.2\.7 is not a 1\.x release/);
+test('bootstrap: the OpenCode step installs OpenCode Desktop (dry run), keeps a present one and reports an OpenCode 1 CLI', { skip: noPwsh }, () => {
+  const missing = openCodeStepOutput({});
+  assert.match(missing, /--- OpenCode\r?\ndry-run: winget install -e --id Anomaly\.OpenCode\.Desktop/);
+  const present = openCodeStepOutput({}, { desktop: true });
+  assert.match(present, /present: OpenCode Desktop/);
+  assert.doesNotMatch(present, /winget install/);
+  const oldCli = openCodeStepOutput({ 'opencode.cmd': ['echo 1.19.5'] }, { desktop: true });
+  assert.match(oldCli, /present: opencode 1\.19\.5/);
+  assert.match(oldCli, /is OpenCode 1\.19\.5, which rejects this repo's OpenCode 2 config: remove it \(npm uninstall -g opencode-ai\)/);
+  const newCli = openCodeStepOutput({ 'opencode.cmd': ['echo opencode v2.0.29'] }, { desktop: true });
+  assert.match(newCli, /present: opencode 2\.0\.29/);
+  assert.doesNotMatch(newCli, /which rejects/);
 });
 
 test('sync.ps1 -DryRun lists its plan and changes nothing in the repo', { skip: noPwsh }, () => {

@@ -77,8 +77,8 @@ check it has each line before launching — these are the ones that went missing
 - Create worktrees yourself or let each helper do it:
   `node "$HOME/.config/opencode/skills/parallel-helpers/scripts/worktree.mjs" add --repo <repo> --name <wt-folder> --branch <branch> --node-modules copy|junction|none`.
   Use `copy` when the helper must build or run a server, `junction` for typecheck/lint/test only.
-- Launch all independent helpers **in one message** (`task` calls in one message run in parallel). Prompt template:
-  `reference.md` → "Helper prompt". The `task` tool has no worktree isolation of its own (an isolation option elsewhere would create a second,
+- Launch all independent helpers **in one message** (`subagent` calls in one message run in parallel). Prompt template:
+  `reference.md` → "Helper prompt". The `subagent` tool has no worktree isolation of its own (an isolation option elsewhere would create a second,
   auto-named worktree and the helper would edit the wrong tree): give each helper its worktree path in the brief.
 - Work with no contract that needs other parts' code (e.g. a refactor of files they change) starts after they merge.
 

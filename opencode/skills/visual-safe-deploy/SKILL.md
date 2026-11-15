@@ -23,7 +23,7 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
 1. **Prepare in a worktree**, never in the production checkout (the profile's worktree command, or
    `node "$HOME/.config/opencode/skills/parallel-helpers/scripts/worktree.mjs" add … --node-modules copy`). Apply the change
    (or the engine upgrade by the profile's method). Run the project's checks.
-2. **Build** (profile command), then serve the output in a terminal the owner starts (the bash tool waits for a command to end, so it cannot keep a server running; the pre-bash guard refuses it), never a background shell; the command is:
+2. **Build** (profile command), then serve the output in a terminal the owner starts (the shell tool waits for a command to end, so it cannot keep a server running; the pre-bash guard refuses it), never a background shell; the command is:
    `node "$HOME/.config/opencode/skills/visual-safe-deploy/scripts/serve-static.mjs" --root <out> --port <free port> [--root-redirect /el]`
 3. **Compare** every sitemap page at the profile widths (default 1280 and 390):
    ```

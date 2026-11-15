@@ -203,7 +203,7 @@ Invoke-Step 'browser-profiles folder' {
     New-Item -ItemType Directory -Force "$env:TEMP\claude\browser-profiles" | Out-Null
 }
 
-# MCP servers are switched on per project (opencode.json mcp, enabled) when first needed, never here.
+# MCP servers are switched on per project (opencode.json mcp.servers.<name>.disabled: false) when first needed, never here.
 if ($Failures.Count -gt 0) {
     Write-Output "FAILED STEPS ($($Failures.Count)):"
     $Failures | ForEach-Object { Write-Output "  $_" }

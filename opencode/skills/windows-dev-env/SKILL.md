@@ -43,7 +43,7 @@ there a system Chrome. Write the profile and continue.
   root, the home folder, a main repo checkout and a folder holding the cwd; exit 1 = something refused or still
   there. Never leave your shell's cwd inside a folder you remove.
 - **Servers:** one dev server per checkout; never `build` in a checkout while its dev server or production server
-  runs (the build replaces files under it). Servers are started by the owner in their own terminal (the bash tool cannot keep one running); worktree dev servers need cwd inside
+  runs (the build replaces files under it). Servers are started by the owner in their own terminal (the shell tool cannot keep one running); worktree dev servers need cwd inside
   the worktree.
 - **Headless Chrome:** playwright-core loaded with `createRequire` from the npm cache (`npx playwright --version`
   caches it) + `executablePath` of the system Chrome; no browser download. The in-app browser pane pauses animations

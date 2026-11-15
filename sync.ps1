@@ -6,8 +6,8 @@ Copies the live OpenCode config (~/.config/opencode) into this repo's opencode/ 
 Run it on the PC whose config is the source of truth, then review `git status` and commit.
 No secret reaches the repo: values of opencode.json mcp headers/environment and of env.json whose name or value looks
 secret are left out (their names go to opencode/opencode.meta.json), the per-PC keys (model, small_model, provider,
-enabled_providers, disabled_providers, username and each agent's model and variant) are left out, and this PC's config-dir path is
-replaced by the tokens <CFG> and <CFGW>.
+providers, enabled_providers, disabled_providers, username, shell and each agent's model and variant) are left out, and this
+PC's config-dir path is replaced by the tokens <CFG> and <CFGW>.
 Never copied: auth.json and every other file of OpenCode's data folder (it is not in the config dir), node_modules,
 package.json and bun.lock (OpenCode's own plugin installs), rules/machine.md, pc-profile.json, repo-files.json, *.bak-* files.
 .EXAMPLE
@@ -54,9 +54,11 @@ $ReferencePattern = '\{(env|file):[^}]*\}'
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
 # Per-PC keys of opencode.json: providers and models differ on every PC (credentials are in OpenCode's data folder),
-# and username is the person.
-$NonPortableTopLevelKeys = @('model', 'small_model', 'provider', 'enabled_providers', 'disabled_providers', 'username')
+# username is the person, and shell is this PC's Git Bash path (bootstrap.ps1 writes it). OpenCode 2 names agents
+# `agents` (OpenCode 1: `agent`); a model there carries its variant as provider/model#variant.
+$NonPortableTopLevelKeys = @('model', 'small_model', 'provider', 'providers', 'enabled_providers', 'disabled_providers', 'username', 'shell')
 $NonPortableAgentKeys = @('model', 'variant')
+$AgentMapKeys = @('agents', 'agent')
 
 $ConfigDirAsGiven = $ConfigDir.TrimEnd('\', '/')
 $ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
@@ -190,30 +192,43 @@ function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List
     }
 }
 
+# The server map of an opencode.json: mcp.servers in OpenCode 2, the mcp map itself in OpenCode 1; $null without one.
+function Get-McpServerMap($Config) {
+    if ($Config -isnot [System.Collections.IDictionary] -or $Config['mcp'] -isnot [System.Collections.IDictionary]) { return $null }
+    if ($Config['mcp'].Contains('servers')) {
+        if ($Config['mcp']['servers'] -is [System.Collections.IDictionary]) { return $Config['mcp']['servers'] }
+        return $null
+    }
+    return $Config['mcp']
+}
+
 # The opencode.json text sync writes (per-PC keys and secret-looking values left out, paths as tokens) and the dotted
 # paths of the values it left out; $null without a live opencode.json.
 function Get-PortableConfig {
     if (-not (Test-Path -LiteralPath $LiveConfigPath)) { return $null }
     $config = Get-Content -LiteralPath $LiveConfigPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
     foreach ($key in $NonPortableTopLevelKeys) { $config.Remove($key) }
-    if ($config.Contains('agent') -and $config['agent'] -is [System.Collections.IDictionary]) {
-        foreach ($agentName in @($config['agent'].Keys)) {
-            $agent = $config['agent'][$agentName]
+    foreach ($mapKey in $AgentMapKeys) {
+        if (-not $config.Contains($mapKey) -or $config[$mapKey] -isnot [System.Collections.IDictionary]) { continue }
+        foreach ($agentName in @($config[$mapKey].Keys)) {
+            $agent = $config[$mapKey][$agentName]
             if ($agent -is [System.Collections.IDictionary]) { foreach ($key in $NonPortableAgentKeys) { $agent.Remove($key) } }
-            if ($agent -is [System.Collections.IDictionary] -and $agent.Count -eq 0) { $config['agent'].Remove($agentName) }
+            if ($agent -is [System.Collections.IDictionary] -and $agent.Count -eq 0) { $config[$mapKey].Remove($agentName) }
         }
-        if ($config['agent'].Count -eq 0) { $config.Remove('agent') }
+        if ($config[$mapKey].Count -eq 0) { $config.Remove($mapKey) }
     }
     $secretPaths = [System.Collections.Generic.List[string]]::new()
-    if ($config.Contains('mcp') -and $config['mcp'] -is [System.Collections.IDictionary]) {
-        foreach ($serverName in @($config['mcp'].Keys)) {
-            $server = $config['mcp'][$serverName]
+    $servers = Get-McpServerMap $config
+    if ($servers) {
+        $prefix = if ($config['mcp'].Contains('servers')) { 'mcp.servers' } else { 'mcp' }
+        foreach ($serverName in @($servers.Keys)) {
+            $server = $servers[$serverName]
             if ($server -isnot [System.Collections.IDictionary]) { continue }
             foreach ($mapName in @('headers', 'environment')) {
                 if (-not $server.Contains($mapName) -or $server[$mapName] -isnot [System.Collections.IDictionary]) { continue }
                 foreach ($name in @(Get-SecretName $server[$mapName])) {
                     $server[$mapName].Remove($name)
-                    $secretPaths.Add("mcp.$serverName.$mapName.$name")
+                    $secretPaths.Add("$prefix.$serverName.$mapName.$name")
                 }
                 if ($server[$mapName].Count -eq 0) { $server.Remove($mapName) }
             }
@@ -268,11 +283,15 @@ function Merge-RepoMcp($Live, $Repo) {
 function Merge-RepoConfig($Portable) {
     $repo = Read-RepoJson 'opencode.json'
     if ($repo -isnot [System.Collections.IDictionary]) { return }
-    if ($repo['mcp'] -is [System.Collections.IDictionary]) {
-        $live = if ($Portable['mcp'] -is [System.Collections.IDictionary]) { $Portable['mcp'] } else { [ordered]@{} }
-        $merged = Merge-RepoMcp $live $repo['mcp']
-        if ($merged.Count -gt 0) { $Portable['mcp'] = $merged }
-    }
+    $repoServers = Get-McpServerMap $repo
+    if (-not $repoServers) { return }
+    $liveServers = Get-McpServerMap $Portable
+    if (-not $liveServers) { $liveServers = [ordered]@{} }
+    $merged = Merge-RepoMcp $liveServers $repoServers
+    if ($merged.Count -eq 0) { return }
+    # A live OpenCode 1 map (servers directly under mcp) is written in the OpenCode 2 shape, like the repo copy.
+    if ($Portable['mcp'] -isnot [System.Collections.IDictionary] -or -not $Portable['mcp'].Contains('servers')) { $Portable['mcp'] = [ordered]@{} }
+    $Portable['mcp']['servers'] = $merged
 }
 
 function Export-Config($Export) {

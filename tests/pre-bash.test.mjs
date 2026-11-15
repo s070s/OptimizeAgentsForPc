@@ -125,9 +125,9 @@ function patternMatches(pattern, command) {
   return new RegExp('^' + source + (pattern.endsWith(' *') ? '( .*)?' : '') + '$').test(command);
 }
 
-test('opencode.json bash deny patterns leave the read-only git stash list and show to the hook', () => {
+test('opencode.json shell deny rules leave the read-only git stash list and show to the hook', () => {
   const config = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'opencode', 'opencode.json'), 'utf8'));
-  const denyPatterns = Object.entries(config.permission.bash).filter(([, action]) => action === 'deny').map(([pattern]) => pattern);
+  const denyPatterns = config.permissions.filter(rule => rule.action === 'shell' && rule.effect === 'deny').map(rule => rule.resource);
   assert.ok(denyPatterns.length > 0, 'the config denies the destructive git forms');
   for (const command of ['git stash list', 'git stash show -p']) {
     assert.deepEqual(denyPatterns.filter(pattern => patternMatches(pattern, command)), [], command);

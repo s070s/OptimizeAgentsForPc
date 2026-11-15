@@ -36,7 +36,7 @@
     { "id": "terminal-for-you", "title": "Terminal tools for you (not for the agent)" }
   ],
   "tools": [
-    { "id": "git", "tier": "essential", "kind": "winget", "package": "Git.Git", "groups": ["git-repo"], "why": "version control and Git Bash, which runs the bash tool" },
+    { "id": "git", "tier": "essential", "kind": "winget", "package": "Git.Git", "groups": ["git-repo"], "why": "version control and Git Bash, which runs the shell tool" },
     { "id": "pwsh", "tier": "essential", "kind": "winget", "package": "Microsoft.PowerShell", "groups": ["shell-automation"], "why": "PowerShell 7, the default shell and the scripts' runtime" },
     { "id": "gh", "tier": "essential", "kind": "winget", "package": "GitHub.cli", "groups": ["devops"], "why": "GitHub PRs, CI logs and checks" },
     { "id": "ripgrep", "tier": "essential", "kind": "winget", "package": "BurntSushi.ripgrep.MSVC", "groups": ["git-repo"], "why": "content search; the hooks send grep/findstr here" },
@@ -462,8 +462,8 @@
     { "id": "delta", "tier": "optional", "kind": "winget", "package": "dandavison.delta", "groups": ["terminal-for-you"], "why": "readable git diffs, for you (also set as git's pager)" }
   ],
   "mcp": [
-    { "id": "playwright", "tier": "essential", "enabled": false, "why": "browser checks of web apps (Playwright MCP); disabled until a project enables it" },
-    { "id": "microsoft-docs", "tier": "optional", "enabled": false, "groups": ["dotnet"], "why": "Microsoft and Azure documentation search (remote MCP server)" },
-    { "id": "github", "tier": "optional", "enabled": false, "groups": ["devops"], "why": "GitHub MCP server; stays disabled (needs a token in GITHUB_MCP_TOKEN), gh covers GitHub" }
+    { "id": "playwright", "tier": "essential", "disabled": true, "why": "browser checks of web apps (Playwright MCP); disabled until a project enables it" },
+    { "id": "microsoft-docs", "tier": "optional", "disabled": true, "groups": ["dotnet"], "why": "Microsoft and Azure documentation search (remote MCP server)" },
+    { "id": "github", "tier": "optional", "disabled": true, "groups": ["devops"], "why": "GitHub MCP server; stays disabled (needs a token in GITHUB_MCP_TOKEN), gh covers GitHub" }
   ]
 }

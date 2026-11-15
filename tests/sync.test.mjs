@@ -100,11 +100,13 @@ test('sync: leaves secrets out of mcp headers and environment, keeps {env:} refe
   writeLive(scratch, 'opencode.json', {
     $schema: 'https://opencode.ai/config.json',
     mcp: {
-      github: {
-        type: 'remote', url: 'https://example.com/mcp', enabled: false,
-        headers: { Authorization: 'Bearer {env:GITHUB_MCP_TOKEN}', 'X-Api-Key': 'literal-by-name', 'X-Token-Value': literalToken, 'X-Region': 'eu' },
+      servers: {
+        github: {
+          type: 'remote', url: 'https://example.com/mcp', disabled: true,
+          headers: { Authorization: 'Bearer {env:GITHUB_MCP_TOKEN}', 'X-Api-Key': 'literal-by-name', 'X-Token-Value': literalToken, 'X-Region': 'eu' },
+        },
+        local: { type: 'local', command: ['x'], environment: { MY_SECRET: 'abc', MODE: 'fast', LONG: 'f3a9'.repeat(10) } },
       },
-      local: { type: 'local', command: ['x'], environment: { MY_SECRET: 'abc', MODE: 'fast', LONG: 'f3a9'.repeat(10) } },
     },
     custom_note: `see ${literalToken}`,
   });
@@ -113,26 +115,28 @@ test('sync: leaves secrets out of mcp headers and environment, keeps {env:} refe
   const text = fs.readFileSync(path.join(scratch.repoOpencode, 'opencode.json'), 'utf8');
   assert.ok(!text.includes(literalToken) && !text.includes('literal-by-name') && !text.includes('abc'), 'a secret reached the repo');
   const config = JSON.parse(text);
-  assert.deepEqual(config.mcp.github.headers, { Authorization: 'Bearer {env:GITHUB_MCP_TOKEN}', 'X-Region': 'eu' });
-  assert.deepEqual(config.mcp.local.environment, { MODE: 'fast' });
+  assert.deepEqual(config.mcp.servers.github.headers, { Authorization: 'Bearer {env:GITHUB_MCP_TOKEN}', 'X-Region': 'eu' });
+  assert.deepEqual(config.mcp.servers.local.environment, { MODE: 'fast' });
   assert.ok(!('custom_note' in config));
   const meta = readJson(path.join(scratch.repoOpencode, 'opencode.meta.json'));
-  assert.deepEqual(meta.secretConfigKeys, ['custom_note', 'mcp.github.headers.X-Api-Key', 'mcp.github.headers.X-Token-Value',
-    'mcp.local.environment.LONG', 'mcp.local.environment.MY_SECRET']);
+  assert.deepEqual(meta.secretConfigKeys, ['custom_note', 'mcp.servers.github.headers.X-Api-Key', 'mcp.servers.github.headers.X-Token-Value',
+    'mcp.servers.local.environment.LONG', 'mcp.servers.local.environment.MY_SECRET']);
 });
 
-test('sync: leaves out the per-PC keys (model, providers, each agent\'s model and variant) and keeps the rest', { skip: noPwsh }, () => {
+test('sync: leaves out the per-PC keys (model, providers, shell, each agent\'s model and variant) and keeps the rest', { skip: noPwsh }, () => {
   const scratch = newCase();
   writeLive(scratch, 'opencode.json', {
     model: 'p/main', small_model: 'p/small', provider: { p: { options: { apiKey: 'x' } } },
-    enabled_providers: ['p'], disabled_providers: ['q'], username: 'someone',
-    agent: { searcher: { model: 'p/s', variant: 'low' }, reviewer: { model: 'p/r', steps: 40 }, build: { steps: 10 } },
-    autoupdate: 'notify',
+    providers: { p: { settings: { baseURL: 'https://p.example' } } },
+    enabled_providers: ['p'], disabled_providers: ['q'], username: 'someone', shell: 'C:\\Program Files\\Git\\bin\\bash.exe',
+    agents: { searcher: { model: 'p/s#low' }, reviewer: { model: 'p/r#high', steps: 40 }, build: { steps: 10 } },
+    agent: { implementer: { model: 'p/i', variant: 'medium' } },
+    update: 'notify',
   });
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(scratch.repoOpencode, 'opencode.json'));
-  assert.deepEqual(config, { agent: { reviewer: { steps: 40 }, build: { steps: 10 } }, autoupdate: 'notify' });
+  assert.deepEqual(config, { agents: { reviewer: { steps: 40 }, build: { steps: 10 } }, update: 'notify' });
 });
 
 test('sync: the config dir becomes a token in object keys too', { skip: noPwsh }, () => {
@@ -142,6 +146,10 @@ test('sync: the config dir becomes a token in object keys too', { skip: noPwsh }
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   assert.deepEqual(readJson(path.join(scratch.repoOpencode, 'opencode.json')), { permission: { external_directory: { '<CFG>/cache/*': 'allow' } } });
+  writeLive(scratch, 'opencode.json', { permissions: [{ action: 'external_directory', resource: `${forward}/cache/*`, effect: 'allow' }] });
+  const second = runSync(scratch, ['-Force']);
+  assert.equal(second.status, 0, second.output);
+  assert.deepEqual(readJson(path.join(scratch.repoOpencode, 'opencode.json')), { permissions: [{ action: 'external_directory', resource: '<CFG>/cache/*', effect: 'allow' }] });
 });
 
 test('sync: replaces the config dir by tokens only as a whole path, not inside a sibling path', { skip: noPwsh }, () => {
@@ -253,23 +261,24 @@ function writeLeanPcCase(scratch, repoConfig) {
 
 test('sync: keeps the repo\'s mcp entries for inventory servers this PC did not choose, in the repo\'s order', { skip: noPwsh }, () => {
   const scratch = newCase();
-  const server = name => ({ type: 'remote', url: `https://${name}.example`, enabled: false });
-  writeLeanPcCase(scratch, { mcp: { 'tool-b': server('b'), 'tool-a': server('a'), 'gone-elsewhere': server('gone') } });
-  writeLive(scratch, 'opencode.json', { mcp: { 'new-one': server('new'), 'tool-a': { ...server('a'), enabled: true } } });
+  const server = name => ({ type: 'remote', url: `https://${name}.example`, disabled: true });
+  writeLeanPcCase(scratch, { mcp: { servers: { 'tool-b': server('b'), 'tool-a': server('a'), 'gone-elsewhere': server('gone') } } });
+  writeLive(scratch, 'opencode.json', { mcp: { servers: { 'new-one': server('new'), 'tool-a': { ...server('a'), disabled: false } } } });
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(scratch.repoOpencode, 'opencode.json'));
-  assert.deepEqual(Object.entries(config.mcp).map(([name, entry]) => [name, entry.enabled]),
-    [['tool-b', false], ['tool-a', true], ['new-one', false]]);
+  assert.deepEqual(Object.entries(config.mcp.servers).map(([name, entry]) => [name, entry.disabled]),
+    [['tool-b', true], ['tool-a', false], ['new-one', true]]);
 });
 
-test('sync: keeps a PC\'s own pattern order in permission maps', { skip: noPwsh }, () => {
+test('sync: keeps a PC\'s own rule order in the permissions list', { skip: noPwsh }, () => {
   const scratch = newCase();
-  writeLive(scratch, 'opencode.json', { permission: { bash: { '*': 'allow', 'git push *': 'ask', 'mine *': 'deny' } } });
+  const rule = (resource, effect) => ({ action: 'shell', resource, effect });
+  writeLive(scratch, 'opencode.json', { permissions: [rule('*', 'allow'), rule('git push *', 'ask'), rule('mine *', 'deny')] });
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(scratch.repoOpencode, 'opencode.json'));
-  assert.deepEqual(Object.keys(config.permission.bash), ['*', 'git push *', 'mine *']);
+  assert.deepEqual(config.permissions.map(entry => entry.resource), ['*', 'git push *', 'mine *']);
 });
 
 test('sync: -DryRun lists what it would write and writes nothing', { skip: noPwsh }, () => {

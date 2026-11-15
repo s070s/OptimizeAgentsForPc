@@ -5,7 +5,7 @@ description: "Test, analyze, profile and speed up an app with its stack's tools 
 
 Every build, test, profile and benchmark run below is a heavy job: `node ~/.config/opencode/scripts/heavy.mjs -- <cmd>` (it
 runs at below-normal priority, so baseline and later runs share the same conditions; keep the PC otherwise idle).
-Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: ask the owner to start them in their own terminal (the bash tool cannot keep one running), never a shell, and stop them by PID when done.
+Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: ask the owner to start them in their own terminal (the shell tool cannot keep one running), never a shell, and stop them by PID when done.
 
 1. Plan: `node "$HOME/.config/opencode/skills/optimize-performance/scripts/plan.mjs" <project folder>`. It prints each stack it finds, the tech guides
    to read, the command per role (tests, coverage, analyze, security, cpu, memory, benchmark, load, page) of the first
