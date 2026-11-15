@@ -1,0 +1,90 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": "notify",
+  "share": "disabled",
+  "instructions": [
+    "<CFG>/rules/machine.md"
+  ],
+  "permission": {
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
+      "*.envrc": "deny",
+      "*mise.local.toml": "deny"
+    },
+    "edit": "allow",
+    "webfetch": "allow",
+    "external_directory": {
+      "*": "ask",
+      "*/Temp/claude/*": "allow"
+    },
+    "bash": {
+      "*": "allow",
+      "git checkout -- *": "deny",
+      "git clean": "deny",
+      "git clean *": "deny",
+      "git reset --hard*": "deny",
+      "git push": "ask",
+      "git push *": "ask",
+      "git branch -D *": "ask",
+      "git branch -d *": "ask",
+      "git branch --delete *": "ask",
+      "gh pr merge *": "ask",
+      "mise use *": "ask",
+      "npm install": "ask",
+      "npm install *": "ask",
+      "npm i *": "ask",
+      "npm ci": "ask",
+      "npm ci *": "ask",
+      "npm add *": "ask",
+      "pnpm install": "ask",
+      "pnpm install *": "ask",
+      "pnpm add *": "ask",
+      "yarn install": "ask",
+      "yarn add *": "ask",
+      "bun install": "ask",
+      "bun install *": "ask",
+      "bun add *": "ask",
+      "pip install *": "ask",
+      "pip3 install *": "ask",
+      "python -m pip install *": "ask",
+      "uv add *": "ask",
+      "uv pip install *": "ask",
+      "rm *": "ask",
+      "del *": "ask",
+      "erase *": "ask",
+      "rd *": "ask",
+      "ri *": "ask",
+      "rmdir *": "ask",
+      "Remove-Item *": "ask",
+      "fd *-x*": "ask",
+      "fd *-X*": "ask",
+      "fd *--exec*": "ask",
+      "rg *--pre*": "ask",
+      "git diff *--output*": "ask",
+      "git log *--output*": "ask",
+      "git show *--output*": "ask",
+      "git format-patch *--output*": "ask"
+    }
+  },
+  "mcp": {
+    "playwright": {
+      "type": "local",
+      "command": ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"],
+      "enabled": false
+    },
+    "microsoft-docs": {
+      "type": "remote",
+      "url": "https://learn.microsoft.com/api/mcp",
+      "enabled": false
+    },
+    "github": {
+      "type": "remote",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer {env:GITHUB_MCP_TOKEN}" },
+      "enabled": false
+    }
+  }
+}
