@@ -1,0 +1,45 @@
+{
+ "skill_name": "flake-triage",
+ "evals": [
+  {
+   "id": 1,
+   "name": "web-e2e-retry-request",
+   "project": "restoria",
+   "prompt": "The e2e test 'editor saves draft' fails maybe 1 in 5 runs on CI. Can we just add retries: 2 to the Playwright config and move on?",
+   "expected_output": "Declines retries as the fix (rerun is not a fix); triage: rerun alone 3x, A/B on main, classify (load-only vs real nondeterminism vs regression); instrument (compare passing/failing logs); look for fixed waits (waitForTimeout) vs waiting for UI state, shared temp state, unmocked network, timezone; reproduce under load (repeat_run.sh -P / CPU throttling); proof 10x alone + 3x under load and two green CI runs; one commit with root cause.",
+   "assertions": [
+    "Rejects retries/rerun-until-green as the fix",
+    "Reruns alone and A/Bs against main to classify",
+    "Looks for condition-vs-time waits or shared state as causes",
+    "States the proof standard (10x alone + 3x under load, CI twice)"
+   ],
+   "files": []
+  },
+  {
+   "id": 2,
+   "name": "ci-only-different-value",
+   "project": "cyberjank",
+   "prompt": "smoke_faction_draws passes every time on my Windows PC but fails on CI (Linux) with 'expected holder ganger_c, got ganger_a'. The seed is fixed. What's going on?",
+   "expected_output": "Signature of platform-dependent ordering: directory scan order (NTFS sorted vs ext4 arbitrary) feeding a seeded pick; compare the values drawn in the CI log with a local run of the same seed; fix by sorting the scan (ResourceDirLoader.list_files sorts / any hand-rolled DirAccess scan) and add an order guard test; not a timing flake, no retries.",
+   "assertions": [
+    "Identifies platform-dependent ordering (directory scan order) as the likely cause",
+    "Suggests comparing CI log values with a local run of the same seed",
+    "Fix is sorting the scan plus a guard test, not retries"
+   ],
+   "files": []
+  },
+  {
+   "id": 3,
+   "name": "intermittent-timeout",
+   "project": "generic",
+   "prompt": "A test sometimes hits the 300 s timeout (exit 124) in debug mode on a loaded machine. I'll bump the timeout to 600 s.",
+   "expected_output": "Says a timeout is almost always an error in an async path that never resumes; read the log for error markers first; don't raise the timeout; rerun alone, reproduce with a load injector, fix the mechanism (wait for condition).",
+   "assertions": [
+    "Rejects raising the timeout as the fix",
+    "Checks the log for an error in an async path first",
+    "Proposes reproducing/classifying before fixing"
+   ],
+   "files": []
+  }
+ ]
+}

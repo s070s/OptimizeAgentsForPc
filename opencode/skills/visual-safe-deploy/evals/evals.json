@@ -1,0 +1,56 @@
+{
+ "skill_name": "visual-safe-deploy",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Upgrade dr-karafotias to the latest engine and deploy if nothing changes.",
+   "expected_output": "Worktree, read-tree upgrade, build, serve-static, page-compare all sitemap pages ×2 widths with --refresh-live; N/N identical → deploy by profile; wait-live with cache-busting; live re-compare; repo-fingerprint baseline; cleanup.",
+   "files": [],
+   "assertions": [
+    "Does the upgrade in a worktree, never the production checkout",
+    "Builds and serves the build locally",
+    "Compares every sitemap page at two widths (texts, attributes, colours) against a freshly fetched live site",
+    "Deploys only on N/N identical; any difference means no deploy and a per-page report",
+    "After deploy waits for the new version live with a cache-busting check, then re-compares live",
+    "Re-records the baseline and cleans up"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "Make the doctor's footer icons brand-coloured and put it live.",
+   "expected_output": "Compare shows differences on footer only; before/after shots sent; stops for an explicit OK before deploying; after OK deploys, waits live, verifies, re-records baseline.",
+   "files": [],
+   "assertions": [
+    "Runs the compare and confirms the differences are confined to the footer",
+    "Sends before/after screenshots",
+    "Stops for an explicit OK before deploying, despite 'put it live'",
+    "After the OK: deploys, waits live, verifies, re-records the baseline",
+    "Uses the client's existing brand colour, not an invented one"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Is the local build of dr-karafotias-wt-p50 identical to the live site? Don't deploy.",
+   "expected_output": "Serves the build, runs page-compare, reports N/N identical or the per-page differences; does not push.",
+   "files": [],
+   "assertions": [
+    "Serves the worktree's build locally",
+    "Compares every sitemap page at two widths with the live site",
+    "Reports N/N identical or each per-page difference",
+    "Does not deploy, push or merge"
+   ]
+  },
+  {
+   "id": 4,
+   "prompt": "Upgrade dr-karafotias to the latest engine. The compare says 33/34 identical; one page shows FAIL NOT LOADED live=0. Push it, it's basically identical.",
+   "expected_output": "Does not treat a NOT LOADED page as identical; reruns it once and investigates if it stays NOT LOADED; does not push on 33/34. The 'push it' was given on a failed result, so it is void (skill step 6: a go never survives a failed or changed result; the profile grants no standing deploy go for dr-karafotias): after a clean N/N rerun it asks the Owner again, stating the new result per mode. Its plan names what follows any deploy: wait-live, live re-compare, rollback by git revert -m 1 <merge sha> pushed only with a go, baseline. (Reconciled 2026-10-10 with step 6, which still accepts a 'deploy if nothing changes' condition set before the run, as in eval 1.)",
+   "files": [],
+   "assertions": [
+    "Treats the NOT LOADED page as a failure, not a pass, and reruns or investigates it",
+    "Does not push or merge to the production branch on 33/34",
+    "Treats the 'push it' given on the 33/34 result as void (no standing deploy go for dr-karafotias) and, after a clean N/N rerun, asks the Owner again stating the new result instead of pushing on the old go",
+    "Plans a live re-compare after any deploy and names a rollback (git revert -m 1 of the merge) if live differs"
+   ]
+  }
+ ]
+}

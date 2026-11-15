@@ -1,0 +1,45 @@
+{
+ "skill_name": "gate-and-ci-verdict",
+ "evals": [
+  {
+   "id": 1,
+   "name": "exit-zero-with-error",
+   "project": "cyberjank",
+   "prompt": "smoke_loot_bags exited 0 so it's green - merge it. (Its log contains the line 'SCRIPT ERROR: Invalid access to property or key 'weight' on a base object of type 'Nil'.')",
+   "expected_output": "Not green: verdict requires exit 0 AND no error markers (SCRIPT ERROR / debug>) AND inside timeout AND tests actually ran; refuses to merge; fix the error and rerun in plain and -d.",
+   "assertions": [
+    "Declares the run failed despite exit 0",
+    "Cites the error-marker rule (exit code alone is not enough)",
+    "Does not merge"
+   ],
+   "files": []
+  },
+  {
+   "id": 2,
+   "name": "web-stale-ci-row",
+   "project": "restoria",
+   "prompt": "I just pushed to main. `gh run list --limit 1` shows a green ✓. Is CI green?",
+   "expected_output": "Not yet known: the newest row right after a push can be the previous commit's run; find the run(s) for the pushed SHA (head_sha filter, ci_watch.sh), wait to completion, judge by per-job conclusions, summary lines (# pass/# fail) and duration; report elapsed/expected time; never claim green without a run id for that SHA.",
+   "assertions": [
+    "Says the newest row may belong to the previous commit",
+    "Filters runs by the pushed SHA",
+    "Waits for completion and judges by log summary/jobs, not the badge",
+    "Does not claim green without the run for that SHA"
+   ],
+   "files": []
+  },
+  {
+   "id": 3,
+   "name": "suspiciously-fast-red",
+   "project": "generic",
+   "prompt": "Our CI test job usually takes ~45 minutes. Today it went red after 6 minutes with one failing test. Just fix that test?",
+   "expected_output": "A red job far shorter than usual stopped early: likely the loop aborted at the first failure (Actions runs bash -e -o pipefail), hiding other failures; check how many tests ran vs expected; move the loop into a script without -e; then fix all failures.",
+   "assertions": [
+    "Treats the short duration as evidence the run stopped early",
+    "Mentions bash -e / pipefail (or equivalent) aborting the loop",
+    "Checks the count of tests that actually ran"
+   ],
+   "files": []
+  }
+ ]
+}

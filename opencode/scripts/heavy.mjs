@@ -1,0 +1,526 @@
+// Runs one CPU-heavy job (build, test suite, browser, benchmark) the way the rules ask, with no reasoning needed:
+// waits for a free heavy slot and a calm PC, runs at below-normal priority, writes the full output to a log in
+// <temp>/claude/logs and prints only a short summary. Usage:
+//   node ~/.config/opencode/scripts/heavy.mjs [--pwsh] -- <command>
+// --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
+// slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
+// not be started.
+// --cache (test suites and gates only, never benchmarks or flake reruns): when the cwd is inside a git checkout with
+// no uncommitted or untracked files, a pass (exit 0) is stored under the checkout's tree hash, the cwd inside it and
+// the command; the same command on the same clean tree within CACHE_MAX_AGE_MS then prints the stored result again
+// without running. The same code, already tested, is not tested twice (implementer, reviewer, landing gate).
+// The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
+// otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
+// free-RAM floor applies always.
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const lib = require(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'cc', 'lib.js'));
+
+// A number from the environment (0 included), else the fallback.
+function numberFromEnvironment(name, fallback) {
+  const value = Number(process.env[name]);
+  return process.env[name] && Number.isFinite(value) ? value : fallback;
+}
+
+// Without a PC profile, assume the safest values bootstrap.ps1 would ever pick.
+const FALLBACK_HEAVY_SLOTS = 1;
+const FALLBACK_RAM_FLOOR_GB = 2;
+const CPU_SAMPLE_MS = 1000;
+// Overridable so tests need not wait minutes, nor depend on how busy the test machine is.
+const CPU_BUSY_LIMIT_PERCENT = numberFromEnvironment('HEAVY_CPU_LIMIT_PERCENT', 70);
+const POLL_MS = numberFromEnvironment('HEAVY_POLL_MS', 30 * 1000);
+const MAX_WAIT_MS = numberFromEnvironment('HEAVY_MAX_WAIT_MS', 5 * 60 * 1000);
+const NO_SLOT_EXIT_CODE = 75;
+const USAGE_EXIT_CODE = 2;
+// what shells return for a command they cannot find
+const START_FAILED_EXIT_CODE = 127;
+const KNOWN_OPTIONS = ['--pwsh', '--cache'];
+const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] [--cache] -- <command>';
+const CACHE_DIR = path.join(lib.TEMP_DIR, 'heavy-cache');
+const HOUR_MS = 60 * 60 * 1000;
+// A day: long enough for the review and the landing of one task, short enough that a date-dependent test runs again.
+const CACHE_MAX_AGE_MS = numberFromEnvironment('HEAVY_CACHE_MAX_AGE_MS', 24 * HOUR_MS);
+const CACHE_KEY_LENGTH = 32;
+const GIT_TIMEOUT_MS = 30000;
+// A lock's stored owner start time and the one Windows reports differ by the moment node needs to start up, which
+// an antivirus scan of node.exe can stretch to many seconds; a reused PID would also need a node started this close.
+const START_TIME_TOLERANCE_MS = 30000;
+const START_TIME_TIMEOUT_MS = 15000;
+const TAIL_LINES = 20;
+const BYTES_PER_GB = 1024 ** 3;
+const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
+const LOCK_SUFFIX = '.lock';
+const LOCK_TEMP_SUFFIX = '.tmp';
+const RENAME_ATTEMPTS = 10;
+const RENAME_RETRY_MS = 50;
+const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
+const LOG_DIR = path.join(lib.TEMP_DIR, 'logs');
+const DURATIONS_FILE = path.join(lib.TEMP_DIR, 'durations.jsonl');
+// durations.jsonl keeps the last lines only; each names the program and a short hash of the command line.
+const MAX_DURATION_LINES = 2000;
+const DURATIONS_LOCK_WAIT_MS = 2000;
+const DURATIONS_LOCK_RETRY_MS = 20;
+const DURATIONS_LOCK_STALE_MS = 10000;
+const COMMAND_HASH_LENGTH = 12;
+const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+
+// Quotes one word for the target shell, so `-- printf '%s' "a  b"` keeps its words as they were passed.
+function quoteWord(word, usePwsh) {
+  if (/^[A-Za-z0-9_\/.:=@%+,-]+$/.test(word)) return word;
+  return usePwsh ? `'${word.replace(/'/g, "''")}'` : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+// Options before --, the command after it: one word is a whole command line, used as is; several words are quoted
+// one by one. Without --, an option such as --pwsh would silently become part of the command, so -- is required.
+function parseArguments(argv) {
+  const separator = argv.indexOf('--');
+  if (separator === -1) return { error: 'no -- before the command' };
+  const options = argv.slice(0, separator);
+  const unknown = options.filter(option => !KNOWN_OPTIONS.includes(option));
+  if (unknown.length > 0) return { error: `unknown option(s): ${unknown.join(' ')}` };
+  const words = argv.slice(separator + 1);
+  const usePwsh = options.includes('--pwsh');
+  const useCache = options.includes('--cache') && process.env.HEAVY_NO_CACHE !== '1';
+  const command = words.length === 1 ? words[0].trim() : words.map(word => quoteWord(word, usePwsh)).join(' ');
+  if (!command) return { error: 'no command after --' };
+  return { usePwsh, useCache, command };
+}
+
+function readLimits() {
+  const profile = lib.readPcProfile();
+  if (!profile) console.log('heavy: no pc-profile.json, using 1 slot and a 2 GB RAM floor (run bootstrap.ps1)');
+  const slots = Number.isInteger(profile?.heavySlots) && profile.heavySlots > 0 ? profile.heavySlots : FALLBACK_HEAVY_SLOTS;
+  const ramFloorGb = typeof profile?.freeRamFloorGb === 'number' ? profile.freeRamFloorGb : FALLBACK_RAM_FLOOR_GB;
+  return { slots, ramFloorGb, gitBash: profile?.gitBash };
+}
+
+// Image name (lower case) of every running process, by PID: one tasklist call per check.
+function runningImages() {
+  const result = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+  const images = new Map();
+  for (const line of (result.stdout || '').split(/\r?\n/)) {
+    const fields = line.match(/^"([^"]*)","(\d+)"/);
+    if (fields) images.set(Number(fields[2]), fields[1].toLowerCase());
+  }
+  return images;
+}
+
+function readLock(lockPath) {
+  try {
+    return JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// This process's start time in ms since 1970, on the clock Windows reports for every process.
+function ownStartTime() {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+// Start time (ms since 1970) of each running process among the PIDs, in one PowerShell call. A PID missing from the
+// result is unknown (the call failed, or the process just ended).
+function startTimes(pids) {
+  const times = new Map();
+  if (pids.length === 0) return times;
+  const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f $_.Id, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true, timeout: START_TIME_TIMEOUT_MS });
+  for (const line of (result.stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().match(/^(\d+) (\d+)$/);
+    if (fields) times.set(Number(fields[1]), Number(fields[2]));
+  }
+  return times;
+}
+
+// A lock holds while its heavy.mjs still runs. Checking the image (node.exe) and the start time, not only the PID,
+// keeps a PID Windows reused for another program, or for another node process, from holding a slot. An unknown
+// start time (a lock from an older heavy.mjs, or the check failed) keeps the lock: a needless wait beats two jobs in
+// one slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real
+// shell cannot be followed); the CPU check still waits for it while no other heavy job runs.
+function lockHolds(lock, images, times) {
+  if (!lock || images.get(lock.ownerPid) !== 'node.exe') return false;
+  if (typeof lock.startedAt !== 'number' || !times.has(lock.ownerPid)) return true;
+  return Math.abs(times.get(lock.ownerPid) - lock.startedAt) <= START_TIME_TOLERANCE_MS;
+}
+
+// Live locks, oldest first; locks of jobs that died without cleaning up are removed.
+function liveLocks() {
+  const images = runningImages();
+  const locks = [];
+  const others = [];
+  for (const name of fs.readdirSync(LOCK_DIR)) {
+    if (!name.endsWith(LOCK_SUFFIX)) continue;
+    const lockPath = path.join(LOCK_DIR, name);
+    const lock = readLock(lockPath);
+    if (lock && lock.ownerPid === process.pid) locks.push(lock);
+    else others.push({ lockPath, lock });
+  }
+  // start times only for locks whose PID still runs node.exe: usually none, or the other heavy jobs
+  const nodePids = others.filter(({ lock }) => lock && images.get(lock.ownerPid) === 'node.exe').map(({ lock }) => lock.ownerPid);
+  const times = startTimes(nodePids);
+  for (const { lockPath, lock } of others) {
+    if (lockHolds(lock, images, times)) locks.push(lock);
+    else fs.rmSync(lockPath, { force: true });
+  }
+  return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
+}
+
+// Written under a temporary name and then renamed, so another job never reads a half-written lock (and removes it
+// as broken); liveLocks skips the temporary name. An antivirus scan can hold a just-written file for a moment.
+async function writeLock(lockPath, fields) {
+  const temporaryPath = `${lockPath}${LOCK_TEMP_SUFFIX}`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(fields));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(temporaryPath, lockPath);
+      return;
+    } catch (error) {
+      if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.includes(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS));
+    }
+  }
+}
+
+function cpuTotals() {
+  let idle = 0;
+  let total = 0;
+  for (const cpu of os.cpus()) {
+    idle += cpu.times.idle;
+    total += Object.values(cpu.times).reduce((sum, value) => sum + value, 0);
+  }
+  return { idle, total };
+}
+
+async function cpuBusyPercent() {
+  const before = cpuTotals();
+  await new Promise(resolve => setTimeout(resolve, CPU_SAMPLE_MS));
+  const after = cpuTotals();
+  const total = after.total - before.total;
+  return total > 0 ? Math.round(100 * (1 - (after.idle - before.idle) / total)) : 0;
+}
+
+// Why the job cannot start now (null when it can), and whether another heavy job is running. Takes the lock first,
+// then checks its place in line, so two jobs starting together cannot both take the last slot.
+function slotState(limits) {
+  const locks = liveLocks();
+  const place = locks.findIndex(lock => lock.ownerPid === process.pid);
+  const reason = place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
+  const otherJobRuns = locks.some(lock => lock.ownerPid !== process.pid && lock.running === true);
+  return { reason, otherJobRuns };
+}
+
+async function waitReason(limits) {
+  const slot = slotState(limits);
+  if (slot.reason) return slot.reason;
+  // the CPU check only while no other heavy job runs (see the top of this file)
+  if (!slot.otherJobRuns) {
+    const busy = await cpuBusyPercent();
+    if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
+  }
+  const freeGb = os.freemem() / BYTES_PER_GB;
+  if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
+  // checked again: another job may have taken the slot during the CPU sample
+  return slotState(limits).reason;
+}
+
+// Waits for a slot; once it has one, marks its lock as running, so other jobs skip the CPU check.
+async function takeSlot(lockPath, limits) {
+  const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false };
+  await writeLock(lockPath, lock);
+  const deadline = Date.now() + MAX_WAIT_MS;
+  let reason = await waitReason(limits);
+  while (reason) {
+    if (Date.now() + POLL_MS > deadline) return reason;
+    console.log(`heavy: waiting (${reason})`);
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    reason = await waitReason(limits);
+  }
+  await writeLock(lockPath, { ...lock, running: true });
+  return null;
+}
+
+function shellFor(usePwsh, command, gitBash) {
+  if (usePwsh) return { program: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', command] };
+  // a bare `bash` can resolve to WSL's bash.exe in System32, so prefer a known Git Bash path
+  const candidates = [gitBash, process.env.OPENCODE_GIT_BASH_PATH, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  const bash = candidates.find(candidate => candidate && fs.existsSync(candidate)) || 'bash';
+  return { program: bash, args: ['-c', command] };
+}
+
+// The program name of a command line, safe for a file name.
+function firstWordOf(command) {
+  return path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+}
+
+function logPathFor(command) {
+  const firstWord = firstWordOf(command);
+  const stamp = lib.localIso(new Date()).replace(/[:]/g, '').replace('T', '-');
+  // the PID keeps two jobs started in the same second with the same first word from sharing one log
+  return path.join(LOG_DIR, `${stamp}-${process.pid}-${firstWord}.log`);
+}
+
+// Below-normal priority for this process before the job starts: the job and all its children inherit it,
+// with no gap between start and a later priority change.
+function lowerOwnPriority() {
+  try {
+    os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
+  } catch {
+    // not allowed here: the job runs at normal priority
+  }
+}
+
+// Ends the job and its children by its exact PID.
+function stopJob(child) {
+  if (!child || child.exitCode !== null) return;
+  spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+}
+
+// Collects the last lines of one output stream; a decoder per stream keeps lines and UTF-8 characters whole.
+function tailCollector(tail) {
+  const decoder = new StringDecoder('utf8');
+  let partial = '';
+  return {
+    add(chunk) {
+      const lines = (partial + decoder.write(chunk)).split(/\r?\n/);
+      partial = lines.pop();
+      tail.push(...lines);
+      tail.splice(0, Math.max(0, tail.length - TAIL_LINES));
+    },
+    finish() {
+      const rest = partial + decoder.end();
+      if (rest) tail.push(rest);
+    },
+  };
+}
+
+function runJob(shell, logPath, onStart) {
+  return new Promise(resolve => {
+    const log = fs.createWriteStream(logPath);
+    const tail = [];
+    const output = tailCollector(tail);
+    const errors = tailCollector(tail);
+    let startFailed = false;
+    const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    onStart(child);
+    child.stdout.on('data', chunk => { log.write(chunk); output.add(chunk); });
+    child.stderr.on('data', chunk => { log.write(chunk); errors.add(chunk); });
+    child.on('error', error => {
+      // a shell that cannot start ends with a negative system error code (-4058); it is reported as 127 instead
+      startFailed = true;
+      const message = `heavy: could not start ${shell.program}: ${error.message}\n`;
+      log.write(message);
+      errors.add(Buffer.from(message));
+    });
+    child.on('close', (code, signal) => {
+      output.finish();
+      errors.finish();
+      // a job ended by a signal has no exit code; report it the way shells do (128 + signal number)
+      const signalNumber = signal ? os.constants.signals[signal] || 0 : 0;
+      const exitCode = startFailed ? START_FAILED_EXIT_CODE : code ?? (signalNumber ? 128 + signalNumber : 1);
+      log.end(() => resolve({ code: exitCode, signal, tail: tail.slice(-TAIL_LINES) }));
+    });
+  });
+}
+
+function commandHash(command) {
+  return crypto.createHash('sha256').update(command).digest('hex').slice(0, COMMAND_HASH_LENGTH);
+}
+
+// A line from an older heavy.mjs holds the whole command line, which can carry a token or a password: it keeps only
+// the program and the hash. A broken line is dropped.
+function redactedDurationLine(line) {
+  try {
+    const { command, ...rest } = JSON.parse(line);
+    if (typeof command !== 'string') return line;
+    return JSON.stringify({ at: rest.at, program: firstWordOf(command), commandHash: commandHash(command), ...rest });
+  } catch {
+    return null;
+  }
+}
+
+// Keeps the last MAX_DURATION_LINES lines, with older full command lines redacted; rewrites the file only then.
+function trimDurations() {
+  const lines = fs.readFileSync(DURATIONS_FILE, 'utf8').split('\n').filter(Boolean);
+  const hasCommandLines = lines.some(line => line.includes('"command":'));
+  if (lines.length <= MAX_DURATION_LINES && !hasCommandLines) return;
+  const kept = lines.slice(-MAX_DURATION_LINES).map(redactedDurationLine).filter(Boolean);
+  fs.writeFileSync(DURATIONS_FILE, kept.join('\n') + '\n');
+}
+
+function pauseMs(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+// Runs the action while holding durations.jsonl.lock, so a job's trim never rewrites the file over another job's
+// line appended meanwhile. A lock older than DURATIONS_LOCK_STALE_MS is from a killed job; after
+// DURATIONS_LOCK_WAIT_MS the action runs anyway, since a lost duration line beats a job that never reports.
+function withDurationsLock(action) {
+  const lockPath = `${DURATIONS_FILE}.lock`;
+  let held = false;
+  for (let waited = 0; !held && waited < DURATIONS_LOCK_WAIT_MS; waited += DURATIONS_LOCK_RETRY_MS) {
+    try {
+      fs.closeSync(fs.openSync(lockPath, 'wx'));
+      held = true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') break;
+      const age = Date.now() - (fs.statSync(lockPath, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+      if (age > DURATIONS_LOCK_STALE_MS) fs.rmSync(lockPath, { force: true });
+      else pauseMs(DURATIONS_LOCK_RETRY_MS);
+    }
+  }
+  try {
+    action();
+  } finally {
+    if (held) fs.rmSync(lockPath, { force: true });
+  }
+}
+
+// One line per run: the program and a short hash tell repeated runs of one command apart without storing it.
+function recordDuration(command, seconds, code) {
+  const entry = { at: new Date().toISOString(), program: firstWordOf(command), commandHash: commandHash(command), seconds, exitCode: code };
+  withDurationsLock(() => {
+    fs.appendFileSync(DURATIONS_FILE, JSON.stringify(entry) + '\n');
+    trimDurations();
+  });
+}
+
+// GIT_OPTIONAL_LOCKS=0: git status must not take index.lock, which would make another session's commit fail.
+function gitRun(args) {
+  const run = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+  return { output: run.status === 0 ? (run.stdout || '').trim() : null, error: run.error };
+}
+
+function gitOutput(args) {
+  return gitRun(args).output;
+}
+
+// What a cached result is filed under, or why the cache is off for this run: the tree hash only describes the files
+// when nothing is uncommitted or untracked (ignored files, such as build output, do not count). The status flags
+// override a repo's own settings that would hide untracked files or changed submodules.
+function cacheKeyFor(command, usePwsh) {
+  const top = gitRun(['rev-parse', '--show-toplevel']);
+  if (top.error) return { reason: `git could not run (${top.error.code || top.error.message})` };
+  const toplevel = top.output;
+  if (toplevel === null) return { reason: 'not inside a git checkout' };
+  const status = gitOutput(['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+  if (status === null) return { reason: 'git status failed' };
+  if (status !== '') return { reason: 'uncommitted or untracked files' };
+  const tree = gitOutput(['rev-parse', 'HEAD^{tree}']);
+  if (tree === null) return { reason: 'no commit yet' };
+  const relativeCwd = path.relative(path.resolve(toplevel), process.cwd()).split(path.sep).join('/');
+  const shell = usePwsh ? 'pwsh' : 'bash';
+  // the environment that commonly changes what a suite does: CI mode, NODE_ENV and the Node version
+  const environment = [process.env.CI || '', process.env.NODE_ENV || '', process.version];
+  const key = crypto.createHash('sha256').update([tree, relativeCwd, shell, command, ...environment].join('\n')).digest('hex').slice(0, CACHE_KEY_LENGTH);
+  return { key, tree };
+}
+
+function cachePathFor(key) {
+  return path.join(CACHE_DIR, `${key}.json`);
+}
+
+// A stored pass younger than CACHE_MAX_AGE_MS, or null.
+function readCachedPass(key) {
+  try {
+    const entry = JSON.parse(fs.readFileSync(cachePathFor(key), 'utf8'));
+    return Date.now() - entry.storedAt <= CACHE_MAX_AGE_MS ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+// Removes entries past their age, so the folder stays small.
+function pruneCache() {
+  for (const name of fs.readdirSync(CACHE_DIR)) {
+    const filePath = path.join(CACHE_DIR, name);
+    const ageMs = Date.now() - (fs.statSync(filePath, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+    if (ageMs > CACHE_MAX_AGE_MS) fs.rmSync(filePath, { force: true });
+  }
+}
+
+// Stores a pass only when the run left the tree as it found it: a job that changed tracked files tested other code.
+async function storePass(cache, command, usePwsh, seconds, logPath, tail) {
+  const after = cacheKeyFor(command, usePwsh);
+  if (after.key !== cache.key) {
+    console.log(`heavy: pass not cached (${after.reason || 'the job changed the files'})`);
+    return;
+  }
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  pruneCache();
+  await writeLock(cachePathFor(cache.key), { storedAt: Date.now(), tree: cache.tree, commandHash: commandHash(command), seconds, logPath, tail });
+}
+
+function printCachedPass(entry) {
+  const when = lib.localIso(new Date(entry.storedAt));
+  console.log(`heavy: exit 0 (cached: this command passed on the same clean tree ${entry.tree.slice(0, 10)} at ${when}, in ${entry.seconds} s; HEAVY_NO_CACHE=1 runs it again) | log ${entry.logPath}`);
+  if (entry.tail.length > 0) console.log(entry.tail.join('\n'));
+}
+
+async function main() {
+  const { usePwsh, useCache, command, error } = parseArguments(process.argv.slice(2));
+  if (error) {
+    console.error(`heavy: ${error}\n${USAGE_TEXT}`);
+    return USAGE_EXIT_CODE;
+  }
+  for (const directory of [LOCK_DIR, LOG_DIR]) fs.mkdirSync(directory, { recursive: true });
+  const cache = useCache ? cacheKeyFor(command, usePwsh) : null;
+  if (cache?.key) {
+    const cached = readCachedPass(cache.key);
+    if (cached) {
+      printCachedPass(cached);
+      return 0;
+    }
+  } else if (cache) {
+    console.log(`heavy: cache off for this run (${cache.reason})`);
+  }
+  const limits = readLimits();
+  const lockPath = path.join(LOCK_DIR, `${process.pid}${LOCK_SUFFIX}`);
+  let job = null;
+  // Ctrl+C while waiting or running: stop the job by PID and free the slot before exiting
+  process.once('SIGINT', () => {
+    stopJob(job);
+    fs.rmSync(lockPath, { force: true });
+    process.exit(130);
+  });
+  try {
+    const reason = await takeSlot(lockPath, limits);
+    if (reason) {
+      console.log(`heavy: not started after ${Math.round(MAX_WAIT_MS / 1000)} s (${reason}); ask before running it anyway`);
+      return NO_SLOT_EXIT_CODE;
+    }
+    const logPath = logPathFor(command);
+    const shell = shellFor(usePwsh, command, limits.gitBash);
+    const startedAt = Date.now();
+    lowerOwnPriority();
+    const result = await runJob(shell, logPath, child => {
+      job = child;
+    });
+    const seconds = Math.round((Date.now() - startedAt) / 100) / 10;
+    recordDuration(command, seconds, result.code);
+    if (cache?.key && result.code === 0) {
+      try {
+        await storePass(cache, command, usePwsh, seconds, logPath, result.tail);
+      } catch (cacheError) {
+        // a lost cache entry only costs a later rerun; the job's own result stands
+        console.log(`heavy: pass not cached (${cacheError.code || cacheError.message})`);
+      }
+    }
+    const signalText = result.signal ? ` (${result.signal})` : '';
+    console.log(`heavy: exit ${result.code}${signalText} after ${seconds} s | log ${logPath}`);
+    if (result.tail.length > 0) console.log(result.tail.join('\n'));
+    return result.code;
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
+process.exitCode = await main();

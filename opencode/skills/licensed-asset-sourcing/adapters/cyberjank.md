@@ -1,0 +1,9 @@
+# Adapter: CyberJank
+
+- Policy (owner, 2026-10-04): **CC0 only**, visual AND audio; never attribution-required or non-commercial. Approved exception: Mixamo animations (owner downloads them). Reversed decision on record: audio went from "procedural only" (D25) to CC0 via Freesound; the procedural SfxSynth recipe stays the fallback for every cue. G-09 voice-over stays human work.
+- Sources used: Quaternius (itch + public Drive folders), Kenney, OpenGameArt CC0, Freesound CC0 (login: owner), ambientCG, Poly Haven. Research and exclusion list: `~/.claude/plans/cyberjank-f7-sourcing.md` (sections 2, 4, 5, 6).
+- Standards: low-poly PSX look; textures square **256x256 albedo-only, nearest filter**, mipmaps on tiling (D41), decals/icons 256, crosshairs native 64; no PBR sets. Humanoids: Quaternius Universal Base Characters retargeted at import via BoneMap/SkeletonProfileHumanoid to the Mixamo-compatible skeleton (D28/D42). Audio: OGG Vorbis for music/ambience (streamed), OGG/WAV for short SFX, mono for positional 3D, one sample rate, trimmed silence, seamless loops; per-cue loudness in data (`volume_db`). Godot cannot import FLAC/AIFF; no ffmpeg on this PC (ask the owner before installing one).
+- Folders: staging `<project root>/../Cyberjank Assets Staging/{visual,freesound}/` + `OWNER_DOWNLOADS.md`; target `Assets/cc0/<category>/`; import notes `docs/engineering_blender-export.md`.
+- Manifest + guard test: planned in master-program phase P9 (not written as of 2026-10-09). Keep `smoke_audio_kit.gd` bus routing guard and the rig contract + CI rig grep guard green.
+- Order (P9): characters (right after the skeleton foundation) -> env kits -> interactables -> weapons -> vehicles -> fauna/flora -> props -> VFX textures -> fonts/icons -> audio.
+- Gameplay must survive replacement: hitboxes, collision layers, nav, interaction volumes, destructible states.
