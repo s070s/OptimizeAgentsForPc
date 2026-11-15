@@ -1,6 +1,7 @@
 'use strict';
-// After the edit and write tools: runs the linter/fixer the project already has on the changed file (OpenCode's own
-// formatters run first; this adds eslint --fix, biome, ruff check --fix and PSScriptAnalyzer findings).
+// After the edit and write tools: runs the formatter/linter the project already has on the changed file. OpenCode 1.19.5
+// logs "all formatters are disabled" unless the config enables them, so this is the formatter: prettier, eslint --fix,
+// biome, ruff, rustfmt, gofmt, plus PSScriptAnalyzer findings.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
