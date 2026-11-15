@@ -5,6 +5,10 @@
 // --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
 // slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
 // not be started.
+// --cache (test suites and gates only, never benchmarks or flake reruns): when the cwd is inside a git checkout with
+// no uncommitted or untracked files, a pass (exit 0) is stored under the checkout's tree hash, the cwd inside it and
+// the command; the same command on the same clean tree within CACHE_MAX_AGE_MS then prints the stored result again
+// without running. The same code, already tested, is not tested twice (implementer, reviewer, landing gate).
 // The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
 // otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
 // free-RAM floor applies always.
@@ -38,8 +42,14 @@ const NO_SLOT_EXIT_CODE = 75;
 const USAGE_EXIT_CODE = 2;
 // what shells return for a command they cannot find
 const START_FAILED_EXIT_CODE = 127;
-const KNOWN_OPTIONS = ['--pwsh'];
-const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] -- <command>';
+const KNOWN_OPTIONS = ['--pwsh', '--cache'];
+const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] [--cache] -- <command>';
+const CACHE_DIR = path.join(lib.TEMP_DIR, 'heavy-cache');
+const HOUR_MS = 60 * 60 * 1000;
+// A day: long enough for the review and the landing of one task, short enough that a date-dependent test runs again.
+const CACHE_MAX_AGE_MS = numberFromEnvironment('HEAVY_CACHE_MAX_AGE_MS', 24 * HOUR_MS);
+const CACHE_KEY_LENGTH = 32;
+const GIT_TIMEOUT_MS = 30000;
 // A lock's stored owner start time and the one Windows reports differ by the moment node needs to start up, which
 // an antivirus scan of node.exe can stretch to many seconds; a reused PID would also need a node started this close.
 const START_TIME_TOLERANCE_MS = 30000;
@@ -78,9 +88,10 @@ function parseArguments(argv) {
   if (unknown.length > 0) return { error: `unknown option(s): ${unknown.join(' ')}` };
   const words = argv.slice(separator + 1);
   const usePwsh = options.includes('--pwsh');
+  const useCache = options.includes('--cache') && process.env.HEAVY_NO_CACHE !== '1';
   const command = words.length === 1 ? words[0].trim() : words.map(word => quoteWord(word, usePwsh)).join(' ');
   if (!command) return { error: 'no command after --' };
-  return { usePwsh, command };
+  return { usePwsh, useCache, command };
 }
 
 function readLimits() {
@@ -382,13 +393,85 @@ function recordDuration(command, seconds, code) {
   });
 }
 
+function gitOutput(args) {
+  const run = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS });
+  return run.status === 0 ? (run.stdout || '').trim() : null;
+}
+
+// What a cached result is filed under, or why the cache is off for this run: the tree hash only describes the files
+// when nothing is uncommitted or untracked (ignored files, such as build output, do not count).
+function cacheKeyFor(command, usePwsh) {
+  const toplevel = gitOutput(['rev-parse', '--show-toplevel']);
+  if (toplevel === null) return { reason: 'not inside a git checkout' };
+  const status = gitOutput(['status', '--porcelain']);
+  if (status === null) return { reason: 'git status failed' };
+  if (status !== '') return { reason: 'uncommitted or untracked files' };
+  const tree = gitOutput(['rev-parse', 'HEAD^{tree}']);
+  if (tree === null) return { reason: 'no commit yet' };
+  const relativeCwd = path.relative(path.resolve(toplevel), process.cwd()).split(path.sep).join('/');
+  const shell = usePwsh ? 'pwsh' : 'bash';
+  const key = crypto.createHash('sha256').update([tree, relativeCwd, shell, command].join('\n')).digest('hex').slice(0, CACHE_KEY_LENGTH);
+  return { key, tree };
+}
+
+function cachePathFor(key) {
+  return path.join(CACHE_DIR, `${key}.json`);
+}
+
+// A stored pass younger than CACHE_MAX_AGE_MS, or null.
+function readCachedPass(key) {
+  try {
+    const entry = JSON.parse(fs.readFileSync(cachePathFor(key), 'utf8'));
+    return Date.now() - entry.storedAt <= CACHE_MAX_AGE_MS ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+// Removes entries past their age, so the folder stays small.
+function pruneCache() {
+  for (const name of fs.readdirSync(CACHE_DIR)) {
+    const filePath = path.join(CACHE_DIR, name);
+    const ageMs = Date.now() - (fs.statSync(filePath, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+    if (ageMs > CACHE_MAX_AGE_MS) fs.rmSync(filePath, { force: true });
+  }
+}
+
+// Stores a pass only when the run left the tree as it found it: a job that changed tracked files tested other code.
+async function storePass(cache, command, usePwsh, seconds, logPath, tail) {
+  const after = cacheKeyFor(command, usePwsh);
+  if (after.key !== cache.key) {
+    console.log(`heavy: pass not cached (${after.reason || 'the job changed the files'})`);
+    return;
+  }
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  pruneCache();
+  await writeLock(cachePathFor(cache.key), { storedAt: Date.now(), tree: cache.tree, commandHash: commandHash(command), seconds, logPath, tail });
+}
+
+function printCachedPass(entry) {
+  const when = lib.localIso(new Date(entry.storedAt));
+  console.log(`heavy: exit 0 (cached: this command passed on the same clean tree ${entry.tree.slice(0, 10)} at ${when}, in ${entry.seconds} s; HEAVY_NO_CACHE=1 runs it again) | log ${entry.logPath}`);
+  if (entry.tail.length > 0) console.log(entry.tail.join('\n'));
+}
+
 async function main() {
-  const { usePwsh, command, error } = parseArguments(process.argv.slice(2));
+  const { usePwsh, useCache, command, error } = parseArguments(process.argv.slice(2));
   if (error) {
     console.error(`heavy: ${error}\n${USAGE_TEXT}`);
     return USAGE_EXIT_CODE;
   }
   for (const directory of [LOCK_DIR, LOG_DIR]) fs.mkdirSync(directory, { recursive: true });
+  const cache = useCache ? cacheKeyFor(command, usePwsh) : null;
+  if (cache?.key) {
+    const cached = readCachedPass(cache.key);
+    if (cached) {
+      printCachedPass(cached);
+      return 0;
+    }
+  } else if (cache) {
+    console.log(`heavy: cache off for this run (${cache.reason})`);
+  }
   const limits = readLimits();
   const lockPath = path.join(LOCK_DIR, `${process.pid}${LOCK_SUFFIX}`);
   let job = null;
@@ -413,6 +496,14 @@ async function main() {
     });
     const seconds = Math.round((Date.now() - startedAt) / 100) / 10;
     recordDuration(command, seconds, result.code);
+    if (cache?.key && result.code === 0) {
+      try {
+        await storePass(cache, command, usePwsh, seconds, logPath, result.tail);
+      } catch (cacheError) {
+        // a lost cache entry only costs a later rerun; the job's own result stands
+        console.log(`heavy: pass not cached (${cacheError.code || cacheError.message})`);
+      }
+    }
     const signalText = result.signal ? ` (${result.signal})` : '';
     console.log(`heavy: exit ${result.code}${signalText} after ${seconds} s | log ${logPath}`);
     if (result.tail.length > 0) console.log(result.tail.join('\n'));

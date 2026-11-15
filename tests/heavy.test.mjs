@@ -293,6 +293,101 @@ test('heavy: leaves alone a lock another job is still writing (its temporary nam
   }
 });
 
+// --cache: a scratch git checkout per test; each job appends to a count file outside the checkout, so a test sees
+// how often the command really ran without making the tree dirty.
+function git(cwd, ...args) {
+  const run = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`);
+}
+
+function makeCheckout(name) {
+  const checkout = path.join(testDir, name);
+  fs.mkdirSync(path.join(checkout, 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(checkout, 'a.txt'), 'one\n');
+  fs.writeFileSync(path.join(checkout, 'sub', 'b.txt'), 'two\n');
+  git(checkout, 'init', '-q');
+  git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'add', '.');
+  git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'one');
+  return { checkout, countFile: path.join(testDir, `${name}.count`) };
+}
+
+function runHeavyIn(cwd, args, extra) {
+  return spawnSync(process.execPath, [HEAVY, ...args], { cwd, env: testEnvironment(extra), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+}
+
+function runCount(countFile) {
+  return fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean).length : 0;
+}
+
+function countingCommand(countFile, exitCode = 0) {
+  return `echo ran >> '${countFile.split(path.sep).join('/')}'; echo suite-tail-line; exit ${exitCode}`;
+}
+
+test('heavy --cache: a pass on a clean tree is reused, with its tail, without running again', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const { checkout, countFile } = makeCheckout('cache-hit');
+  const first = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const second = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.equal(runCount(countFile), 1, 'the second run must come from the cache');
+  assert.match(second.stdout, /cached: this command passed on the same clean tree/);
+  assert.match(second.stdout, /suite-tail-line/);
+  // without --cache the command always runs
+  const plain = runHeavyIn(checkout, ['--', countingCommand(countFile)]);
+  assert.equal(plain.status, 0);
+  assert.equal(runCount(countFile), 2);
+});
+
+test('heavy --cache: a new commit, another cwd or another command runs again', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const { checkout, countFile } = makeCheckout('cache-miss');
+  runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  runHeavyIn(path.join(checkout, 'sub'), ['--cache', '--', countingCommand(countFile)]);
+  runHeavyIn(checkout, ['--cache', '--', `${countingCommand(countFile)} # other`]);
+  assert.equal(runCount(countFile), 3);
+  fs.writeFileSync(path.join(checkout, 'a.txt'), 'changed\n');
+  git(checkout, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-am', 'two');
+  const afterCommit = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  assert.equal(afterCommit.status, 0);
+  assert.equal(runCount(countFile), 4, 'a changed tree is new code: it must run');
+});
+
+test('heavy --cache: uncommitted or untracked files, a failure, an expired entry or HEAVY_NO_CACHE=1 never reuse a result', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const { checkout, countFile } = makeCheckout('cache-off');
+  fs.writeFileSync(path.join(checkout, 'new.txt'), 'untracked\n');
+  const dirty = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  assert.match(dirty.stdout, /cache off for this run \(uncommitted or untracked files\)/);
+  runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  assert.equal(runCount(countFile), 2);
+  fs.rmSync(path.join(checkout, 'new.txt'));
+
+  const failing = countingCommand(countFile, 4);
+  assert.equal(runHeavyIn(checkout, ['--cache', '--', failing]).status, 4);
+  assert.equal(runHeavyIn(checkout, ['--cache', '--', failing]).status, 4);
+  assert.equal(runCount(countFile), 4, 'a failure is never stored');
+
+  runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+  runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)], { HEAVY_NO_CACHE: '1' });
+  runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)], { HEAVY_CACHE_MAX_AGE_MS: '0' });
+  assert.equal(runCount(countFile), 7);
+});
+
+test('heavy --cache: a job that changes a tracked file is not cached, and outside git the cache is off', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const { checkout, countFile } = makeCheckout('cache-edit');
+  const editing = `${countingCommand(countFile).replace(/; exit 0$/, '')}; echo edited >> a.txt; exit 0`;
+  const first = runHeavyIn(checkout, ['--cache', '--', editing]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /pass not cached/);
+  const outside = path.join(testDir, 'not-a-checkout');
+  fs.mkdirSync(outside, { recursive: true });
+  const noGit = runHeavyIn(outside, ['--cache', '--', 'echo ok'], { GIT_CEILING_DIRECTORIES: testDir });
+  assert.equal(noGit.status, 0);
+  assert.match(noGit.stdout, /cache off for this run \(not inside a git checkout\)/);
+});
+
 function runSessionStart() {
   const input = JSON.stringify({ source: 'startup', cwd: testDir });
   return spawnSync(process.execPath, [SESSION_START], { input, env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
