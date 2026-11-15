@@ -1,0 +1,374 @@
+// Checks which processes opencode/hooks/cc/sweep.js stops or reports, the prompt notice of user-prompt-submit.js,
+// and the throttle of the sweep's --quick mode. It runs dry (CLAUDE_SWEEP_DRY) on a fixed Windows process list
+// (CLAUDE_SWEEP_STATE_FILE) and Git Bash process table (CLAUDE_SWEEP_MSYS_FILE) with TEMP in
+// <tmp>/claude/test-<random>, so no real process is stopped and the real %TEMP%\claude is never touched.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SWEEP = path.join(REPO_DIR, 'opencode', 'hooks', 'cc', 'sweep.js');
+const USER_PROMPT_SUBMIT = path.join(REPO_DIR, 'opencode', 'hooks', 'cc', 'user-prompt-submit.js');
+const RUN_TIMEOUT_MS = 30000;
+const MINUTE_MS = 60 * 1000;
+const MISSING_PARENT = 999991;
+const GIT_TOOLS = 'C:\\Program Files\\Git\\usr\\bin';
+const MSYS_INIT = 1;
+const DEAD_LEADER = 50;
+const STOP_WAIT_MS = 3000;
+
+let testDir;
+let stateFile;
+let msysFile;
+
+before(() => {
+  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  fs.mkdirSync(path.join(testDir, 'claude'), { recursive: true });
+  stateFile = path.join(testDir, 'state.json');
+  msysFile = path.join(testDir, 'msys.txt');
+});
+
+after(() => {
+  fs.rmSync(testDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+});
+
+function claudeFile(name) {
+  return path.join(testDir, 'claude', name);
+}
+
+function testEnvironment() {
+  return {
+    ...process.env,
+    TEMP: testDir,
+    TMP: testDir,
+    CLAUDE_SWEEP_DRY: '1',
+    CLAUDE_SWEEP_NO_CHILD: '1',
+    CLAUDE_SWEEP_STATE_FILE: stateFile,
+    CLAUDE_SWEEP_MSYS_FILE: msysFile,
+  };
+}
+
+function runHook(script, args, input = {}) {
+  return spawnSync(process.execPath, [script, ...args], { input: JSON.stringify(input), env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+}
+
+// procs: Windows processes; msysRows: [gitBashPid, windowsPid, parentPid, sessionPid, ignoredSignalsHex?] of Git
+// Bash's table (an ignored-signals mask ending in 1 = started with nohup)
+function writeState(procs, msysRows = []) {
+  fs.writeFileSync(stateFile, JSON.stringify({ procs, cpu: 5, freeKB: 1 }));
+  fs.writeFileSync(msysFile, msysRows.map(row => row.join(' ')).join('\n'));
+}
+
+function processInfo(id, parentId, name, ageMs, extra = {}) {
+  return { i: id, pp: parentId, n: name, p: `C:\\x\\${name}`, c: name, t: Date.now() - ageMs, k: 0, ...extra };
+}
+
+function gitTool(id, name, ageMs, extra = {}) {
+  return processInfo(id, MISSING_PARENT, name, ageMs, { p: `${GIT_TOOLS}\\${name}`, ...extra });
+}
+
+const busyFor = ageMs => ({ k: Math.round(ageMs * 0.9) });
+
+function stoppedIds(stdout) {
+  return [...stdout.matchAll(/would stop (\d+)/g)].map(match => Number(match[1])).sort((left, right) => left - right);
+}
+
+function resetReports() {
+  fs.rmSync(claudeFile('busy-orphans.json'), { force: true });
+  fs.rmSync(claudeFile('busy-orphans.seen'), { force: true });
+}
+
+test('sweep: stops an orphaned Git find.exe, never Windows\' own or another find, nor one with a live parent', () => {
+  resetReports();
+  const systemFind = { p: 'C:\\Windows\\System32\\find.exe' };
+  writeState([
+    processInfo(200, MISSING_PARENT, 'bash.exe', 120 * MINUTE_MS),
+    processInfo(101, MISSING_PARENT, 'find.exe', MINUTE_MS, systemFind),
+    processInfo(102, 200, 'find.exe', 90 * MINUTE_MS, systemFind),
+    processInfo(103, MISSING_PARENT, 'find.exe', MINUTE_MS),
+    processInfo(104, MISSING_PARENT, 'notepad.exe', 90 * MINUTE_MS),
+    // its launcher 201 started after it: the PID was reused, so this Git find is an orphan
+    processInfo(201, MISSING_PARENT, 'bash.exe', 0),
+    gitTool(105, 'find.exe', MINUTE_MS, { pp: 201 }),
+    // Windows' own find started from a killed Git Bash shell: it has a Git Bash process entry but is not Git's
+    processInfo(106, MISSING_PARENT, 'find.exe', MINUTE_MS, systemFind),
+  ], [[40, 105, MSYS_INIT, 40], [41, 106, MSYS_INIT, 41]]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(stoppedIds(result.stdout), [105]);
+});
+
+test('sweep: stops an orphaned lighthouse of this tooling (browser-profiles), only reports any other', () => {
+  resetReports();
+  const node = { p: 'C:\\Program Files\\nodejs\\node.exe' };
+  const lighthouse = 'node C:\\x\\node_modules\\lighthouse\\cli\\index.js https://a.test';
+  writeState([
+    processInfo(601, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
+    processInfo(602, 601, 'chrome.exe', MINUTE_MS, { c: 'chrome.exe --user-data-dir=C:\\t\\claude\\browser-profiles\\lighthouse.1 --remote-debugging-port=9222' }),
+    processInfo(603, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=C:/t/claude/browser-profiles/lh` }),
+    processInfo(604, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
+  ]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(stoppedIds(result.stdout), [601, 603]);
+  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [604]);
+});
+
+test('sweep: judges Git Bash programs by Git Bash\'s table, not by their exited Windows parent', () => {
+  resetReports();
+  const stub = (id, parentId) => processInfo(id, parentId, 'bash.exe', 10 * MINUTE_MS, { p: `${GIT_TOOLS}\\bash.exe` });
+  writeState([
+    processInfo(300, 1, 'claude.exe', 60 * MINUTE_MS),
+    processInfo(400, 300, 'bash.exe', 10 * MINUTE_MS, { p: 'C:\\Program Files\\Git\\bin\\..\\usr\\bin\\bash.exe' }),
+    gitTool(401, 'find.exe', MINUTE_MS),
+    gitTool(402, 'find.exe', MINUTE_MS, { pp: 300 }),
+    gitTool(403, 'find.exe', MINUTE_MS),
+    gitTool(404, 'find.exe', MINUTE_MS),
+    gitTool(405, 'find.exe', MINUTE_MS),
+    gitTool(406, 'find.exe', MINUTE_MS),
+    gitTool(407, 'find.exe', MINUTE_MS),
+    gitTool(408, 'timeout.exe', MINUTE_MS),
+    gitTool(409, 'find.exe', MINUTE_MS),
+    gitTool(410, 'find.exe', MINUTE_MS, { pp: 411 }),
+    stub(411, MISSING_PARENT),
+    gitTool(412, 'find.exe', MINUTE_MS, { pp: 413 }),
+    stub(413, 300),
+    gitTool(414, 'find.exe', 5 * MINUTE_MS, busyFor(5 * MINUTE_MS)),
+  ], [
+    [9, 400, MSYS_INIT, 9],
+    // child of the live shell 9
+    [10, 401, 9, 9],
+    // started by a live Windows program (claude.exe 300): its own session leader
+    [11, 402, MSYS_INIT, 11],
+    // its shell was force-killed: the parent stays the dead shell, not init (seen on this PC)
+    [12, 403, DEAD_LEADER, DEAD_LEADER],
+    // detached on purpose from the live shell 9
+    [13, 404, MSYS_INIT, 9],
+    // 405 is missing from the table (another Git install): left alone
+    [16, 406, DEAD_LEADER, DEAD_LEADER],
+    // under a surviving middle program (timeout 408, idle, so not stopped) of a dead shell
+    [18, 408, DEAD_LEADER, DEAD_LEADER],
+    [17, 407, 18, DEAD_LEADER],
+    // started by a Windows program that has exited (a crashed agent)
+    [19, 409, MSYS_INIT, 19],
+    // same, behind a Git Bash stub (411, not in the table) whose launcher has exited
+    [20, 410, MSYS_INIT, 20],
+    // behind a stub whose launcher (claude.exe 300) is alive
+    [24, 412, MSYS_INIT, 24],
+    // started with a trailing & by a shell that then exited normally: handed to init, so only reported
+    [25, 414, MSYS_INIT, DEAD_LEADER],
+  ]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(stoppedIds(result.stdout), [403, 406, 407, 409, 410]);
+  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [414]);
+});
+
+test('sweep: stops busy Git tools a killed shell left behind, reports other busy orphans once, and the next prompt shows them once', () => {
+  resetReports();
+  const age = 5 * MINUTE_MS;
+  writeState([
+    processInfo(300, 1, 'explorer.exe', 90 * MINUTE_MS),
+    gitTool(201, 'grep.exe', age, busyFor(age)),
+    gitTool(202, 'mintty.exe', age, busyFor(age)),
+    gitTool(203, 'ssh-agent.exe', age, busyFor(age)),
+    gitTool(209, 'sed.exe', age),
+    processInfo(204, MISSING_PARENT, 'game.exe', age, { p: 'C:\\Games\\game.exe', ...busyFor(age) }),
+    processInfo(205, MISSING_PARENT, 'node.exe', age, { p: 'C:\\Users\\x\\AppData\\Local\\mise\\installs\\node\\24\\node.exe', ...busyFor(age) }),
+    processInfo(206, MISSING_PARENT, 'svc.exe', age, { p: `${process.env.SystemRoot || 'C:\\Windows'}\\System32\\svc.exe`, ...busyFor(age) }),
+    processInfo(207, 300, 'busy-child.exe', age, { p: 'C:\\Games\\busy-child.exe', ...busyFor(age) }),
+    processInfo(208, MISSING_PARENT, 'brief.exe', 30 * 1000, { p: 'C:\\Games\\brief.exe', ...busyFor(30 * 1000) }),
+    gitTool(210, 'grep.exe', age, busyFor(age)),
+    gitTool(211, 'sort.exe', age, busyFor(age)),
+    gitTool(212, 'gzip.exe', age, busyFor(age)),
+    gitTool(213, 'timeout.exe', age),
+    gitTool(214, 'tar.exe', age, busyFor(age)),
+    gitTool(215, 'timeout.exe', age),
+    // a busy subshell; Windows lists shells forked under Git's launcher with this path
+    gitTool(216, 'bash.exe', age, { p: 'C:\\Program Files\\Git\\bin\\..\\usr\\bin\\bash.exe', ...busyFor(age) }),
+  ], [
+    [36, 216, DEAD_LEADER, DEAD_LEADER],
+    // shells killed under them: the parent stays the dead shell
+    [21, 201, DEAD_LEADER, DEAD_LEADER],
+    [22, 202, DEAD_LEADER, DEAD_LEADER],
+    [23, 203, DEAD_LEADER, DEAD_LEADER],
+    [29, 209, DEAD_LEADER, DEAD_LEADER],
+    // started with a trailing & by a shell that then exited normally: handed to init
+    [30, 210, MSYS_INIT, DEAD_LEADER],
+    // started with nohup by a shell that was then killed
+    [31, 211, DEAD_LEADER, DEAD_LEADER, '0000000000000001'],
+    // under a middle program of a killed shell
+    [33, 213, DEAD_LEADER, DEAD_LEADER],
+    [32, 212, 33, DEAD_LEADER],
+    // under a middle program started with nohup
+    [35, 215, DEAD_LEADER, DEAD_LEADER, '0000000000000001'],
+    [34, 214, 35, DEAD_LEADER],
+  ]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(stoppedIds(result.stdout), [201, 212, 216]);
+  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [202, 203, 204, 205, 210, 211, 214]);
+
+  runHook(SWEEP, ['--orphans']);
+  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 7, 'a second run queues nothing new');
+
+  const prompt = runHook(USER_PROMPT_SUBMIT, []);
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.match(prompt.stdout, /busy orphaned processes left running .*204 game\.exe \d+ % of a core/);
+  assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')), 'the prompt hook shows the queue once');
+});
+
+test('sweep: the session-start line names busy orphans instead of queueing them', () => {
+  resetReports();
+  const age = 5 * MINUTE_MS;
+  writeState([processInfo(204, MISSING_PARENT, 'game.exe', age, { p: 'C:\\Games\\game.exe', ...busyFor(age) })]);
+  const result = runHook(SWEEP, ['--report']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^load: .*\| busy orphaned processes left running .*204 game\.exe/);
+  assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')));
+});
+
+test('sweep: hooks.log names a busy orphan by its path with secrets in its command line masked', () => {
+  resetReports();
+  const age = 5 * MINUTE_MS;
+  const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+  const commandLine = `tool.exe --token tk-one --password=pw-two -H "Authorization: Bearer bearer-three" ${token} --name visible`;
+  // a second line, as the log keeps only the first 200 characters of each
+  const moreSecrets = 'other.exe --access-token at-four --client-secret=cs-five -psix-pw https://user:url-seven@db.example/x -p 3000 -p kept-dir '
+    + '--secret-key sk-eight -pass ps-nine -Path C:\\kept';
+  writeState([
+    processInfo(204, MISSING_PARENT, 'tool.exe', age, { p: 'C:\\Tools\\tool.exe', c: commandLine, ...busyFor(age) }),
+    processInfo(205, MISSING_PARENT, 'other.exe', age, { p: 'C:\\Tools\\other.exe', c: moreSecrets, ...busyFor(age) }),
+  ]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  const logLines = fs.readFileSync(claudeFile('hooks.log'), 'utf8').split('\n');
+  const logLine = logLines.filter(line => line.includes('204 tool.exe')).pop();
+  const otherLine = logLines.filter(line => line.includes('205 other.exe')).pop();
+  assert.match(logLine, /C:\\Tools\\tool\.exe/);
+  assert.match(logLine, /--name visible/);
+  // -p with a space before its value is a port or mkdir's flag, not mysql's attached password
+  assert.match(otherLine, /-p 3000 -p kept-dir/);
+  assert.match(otherLine, /-Path C:\\kept/);
+  for (const secret of ['tk-one', 'pw-two', 'bearer-three', token]) assert.ok(!logLine.includes(secret), `${secret} in: ${logLine}`);
+  for (const secret of ['at-four', 'cs-five', 'six-pw', 'url-seven', 'sk-eight', 'ps-nine']) assert.ok(!otherLine.includes(secret), `${secret} in: ${otherLine}`);
+});
+
+test('sweep: replaces the busy-orphan files instead of rewriting them in place, so a reader never sees half a file', () => {
+  resetReports();
+  const age = 5 * MINUTE_MS;
+  fs.writeFileSync(claudeFile('busy-orphans.seen'), 'old');
+  fs.writeFileSync(claudeFile('busy-orphans.json'), '["old"]');
+  // a hard link keeps the old file's content once the name points at a new file; an in-place write changes both
+  const seenLink = claudeFile('seen.link');
+  const queueLink = claudeFile('queue.link');
+  for (const link of [seenLink, queueLink]) fs.rmSync(link, { force: true });
+  fs.linkSync(claudeFile('busy-orphans.seen'), seenLink);
+  fs.linkSync(claudeFile('busy-orphans.json'), queueLink);
+  writeState([processInfo(204, MISSING_PARENT, 'game.exe', age, { p: 'C:\\Games\\game.exe', ...busyFor(age) })]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(fs.readFileSync(claudeFile('busy-orphans.seen'), 'utf8'), /^204:/);
+  assert.equal(fs.readFileSync(seenLink, 'utf8'), 'old');
+  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 2);
+  assert.equal(fs.readFileSync(queueLink, 'utf8'), '["old"]');
+  assert.deepEqual(fs.readdirSync(path.join(testDir, 'claude')).filter(name => name.endsWith('.tmp')), []);
+});
+
+test('sweep: the 7-day cleanup keeps the files of a session that is still in use', () => {
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+  const names = ['session-live.start', 'session-live.snapshot', 'session-gone.start', 'session-gone.snapshot'];
+  for (const name of names) {
+    fs.writeFileSync(claudeFile(name), name.endsWith('.start') ? '1700000000' : '{}');
+    fs.utimesSync(claudeFile(name), eightDaysAgo, eightDaysAgo);
+  }
+  writeState([]);
+  const prompt = runHook(USER_PROMPT_SUBMIT, [], { session_id: 'live' });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  const end = runHook(SWEEP, []);
+  assert.equal(end.status, 0, end.stderr);
+  assert.deepEqual(names.map(name => fs.existsSync(claudeFile(name))), [true, true, false, false]);
+  assert.equal(fs.readFileSync(claudeFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
+});
+
+test('sweep: the 7-day cleanup deletes the temp files a killed save of the busy-orphan files left, not those files', () => {
+  const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+  const leftovers = ['busy-orphans.json.123.tmp', 'busy-orphans.seen.456.tmp'];
+  for (const name of [...leftovers, 'busy-orphans.json']) {
+    fs.writeFileSync(claudeFile(name), '[]');
+    fs.utimesSync(claudeFile(name), eightDaysAgo, eightDaysAgo);
+  }
+  writeState([]);
+  const end = runHook(SWEEP, []);
+  assert.equal(end.status, 0, end.stderr);
+  assert.deepEqual(leftovers.map(name => fs.existsSync(claudeFile(name))), [false, false]);
+  assert.ok(fs.existsSync(claudeFile('busy-orphans.json')));
+});
+
+test('prompt: a queue too old to show is dropped, and its processes can be reported again', () => {
+  fs.writeFileSync(claudeFile('busy-orphans.json'), JSON.stringify(['204 game.exe 90 % of a core (C:\\Games\\game.exe)']));
+  fs.writeFileSync(claudeFile('busy-orphans.seen'), '204:1');
+  const twoHoursAgo = new Date(Date.now() - 120 * MINUTE_MS);
+  fs.utimesSync(claudeFile('busy-orphans.json'), twoHoursAgo, twoHoursAgo);
+  const prompt = runHook(USER_PROMPT_SUBMIT, []);
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.doesNotMatch(prompt.stdout, /busy orphaned/);
+  assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')));
+  assert.ok(!fs.existsSync(claudeFile('busy-orphans.seen')));
+});
+
+function startTime(pid) {
+  const script = `([DateTimeOffset](Get-Process -Id ${pid}).StartTime).ToUnixTimeMilliseconds()`;
+  return Number(spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true }).stdout.trim());
+}
+
+test('sweep: stops a real target only while its start time still matches (a reused PID is left alone)', async () => {
+  const kept = spawn('ping', ['-n', '30', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
+  const stopped = spawn('ping', ['-n', '30', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
+  const keptDone = new Promise(resolve => kept.on('close', resolve));
+  const stoppedDone = new Promise(resolve => stopped.on('close', resolve));
+  try {
+    // listed as orphaned Playwright MCP helpers; the first with a start time that no longer matches, as after PID reuse
+    const mcpHelper = { c: 'node C:\\x\\npx\\node_modules\\@playwright/mcp\\cli.js' };
+    writeState([
+      processInfo(kept.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(kept.pid) - 5000 }),
+      processInfo(stopped.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(stopped.pid) }),
+    ]);
+    const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), CLAUDE_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(result.status, 0, result.stderr);
+    // ping would end by itself only after about 30 s
+    const ended = await Promise.race([stoppedDone.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), STOP_WAIT_MS))]);
+    assert.ok(ended, 'the matching process is stopped');
+    assert.equal(kept.exitCode, null, 'the process with a different start time keeps running');
+  } finally {
+    kept.kill();
+    stopped.kill();
+    await Promise.all([keptDone, stoppedDone]);
+  }
+});
+
+test('sweep: --quick starts at most one run per interval', () => {
+  writeState([]);
+  const marker = claudeFile('sweep.last');
+  fs.rmSync(marker, { force: true });
+  const first = runHook(SWEEP, ['--quick']);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout, '');
+  assert.ok(fs.existsSync(marker), 'the first call records its run');
+  const recent = new Date(Date.now() - MINUTE_MS);
+  fs.utimesSync(marker, recent, recent);
+  runHook(SWEEP, ['--quick']);
+  assert.equal(fs.statSync(marker).mtimeMs, recent.getTime(), 'a call within the interval starts nothing');
+  const outdated = new Date(Date.now() - 10 * MINUTE_MS);
+  fs.utimesSync(marker, outdated, outdated);
+  runHook(SWEEP, ['--quick']);
+  assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
+});
