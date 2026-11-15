@@ -52,7 +52,7 @@
   { "tool": "Bash", "command": "wsl bash -c 'find /'", "expect": 2 },
   { "tool": "Bash", "command": "echo x > $TMP/claude/../../repo/f", "expect": 2 },
   { "tool": "Bash", "command": "git checkout README.md", "expect": 2, "reason": "never discard changes" },
-  { "tool": "Bash", "command": "cd @@REPO_GITBASH@@ && git checkout README.md", "expect": 2, "cwd": "@@TEMP_WIN@@", "reason": "never discard changes" },
+  { "tool": "Bash", "command": "cd \"@@REPO_GITBASH@@\" && git checkout README.md", "expect": 2, "cwd": "@@TEMP_WIN@@", "reason": "never discard changes" },
   { "tool": "Bash", "command": "echo $((a>b))", "expect": 0 },
   { "tool": "Bash", "command": "echo x > @@TEMP_WIN@@/x.txt", "expect": 0 },
   { "tool": "Bash", "command": "echo x > @@TEMP_GITBASH@@/x.txt", "expect": 0 },
