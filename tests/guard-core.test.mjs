@@ -154,8 +154,30 @@ test('commandSegments: one segment per command node, as OpenCode checks them', (
   assert.deepEqual(segments('echo `git push` ok'), ['git push', 'echo `git push` ok']);
   assert.deepEqual(segments('echo "a; b" && echo \'c && d\' ; echo e\\;f'), ['echo "a; b"', "echo 'c && d'", 'echo e\\;f']);
   assert.deepEqual(segments('a | b || c & d\ne'), ['a', 'b', 'c', 'd', 'e']);
-  assert.deepEqual(segments('CD x; Set-Location y; pushd z; popd; chdir q; push-location r; ls'), ['ls']);
+  assert.deepEqual(segments('cd x; pushd z; popd; chdir q; ls'), ['ls']);
+  assert.deepEqual(segments('CD x; ls'), ['CD x', 'ls'], 'bash: OpenCode compares the first word as written');
   assert.deepEqual(segments(''), []);
+  assert.deepEqual(segments('(git push)'), ['git push']);
+  assert.deepEqual(segments('{ git push; }'), ['git push']);
+  assert.deepEqual(segments('if true; then git push; fi'), ['true', 'git push']);
+  assert.deepEqual(segments('for x in a; do npm install; done'), ['for x in a', 'npm install']);
+  assert.deepEqual(segments('! git push'), ['git push']);
+  assert.deepEqual(segments('echo $(date) && (cd a && git push)'), ['date', 'echo $(date)', 'git push']);
+  assert.deepEqual(segments('echo "`git push`"'), ['git push', 'echo "`git push`"']);
+  assert.deepEqual(segments('bash <<EOF\ngit push\nEOF'), ['bash <<EOF\ngit push\nEOF'], 'a heredoc body is no command');
+  assert.deepEqual(segments("cat <<'EOF' | sh\nnpm install left-pad\nEOF"), ["cat <<'EOF' | sh\nnpm install left-pad\nEOF"]);
+  assert.deepEqual(segments('grep x <<< "a; b" && git push'), ['grep x <<< "a; b"', 'git push'], 'a here-string is no heredoc');
+});
+
+test('commandSegments: PowerShell compares the skipped first words in lower case', () => {
+  const previous = process.env.OPENCODE_GUARDS_DIALECT;
+  process.env.OPENCODE_GUARDS_DIALECT = 'powershell';
+  try {
+    assert.deepEqual(core.commandSegments('CD x; Set-Location y; push-location r; ls'), ['ls']);
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_GUARDS_DIALECT;
+    else process.env.OPENCODE_GUARDS_DIALECT = previous;
+  }
 });
 
 test('commands OpenCode splits are judged per segment: wrong refusals are left to OpenCode, lost asks are refused', async () => {
@@ -165,9 +187,15 @@ test('commands OpenCode splits are judged per segment: wrong refusals are left t
     assert.ok(core.anySegmentAsks(command, bashRules), command);
     await beforeCall(hooks, 'bash', { command });
   }
-  for (const command of ['npm run build && bash -c "npm install left-pad"', 'git -C . fetch && bash -c "git push"']) {
+  for (const command of ['(git push)', 'if true; then git push; fi']) {
+    assert.ok(core.anySegmentAsks(command, bashRules), command);
+    await beforeCall(hooks, 'bash', { command });
+  }
+  for (const command of ['npm run build && bash -c "npm install left-pad"', 'git -C . fetch && bash -c "git push"',
+    'bash <<EOF\ngit push\nEOF', 'cat <<EOF | sh\ngit push\nEOF']) {
     assert.ok(!core.anySegmentAsks(command, bashRules), command);
-    await assert.rejects(beforeCall(hooks, 'bash', { command }), /OpenCode shows no dialog for this form/, command);
+    // A script piped into a shell is refused by pre-bash itself; the others by the ask-coverage check.
+    await assert.rejects(beforeCall(hooks, 'bash', { command }), /OpenCode shows no dialog for this form|piped into a shell/, command);
   }
 });
 

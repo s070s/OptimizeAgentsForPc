@@ -197,12 +197,44 @@ export function effectiveBashAction(command, rules) {
 }
 
 const SKIPPED_FIRST_WORDS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location']);
+// Shell keywords that start a segment before the real command (`if git push; then ...`); OpenCode checks the command.
+const LEADING_KEYWORDS = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', 'time']);
+// Segments that only close a block or a group: no command node.
+const CLOSING_WORDS = new Set([')', '}', 'fi', 'done', 'esac']);
 
-// Adds the finished segment of a command to `segments` unless it is empty or only changes the directory.
+function countOf(text, char) {
+  return text.split(char).length - 1;
+}
+
+// The command inside a segment: leading `(`, `{`, `!` and keywords removed, and a `)` or `}` that closes a group opened
+// before this segment.
+function commandOfSegment(text) {
+  let segment = text.trim();
+  let previous = null;
+  while (segment !== previous) {
+    previous = segment;
+    if (/^[({!]/.test(segment)) segment = segment.slice(1).trim();
+    const firstWord = segment.split(/\s+/)[0];
+    if (LEADING_KEYWORDS.has(firstWord)) segment = segment.slice(firstWord.length).trim();
+  }
+  while (segment.endsWith(')') && countOf(segment, ')') > countOf(segment, '(')) segment = segment.slice(0, -1).trim();
+  while (segment.endsWith('}') && countOf(segment, '}') > countOf(segment, '{')) segment = segment.slice(0, -1).trim();
+  return segment;
+}
+
+// Adds the finished segment of a command to `segments` unless it is empty, only closes a block or only changes the
+// directory. OpenCode compares that first word in lower case only for PowerShell (and cmd), as written for bash.
 function addSegment(segments, text) {
-  const segment = text.trim();
-  const firstWord = segment.split(/\s+/)[0].toLowerCase();
-  if (segment && !SKIPPED_FIRST_WORDS.has(firstWord)) segments.push(segment);
+  const segment = commandOfSegment(text);
+  if (!segment || CLOSING_WORDS.has(segment)) return;
+  const firstWord = segment.split(/\s+/)[0];
+  const comparedWord = process.env[DIALECT_ENV] === 'powershell' ? firstWord.toLowerCase() : firstWord;
+  if (!SKIPPED_FIRST_WORDS.has(comparedWord)) segments.push(segment);
+}
+
+// True when the text has an unquoted heredoc (`<<`, `<<-`; not the `<<<` here-string) at `index`.
+function startsHeredoc(text, index) {
+  return text[index] === '<' && text[index + 1] === '<' && text[index + 2] !== '<' && text[index - 1] !== '<';
 }
 
 // The index of the `)` that closes a `$(` whose content starts at `start`; -1 when it never closes.
@@ -219,7 +251,9 @@ function closingParenthesis(command, start) {
 // Why: OpenCode 1.19.5 checks its bash permission patterns once per command node of the parsed command line (not on the
 // whole text) and skips directory changes; a dialog shows if any one of them resolves to `ask`. This splits the same way:
 // at unquoted `&&`, `||`, `;`, `|`, `&` and line breaks, with `$( ... )` and backtick contents scanned too. Quoted text
-// (as in `bash -c "npm install x"`) stays inside its segment, as an argument.
+// (as in `bash -c "npm install x"`) stays inside its segment, as an argument. A command line with a heredoc is one
+// segment: OpenCode matches the redirected statement with its body as one text, so a body line such as `git push`
+// must not count as a command of its own (fail closed: the whole text rarely matches an ask pattern, so it is refused).
 export function commandSegments(command) {
   const text = String(command);
   const segments = [];
@@ -227,6 +261,10 @@ export function commandSegments(command) {
   let index = 0;
   while (index < text.length) {
     const char = text[index];
+    if (startsHeredoc(text, index)) {
+      const whole = commandOfSegment(text);
+      return whole ? [whole] : [];
+    }
     if (char === '\\') {
       current += text.slice(index, index + 2);
       index += 2;
@@ -244,6 +282,14 @@ export function commandSegments(command) {
           const close = closingParenthesis(text, index + 2);
           const stop = close === -1 ? text.length : close;
           segments.push(...commandSegments(text.slice(index + 2, stop)));
+          current += text.slice(index, stop + 1);
+          index = stop + 1;
+          continue;
+        }
+        if (text[index] === '`') {
+          const end = text.indexOf('`', index + 1);
+          const stop = end === -1 ? text.length : end;
+          segments.push(...commandSegments(text.slice(index + 1, stop)));
           current += text.slice(index, stop + 1);
           index = stop + 1;
           continue;
