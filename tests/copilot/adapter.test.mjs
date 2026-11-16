@@ -157,6 +157,19 @@ test('the hooks template runs the adapter with node for each event it handles', 
   assert.deepEqual(events.sort(), ['post-tool', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
 });
 
+// Copilot reads every *.json below hooks/ as a hook file and logs an error for one without a "hooks" object.
+test('every JSON file below the render\'s hooks/ folder is a valid Copilot hook file', () => {
+  const hooksDir = path.join(TREE_DIR, 'hooks');
+  const jsonFiles = fs.readdirSync(hooksDir, { recursive: true }).filter(name => name.endsWith('.json'));
+  assert.ok(jsonFiles.length >= 2, jsonFiles.join(', '));
+  for (const name of jsonFiles) {
+    const document = JSON.parse(fs.readFileSync(path.join(hooksDir, name), 'utf8'));
+    assert.equal(document.version, 1, name);
+    assert.equal(typeof document.hooks, 'object', name);
+    assert.ok(document.hooks !== null && !Array.isArray(document.hooks), name);
+  }
+});
+
 test('pre-tool refuses reads, searches and edits of another client\'s folders with a deny decision on stdout', () => {
   assertDenied(preTool('Read', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
   assertDenied(preTool('view', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
