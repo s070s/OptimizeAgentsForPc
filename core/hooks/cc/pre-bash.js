@@ -284,6 +284,24 @@ const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 const NUMERIC_PIDS = /^(\d+,?)+$/;
 // ForEach-Object (and its % and foreach aliases): `Get-Process node | % Kill` calls .Kill() on each process.
 const FOREACH_COMMANDS = new Set(['foreach-object', 'foreach', '%']);
+// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ) or splat @name.
+const COMPUTED_WORD = /^(\$|@[\w(])/;
+// A PowerShell $( ) or ( ) right after a command's last word is that command's next word.
+const GROUP_OPENERS = new Set(['$(', '(']);
+const ALIAS_COMMANDS = new Set(['set-alias', 'sal', 'new-alias', 'nal']);
+// Set-Alias/New-Alias parameters other than -Value that take a value
+const ALIAS_VALUE_PARAMETERS = ['-name', '-description', '-option', '-scope'];
+const DOTNET_STATIC_DELETE = /\[\s*(system\.)?io\.(file|directory|fileinfo|directoryinfo)\s*\]\s*::\s*delete\s*\(/i;
+const DOTNET_DELETE_METHOD = /\.delete\s*\(/i;
+// [Diagnostics.Process]::Start(<file>, <arguments>) and [scriptblock]::Create(<text>) as the lexer leaves them in a
+// word (quotes and the closing parenthesis gone); group 1 is the text after the opening parenthesis.
+const DOTNET_RUN_CALL = /^\[\s*(?:system\.)?(?:diagnostics\.process|scriptblock)\s*\]::(?:start|create)\((.*)$/i;
+// A PowerShell call operator (& or .) before a variable, $( ) or ( ), read on the text with quoted parts blanked;
+// group 2 is the operator, group 3 the start of the target.
+const COMPUTED_CALL = /(^|[\s;|{(])([&.])[ \t]*(\$\(|\(|\$)/g;
+// $g, ${g}, $env:TOOL, $tool.Path
+const POWERSHELL_VARIABLE = /^\$(\{[^}]*\}|[\w:]+)(\.\w+)*/;
+const STATEMENT_END = /[;|\n})]|&&/;
 // Commands that read a file's contents: kill $(cat x.pid) and Stop-Process -Id (Get-Content x.pid) read a PID file.
 const FILE_READ_COMMANDS = new Set(['cat', 'get-content', 'gc', 'type', 'more']);
 const SUBSTITUTION_TEXT = /\$\(|`/;
@@ -1597,6 +1615,134 @@ function confirmationReason(name, args) {
   return entry.reason.replace('{command}', name).replace('{word}', parsed.words[0]);
 }
 
+// A word whose value is only known when the command runs: a variable ($c, $(...) kept in a bash word), a PowerShell
+// array or splat (@('push'), @params).
+function isComputedWord(word) {
+  return COMPUTED_WORD.test(word);
+}
+
+// The ask a command with a computed name ($g push, & $g push, & (Get-Command git) push) would need for its arguments:
+// the reason of the first ask entry with words, options or a module whose conditions the arguments meet, named with
+// the computed name; null when none fits. Entries that ask for any arguments (rm, Remove-Item) or for none (yarn) are
+// left out: they would make every computed call ask.
+function computedCommandReason(target, args) {
+  const askEntries = askEntriesByCommand();
+  if (askEntries === null) return POLICY_UNREADABLE_REASON;
+  for (const [name, entries] of askEntries) {
+    const parsed = policyWords(name, args);
+    const entry = entries.find(candidate => (candidate.words || candidate.options || candidate.module)
+      && matchesPolicyEntry(candidate, args, parsed));
+    if (entry) {
+      const reason = entry.reason.replace('{command}', name).replace('{word}', parsed.words[0]);
+      return `${reason} (run through ${target}, a command name the hook cannot see)`;
+    }
+  }
+  return null;
+}
+
+// An ask command whose policy word is computed (git $c, git $('push'), git @('push'), gh pr $x): the word the ask
+// depends on is unknown, so the command may be the one that needs confirmation. `after` is the operator after the
+// command's last word: a PowerShell $( or ( right there is the next word, a computed one.
+function computedPolicyWordReason(name, args, after) {
+  const askEntries = askEntriesByCommand();
+  const wordEntries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.words);
+  if (wordEntries.length === 0) return null;
+  const neededWords = Math.max(...wordEntries.map(entry => entry.words.length));
+  const words = policyWords(name, args).words.slice(0, neededWords);
+  const computed = words.find(isComputedWord);
+  // the lexer leaves @('push') as @(push
+  const shown = computed !== undefined && computed.startsWith('@(') ? '@(...)' : computed;
+  if (computed !== undefined) return `${name} ${shown} (a computed word; the command may need confirmation)`;
+  if (words.length < neededWords && GROUP_OPENERS.has(after)) return `${name} ${after}...) (a computed word; the command may need confirmation)`;
+  return null;
+}
+
+// Set-Alias g git, New-Alias -Name zz -Value Remove-Item: the alias target (the -Value value, else the second
+// positional word), or null.
+function aliasTarget(args) {
+  const positional = [];
+  for (let index = 0; index < args.length; index++) {
+    const { name, value } = splitParameter(args[index]);
+    if (!name.startsWith('-') || name.length < 2) {
+      positional.push(args[index]);
+    } else if ('-value'.startsWith(name)) {
+      return value !== null ? value : (args[index + 1] ?? null);
+    } else if (ALIAS_VALUE_PARAMETERS.some(parameter => parameter.startsWith(name)) && value === null) {
+      index++;
+    }
+  }
+  return positional[1] ?? null;
+}
+
+// An alias for a command of the ask list runs it under a name the hook does not know, in this command line or in a
+// later one of the same shell session, so defining it needs the confirmation.
+function aliasReason(name, args) {
+  if (!ALIAS_COMMANDS.has(name)) return null;
+  const target = aliasTarget(args);
+  if (!target) return null;
+  const targetName = commandName(target);
+  const askEntries = askEntriesByCommand();
+  if (askEntries !== null && !askEntries.has(targetName)) return null;
+  return `an alias for ${target} (${name})`;
+}
+
+// .NET deletes in a PowerShell line: [System.IO.File]::Delete(...), [IO.Directory]::Delete(...), and a .Delete()
+// method call on a FileInfo or DirectoryInfo ((Get-Item x).Delete(), $_.Delete()). They delete as Remove-Item does,
+// so they need its confirmation (the remove-item entry of the ask list). Read on the text with quoted parts blanked.
+function dotNetDeleteReason(masked) {
+  const staticDelete = DOTNET_STATIC_DELETE.exec(masked);
+  const methodDelete = DOTNET_DELETE_METHOD.test(masked);
+  if (!staticDelete && !methodDelete) return null;
+  const form = staticDelete ? staticDelete[0].replace(/[\s(]/g, '') : '.Delete()';
+  const reason = confirmationReason('remove-item', []);
+  return reason === null ? null : `${reason} (${form})`;
+}
+
+// [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push'): the text they run, read from
+// the command's words (the lexer keeps the call and its first argument in one word: [scriptblock]::Create(git push).
+function dotNetRunText(words) {
+  for (let index = 0; index < words.length; index++) {
+    const match = DOTNET_RUN_CALL.exec(words[index]);
+    if (match) return [match[1], ...words.slice(index + 1)].join(' ').replace(/,/g, ' ');
+  }
+  return null;
+}
+
+// & $g push, & (Get-Command git) push, . $(...) x: a PowerShell call operator before a variable or an expression
+// (PowerShell runs a variable or expression as a command only after & or .). The lexer splits an expression from
+// the words after it and joins & to the operators before it, so the calls are read from the text: each call's target
+// and its argument text up to the end of its statement.
+function computedCalls(text, masked) {
+  const calls = [];
+  for (const match of masked.matchAll(COMPUTED_CALL)) {
+    const targetStart = match.index + match[0].length - match[3].length;
+    let targetEnd;
+    if (match[3] === '$') {
+      const variable = POWERSHELL_VARIABLE.exec(text.slice(targetStart));
+      targetEnd = targetStart + (variable ? variable[0].length : 1);
+    } else {
+      targetEnd = closingParen(text, match.index + match[0].length - 1, ESCAPE_CHARS.powershell) + 1;
+    }
+    const statementEnd = masked.slice(targetEnd).search(STATEMENT_END);
+    const argumentText = statementEnd < 0 ? text.slice(targetEnd) : text.slice(targetEnd, targetEnd + statementEnd);
+    calls.push({ target: `${match[2]} ${text.slice(targetStart, targetEnd)}`, argumentText });
+  }
+  return calls;
+}
+
+// The asks of a PowerShell call operator with a computed target: the arguments decide (computedCommandReason).
+function checkComputedCalls(text, masked, context) {
+  if (context.confirmation) return;
+  for (const call of computedCalls(text, masked)) {
+    const args = lex(call.argumentText, 'powershell').tokens.filter(token => token.type === 'word').map(token => token.value);
+    const reason = computedCommandReason(call.target, args);
+    if (reason) {
+      context.confirmation = reason;
+      return;
+    }
+  }
+}
+
 // The parameter name and its -Name:value value (null without a colon), lower case.
 function splitParameter(word) {
   const lower = word.toLowerCase();
@@ -2105,6 +2251,9 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     .forEach(target => checkWriteTarget(target, context.cwd));
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
+  // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
+  const dotNetText = context.dialect === 'powershell' ? dotNetRunText(words) : null;
+  if (dotNetText !== null) analyzeText(dotNetText, context, depth + 1, 'powershell');
   if (start < words.length) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
@@ -2114,7 +2263,15 @@ function analyzeCommand(command, runsAsScript, context, depth) {
       analyzeCommand(dotSourced, runsAsScript, context, depth);
       return;
     }
-    checkCommand(name, words.slice(start + 1), context, command.words.slice(start + 1));
+    const args = words.slice(start + 1);
+    checkCommand(name, args, context, command.words.slice(start + 1));
+    // computed names and words hide what runs ($g push, git $c, git $('push')); an alias renames an ask command.
+    // PowerShell runs a computed name only after & (checkComputedCalls reads the text for the other forms):
+    // foreach ($r in $x) and if ($c -eq 'push') start with a variable and run nothing.
+    const callsName = context.dialect !== 'powershell' || command.before === '&';
+    if (!context.confirmation && callsName && isComputedWord(words[start])) context.confirmation = computedCommandReason(words[start], args);
+    if (!context.confirmation) context.confirmation = computedPolicyWordReason(name, args, command.after);
+    if (!context.confirmation && context.dialect === 'powershell') context.confirmation = aliasReason(name, args);
     if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
     // TEMP=x TMP=y before bash -c, eval or heavy.mjs -- "<text>" also hold for the commands in that text
     context = withPrefixAssignments(words.slice(0, start), context);
@@ -2317,6 +2474,10 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   const { tokens, masked, substitutions } = lex(text, dialect);
   // stays set for the rest of the command line, nested shells included
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
+  if (dialect === 'powershell') {
+    if (!context.confirmation) context.confirmation = dotNetDeleteReason(masked);
+    checkComputedCalls(text, masked, context);
+  }
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);
   }

@@ -134,8 +134,8 @@
     },
     {
       "id": "rm",
-      "commands": ["rm"],
-      "reason": "rm",
+      "commands": ["rm", "unlink"],
+      "reason": "{command}",
       "native": [
         { "argv": ["rm"] }
       ]

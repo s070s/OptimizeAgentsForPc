@@ -259,7 +259,9 @@ test('session-end runs the sweep and answers nothing', () => {
 const POWERSHELL_ASKS = {
   'git-push': ['git push', '& git push', 'git.exe push origin main', '& "git.exe" push', 'git -C . push', 'git -c a=b push',
     "pwsh -NoProfile -Command 'git push'", "powershell -c 'git push'", 'cmd /c git push', 'iex "git push"', 'Invoke-Expression "git push"',
-    '& { git push }', 'git push; echo done', 'if ($true) { git push }', '$x = git push', '$(git push)', 'Set-Location sub; git push'],
+    '& { git push }', 'git push; echo done', 'if ($true) { git push }', '$x = git push', '$(git push)', 'Set-Location sub; git push',
+    '& $g push', '$g = \'git\'; & $g push', '& (Get-Command git) push', 'Set-Alias g git; g push', 'git $(\'push\')', 'git @(\'push\')',
+    '$c = \'push\'; git $c', '& ([scriptblock]::Create(\'git push\'))', '[Diagnostics.Process]::Start(\'git\', \'push\')'],
   'git-branch-delete': ['git branch -d old', 'git branch -D old', 'git branch --delete old'],
   'gh-pr-merge': ['gh pr merge 3', 'gh.exe pr merge 3 --squash'],
   'mise-use': ['mise use node@22', 'mise.exe use -g node'],
@@ -272,10 +274,11 @@ const POWERSHELL_ASKS = {
   'python-pip-install': ['python -m pip install x', 'py -m pip install x', 'python.exe -m pip install x'],
   'uv-add': ['uv add x', 'uv.exe add x'],
   'uv-pip-install': ['uv pip install x'],
-  rm: ['rm x', 'rm -Recurse -Force x', 'ls | rm'],
+  rm: ['rm x', 'rm -Recurse -Force x', 'ls | rm', 'unlink x'],
   'remove-item-alias': ['del x', 'erase x', 'rd x', 'ri x', 'rmdir x', 'gci | ri', 'cmd /c del x', 'cmd /c rd /s /q x'],
   'remove-item': ['Remove-Item x', 'remove-item x', 'Remove-Item -LiteralPath x', 'Microsoft.PowerShell.Management\\Remove-Item x',
-    'Get-ChildItem x | Remove-Item'],
+    'Get-ChildItem x | Remove-Item', '[System.IO.File]::Delete(\'x\')', '[IO.Directory]::Delete(\'x\', $true)', '(Get-Item x).Delete()',
+    'Get-ChildItem x | ForEach-Object { $_.Delete() }', 'New-Alias zz Remove-Item; zz x'],
   'fd-exec': ['fd -e tmp -x rm', 'fd -X rm', 'fd --exec rm', 'fd.exe -x rm'],
   'rg-pre': ['rg --pre cat x', 'rg.exe --pre=cat x'],
   'git-output': ['git diff --output=x', 'git log --output x', 'git show --output=x', 'git format-patch --output x'],
@@ -355,5 +358,6 @@ for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell'
   const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
   test(`copilot pre-bash: PowerShell ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`, { skip }, () => {
     checkPreBash(runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
+  'g=git; $g push': 'in PowerShell g=git is a command and $g push without & runs nothing',
   });
 }
