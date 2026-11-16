@@ -138,6 +138,16 @@ test('isolation: each client.json foreignRoots lists every other client\'s folde
   assert.deepEqual(missing, []);
 });
 
+// OpenCode also loads ~/.agents/skills (Codex's skill folder) and has no switch to stop it; its own copy wins on a
+// name clash, so every Codex skill must have a same-named OpenCode skill, or a Codex-only skill would load into OpenCode.
+const skillIds = rendered => new Set([...rendered.keys()].filter(key => key.startsWith('skills/')).map(key => key.split('/')[1]));
+
+test('isolation: every Codex skill has a same-named OpenCode skill', { skip: !(RENDERS.has('codex') && RENDERS.has('opencode')) }, () => {
+  const openCodeSkills = skillIds(RENDERS.get('opencode'));
+  const codexOnly = [...skillIds(RENDERS.get('codex'))].filter(id => !openCodeSkills.has(id));
+  assert.deepEqual(codexOnly, []);
+});
+
 // The patterns themselves, on the spellings the rules and scripts use (lower-cased, backslashes as slashes).
 test('isolation patterns: config dir and temp folder spellings', () => {
   const config = new RegExp(rootPattern('~/.claude'));
