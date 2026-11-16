@@ -127,11 +127,14 @@ function Get-SelectedId($Items, [string[]]$ChosenOptional) {
     return @(@($Items) | Where-Object { $_ -and ($_['tier'] -eq 'essential' -or (Get-PluginName $_['id']) -in $ChosenOptional) } | ForEach-Object { $_['id'] })
 }
 
-# Writes selection.json; names this run's inventory does not know (another client's plugins or groups) are kept.
-function Save-Selection($PreviousSelection) {
+# Writes selection.json; names this run's inventory does not know (another client's plugins or groups) are kept, and
+# the clients of this run join "migrated" (their pc-profile.json selection is taken in and never read again).
+function Save-Selection($PreviousSelection, [string[]]$Clients) {
     $knownNames = Get-KnownInventoryName $Inventory
-    $keptNames = @(if ($PreviousSelection -and $PreviousSelection.Contains('chosen')) { @($PreviousSelection['chosen']) | Where-Object { $_ -notin $knownNames } })
-    $document = [ordered]@{ chosen = @(@($Selection.chosen) + $keptNames | Select-Object -Unique); optional = @($Selection.optional) }
+    $keptNames = @(if ($PreviousSelection) { @($PreviousSelection['chosen']) | Where-Object { $_ -notin $knownNames } })
+    $previousMigrated = @(if ($PreviousSelection) { $PreviousSelection['migrated'] })
+    $migrated = @($previousMigrated + $Clients | Where-Object { $_ } | Select-Object -Unique)
+    $document = [ordered]@{ chosen = @(@($Selection.chosen) + $keptNames | Select-Object -Unique); optional = @($Selection.optional); migrated = $migrated }
     Write-Output '--- selection.json'
     Install-GeneratedFile -Path $SelectionPath -Text (($document | ConvertTo-Json -Depth 5) + "`n") -Label $SelectionPath
 }
@@ -187,7 +190,8 @@ try {
     $Inventory = Merge-Inventory @($toolkitDirs.Values | ForEach-Object { Read-JsonFile (Join-Path $_ 'inventory.json') })
     foreach ($client in $requestedClients) { Select-Client $client; Invoke-ClientStep $client 'Add-ClientInventoryItem' }
 
-    $profilePaths = @($requestedClients | ForEach-Object { Select-Client $_; Join-Path $ConfigDir 'pc-profile.json' })
+    $profilePaths = [ordered]@{}
+    foreach ($client in $requestedClients) { Select-Client $client; $profilePaths[$client] = Join-Path $ConfigDir 'pc-profile.json' }
     $previousSelection = Read-PreviousSelection -SelectionPath $SelectionPath -ProfilePaths $profilePaths
     $menuEntries = Get-MenuEntry $Inventory
     $chosenNames = @(Resolve-Selection -Inventory $Inventory -MenuEntries $menuEntries -PreviousSelection $previousSelection -SetChoice $Set -OptionalChoice $Optional)
@@ -201,7 +205,7 @@ try {
     }
     $optionalToolCount = @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' -and $_['id'] -in $chosenOptional -and (Test-InstallableItem $_) }).Count
     Write-Output "--- selection: essentials + $optionalToolCount optional tools; chosen: $(Get-ListText $chosenNames)"
-    Save-Selection $previousSelection
+    Save-Selection -PreviousSelection $previousSelection -Clients $requestedClients
 
     if (-not $SkipToolkit) { Install-Toolkit -SetupScript (Join-Path $firstToolkit 'scripts\setup.ps1') -ToolIds $Selection.toolIds }
     Write-NewIssue

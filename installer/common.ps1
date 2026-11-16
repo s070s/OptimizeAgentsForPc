@@ -301,23 +301,41 @@ function Resolve-Selection($Inventory, $MenuEntries, $PreviousSelection, [string
     if ($PreviousSelection) {
         # Names dropped from the inventory since the choice was recorded are ignored.
         $knownNames = Get-KnownInventoryName $Inventory
-        # Older profiles kept only the expanded item names.
-        $previousNames = if ($PreviousSelection.Contains('chosen')) { $PreviousSelection['chosen'] } else { $PreviousSelection['optional'] }
-        return @($previousNames | Where-Object { $_ -in $knownNames })
+        return @(Get-SelectionName $PreviousSelection | Where-Object { $_ -in $knownNames })
     }
     return @()
 }
 
-# This PC's last choice: the installer's selection.json, else the selection a client's pc-profile.json recorded (an
-# older bootstrap.ps1 kept it only there); $null when there is none.
-function Read-PreviousSelection([string]$SelectionPath, [string[]]$ProfilePaths) {
+# The names a recorded selection chose (older profiles kept only the expanded item names).
+function Get-SelectionName($Selection) {
+    if ($Selection -isnot [System.Collections.IDictionary]) { return @() }
+    if ($Selection.Contains('chosen')) { return @($Selection['chosen']) }
+    if ($Selection.Contains('optional')) { return @($Selection['optional']) }
+    return @()
+}
+
+# This PC's last choice ([ordered]@{ chosen; migrated }, $null when nothing is recorded): selection.json's names plus
+# those of each requested client's pc-profile.json that selection.json has not taken in yet (an older bootstrap.ps1
+# kept the choice only there, one per client); "migrated" lists the clients whose profile it took in. $ProfilePaths
+# maps each requested client to its pc-profile.json.
+function Read-PreviousSelection([string]$SelectionPath, [System.Collections.IDictionary]$ProfilePaths) {
     $document = Read-JsonFile $SelectionPath
-    if ($document -is [System.Collections.IDictionary]) { return $document }
-    foreach ($profilePath in $ProfilePaths) {
-        $pcProfile = Read-JsonFile $profilePath
-        if ($pcProfile -is [System.Collections.IDictionary] -and $pcProfile['selection'] -is [System.Collections.IDictionary]) { return $pcProfile['selection'] }
+    $found = $document -is [System.Collections.IDictionary]
+    $names = [System.Collections.Generic.List[string]]::new()
+    $migrated = [System.Collections.Generic.List[string]]::new()
+    if ($found) {
+        foreach ($name in @(Get-SelectionName $document)) { if (-not $names.Contains("$name")) { $names.Add("$name") } }
+        foreach ($client in @($(if ($document.Contains('migrated')) { $document['migrated'] }))) { $migrated.Add("$client") }
     }
-    return $null
+    foreach ($client in @($ProfilePaths.Keys)) {
+        if ($migrated.Contains($client)) { continue }
+        $pcProfile = Read-JsonFile $ProfilePaths[$client]
+        if ($pcProfile -isnot [System.Collections.IDictionary] -or $pcProfile['selection'] -isnot [System.Collections.IDictionary]) { continue }
+        $found = $true
+        foreach ($name in @(Get-SelectionName $pcProfile['selection'])) { if (-not $names.Contains("$name")) { $names.Add("$name") } }
+    }
+    if (-not $found) { return $null }
+    return [ordered]@{ chosen = @($names); migrated = @($migrated) }
 }
 
 # --- this PC

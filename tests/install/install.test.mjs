@@ -106,6 +106,49 @@ test('install on a pre-filled home: the dry run changes nothing, the real run ke
     assert.deepEqual(installedHashes(layout), afterFirst, 'a second run must not change or add a file');
   });
 
+// Both old bootstraps ran on this PC: each client's pc-profile.json holds its own choice (a Claude plugin, an OpenCode
+// MCP server), and no selection.json exists yet.
+function writeTwoProfiles(layout) {
+  writeJson(path.join(layout.claude, 'pc-profile.json'), { selection: { chosen: ['superpowers'], optional: ['superpowers'] } });
+  writeJson(path.join(layout.opencode, 'pc-profile.json'), { selection: { chosen: ['microsoft-docs'], optional: ['microsoft-docs'] } });
+}
+
+function openCodeServers(layout) {
+  return Object.keys(readJson(path.join(layout.opencode, 'opencode.json')).mcp.servers);
+}
+
+test('install of both clients takes in both old pc-profile.json choices: nothing chosen is dropped, and each client is marked migrated', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'two-profiles');
+  writeTwoProfiles(layout);
+  const result = runInstall(layout, ['-Clients', 'claude,opencode']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /chosen: superpowers, microsoft-docs/);
+  const selection = readJson(layout.selection);
+  assert.deepEqual(selection.chosen, ['superpowers', 'microsoft-docs']);
+  assert.deepEqual(selection.migrated, ['claude', 'opencode']);
+  assert.ok(openCodeServers(layout).includes('microsoft-docs'), 'the PC\'s chosen MCP server stays');
+});
+
+test('a later first install of the other client still takes in its own old pc-profile.json choice', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'two-profiles-one-by-one');
+  writeTwoProfiles(layout);
+  const claudeRun = runInstall(layout, ['-Clients', 'claude']);
+  assert.equal(claudeRun.status, 0, claudeRun.output);
+  assert.deepEqual(readJson(layout.selection), { chosen: ['superpowers'], optional: ['superpowers'], migrated: ['claude'] });
+  const openCodeRun = runInstall(layout, ['-Clients', 'opencode']);
+  assert.equal(openCodeRun.status, 0, openCodeRun.output);
+  assert.match(openCodeRun.output, /chosen: microsoft-docs/);
+  const selection = readJson(layout.selection);
+  assert.deepEqual(selection.chosen, ['microsoft-docs', 'superpowers'], 'the Claude plugin, unknown to OpenCode, is kept');
+  assert.deepEqual(selection.migrated, ['claude', 'opencode']);
+  assert.ok(openCodeServers(layout).includes('microsoft-docs'), 'the PC\'s chosen MCP server stays');
+  // migrated: a changed pc-profile.json is not read again
+  writeJson(path.join(layout.opencode, 'pc-profile.json'), { selection: { chosen: ['github'] } });
+  const third = runInstall(layout, ['-Clients', 'opencode', '-DryRun']);
+  assert.equal(third.status, 0, third.output);
+  assert.match(third.output, /chosen: microsoft-docs\r?$/m);
+});
+
 // The rendered trees name %TEMP%\<temp name>; GetTempPath() would take TMP first.
 test('install puts the client temp folder and its own staging under TEMP, never under a different TMP', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'temp-not-tmp');
