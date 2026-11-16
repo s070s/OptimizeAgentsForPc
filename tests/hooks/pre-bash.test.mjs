@@ -83,9 +83,42 @@ describeEachClient(BASH_CLIENTS, target => {
   // one cases file for every client, its placeholders filled in for this client's tree
   const CASES = loadCases();
   const TIMING_RUNS = 5;
-  // whole node start-up is timed
-  const TIMING_LIMIT_MS = 200;
+  // Each long command is timed against a one-word command run right before it, both with the whole node start-up, so
+  // a busy PC slows both alike; a quadratic scan makes the long one many times slower (seconds against ~0.1 s).
+  // Measured 2026-11-16 on a quiet PC: 1.3 to 2.3 times.
+  const TIMING_RATIO_LIMIT = 4;
+  const BASELINE_COMMAND = 'echo x';
   const TIMING_COMMAND_BYTES = 5000;
+
+  function timedRun(command) {
+    const start = process.hrtime.bigint();
+    const result = runHook(command);
+    const milliseconds = Number(process.hrtime.bigint() - start) / 1e6;
+    assert.equal(result.status, 0, result.stderr);
+    return milliseconds;
+  }
+
+  function median(values) {
+    const sorted = [...values].sort((left, right) => left - right);
+    return sorted[Math.floor(sorted.length / 2)];
+  }
+
+  // Median of TIMING_RUNS ratios long / one-word, each pair run back to back.
+  function assertCloseToBaseline(command) {
+    const ratios = [];
+    const longTimes = [];
+    const baselineTimes = [];
+    for (let run = 0; run < TIMING_RUNS; run++) {
+      const baseline = timedRun(BASELINE_COMMAND);
+      const long = timedRun(command);
+      baselineTimes.push(baseline);
+      longTimes.push(long);
+      ratios.push(long / baseline);
+    }
+    const ratio = median(ratios);
+    assert.ok(ratio < TIMING_RATIO_LIMIT,
+      `${command.length} bytes take ${ratio.toFixed(1)} times a one-word command (median ${median(longTimes).toFixed(0)} ms against ${median(baselineTimes).toFixed(0)} ms)`);
+  }
 
   // Every foreignRoots entry of this client, generated from its client.json (tests/core/pre-bash-cases.mjs).
   for (const testCase of foreignRootCases(TREE_DIR)) {
@@ -131,18 +164,8 @@ describeEachClient(BASH_CLIENTS, target => {
     return lines.join('\n');
   }
 
-  test(`a ~${TIMING_COMMAND_BYTES / 1000} KB command takes under ${TIMING_LIMIT_MS} ms (median of ${TIMING_RUNS})`, () => {
-    const command = timingCommand();
-    const durations = [];
-    for (let run = 0; run < TIMING_RUNS; run++) {
-      const start = process.hrtime.bigint();
-      const result = runHook(command);
-      durations.push(Number(process.hrtime.bigint() - start) / 1e6);
-      assert.equal(result.status, 0, result.stderr);
-    }
-    durations.sort((left, right) => left - right);
-    const median = durations[Math.floor(TIMING_RUNS / 2)];
-    assert.ok(median < TIMING_LIMIT_MS, `median ${median.toFixed(0)} ms over ${command.length} bytes`);
+  test(`a ~${TIMING_COMMAND_BYTES / 1000} KB command takes under ${TIMING_RATIO_LIMIT} times a one-word command (median of ${TIMING_RUNS})`, () => {
+    assertCloseToBaseline(timingCommand());
   });
 
   // A ~10 KB pipeline is the shape that was quadratic (feedsShell rescanned the rest per command);
@@ -155,18 +178,8 @@ describeEachClient(BASH_CLIENTS, target => {
   }
 
   for (const [label, joiner] of [['|', ' | '], [';', ' ; '], ['&&', ' && ']]) {
-    test(`a ~${LONG_CHAIN_BYTES / 1000} KB ${label}-chain takes under ${TIMING_LIMIT_MS} ms (median of ${TIMING_RUNS})`, () => {
-      const command = longChain(joiner);
-      const durations = [];
-      for (let run = 0; run < TIMING_RUNS; run++) {
-        const start = process.hrtime.bigint();
-        const result = runHook(command);
-        durations.push(Number(process.hrtime.bigint() - start) / 1e6);
-        assert.equal(result.status, 0, result.stderr);
-      }
-      durations.sort((left, right) => left - right);
-      const median = durations[Math.floor(TIMING_RUNS / 2)];
-      assert.ok(median < TIMING_LIMIT_MS, `median ${median.toFixed(0)} ms over ${command.length} bytes`);
+    test(`a ~${LONG_CHAIN_BYTES / 1000} KB ${label}-chain takes under ${TIMING_RATIO_LIMIT} times a one-word command (median of ${TIMING_RUNS})`, () => {
+      assertCloseToBaseline(longChain(joiner));
     });
   }
 
