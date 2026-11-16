@@ -103,21 +103,71 @@ test('sweep: stops an orphaned Git find.exe, never Windows\' own or another find
   assert.deepEqual(stoppedIds(result.stdout), [105]);
 });
 
-test('sweep: stops an orphaned lighthouse of this tooling (browser-profiles), only reports any other', () => {
+test('sweep: stops an orphaned lighthouse of this client (its own browser-profiles), only reports any other', () => {
   resetReports();
   const node = { p: 'C:\\Program Files\\nodejs\\node.exe' };
   const lighthouse = 'node C:\\x\\node_modules\\lighthouse\\cli\\index.js https://a.test';
+  const ownProfiles = claudeFile('browser-profiles');
   writeState([
     processInfo(601, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
-    processInfo(602, 601, 'chrome.exe', MINUTE_MS, { c: 'chrome.exe --user-data-dir=C:\\t\\claude\\browser-profiles\\lighthouse.1 --remote-debugging-port=9222' }),
-    processInfo(603, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=C:/t/claude/browser-profiles/lh` }),
+    processInfo(602, 601, 'chrome.exe', MINUTE_MS, { c: `chrome.exe --user-data-dir=${ownProfiles}\\lighthouse.1 --remote-debugging-port=9222` }),
+    processInfo(603, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=${ownProfiles.replace(/\\/g, '/')}/lh` }),
     processInfo(604, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
+    // another agent client's lighthouse, run in that client's own browser-profiles
+    processInfo(605, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=${path.join(testDir, 'other-client', 'browser-profiles', 'lh')}` }),
   ]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(stoppedIds(result.stdout), [601, 603]);
   const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
-  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [604]);
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [604, 605]);
+});
+
+test('sweep: a client stops only its own browsers; another client\'s, or one with its profile in %TEMP% itself, is reported', () => {
+  resetReports();
+  const chrome = { p: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' };
+  const ownProfile = claudeFile(path.join('browser-profiles', 'pw-1'));
+  const otherClientProfile = path.join(testDir, 'other-client', 'browser-profiles', 'pw-2');
+  // a sibling folder whose name only starts like this client's temp folder
+  const lookAlikeProfile = path.join(testDir, 'claude-x', 'pw-3');
+  const tempRootProfile = path.join(testDir, 'playwright_chromiumdev_profile-abc');
+  writeState([
+    processInfo(701, MISSING_PARENT, 'chrome.exe', MINUTE_MS, { ...chrome, c: `chrome.exe --headless --user-data-dir="${ownProfile}" --remote-debugging-pipe` }),
+    processInfo(702, MISSING_PARENT, 'chrome.exe', MINUTE_MS, { ...chrome, c: `chrome.exe --user-data-dir=${ownProfile.replace(/\\/g, '/')}/../pw-4 --no-first-run` }),
+    processInfo(703, MISSING_PARENT, 'chrome.exe', MINUTE_MS, { ...chrome, c: `chrome.exe --headless --user-data-dir="${otherClientProfile}"` }),
+    processInfo(704, MISSING_PARENT, 'msedge.exe', MINUTE_MS, { ...chrome, c: `msedge.exe --user-data-dir=${tempRootProfile}` }),
+    processInfo(705, MISSING_PARENT, 'chrome.exe', MINUTE_MS, { ...chrome, c: `chrome.exe --headless --user-data-dir=${lookAlikeProfile}` }),
+    processInfo(706, MISSING_PARENT, 'chrome.exe', MINUTE_MS, { ...chrome, c: 'chrome.exe --headless' }),
+    // the user's own browser, started by a launcher that has exited: neither stopped nor reported
+    processInfo(707, MISSING_PARENT, 'chrome.exe', MINUTE_MS, { ...chrome, c: 'chrome.exe --profile-directory=Default' }),
+    // this client's browser whose parent still runs
+    processInfo(300, 1, 'node.exe', 2 * MINUTE_MS),
+    processInfo(708, 300, 'chrome.exe', MINUTE_MS, { ...chrome, c: `chrome.exe --headless --user-data-dir="${ownProfile}"` }),
+  ]);
+  const result = runHook(SWEEP, ['--orphans']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(stoppedIds(result.stdout), [701, 702]);
+  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [703, 704, 705, 706]);
+  for (const entry of queued) assert.match(entry, /test browser not of this agent client/);
+});
+
+test('sweep: deletes only this client\'s stale profile folders and counts the ones in %TEMP% itself', () => {
+  resetReports();
+  const twoHoursAgo = new Date(Date.now() - 120 * MINUTE_MS);
+  const ownStale = claudeFile(path.join('browser-profiles', 'stale-1'));
+  const ownPersistent = claudeFile(path.join('browser-profiles', 'persistent'));
+  const tempRootStale = path.join(testDir, 'playwright_chromiumdev_profile-old');
+  for (const folder of [ownStale, ownPersistent, tempRootStale]) {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.utimesSync(folder, twoHoursAgo, twoHoursAgo);
+  }
+  writeState([]);
+  const result = runHook(SWEEP, ['--report']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /profiles deleted 1, still locked 0 \(restart Windows frees them\), 1 old in %TEMP% itself left alone \(no known owner\)/);
+  assert.deepEqual([ownStale, ownPersistent, tempRootStale].map(folder => fs.existsSync(folder)), [false, true, true]);
+  fs.rmSync(tempRootStale, { recursive: true, force: true });
 });
 
 test('sweep: judges Git Bash programs by Git Bash\'s table, not by their exited Windows parent', () => {

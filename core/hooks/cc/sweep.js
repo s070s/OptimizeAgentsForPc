@@ -8,6 +8,11 @@
 // on purpose); the next prompt shows each reported one once.
 // Git Bash programs are judged from Git Bash's own process table: Windows lists a program started by a live Git
 // Bash with a parent that has already exited.
+// Scope by owner (every agent client runs its own sweep): a test browser or lighthouse run is stopped only when its
+// profile is in this client's own temp folder (%TEMP%\<tempName>); another client's, or one in %TEMP% itself (no
+// known owner), is reported, and only this client's own profile folders are deleted. Orphans with no traceable owner
+// stay PC-level, so any client's sweep may stop them: Git's Unix tools left by a killed shell and Playwright MCP
+// servers whose client has exited.
 const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -123,22 +128,29 @@ function readMsysTable() {
   return result.status === 0 ? parseMsysTable(result.stdout) : null;
 }
 
-// Every spelling of %TEMP% a command line may contain: long and 8.3 form, either slash, lower case.
-function tempSpellings() {
-  const spellings = new Set();
+// A path as the checks compare it: resolved . and .., forward slashes, lower case, one trailing slash, so a prefix
+// check never takes %TEMP%\claude-x for %TEMP%\claude.
+function comparablePath(filePath) {
+  return `${lib.normalizeSlashes(path.win32.normalize(filePath)).toLowerCase().replace(/\/+$/, '')}/`;
+}
+
+// Every spelling of %TEMP% a command line may contain (long and 8.3 form), and of this client's own temp folder in it.
+function tempScope() {
+  const temps = new Set();
   for (const temp of [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean)) {
-    const forms = [temp];
+    temps.add(comparablePath(temp));
     try {
-      forms.push(fs.realpathSync.native(temp));
+      temps.add(comparablePath(fs.realpathSync.native(temp)));
     } catch {
       // keep the given form
     }
-    for (const form of forms) {
-      spellings.add(lib.normalizeSlashes(form).toLowerCase());
-      spellings.add(form.replace(/\//g, '\\').toLowerCase());
-    }
   }
-  return [...spellings];
+  const ownTemps = [...temps].map(temp => comparablePath(`${temp}${lib.client.tempName}`));
+  return { temps: [...temps], ownTemps };
+}
+
+function isUnderAny(comparable, prefixes) {
+  return prefixes.some(prefix => comparable.startsWith(prefix));
 }
 
 function ownAncestors(processesById) {
@@ -220,12 +232,38 @@ function isLighthouse(processInfo) {
   return String(processInfo.n || '').toLowerCase() === 'node.exe' && String(processInfo.c || '').toLowerCase().includes('lighthouse');
 }
 
-// Lighthouse run the way the global rules ask (TEMP under browser-profiles) names that folder in its own command line
-// or in its Chrome's --user-data-dir; any other lighthouse may be the user's own.
-function isOwnLighthouse(processInfo, processesById) {
-  const mentionsProfiles = candidate => lib.normalizeSlashes(candidate.c || '').toLowerCase().includes(PROFILE_ROOT_NAME);
+// Lighthouse run the way the global rules ask (TEMP under this client's browser-profiles) names that folder in its own
+// command line or in its Chrome's --user-data-dir; any other lighthouse may be the user's or another client's.
+function isOwnLighthouse(processInfo, processesById, scope) {
+  const ownProfileRoots = scope.ownTemps.map(ownTemp => `${ownTemp}${PROFILE_ROOT_NAME}`);
+  const mentionsProfiles = candidate => {
+    const commandLine = lib.normalizeSlashes(candidate.c || '').toLowerCase();
+    return ownProfileRoots.some(root => commandLine.includes(root));
+  };
   if (mentionsProfiles(processInfo)) return true;
   return [...processesById.values()].some(child => child.pp === processInfo.i && mentionsProfiles(child));
+}
+
+function isBrowser(processInfo) {
+  return BROWSER_NAMES.has(String(processInfo.n || '').toLowerCase());
+}
+
+// The --user-data-dir of a browser's command line, comparable; null without one.
+function browserProfile(processInfo) {
+  const profile = /--user-data-dir[= ]"?([^"]+?)"?(\s--|$)/.exec(String(processInfo.c || '').toLowerCase());
+  return profile ? comparablePath(profile[1]) : null;
+}
+
+// A browser some tooling started for a test: headless, or with its profile anywhere in %TEMP%.
+function isTestBrowser(processInfo, scope) {
+  if (!isBrowser(processInfo)) return false;
+  const profile = browserProfile(processInfo);
+  return String(processInfo.c || '').toLowerCase().includes('--headless') || Boolean(profile && isUnderAny(profile, scope.temps));
+}
+
+function isOwnBrowser(processInfo, scope) {
+  const profile = browserProfile(processInfo);
+  return Boolean(profile && isUnderAny(profile, scope.ownTemps));
 }
 
 // Git's find (usr\bin) only: Windows' own find.exe (System32) and others may be the user's.
@@ -233,16 +271,14 @@ function isGitFind(processInfo) {
   return isFind(processInfo) && executablePath(processInfo).includes(MSYS_PATH_PATTERN);
 }
 
-function isSweepTarget(processInfo, temps, processesById) {
+// The orphans this sweep stops: Git's find, this client's own test browsers and lighthouse runs, and Playwright MCP
+// servers (their command line names no owner, and their client has exited).
+function isSweepTarget(processInfo, scope, processesById) {
   const name = String(processInfo.n || '').toLowerCase();
   const commandLine = String(processInfo.c || '').toLowerCase();
   if (isFind(processInfo)) return isGitFind(processInfo);
-  if (BROWSER_NAMES.has(name)) {
-    const profile = /--user-data-dir[= ]"?([^"]+?)"?(\s--|$)/.exec(commandLine);
-    const profileUnderTemp = profile && temps.some(temp => profile[1].startsWith(temp));
-    return commandLine.includes('--headless') || Boolean(profileUnderTemp);
-  }
-  if (isLighthouse(processInfo)) return isOwnLighthouse(processInfo, processesById);
+  if (isBrowser(processInfo)) return isOwnBrowser(processInfo, scope);
+  if (isLighthouse(processInfo)) return isOwnLighthouse(processInfo, processesById, scope);
   if (name === 'node.exe') return commandLine.includes('@playwright/mcp');
   return false;
 }
@@ -292,8 +328,9 @@ function isReportable(processInfo) {
 
 // 'stop', 'report' or null.
 // Git Bash programs: a find or busy Unix tool a killed shell left behind is stopped; one started on purpose, or
-// any other busy one, is reported. Other programs: the known leftovers are stopped, other busy ones reported.
-function verdict(processInfo, processesById, msysTable, temps) {
+// any other busy one, is reported. Other programs: the known leftovers are stopped, other busy ones, lighthouse runs
+// and test browsers that are not this client's reported.
+function verdict(processInfo, processesById, msysTable, scope) {
   if (!isOrphan(processInfo, processesById, msysTable)) return null;
   const busy = isBusy(processInfo);
   if (msysEntryOf(processInfo, msysTable)) {
@@ -301,9 +338,10 @@ function verdict(processInfo, processesById, msysTable, temps) {
     if (leftover && (isGitFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
     return busy && isReportable(processInfo) ? 'report' : null;
   }
-  if (isSweepTarget(processInfo, temps, processesById)) return 'stop';
-  // an orphaned lighthouse that is not provably ours is the user's to stop
-  if ((busy || isLighthouse(processInfo)) && isReportable(processInfo)) return 'report';
+  if (isSweepTarget(processInfo, scope, processesById)) return 'stop';
+  // an orphaned lighthouse or test browser that is not provably ours is the user's (or its own client's) to stop
+  const othersLeftover = isLighthouse(processInfo) || isTestBrowser(processInfo, scope);
+  if ((busy || othersLeftover) && isReportable(processInfo)) return 'report';
   return null;
 }
 
@@ -332,7 +370,7 @@ function processKey(processInfo) {
 
 // Each busy orphan is reported (and logged) once; keys of processes that have exited are dropped so the file stays
 // small. user-prompt-submit.js deletes this file with a queue too old to show, so those get reported again.
-function firstReports(candidates, processes) {
+function firstReports(candidates, processes, scope) {
   let seen = [];
   try {
     seen = fs.readFileSync(lib.SEEN_BUSY_FILE, 'utf8').split('\n').filter(Boolean);
@@ -345,7 +383,10 @@ function firstReports(candidates, processes) {
   const kept = seen.filter(key => liveKeys.has(key));
   lib.writeFileAtomic(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
   for (const candidate of fresh) lib.log(HOOK, `busy orphan left running ${describe(candidate)}`);
-  return fresh.map(candidate => `${candidate.i} ${candidate.n} ${coreSharePercent(candidate)} % of a core (${candidate.p})`);
+  return fresh.map(candidate => {
+    const owner = isTestBrowser(candidate, scope) ? ', test browser not of this agent client' : '';
+    return `${candidate.i} ${candidate.n} ${coreSharePercent(candidate)} % of a core${owner} (${candidate.p})`;
+  });
 }
 
 // The next prompt shows them (user-prompt-submit.js); entries it has not shown yet are kept, duplicates dropped.
@@ -363,13 +404,13 @@ function queueReports(reports) {
 function stopStaleProcesses(processes, dryRun) {
   const processesById = new Map(processes.map(processInfo => [processInfo.i, processInfo]));
   const protectedIds = ownAncestors(processesById);
-  const temps = tempSpellings();
+  const scope = tempScope();
   const msysTable = readMsysTable();
   const candidates = processes.filter(processInfo => !protectedIds.has(processInfo.i));
-  const verdicts = new Map(candidates.map(processInfo => [processInfo, verdict(processInfo, processesById, msysTable, temps)]));
+  const verdicts = new Map(candidates.map(processInfo => [processInfo, verdict(processInfo, processesById, msysTable, scope)]));
   const targets = candidates.filter(processInfo => verdicts.get(processInfo) === 'stop');
   const busyOthers = candidates.filter(processInfo => verdicts.get(processInfo) === 'report');
-  const reports = firstReports(busyOthers, processes);
+  const reports = firstReports(busyOthers, processes, scope);
   if (dryRun) {
     for (const target of targets) lib.writeOut(`would stop ${target.i} ${target.n}\n`);
     return { stopped: 0, reports };
@@ -387,22 +428,39 @@ function stopStaleProcesses(processes, dryRun) {
   return { stopped: stoppedIds.size, reports };
 }
 
-function profileFolders() {
+function childFolders(root, filter) {
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && filter(entry.name))
+      .map(entry => path.join(root, entry.name));
+  } catch {
+    // root missing: nothing to sweep there
+    return [];
+  }
+}
+
+// This client's own profile folders; browser-profiles/persistent/<project>-<purpose> holds the profiles the global
+// rules say to reuse.
+function ownProfileFolders() {
   const profileRoot = process.env.AGENT_SWEEP_ROOT || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
-  const folders = [];
-  const addChildren = (root, filter) => {
-    try {
-      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-        if (entry.isDirectory() && filter(entry.name)) folders.push(path.join(root, entry.name));
-      }
-    } catch {
-      // root missing: nothing to sweep there
-    }
-  };
-  // browser-profiles/persistent/<project>-<purpose> holds the profiles the global rules say to reuse
-  addChildren(profileRoot, name => name.toLowerCase() !== PERSISTENT_FOLDER);
-  addChildren(os.tmpdir(), name => TEMP_PROFILE_PATTERNS.some(pattern => pattern.test(name)));
-  return folders;
+  return childFolders(profileRoot, name => name.toLowerCase() !== PERSISTENT_FOLDER);
+}
+
+// Profile folders in %TEMP% itself: any client's tooling, or the user's, may have left them, so they are only counted.
+function tempRootProfileFolders() {
+  return childFolders(os.tmpdir(), name => TEMP_PROFILE_PATTERNS.some(pattern => pattern.test(name)));
+}
+
+// Unused for an hour and named by no running process.
+function isStaleProfile(folder, commandLines) {
+  let modified;
+  try {
+    modified = fs.statSync(folder).mtimeMs;
+  } catch {
+    return false;
+  }
+  const inUse = commandLines.includes(lib.normalizeSlashes(folder).toLowerCase());
+  return Date.now() - modified >= STALE_AFTER_MS && !inUse;
 }
 
 function deleteOldFiles(folder, pattern, label) {
@@ -433,16 +491,9 @@ function deleteStaleProfiles(processes, deadline) {
   const commandLines = processes.map(processInfo => lib.normalizeSlashes(processInfo.c || '').toLowerCase()).join('\n');
   let deleted = 0;
   let locked = 0;
-  for (const folder of profileFolders()) {
+  for (const folder of ownProfileFolders()) {
     if (Date.now() > deadline) break;
-    let modified;
-    try {
-      modified = fs.statSync(folder).mtimeMs;
-    } catch {
-      continue;
-    }
-    const inUse = commandLines.includes(lib.normalizeSlashes(folder).toLowerCase());
-    if (Date.now() - modified < STALE_AFTER_MS || inUse) continue;
+    if (!isStaleProfile(folder, commandLines)) continue;
     try {
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: PROFILE_DELETE_RETRIES, retryDelay: PROFILE_DELETE_RETRY_DELAY_MS });
     } catch (error) {
@@ -451,7 +502,8 @@ function deleteStaleProfiles(processes, deadline) {
     if (fs.existsSync(folder)) locked++;
     else deleted++;
   }
-  return { deleted, locked };
+  const leftInTemp = tempRootProfileFolders().filter(folder => isStaleProfile(folder, commandLines)).length;
+  return { deleted, locked, leftInTemp };
 }
 
 function sweptRecently() {
@@ -514,7 +566,7 @@ lib.main(HOOK, () => {
   const state = readSystemState();
   const processes = state && Array.isArray(state.procs) ? state.procs : null;
   let swept = { stopped: 0, reports: [] };
-  let profiles = { deleted: 0, locked: 0 };
+  let profiles = { deleted: 0, locked: 0, leftInTemp: 0 };
   // without a process list nothing is provably orphaned or unused: do nothing
   if (processes) {
     swept = stopStaleProcesses(processes, process.env.AGENT_SWEEP_DRY === '1');
@@ -526,5 +578,6 @@ lib.main(HOOK, () => {
   }
   const cpu = state && state.cpu !== null && state.cpu !== undefined ? Math.round(state.cpu) : '?';
   const freeGb = state && state.freeKB ? (state.freeKB / BYTES_PER_GB_IN_KB).toFixed(1) : '?';
-  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${heavySlotsText()} | stale processes stopped ${swept.stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)${busyText(swept.reports)}\n`);
+  const leftText = profiles.leftInTemp > 0 ? `, ${profiles.leftInTemp} old in %TEMP% itself left alone (no known owner)` : '';
+  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${heavySlotsText()} | stale processes stopped ${swept.stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)${leftText}${busyText(swept.reports)}\n`);
 });
