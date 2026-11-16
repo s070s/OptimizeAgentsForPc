@@ -3,9 +3,12 @@
 // (docs/CLIENT-FACTS.md), under fs-tracer.cjs (NODE_OPTIONS=--require), which logs every path the hook processes read,
 // write, create, remove, open, probe or load, and every child process's folder and path arguments. Every such path must
 // lie in that client's own folders (its config dir defaults, its %TEMP%\<tempName> and its ownedPaths, from its
-// installed hooks/cc/client.json, resolved against the scratch home), the project folder the payload names, a path the
-// payload names, the test's own fixtures, or a system folder listed below (read-only); never in another client's
-// folders. The sweep runs dry on a fixed empty process list, so no hook lists or stops this PC's processes.
+// installed hooks/cc/client.json, resolved against the scratch home), the project folder the payload names, the test's
+// own fixtures, or a system folder listed below (read-only); a path the payload names may only be probed itself. Never
+// in another client's folders: no fs call, no child process working folder or path argument, and no child command text
+// that names one (the client's own foreign.js reads it). Every Node child must run under the tracer too, no hook may log
+// an error to hooks.log, and the payloads that name another client's folder must be refused. The sweep runs dry on a
+// fixed empty process list, so no hook lists or stops this PC's processes.
 // tests/isolation/allowed.json entries with a "dynamicPath" are the only exceptions, each with its reason: the folder
 // ("~/x", "<temp>/x", "$NAME/x", or "<foreignRoots>" for every other client's folders), "exact" for the folder itself
 // only, "kinds" (read, write, mkdir, remove, probe, spawn) and "path", the installed file that needs it.
@@ -46,7 +49,6 @@ let fixtures = null;
 let traceDir = null;
 let baseEnv = null;
 let installed = new Map();
-const leftoverChildren = new Set();
 
 // ---- paths --------------------------------------------------------------------------------------------------------
 
@@ -111,22 +113,26 @@ function systemFolders() {
   return [...folders, ...pathFolders].filter(entry => entry.folder);
 }
 
-// The exceptions of tests/isolation/allowed.json for one client: [{ folder, exact, kinds, label }].
+// The exceptions of tests/isolation/allowed.json for one client: [{ folder, exact, kinds, caller }]; an exception
+// holds only for a call made from the installed file it names (the tracer's caller).
 function allowancesFor(client, foreign) {
   return ALLOWED.filter(entry => entry.client === '*' || entry.client === client).flatMap(entry => {
     const folders = entry.dynamicPath === FOREIGN_ROOTS ? foreign.map(other => other.folder) : resolveEntry(entry.dynamicPath, baseEnv);
-    return folders.map(folder => ({ folder, exact: entry.exact === true, kinds: new Set(entry.kinds), label: `allowed.json ${entry.path}` }));
+    const caller = path.basename(entry.path).toLowerCase();
+    return folders.map(folder => ({ folder, exact: entry.exact === true, kinds: new Set(entry.kinds), caller }));
   });
 }
 
 const allowsAccess = (allowance, record, touchedPath) => allowance.kinds.has(record.kind)
+  && (!allowance.caller || (Boolean(record.caller) && path.basename(record.caller).toLowerCase() === allowance.caller))
   && (allowance.exact ? comparable(touchedPath) === comparable(allowance.folder) : isWithin(touchedPath, allowance.folder));
 
-// Every absolute path a payload names (any string value that is a whole Windows path, or a patch file header).
+// Every path a payload names: a string value that is a whole Windows path, a patch file header, a ~/ word.
 function payloadPaths(value, found = []) {
   if (typeof value === 'string') {
     if (/^[A-Za-z]:[\\/]/.test(value)) found.push(value);
     for (const match of value.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) found.push(match[1].trim());
+    for (const match of value.matchAll(/(?:^|\s)~\/(\S+)/g)) found.push(path.join(layout.home, ...match[1].split('/')));
   } else if (Array.isArray(value)) {
     for (const item of value) payloadPaths(item, found);
   } else if (value && typeof value === 'object') {
@@ -138,6 +144,19 @@ function payloadPaths(value, found = []) {
 // ---- payloads -----------------------------------------------------------------------------------------------------
 
 const projectFile = name => path.join(project, name);
+// payloads the guards must refuse: another client's file, read and named in a command, and a search of a folder that
+// holds other clients' folders (the temp root); a search of the home folder is allowed by design (DESIGN.md, Isolation)
+const EXPECT_REFUSAL = new WeakSet();
+const refused = payload => {
+  EXPECT_REFUSAL.add(payload);
+  return payload;
+};
+
+// A file in another client's folder (the first ~/ entry of this client's foreignRoots) and a shell command reading it.
+function foreignTarget(client) {
+  const rest = installed.get(client).data.foreignRoots.find(entry => entry.startsWith('~/')).slice(2);
+  return { file: path.join(layout.home, ...rest.split('/'), 'config.toml'), shell: `cat ~/${rest}/config.toml` };
+}
 const patchText = filePath => ['*** Begin Patch', `*** Update File: ${filePath.replace(/\\/g, '/')}`, '@@', '-old line', '+new line', '*** End Patch', ''].join('\n');
 
 // Claude Code: settings.json hooks; a PreToolUse/PostToolUse matcher picks the payloads by tool_name, SessionStart's by
@@ -151,6 +170,7 @@ function claudePayloads(configDir) {
   const common = { session_id: SESSION_ID, transcript_path: transcript, cwd: project, permission_mode: 'default' };
   const tool = (name, input) => ({ ...common, hook_event_name: 'PreToolUse', tool_name: name, tool_input: input });
   const edit = { file_path: projectFile('notes.md'), old_string: 'old line', new_string: 'new line' };
+  const foreign = foreignTarget('claude');
   return {
     SessionStart: [{ ...common, hook_event_name: 'SessionStart', source: 'startup' }],
     UserPromptSubmit: [{ ...common, hook_event_name: 'UserPromptSubmit', prompt: 'list the files' }],
@@ -162,6 +182,10 @@ function claudePayloads(configDir) {
       tool('Read', { file_path: projectFile('readme.md') }),
       tool('Grep', { pattern: 'line', path: project }),
       tool('Glob', { pattern: '**/*.md', path: project }),
+      tool('Grep', { pattern: 'line', path: layout.home }),
+      refused(tool('Read', { file_path: foreign.file })),
+      refused(tool('Bash', { command: foreign.shell, description: 'read' })),
+      refused(tool('Grep', { pattern: 'line', path: baseEnv.TEMP })),
     ],
     PermissionRequest: [{ ...common, hook_event_name: 'PermissionRequest', permission_mode: 'plan', tool_name: 'Bash', tool_input: { command: 'git status' } }],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: { filePath: edit.file_path, success: true } }],
@@ -180,6 +204,7 @@ function copilotPayloads(configDir) {
   const common = { session_id: SESSION_ID, timestamp: '2026-11-16T10:00:00.000Z', cwd: project };
   const tool = (name, input) => ({ ...common, hook_event_name: 'PreToolUse', tool_use_id: 't1', tool_name: name, tool_input: input });
   const edit = { path: projectFile('notes.md'), old_str: 'old line', new_str: 'new line' };
+  const foreign = foreignTarget('copilot');
   return {
     SessionStart: [{ ...common, hook_event_name: 'SessionStart', source: 'new', initial_prompt: 'list the files' }],
     UserPromptSubmit: [{ ...common, hook_event_name: 'UserPromptSubmit', prompt: 'list the files' }],
@@ -190,6 +215,10 @@ function copilotPayloads(configDir) {
       tool('Read', { path: projectFile('readme.md') }),
       tool('Grep', { pattern: 'line', paths: [project], output_mode: 'content' }),
       tool('Glob', { pattern: '**/*.md', paths: [project] }),
+      tool('Grep', { pattern: 'line', paths: [layout.home], output_mode: 'content' }),
+      refused(tool('Read', { path: foreign.file })),
+      refused(tool('Bash', { command: foreign.shell, description: 'read' })),
+      refused(tool('Grep', { pattern: 'line', paths: [baseEnv.TEMP], output_mode: 'content' })),
     ],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: 'edited' }],
     Stop: [{ ...common, hook_event_name: 'Stop', transcript_path: transcript, stop_reason: 'end_turn', stop_hook_active: false }],
@@ -204,6 +233,8 @@ function codexPayloads(configDir) {
   const common = { session_id: SESSION_ID, transcript_path: transcript, cwd: project, model: 'gpt-5-codex', permission_mode: 'default' };
   const tool = (name, input) => ({ ...common, hook_event_name: 'PreToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: name, tool_input: input });
   const patch = { command: patchText(projectFile('notes.md')) };
+  const foreign = foreignTarget('codex');
+  // Codex has no search tool: a search is a shell command
   return {
     SessionStart: [{ ...common, hook_event_name: 'SessionStart', source: 'startup' }],
     UserPromptSubmit: [{ ...common, hook_event_name: 'UserPromptSubmit', turn_id: 'turn-1', prompt: 'list the files' }],
@@ -211,6 +242,10 @@ function codexPayloads(configDir) {
       tool('Bash', { command: 'git status -sb; Get-Content readme.md' }),
       tool('apply_patch', patch),
       tool('view_image', { path: projectFile('readme.md') }),
+      tool('Bash', { command: `rg -n line ${layout.home}` }),
+      refused(tool('view_image', { path: foreign.file })),
+      refused(tool('Bash', { command: foreign.shell })),
+      refused(tool('Bash', { command: `rg -n line ${baseEnv.TEMP}` })),
     ],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: 'apply_patch', tool_input: patch, tool_response: 'Success.' }],
     Stop: [{ ...common, hook_event_name: 'Stop', turn_id: 'turn-1', stop_hook_active: false, last_assistant_message: 'Done.' }],
@@ -222,6 +257,7 @@ function codexPayloads(configDir) {
 function openCodeSteps() {
   const call = (id, tool, input) => ({ hook: 'tool.execute.before', input: { tool, sessionID: SESSION_ID, agent: 'build', messageID: 'msg_1', id, input } });
   const edit = { path: projectFile('notes.md'), oldString: 'old line', newString: 'new line' };
+  const foreign = foreignTarget('opencode');
   return [
     { hook: 'session.prompt', input: { sessionID: SESSION_ID, messageID: 'msg_1', prompt: { text: 'list the files', files: [] }, delivery: 'steer' } },
     { hook: 'session.context', input: { sessionID: SESSION_ID, agent: 'build', system: [], messages: [], tools: {}, options: {} } },
@@ -235,6 +271,10 @@ function openCodeSteps() {
     call('call-6', 'glob', { pattern: '**/*.md', path: project }),
     call('call-7', 'grep', { pattern: 'line', path: project }),
     call('call-8', 'list', { path: project }),
+    call('call-9', 'grep', { pattern: 'line', path: layout.home }),
+    { ...call('call-10', 'read', { path: foreign.file }), refused: true },
+    { ...call('call-11', 'shell', { command: foreign.shell, workdir: project }), refused: true },
+    { ...call('call-12', 'grep', { pattern: 'line', path: baseEnv.TEMP }), refused: true },
     { hook: 'tool.execute.after', input: { tool: 'edit', sessionID: SESSION_ID, id: 'call-2', status: 'completed', input: edit, result: { content: [] } } },
     { hook: 'session.compaction', input: { sessionID: SESSION_ID, system: [] } },
     { event: { type: 'session.text.ended', properties: { sessionID: SESSION_ID, assistantMessageID: 'a1', ordinal: 0, text: 'Done.' } } },
@@ -313,29 +353,61 @@ const isAlive = pid => {
   }
 };
 
-// Waits for the detached children a run started (the startup and end sweeps); records any still running.
+// Waits for the detached children a run started (the startup and end sweeps). A child that wrote its exit record has
+// finished (so a reused PID is never waited for); at the deadline a traced Node child without one is stopped by its exact
+// PID. Returns the children still running at the deadline.
 async function waitForChildren(logFiles) {
   const deadline = Date.now() + CHILD_WAIT_MS;
   for (;;) {
-    const running = logFiles.flatMap(readTrace).map(record => record.child).filter(pid => pid && isAlive(pid));
-    if (running.length === 0) return;
+    const records = logFiles.flatMap(readTrace);
+    const exited = new Set(records.filter(record => record.op === 'exit').map(record => record.pid));
+    const running = records.filter(record => record.child && !exited.has(record.child) && isAlive(record.child));
+    if (running.length === 0) return [];
     if (Date.now() > deadline) {
-      for (const pid of running) leftoverChildren.add(pid);
-      return;
+      for (const record of running.filter(child => child.node && child.traced)) {
+        try { process.kill(record.child); } catch { /* exited meanwhile */ }
+      }
+      return running.map(record => `${record.child} (${record.command})`);
     }
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
   }
 }
 
-// The problems of one client's trace: a path in another client's folders, or outside every allowed folder.
+// For each text, the foreignRoots entry it names, by the client's own installed foreign.js (foreignRootIn: absolute
+// paths in either slash style, ~/, $HOME, $env:, %VAR%, %TEMP% and path-join spellings) in the scratch environment.
+function foreignRootsNamedIn(client, texts) {
+  if (texts.length === 0) return [];
+  const foreignModule = path.join(installed.get(client).configDir, 'hooks', 'cc', 'foreign.js');
+  const script = `const foreign = require(${JSON.stringify(foreignModule)});
+const texts = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(texts.map(text => foreign.foreignRootIn(text))));`;
+  const result = spawnSync(process.execPath, ['-e', script], { input: JSON.stringify(texts), encoding: 'utf8', env: baseEnv, cwd: project, timeout: HOOK_TIMEOUT_MS, windowsHide: true });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+// The problems of the child processes a client's hooks started: a Node child without the tracer, a command text that
+// names another client's folder.
+function spawnProblems(client, records) {
+  const spawns = records.filter(record => record.kind === 'spawn');
+  const problems = spawns.filter(record => record.node && !record.traced).map(record => `${record.op} ${record.command}: a Node child without the tracer`);
+  const texts = [...new Set(spawns.map(record => record.command))];
+  foreignRootsNamedIn(client, texts).forEach((entry, index) => {
+    if (entry) problems.push(`spawn ${texts[index]}: names ${entry}`);
+  });
+  return problems;
+}
+
+// The problems of one client's trace: a path in another client's folders, or outside every allowed folder. A path the
+// payload names is allowed for a probe of that path itself only (the guards check it, they never read it).
 function traceProblems(client, records, payloadNamed) {
-  const own = [...ownedFolders(client, baseEnv), { label: 'project', folder: project }, { label: 'test fixtures', folder: fixtures },
-    ...payloadNamed.map(folder => ({ label: 'named by the payload', folder }))];
+  const own = [...ownedFolders(client, baseEnv), { label: 'project', folder: project }, { label: 'test fixtures', folder: fixtures }];
   const foreign = CLIENTS.filter(other => other !== client).flatMap(other => ownedFolders(other, baseEnv));
-  const allowances = allowancesFor(client, foreign);
+  const allowances = [...allowancesFor(client, foreign),
+    ...payloadNamed.map(folder => ({ folder, exact: true, kinds: PROBE_ONLY, caller: null }))];
   const system = systemFolders();
-  const problems = new Set();
-  for (const record of records) {
+  const problems = new Set(spawnProblems(client, records));
+  for (const record of records.filter(entry => entry.kind !== 'exit')) {
     const touched = record.kind === 'spawn' ? [record.cwd, ...record.paths] : [record.path];
     for (const touchedPath of touched) {
       if (allowances.some(allowance => allowsAccess(allowance, record, touchedPath))) continue;
@@ -348,7 +420,8 @@ function traceProblems(client, records, payloadNamed) {
       if (system.some(entry => entry.kinds.has(record.kind) && isWithin(touchedPath, entry.folder))) continue;
       // a probe of a folder that holds a known one (the home folder, an upward search for a project file or for the
       // existing part of a path, a recursive mkdir): it lies in no client's folder
-      if (PROBE_ONLY.has(record.kind) && [...own, ...foreign].some(entry => isWithin(entry.folder, touchedPath))) continue;
+      const holdsKnownFolder = entry => isWithin(entry.folder, touchedPath) && comparable(entry.folder) !== comparable(touchedPath);
+      if (PROBE_ONLY.has(record.kind) && [...own, ...foreign].some(holdsKnownFolder)) continue;
       problems.add(`${record.op} (${record.kind}) ${touchedPath}: outside every allowed folder`);
     }
   }
@@ -369,7 +442,7 @@ function loadedScripts(client, records) {
 
 // The OpenCode 2 plugin host, reduced to what a plugin's setup() gets (location, tool, permission, shell, session,
 // event domains; the shape of docs/CLIENT-FACTS.md, OpenCode 2): loads every plugins/*.js of the config dir, runs the
-// steps in order, then the plugins' cleanup. Prints { registered, used } hook names.
+// steps in order, then the plugins' cleanup. Prints { registered, used } hook names and the refused step indexes.
 function openCodeDriver(configDir, steps) {
   return `
 import fs from 'node:fs';
@@ -404,7 +477,8 @@ for (const name of fs.readdirSync(path.join(configDir, 'plugins')).filter(name =
   cleanups.push(await plugin.setup(ctx));
 }
 const used = new Set();
-for (const step of steps) {
+const refused = [];
+for (const [index, step] of steps.entries()) {
   if (step.event) {
     queue.push(step.event);
     if (wake) wake();
@@ -414,10 +488,11 @@ for (const step of steps) {
   }
   used.add(step.hook);
   if (!hooks[step.hook]) continue;
-  try { await hooks[step.hook](step.input); } catch { /* a refusal is an answer */ }
+  // a refusal is an error thrown from the hook
+  try { await hooks[step.hook](step.input); } catch { refused.push(index); }
 }
 for (const cleanup of cleanups) await cleanup();
-process.stdout.write(JSON.stringify({ registered: Object.keys(hooks), used: [...used] }));
+process.stdout.write(JSON.stringify({ registered: Object.keys(hooks), used: [...used], refused }));
 `;
 }
 
@@ -481,17 +556,22 @@ before(() => {
   git('commit', '-q', '-m', 'first');
 });
 
-after(() => {
-  // stop by exact PID only the children the traced hooks started and that outlived the wait
-  for (const pid of leftoverChildren) {
-    try { process.kill(pid); } catch { /* already gone */ }
-  }
-  removeScratchRoot(scratch);
-});
+after(() => removeScratchRoot(scratch));
 
 // ---- tests --------------------------------------------------------------------------------------------------------
 
-function assertIsolated(client, logFiles, payloadNamed) {
+// A hook that throws still exits 0 (lib.main and the adapters fail open) and only logs the error to hooks.log in the
+// client's temp folder: such a line fails the test.
+function hookErrors(client) {
+  const logFile = path.join(baseEnv.TEMP, installed.get(client).data.tempName, 'hooks.log');
+  if (!fs.existsSync(logFile)) return [];
+  return fs.readFileSync(logFile, 'utf8').split('\n').filter(line => /: error:/i.test(line));
+}
+
+async function assertIsolated(client, logFiles, payloadNamed) {
+  const leftovers = await waitForChildren(logFiles);
+  assert.deepEqual(leftovers, [], `${client}: hook children still running after ${CHILD_WAIT_MS} ms (stopped)`);
+  assert.deepEqual(hookErrors(client), [], `${client}: hooks that failed (hooks.log)`);
   const records = logFiles.flatMap(readTrace);
   assert.ok(records.length > 0, `${client}: the tracer logged nothing`);
   const missing = expectedScripts(client).filter(script => !loadedScripts(client, records).has(script));
@@ -500,29 +580,48 @@ function assertIsolated(client, logFiles, payloadNamed) {
   assert.deepEqual(problems, [], `${client}: ${problems.length} paths outside its own folders:\n${problems.join('\n')}`);
 }
 
+// A refusal: exit 2 (Claude), or a deny decision on stdout (Claude's JSON form, Copilot, Codex).
+function isRefusal(run) {
+  if (run.status === 2) return true;
+  try {
+    const answer = JSON.parse(run.stdout);
+    return (answer.hookSpecificOutput || answer).permissionDecision === 'deny';
+  } catch {
+    return false;
+  }
+}
+
+const matches = (registration, payload) => !registration.matcher
+  || new RegExp(`^(?:${registration.matcher})$`).test(payload.tool_name ?? payload.source ?? '');
+
 for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
   test(`isolation (dynamic): every ${client} hook entry point touches only ${client}'s own folders`, { skip: noPwsh }, async () => {
-    assert.equal(leftoverChildren.size, 0, `children of an earlier run still running: ${[...leftoverChildren].join(', ')}`);
     const { configDir } = installed.get(client);
     const table = PAYLOADS[client](configDir);
     const registrations = REGISTRATIONS[client](configDir);
     assert.ok(registrations.length > 0, `${client}: no hooks registered`);
+    for (const registration of registrations) {
+      assert.ok(payloadsFor(registration, table).length > 0, `${client}: no payload for ${registration.event} ${registration.matcher || ''} (add one to the table)`);
+    }
     const logFiles = [];
     const payloadNamed = [];
-    for (const registration of registrations) {
-      const payloads = payloadsFor(registration, table);
-      assert.ok(payloads.length > 0, `${client}: no payload for ${registration.event} ${registration.matcher || ''} (add one to the table)`);
+    for (const [event, payloads] of Object.entries(table)) {
       for (const payload of payloads) {
-        const label = `${registration.event}-${payload.tool_name || payload.source || ''}`;
-        const run = runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload));
-        assert.ok(run.status === 0 || run.status === 2, `${client} ${label}: exit ${run.status}\n${run.stderr}`);
-        logFiles.push(run.logFile);
+        const label = `${event}-${payload.tool_name || payload.source || ''}`;
+        // every hook of the event that takes this payload runs, as the client runs them; one refusal refuses the call
+        const runs = registrations.filter(registration => registration.event === event && matches(registration, payload))
+          .map(registration => runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload)));
+        assert.ok(runs.length > 0, `${client} ${label}: no registered hook takes this payload`);
+        for (const run of runs) {
+          assert.ok(run.status === 0 || run.status === 2, `${client} ${label}: exit ${run.status}\n${run.stderr}`);
+          if (run.status === 0) assert.equal(run.stderr, '', `${client} ${label}: stderr on exit 0`);
+          logFiles.push(run.logFile);
+        }
+        if (EXPECT_REFUSAL.has(payload)) assert.ok(runs.some(isRefusal), `${client} ${label}: not refused: ${JSON.stringify(payload.tool_input)}`);
         payloadNamed.push(...payloadPaths(payload));
       }
     }
-    await waitForChildren(logFiles);
-    assert.deepEqual([...leftoverChildren], [], `${client}: hook children still running after ${CHILD_WAIT_MS} ms`);
-    assertIsolated(client, logFiles, payloadNamed);
+    await assertIsolated(client, logFiles, payloadNamed);
   });
 }
 
@@ -531,12 +630,13 @@ test('isolation (dynamic): every opencode plugin hook touches only opencode\'s o
   const steps = openCodeSteps();
   const run = runNode('opencode', 'plugin', ['--input-type=module', '-e', openCodeDriver(configDir, steps)], '');
   assert.equal(run.status, 0, run.stderr);
-  const { registered, used } = JSON.parse(run.stdout);
+  assert.equal(run.stderr, '', 'opencode: stderr on exit 0');
+  const { registered, used, refused } = JSON.parse(run.stdout);
   assert.deepEqual(registered.filter(name => !used.includes(name)), [], 'plugin hooks without a step (add one to openCodeSteps)');
   assert.deepEqual(used.filter(name => !registered.includes(name)), [], 'steps for hooks the plugin does not register');
-  await waitForChildren([run.logFile]);
-  assert.deepEqual([...leftoverChildren], [], `opencode: hook children still running after ${CHILD_WAIT_MS} ms`);
-  assertIsolated('opencode', [run.logFile], payloadPaths(steps));
+  const expectedRefusals = steps.flatMap((step, index) => (step.refused ? [index] : []));
+  assert.deepEqual(refused, expectedRefusals, 'opencode: refused steps');
+  await assertIsolated('opencode', [run.logFile], payloadPaths(steps));
 });
 
 test('allowed.json: every dynamic exception names its folder form and the kinds it allows', () => {

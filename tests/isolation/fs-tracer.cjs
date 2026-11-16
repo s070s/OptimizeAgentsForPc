@@ -1,11 +1,15 @@
 'use strict';
 // Loaded into every Node process of a hook run with NODE_OPTIONS=--require <this file> (tests/isolation/dynamic.test.mjs).
 // Logs every path the process touches to the file AGENTS_FS_TRACE_LOG names, one JSON line per call:
-//   { pid, op, kind, path }        an fs call (sync, callback and promise forms); kind is read, write, mkdir, remove
-//                                  or probe (stat, exists, access, realpath); an open reads or writes by its flags
+//   { pid, op, kind, path, caller } an fs call (sync, callback and promise forms); kind is read, write, mkdir, remove
+//                                  or probe (stat, exists, access, realpath); an open reads or writes by its flags;
+//                                  caller is the first file on the stack outside this one
 //   { pid, op: 'load', kind, path } a module file require() or import loads
-//   { pid, op, kind: 'spawn', cwd, paths, child } a child process: its working folder, its absolute-path arguments
-//                                  and (for one that runs on) its PID, so the test can wait for it
+//   { pid, op, kind: 'spawn', cwd, paths, command, node, traced, child } a child process: its working folder, its
+//                                  absolute-path arguments, its whole command text (exec forms included), whether it
+//                                  is Node and whether its environment still loads this tracer, and (for one that
+//                                  runs on) its PID, so the test can wait for it
+//   { pid, op: 'exit', kind: 'exit' } the process ends
 // Child processes inherit NODE_OPTIONS and AGENTS_FS_TRACE_LOG, so the guard scripts an adapter starts log to the same
 // file. The tracer writes with the original fs functions and never logs its own log file.
 const fs = require('fs');
@@ -19,8 +23,9 @@ const LOG_ENV = 'AGENTS_FS_TRACE_LOG';
 // method name -> kind; the Sync forms and fs.promises get the same kind
 const FS_METHODS = {
   readFile: 'read', readdir: 'read', opendir: 'read', readlink: 'read', createReadStream: 'read', openAsBlob: 'read',
+  watch: 'read', watchFile: 'read',
   writeFile: 'write', appendFile: 'write', createWriteStream: 'write', truncate: 'write', utimes: 'write',
-  lutimes: 'write', chmod: 'write', chown: 'write', lchown: 'write', mkdtemp: 'write',
+  lutimes: 'write', chmod: 'write', chown: 'write', lchown: 'write', mkdtemp: 'write', mkdtempDisposable: 'write',
   rename: 'write', copyFile: 'write', cp: 'write', symlink: 'write', link: 'write',
   mkdir: 'mkdir',
   rm: 'remove', rmdir: 'remove', unlink: 'remove',
@@ -30,8 +35,11 @@ const FS_METHODS = {
 // methods whose second argument is a path too (source and target)
 const TWO_PATH_METHODS = new Set(['rename', 'copyFile', 'cp', 'symlink', 'link']);
 const SPAWN_METHODS = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync'];
-// a Windows absolute path (drive or UNC): the only arguments of a child process read as paths
+// exec and execSync take one command text that a shell runs
+const SHELL_TEXT_METHODS = new Set(['exec', 'execSync']);
+// a Windows absolute path (drive or UNC)
 const ABSOLUTE_ARGUMENT = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+const NODE_PROGRAM = /^node(\.exe)?$/i;
 // properties of a function that a wrapper must not copy
 const FUNCTION_OWN_KEYS = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
 
@@ -53,6 +61,30 @@ function writeRecord(record) {
   }
 }
 
+// The first file on the call stack that is neither this tracer nor Node's own code.
+function callerFile() {
+  const originalPrepare = Error.prepareStackTrace;
+  const originalLimit = Error.stackTraceLimit;
+  try {
+    Error.prepareStackTrace = (holder, frames) => frames;
+    Error.stackTraceLimit = 30;
+    const holder = {};
+    Error.captureStackTrace(holder, callerFile);
+    for (const frame of holder.stack) {
+      const file = frame.getFileName();
+      if (!file || file.startsWith('node:')) continue;
+      const filePath = file.startsWith('file:') ? fileURLToPath(file) : file;
+      if (!sameFile(filePath, __filename)) return filePath;
+    }
+  } catch {
+    // no caller then
+  } finally {
+    Error.prepareStackTrace = originalPrepare;
+    Error.stackTraceLimit = originalLimit;
+  }
+  return null;
+}
+
 // The absolute path of an fs path argument (text, Buffer or file: URL); null for a file descriptor or anything else.
 function pathOf(value) {
   try {
@@ -66,9 +98,10 @@ function pathOf(value) {
 }
 
 function logPaths(op, kind, values) {
+  const caller = callerFile();
   for (const value of values) {
     const absolute = pathOf(value);
-    if (absolute && !sameFile(absolute, logFile)) writeRecord({ op, kind, path: absolute });
+    if (absolute && !sameFile(absolute, logFile)) writeRecord({ op, kind, path: absolute, caller });
   }
 }
 
@@ -111,15 +144,29 @@ function wrapFileSystem() {
   for (const name of ['realpath', 'realpathSync']) wrapFsMethod(fs[name], 'native', 'probe', `${name}.native`);
 }
 
-// The arguments list of a child_process call: (file, args?, options?) or (command, options?) for exec/execSync.
+// True when an environment still loads this tracer into a Node child and names the log file.
+function loadsTracer(env) {
+  const keys = Object.keys(env);
+  const value = name => env[keys.find(key => key.toUpperCase() === name)];
+  return String(value('NODE_OPTIONS') || '').replace(/\\/g, '/').includes(path.basename(__filename)) && Boolean(value(LOG_ENV));
+}
+
+// What a child_process call starts: (file, args?, options?) or, for exec/execSync, (command, options?, callback?).
 function spawnDetails(name, args) {
   const [command, second, third] = args;
   const argumentList = Array.isArray(second) ? second : [];
-  const options = (Array.isArray(second) ? third : second) || {};
+  const optionsArgument = Array.isArray(second) ? third : second;
+  const options = optionsArgument && typeof optionsArgument === 'object' ? optionsArgument : {};
   const words = [command, ...argumentList].filter(word => typeof word === 'string');
+  const program = typeof command === 'string' ? command : '';
+  const isNode = name === 'fork' || sameFile(program, process.execPath) || NODE_PROGRAM.test(path.basename(program));
   return {
     cwd: path.resolve(typeof options.cwd === 'string' ? options.cwd : process.cwd()),
-    paths: name.startsWith('exec') && !name.startsWith('execFile') ? [] : words.filter(word => ABSOLUTE_ARGUMENT.test(word)).map(word => path.resolve(word)),
+    paths: SHELL_TEXT_METHODS.has(name) ? [] : words.filter(word => ABSOLUTE_ARGUMENT.test(word)).map(word => path.resolve(word)),
+    command: words.join(' '),
+    // a shell command text may start node too: the test reads its text, and only a direct Node child is checked here
+    node: !SHELL_TEXT_METHODS.has(name) && isNode,
+    traced: loadsTracer(options.env || process.env),
   };
 }
 
@@ -129,10 +176,15 @@ function wrapChildProcess() {
     if (typeof original !== 'function') continue;
     const wrapper = function tracedSpawn(...args) {
       const details = spawnDetails(name, args);
-      const result = original.apply(this, args);
-      const child = result && typeof result.pid === 'number' && !name.endsWith('Sync') ? result.pid : null;
-      writeRecord({ op: name, kind: 'spawn', ...details, child });
-      return result;
+      let result;
+      try {
+        result = original.apply(this, args);
+        return result;
+      } finally {
+        // also when the call throws (a Sync child that exits non-zero, a program that cannot start)
+        const child = result && typeof result.pid === 'number' && !name.endsWith('Sync') ? result.pid : null;
+        writeRecord({ op: name, kind: 'spawn', ...details, child });
+      }
     };
     copyOwnProperties(original, wrapper);
     childProcess[name] = wrapper;
@@ -159,4 +211,6 @@ if (logFile) {
   traceModuleLoads();
   // ES modules that import named fs or child_process functions see the wrappers too
   nodeModule.syncBuiltinESMExports();
+  // the test counts a child PID with this record as finished, so a reused PID is never waited for or stopped
+  process.on('exit', () => writeRecord({ op: 'exit', kind: 'exit' }));
 }
