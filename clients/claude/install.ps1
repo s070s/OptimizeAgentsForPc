@@ -1,0 +1,215 @@
+# Claude Code steps of install.ps1 (dot-sourced per step by Invoke-ClientStep in installer/common.ps1): the
+# settings.json merge (hooks, permissions, env, plugins) and the plugin installs. Reads the shared state that
+# common.ps1 describes: $ConfigDir, $ClientTree, $ClientFiles, $Inventory, $Selection, $PcProfile, $ClientOptions.
+
+# The repo's own hook handlers are recognised by their installed path: <config dir>/hooks/cc/.
+$OwnHookPattern = '/hooks/cc/'
+$PluginIdsNotPortable = '@synced$|@inline$|@skills-dir$'
+# Former "ask" rules: Claude Code shows them as dialogs even in Bypass permissions mode, so hooks/cc/pre-bash.js
+# asks for these commands instead, outside Bypass only. A PC that still has them gets them removed.
+$RetiredAskCommands = @('gh pr merge *', 'git branch --delete *', 'git branch -D *', 'git branch -d *', 'git push *',
+    'mise use *', 'npm ci *', 'npm install *', 'rm *', 'Remove-Item *')
+$RetiredAskRules = foreach ($command in $RetiredAskCommands) { "Bash($command)"; "PowerShell($command)" }
+# Former deny rules that also blocked the safe forms (unstaging, reset --soft/--mixed); hooks/cc/pre-bash.js now
+# blocks only the forms that discard changes, and a narrower "git reset --hard*" deny rule stays as a backstop.
+$RetiredDenyRules = @('Bash(git reset *)', 'Bash(git reset:*)', 'Bash(git restore *)', 'Bash(git restore:*)',
+    'PowerShell(git reset *)', 'PowerShell(git restore *)')
+# Former git stash deny rules: they also caught `git stash list` and `git stash show` in some forms; pre-bash.js now
+# blocks every git stash except list and show.
+$RetiredStashForms = @('git stash', 'git stash *', 'git stash -*', 'git stash:*', 'git stash apply *', 'git stash branch *',
+    'git stash clear *', 'git stash drop *', 'git stash pop *', 'git stash push *', 'git stash save *')
+$RetiredDenyRules += foreach ($form in $RetiredStashForms) { "Bash($form)"; "PowerShell($form)" }
+# Former env values: a 10-minute default command timeout and 50,000 chars of command output per call cost time and
+# context; Claude Code's defaults (2 minutes, 30,000 chars) apply instead. Removed only while they hold these values.
+$RetiredEnvValues = @{ BASH_DEFAULT_TIMEOUT_MS = '600000'; BASH_MAX_OUTPUT_LENGTH = '50000' }
+
+# A plugin in plugins.json that the inventory lacks (sync can add one) is an optional item without a group.
+function Add-ClientInventoryItem {
+    $pluginsDocument = Read-JsonFile (Join-Path $ClientFiles 'plugins.json')
+    if (-not $Inventory.Contains('plugins')) { $Inventory['plugins'] = @() }
+    $knownPluginIds = @($Inventory['plugins'] | ForEach-Object { $_['id'] })
+    foreach ($plugin in @($(if ($pluginsDocument) { $pluginsDocument['plugins'] }) | Where-Object { $_ -and $_['id'] -notin $knownPluginIds })) {
+        $Inventory['plugins'] += , [ordered]@{ id = $plugin['id']; tier = 'optional'; why = 'not in inventory.json yet' }
+    }
+}
+
+function Merge-ClientConfig {
+    Install-Setting
+}
+
+function Complete-ClientInstall {
+    if (-not $ClientOptions.SkipPlugins) { Install-Plugin }
+    $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload')
+    $ManualSteps.Add('sign in: `claude` then `/login`')
+}
+
+function Test-OwnHookHandler($Handler) {
+    return $Handler -is [System.Collections.IDictionary] -and $Handler.Contains('command') -and "$($Handler['command'])".Contains($OwnHookPattern)
+}
+
+function Test-OwnHookEntry($Entry) {
+    if ($Entry -isnot [System.Collections.IDictionary] -or -not $Entry.Contains('hooks')) { return $false }
+    return @(@($Entry['hooks']) | Where-Object { Test-OwnHookHandler $_ }).Count -gt 0
+}
+
+# The hook entries without the repo's own handlers: an entry that also holds the PC's own handlers keeps those, and
+# an entry left with no handler goes.
+function Select-ForeignHookEntry($Entries) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Entries)) {
+        if ($null -eq $entry) { continue }
+        if (-not (Test-OwnHookEntry $entry)) { $kept.Add($entry); continue }
+        $handlers = @(@($entry['hooks']) | Where-Object { -not (Test-OwnHookHandler $_) })
+        if ($handlers.Count -eq 0) { continue }
+        $copy = Merge-Dictionary $entry ([ordered]@{})
+        $copy['hooks'] = $handlers
+        $kept.Add($copy)
+    }
+    return , $kept
+}
+
+function Select-KeptAskRule($Rules) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($rule in @($Rules)) { if ($rule -notin $RetiredAskRules) { $kept.Add($rule) } }
+    foreach ($rule in $kept) { $ManualSteps.Add("settings.json permissions.ask still has `"$rule`" (not from this repo): ask rules show a dialog even in Bypass permissions mode; remove it if that is unwanted") }
+    return , $kept
+}
+
+function Select-CurrentEnvValue($Environment) {
+    foreach ($name in @($RetiredEnvValues.Keys)) {
+        if ($Environment.Contains($name) -and "$($Environment[$name])" -eq $RetiredEnvValues[$name]) { $Environment.Remove($name) }
+    }
+    return $Environment
+}
+
+# The PC's own plugins stay; an inventory plugin left out of this PC's choice goes, even if an earlier run added it.
+function Select-ChosenPlugin($EnabledPlugins) {
+    $inventoryPluginIds = @($Inventory['plugins'] | ForEach-Object { $_['id'] })
+    foreach ($pluginId in @($EnabledPlugins.Keys)) {
+        if ($pluginId -in $inventoryPluginIds -and $pluginId -notin $Selection.pluginIds) { $EnabledPlugins.Remove($pluginId) }
+    }
+    return $EnabledPlugins
+}
+
+# The repo's own hook handlers replace earlier copies of themselves, also in events the repo no longer defines (they
+# would run a retired or moved hook file); every other handler stays, also one that shares an entry with a repo one.
+function Merge-HookSetting($Existing, $Incoming) {
+    $hooks = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($eventName in @($hooks.Keys | Where-Object { -not $Incoming.Contains($_) })) {
+        $entries = @($hooks[$eventName])
+        if (@($entries | Where-Object { Test-OwnHookEntry $_ }).Count -eq 0) { continue }
+        $kept = Select-ForeignHookEntry $entries
+        if ($kept.Count -eq 0) { $hooks.Remove($eventName) } else { $hooks[$eventName] = $kept }
+    }
+    foreach ($eventName in @($Incoming.Keys)) {
+        $kept = Select-ForeignHookEntry $(if ($hooks.Contains($eventName)) { $hooks[$eventName] })
+        $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
+    }
+    return $hooks
+}
+
+# Existing keys stay; the repo wins per key it defines; permission lists are unioned; hooks as Merge-HookSetting says.
+function Merge-Setting($Existing, $Incoming) {
+    $merged = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($key in @($Incoming.Keys)) {
+        $existingValue = if ($merged.Contains($key)) { $merged[$key] } else { $null }
+        switch ($key) {
+            'env' { $merged[$key] = Select-CurrentEnvValue (Merge-Dictionary $existingValue $Incoming[$key]) }
+            'enabledPlugins' { $merged[$key] = Select-ChosenPlugin (Merge-Dictionary $existingValue $Incoming[$key]) }
+            'permissions' {
+                $permissions = Merge-Dictionary $existingValue $Incoming[$key]
+                foreach ($listName in @('allow', 'ask', 'deny')) {
+                    if ($Incoming[$key].Contains($listName)) { $permissions[$listName] = Merge-UniqueList $(if ($existingValue) { $existingValue[$listName] }) $Incoming[$key][$listName] }
+                }
+                if ($permissions.Contains('deny')) {
+                    $permissions['deny'] = @(@($permissions['deny']) | Where-Object { $_ -notin $RetiredDenyRules })
+                }
+                if ($permissions.Contains('ask')) {
+                    $keptAskRules = Select-KeptAskRule $permissions['ask']
+                    if ($keptAskRules.Count -eq 0) { $permissions.Remove('ask') } else { $permissions['ask'] = $keptAskRules }
+                }
+                $merged[$key] = $permissions
+            }
+            'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
+            default { $merged[$key] = $Incoming[$key] }
+        }
+    }
+    return $merged
+}
+
+# This PC's values (sync.ps1 strips them again) and only the chosen plugins: an enabledPlugins entry for a plugin that
+# is not installed makes Claude Code offer to install it.
+function Add-PcSetting($Settings) {
+    if (-not $Settings.Contains('env')) { $Settings['env'] = [ordered]@{} }
+    $Settings['env']['CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS'] = "$($PcProfile.maxSubagents)"
+    if ($PcProfile.gitBash) { $Settings['env']['CLAUDE_CODE_GIT_BASH_PATH'] = $PcProfile.gitBash }
+    if (-not $Settings.Contains('enabledPlugins')) { return }
+    foreach ($pluginId in @($Settings['enabledPlugins'].Keys)) {
+        if ($pluginId -notin $Selection.pluginIds) { $Settings['enabledPlugins'].Remove($pluginId) }
+    }
+}
+
+function Install-Setting {
+    Write-Output '--- settings.json'
+    $incomingPath = Join-Path $ClientTree 'settings.json'
+    if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
+    $incoming = ConvertFrom-PortableNode (Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    Add-PcSetting $incoming
+    $targetPath = Join-Path $ConfigDir 'settings.json'
+    $live = Read-LiveJson $targetPath 'settings.json'
+    if (-not $live) { return }
+    $merged = Merge-Setting $live.document $incoming
+    Add-MissingSecretStep $(if ($merged.Contains('env')) { $merged['env'] })
+    Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label 'settings.json'
+}
+
+# A step for each secret env value sync.ps1 left out of the repo that this PC has not set yet, in settings.json env
+# or as an environment variable. Only names are printed, never values.
+function Add-MissingSecretStep($Environment) {
+    $meta = Read-JsonFile (Join-Path $ClientTree 'settings.meta.json')
+    if (-not $meta) { return }
+    foreach ($name in @($meta['secretEnvKeys'] | Where-Object { $_ })) {
+        if (Test-EnvValueSet $name $Environment) { continue }
+        $ManualSteps.Add("set the env value `"$name`" (settings.json env, or a user environment variable); sync.ps1 keeps secret values out of the repo")
+    }
+}
+
+function Install-Plugin {
+    Write-Output '--- plugins'
+    if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $ManualSteps.Add('install Claude Code, sign in (`claude`, then `/login`), then run install.ps1 -Clients claude again for the plugins'); return }
+    $pluginsDocument = Read-JsonFile (Join-Path $ClientTree 'plugins.json')
+    $wanted = if ($pluginsDocument) { $pluginsDocument } else { [ordered]@{ marketplaces = @(); plugins = @() } }
+    $presentMarketplaces = @(@(Invoke-ClaudeJson @('plugin', 'marketplace', 'list', '--json')) | ForEach-Object { $_['name'] })
+    foreach ($marketplace in @($wanted['marketplaces'])) {
+        if ($marketplace['name'] -in $presentMarketplaces) { continue }
+        $location = switch ($marketplace['source']) { 'github' { $marketplace['repo'] } 'git' { $marketplace['url'] } 'url' { $marketplace['url'] } default { $null } }
+        if (-not $location) { $ManualSteps.Add("add marketplace $($marketplace['name']) by hand (source $($marketplace['source']) is not portable)"); continue }
+        if ($marketplace.Contains('ref') -and $marketplace['ref']) { $location = "$location#$($marketplace['ref'])" }
+        Invoke-PluginCommand @('plugin', 'marketplace', 'add', $location) "marketplace add $($marketplace['name'])"
+    }
+    $present = @{}
+    foreach ($plugin in @(Invoke-ClaudeJson @('plugin', 'list', '--json'))) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
+    # plugins.json is what the source PC had installed; the inventory decides what is wanted and which stay disabled.
+    $listed = @{}
+    foreach ($plugin in @($wanted['plugins'])) { $listed[$plugin['id']] = $plugin }
+    $inventoryPlugins = @{}
+    foreach ($plugin in @($Inventory['plugins'])) { $inventoryPlugins[$plugin['id']] = $plugin }
+    foreach ($id in $Selection.pluginIds) {
+        if ($id -match $PluginIdsNotPortable) { continue }
+        if ($listed.ContainsKey($id) -and $listed[$id]['scope'] -ne 'user') { continue }
+        $entry = if ($inventoryPlugins.ContainsKey($id)) { $inventoryPlugins[$id] } else { $listed[$id] }
+        $keepEnabled = -not ($entry.Contains('enabled') -and -not $entry['enabled'])
+        if (-not $present.ContainsKey($id)) { Invoke-PluginCommand @('plugin', 'install', $id, '--scope', 'user', '--json') "install $id"; $present[$id] = $true }
+        if (-not $keepEnabled -and $present[$id]) { Invoke-PluginCommand @('plugin', 'disable', $id, '--scope', 'user', '--json') "disable $id at user scope" }
+    }
+}
+
+function Invoke-PluginCommand([string[]]$Arguments, [string]$Label) {
+    if ($DryRun) { Write-Output "dry-run: claude $($Arguments -join ' ')"; return }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & claude @Arguments 2>&1
+    if ($LASTEXITCODE -eq 0) { Write-Output "done: $Label"; return }
+    $text = ($output -join ' ')
+    if ($text -match 'already_in_goal_state|already installed|already enabled|already disabled') { Write-Output "done: $Label (already)"; return }
+    $Issues.Add("$Label failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+}
