@@ -9,7 +9,7 @@
 //   @@FOREIGN_CONFIG_GLOB@@, @@FOREIGN_CONFIG_CLASS@@   that path with its last letter as * and as [x]
 //   @@FOREIGN_CONFIG_FIRST_GLOB@@  that path with its first name as * (bash's * skips the dot-name, PowerShell's not)
 //   @@FOREIGN_CONFIG_SHORT@@  that path with its first name as an 8.3 short name (.config -> CONFIG~1)
-//   @@TEMP_WIN@@, @@TEMP_GITBASH@@, @@TEMP_HOME@@  the real temp folder of the client in each spelling the hook accepts
+//   @@TEMP_WIN@@, @@TEMP_GITBASH@@, @@TEMP_HOME@@  the client's temp folder under the hook's TEMP (tempRoot), in each spelling the hook accepts
 //   @@HOME_WIN@@, @@HOME_USER@@  the home folder with forward slashes, and its last name (for ~user)
 //   @@REPO_GITBASH@@       the given repo folder in Git Bash form
 // foreignRootCases() adds generated cases for every foreignRoots entry of the client.

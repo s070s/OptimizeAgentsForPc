@@ -63,7 +63,7 @@ for (const [index, first] of FIRST_RENDERS.entries()) {
 
   test(`render: the ${client} render holds exactly the paths of tests/render-fresh/${client}.paths.txt`, () => {
     const listFile = path.join(PATH_LISTS_DIR, `${client}.paths.txt`);
-    const expected = fs.readFileSync(listFile, 'utf8').split('\n').filter(line => line !== '').sort();
+    const expected = fs.readFileSync(listFile, 'utf8').split(/\r?\n/).filter(line => line !== '').sort();
     const actual = [...filesUnder(first.treeDir).keys()].sort();
     const added = actual.filter(filePath => !expected.includes(filePath));
     const missing = expected.filter(filePath => !actual.includes(filePath));

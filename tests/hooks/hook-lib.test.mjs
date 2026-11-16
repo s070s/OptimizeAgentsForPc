@@ -8,9 +8,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
+  // The hooks started below run with this TEMP, so they never create or log into the real %TEMP%\<client>.
+  const HOOK_TEMP = makeScratchTemp('hook-lib-temp');
   const LIB = path.join(target.treeDir, 'hooks', 'cc', 'lib.js');
   const lib = createRequire(import.meta.url)(LIB);
   const SECOND_MS = 1000;
@@ -114,7 +116,7 @@ describeEachClient(ALL_CLIENTS, target => {
         const expected = CLIENT_FAILURE_REPORTS[hook];
         assert.ok(expected, `${hook} has an expected failure report`);
         const payload = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'echo x' }, cwd: folder, session_id: 'test' });
-        const result = spawnSync(process.execPath, [path.join(folder, hook)], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+        const result = spawnSync(process.execPath, [path.join(folder, hook)], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
         const details = `${hook}: exit ${result.status}, stdout ${result.stdout}, stderr ${result.stderr}`;
         assert.equal(result.status, expected.status, details);
         assert.match(result[expected.stream], /^hook [\w-]+: client\.json missing or invalid \(.*ENOENT.*\)\. Use: reinstall this client\.\n$/, details);
@@ -136,7 +138,7 @@ describeEachClient(ALL_CLIENTS, target => {
       for (const [hook, payload] of Object.entries(GUARD_PAYLOADS)) {
         if (!fs.existsSync(path.join(folder, hook))) continue;
         const input = JSON.stringify({ ...payload, cwd: folder, permission_mode: 'default', session_id: 'test' });
-        const result = spawnSync(process.execPath, [path.join(folder, hook)], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+        const result = spawnSync(process.execPath, [path.join(folder, hook)], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
         const details = `${hook}: exit ${result.status}, stdout ${result.stdout}, stderr ${result.stderr}`;
         assert.equal(result.status, 2, details);
         assert.match(result.stderr, /hooks folder incomplete or unusable \(Cannot find module '\.\/foreign'[\s\S]*\)/, details);
