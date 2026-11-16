@@ -54,7 +54,7 @@ $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()
 $ManualSteps = [System.Collections.Generic.List[string]]::new()
 $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
-$StagingDir = Join-Path ([IO.Path]::GetTempPath()) "$SelectionFolderName\install-$Timestamp-$PID"
+$StagingDir = Join-Path $env:TEMP "$SelectionFolderName\install-$Timestamp-$PID"
 # What the client steps read besides the shared state.
 $script:ClientOptions = [ordered]@{ SkipPlugins = [bool]$SkipPlugins; SkipApp = [bool]$SkipApp; Model = $Model; AgentModel = @($AgentModel) }
 

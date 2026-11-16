@@ -122,8 +122,9 @@ function Get-ClientRoot($Manifest, [string]$MainConfigDir) {
     return , $roots
 }
 
+# %TEMP%\<tempName>, as the rendered trees name it (GetTempPath() would prefer TMP).
 function Get-ClientTempDir($Manifest) {
-    return Join-Path ([IO.Path]::GetTempPath()) $Manifest['install']['tempName']
+    return Join-Path $env:TEMP $Manifest['install']['tempName']
 }
 
 # With AGENTS_INSTALL_TEST=1 (set by every test), a run whose home, app-data or temp folder, or any folder it writes,

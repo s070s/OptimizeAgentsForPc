@@ -281,7 +281,7 @@ function ConvertTo-ExportRecord([string]$Name, $Text, [string[]]$LivePaths, [boo
 
 if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw "Config dir not found: $ConfigDir" }
 Write-Output "sync $ConfigDir -> $Target$(if ($DryRun) { ' (dry run)' })"
-$ToolkitStaging = Join-Path ([IO.Path]::GetTempPath()) "$SelectionFolderName\sync-$Client-$PID"
+$ToolkitStaging = Join-Path $env:TEMP "$SelectionFolderName\sync-$Client-$PID"
 try {
     $ToolkitDir = Expand-ToolkitTree $Client $ToolkitStaging
     . (Join-Path $ToolkitDir 'scripts\shared.ps1')

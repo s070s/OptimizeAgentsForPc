@@ -106,6 +106,17 @@ test('install on a pre-filled home: the dry run changes nothing, the real run ke
     assert.deepEqual(installedHashes(layout), afterFirst, 'a second run must not change or add a file');
   });
 
+// The rendered trees name %TEMP%\<temp name>; GetTempPath() would take TMP first.
+test('install puts the client temp folder and its own staging under TEMP, never under a different TMP', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'temp-not-tmp');
+  const otherTmp = path.join(layout.home, 'other-tmp');
+  fs.mkdirSync(otherTmp);
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials'], { extraEnv: { TMP: otherTmp } });
+  assert.equal(result.status, 0, result.output);
+  assert.ok(fs.existsSync(path.join(layout.temp, 'claude', 'browser-profiles')), 'browser-profiles goes under TEMP');
+  assert.deepEqual(fs.readdirSync(otherTmp), [], 'nothing goes under TMP');
+});
+
 test('install -Clients all installs every client that has an installer', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'all');
   const result = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials', '-DryRun']);

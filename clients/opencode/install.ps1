@@ -346,7 +346,7 @@ function Add-McpTokenStep {
 function Copy-SharedDuration {
     $ownTemp = Get-ClientTempDir $ClientManifest
     if ($ClientManifest['install']['tempName'] -eq $SharedTempName) { return }
-    $source = Join-Path ([IO.Path]::GetTempPath()) "$SharedTempName\$DurationsFileName"
+    $source = Join-Path $env:TEMP "$SharedTempName\$DurationsFileName"
     $target = Join-Path $ownTemp $DurationsFileName
     if ((Test-Path -LiteralPath $target) -or -not (Test-Path -LiteralPath $source)) { return }
     if (-not $DryRun) {
