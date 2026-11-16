@@ -1,0 +1,586 @@
+# Shared installer functions, dot-sourced by install.ps1 and sync.ps1 (the caller's strict mode and error preference
+# apply). Functions read the caller's script-scope state: $RepoDir, $DryRun, $Timestamp, $Counts, $Issues,
+# $ManualSteps, and per client $ClientId, $ConfigDir, $ClientTree, $ClientManifest.
+#
+# Client interface (how install.ps1 drives a client; Copilot and Codex plug in the same way):
+# - clients/<client>/manifest.json "install" block:
+#     configDir   { env, envChild?, default }: $env:<env> (joined with envChild) when set, else default (~ = $HOME)
+#     tempName    the client's own folder under %TEMP% (browser-profiles is created there)
+#     mergedFiles top-level files of the rendered tree that are merged or stay in the repo, never copied
+#     machineRule installed path of the generated machine file ("" = the client writes it itself)
+#     roots       optional [{ prefix, configDir }]: installed paths under prefix go into another folder, prefix
+#                 removed, with that folder's own repo-files.json (Codex: skills/ -> ~/.agents/skills)
+# - clients/<client>/install.ps1 is dot-sourced inside Invoke-ClientStep for each step and may define any of:
+#     Test-ClientOption       check this client's parameters before anything is written (throw to stop)
+#     Add-ClientInventoryItem  add client-only inventory items before the selection (Claude: plugins.json extras)
+#     Install-ClientApp       install or check the client program, after the toolkit
+#     Merge-ClientConfig      merge the native config (settings.json, opencode.json) after the tree is copied
+#     Complete-ClientInstall  after the PC files: secrets and tokens still missing, manual steps
+#   A step reads the script-scope state above plus $Inventory, $Selection, $PcProfile and $ClientOptions.
+
+$OwnManifestName = 'repo-files.json'
+$RenderedMarkerName = '.rendered'
+$ToolkitFolder = 'skills\fresh-pc-setup'
+$ForwardToken = '<CFG>'
+$BackslashToken = '<CFGW>'
+$PhraseMarkerStart = '{{agents:'
+$PhraseMarkerPattern = '\{\{agents:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}'
+# render.mjs allows the same nesting depth for slot values that hold markers of their own.
+$MaximumPhraseNesting = 4
+# Load limits derived from this PC: one CPU-heavy job per 3 hardware threads (6 threads -> 2), two subagents per
+# heavy slot, and a free-RAM floor of one eighth of the RAM (32 GB -> 4 GB), never below 2 GB.
+$ThreadsPerHeavySlot = 3
+$SubagentsPerHeavySlot = 2
+$RamPerFreeRamFloor = 8
+$MinimumFreeRamFloorGb = 2
+$AntivirusStateEnabled = 1
+$DefenderName = 'Windows Defender'
+$UnknownValue = 'unknown'
+# The real user config dirs: with AGENTS_INSTALL_TEST=1 no write may land in them.
+$RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.agents')
+$SelectionFolderName = 'OptimizeAgentsForPc'
+
+function Write-Utf8LfFile([string]$Path, [string]$Text) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, ($Text -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+}
+
+function Test-SameByte([string]$PathA, [string]$PathB) {
+    if (-not (Test-Path -LiteralPath $PathA) -or -not (Test-Path -LiteralPath $PathB)) { return $false }
+    return (Get-FileHash -LiteralPath $PathA -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $PathB -Algorithm SHA256).Hash
+}
+
+function Backup-File([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    if (-not $DryRun) { Copy-Item -LiteralPath $Path -Destination "$Path.bak-$Timestamp" -Force }
+}
+
+function Read-JsonFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+}
+
+# One line per change: "created: x" in a real run, "would create: x" in a dry run (which writes nothing).
+function Write-Change([string]$State, [string]$Label) {
+    if (-not $DryRun) { Write-Output "$State`: $Label"; return }
+    $dryRunText = switch ($State) {
+        'created' { 'would create' }
+        'replaced' { 'would replace (live file differs)' }
+        'merged' { 'would merge (live file differs)' }
+        default { "would be $State" }
+    }
+    Write-Output "$dryRunText`: $Label"
+}
+
+function Test-InteractiveConsole {
+    if ([Console]::IsInputRedirected) { return $false }
+    return -not ([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^-noni' })
+}
+
+function Get-FullPath([string]$Path) {
+    return [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+}
+
+function Test-PathInside([string]$Path, [string]$Root) {
+    $fullPath = Get-FullPath $Path
+    $fullRoot = Get-FullPath $Root
+    return $fullPath -ieq $fullRoot -or $fullPath.StartsWith("$fullRoot\", [StringComparison]::OrdinalIgnoreCase)
+}
+
+# --- clients
+
+function Read-ClientManifest([string]$Client) {
+    $manifestPath = Join-Path $RepoDir "clients\$Client\manifest.json"
+    $manifest = Read-JsonFile $manifestPath
+    if (-not $manifest -or -not $manifest.Contains('install')) { return $null }
+    return $manifest
+}
+
+# A config dir spec of a manifest: $env:<env> (plus envChild) when set, else the default with ~ as $HOME.
+function Resolve-ConfigDirSpec($Spec) {
+    $envName = if ($Spec.Contains('env')) { $Spec['env'] } else { '' }
+    $envValue = if ($envName) { [Environment]::GetEnvironmentVariable($envName) } else { '' }
+    if ($envValue) {
+        $directory = if ($Spec.Contains('envChild')) { Join-Path $envValue $Spec['envChild'] } else { $envValue }
+        return Get-FullPath $directory
+    }
+    return Get-FullPath ($Spec['default'] -replace '^~', $HOME)
+}
+
+function Get-ClientConfigDir($Manifest) {
+    return Resolve-ConfigDirSpec $Manifest['install']['configDir']
+}
+
+# The folders a client's tree is installed into: the config dir, plus any extra roots its manifest names.
+function Get-ClientRoot($Manifest, [string]$MainConfigDir) {
+    $roots = [System.Collections.Generic.List[object]]::new()
+    $install = $Manifest['install']
+    foreach ($root in @($(if ($install.Contains('roots')) { $install['roots'] }))) {
+        $roots.Add([ordered]@{ prefix = $root['prefix'].Replace('/', '\'); dir = Resolve-ConfigDirSpec $root['configDir'] })
+    }
+    $roots.Add([ordered]@{ prefix = ''; dir = $MainConfigDir })
+    return , $roots
+}
+
+function Get-ClientTempDir($Manifest) {
+    return Join-Path ([IO.Path]::GetTempPath()) $Manifest['install']['tempName']
+}
+
+# With AGENTS_INSTALL_TEST=1 (set by every test), a run whose home, app-data or temp folder, or any folder it writes,
+# is the real user's is refused before anything is written. The real profile comes from Windows, not from the
+# environment the test overrides.
+function Assert-ScratchHome([string[]]$WriteRoots, [string[]]$TempDirs) {
+    if ($env:AGENTS_INSTALL_TEST -ne '1') { return }
+    $realProfile = [Environment]::GetFolderPath('UserProfile')
+    $realLocalAppData = Join-Path $realProfile 'AppData\Local'
+    $realTemp = Join-Path $realLocalAppData 'Temp'
+    $problems = [System.Collections.Generic.List[string]]::new()
+    foreach ($pair in @(@('HOME', $HOME), @('USERPROFILE', $env:USERPROFILE), @('LOCALAPPDATA', $env:LOCALAPPDATA),
+            @('TEMP', $env:TEMP), @('TMP', $env:TMP))) {
+        if (-not $pair[1]) { $problems.Add("$($pair[0]) is not set"); continue }
+        foreach ($real in @($realProfile, $realLocalAppData, $realTemp)) {
+            if ((Get-FullPath $pair[1]) -ieq (Get-FullPath $real)) { $problems.Add("$($pair[0]) is the real $real") }
+        }
+    }
+    $forbidden = @($RealConfigDirNames | ForEach-Object { Join-Path $realProfile $_ }) + @(Join-Path $realLocalAppData $SelectionFolderName)
+    foreach ($root in $WriteRoots) {
+        foreach ($real in $forbidden) { if (Test-PathInside $root $real) { $problems.Add("$root is inside the real $real") } }
+    }
+    foreach ($tempDir in $TempDirs) {
+        $realClientTemp = Join-Path $realTemp (Split-Path -Leaf $tempDir)
+        if ((Get-FullPath $tempDir) -ieq (Get-FullPath $realClientTemp)) { $problems.Add("$tempDir is the real $realClientTemp") }
+    }
+    if ($problems.Count -gt 0) { throw "AGENTS_INSTALL_TEST=1 and this run would touch the real user's folders: $($problems -join '; ')" }
+}
+
+# With AGENTS_INSTALL_TEST=1 a step that installs programs PC-wide (winget, mise) runs only as a dry run.
+function Assert-NotTestInstall([string]$What) {
+    if ($env:AGENTS_INSTALL_TEST -eq '1' -and -not $DryRun) { throw "AGENTS_INSTALL_TEST=1: $What installs programs on this PC; use -DryRun or skip it" }
+}
+
+# Runs one step of a client's install.ps1. Dot-sourcing inside this function keeps each client's functions apart:
+# they vanish when the step returns, so two clients may use the same step names.
+function Invoke-ClientStep([string]$Client, [string]$Step) {
+    $clientScript = Join-Path $RepoDir "clients\$Client\install.ps1"
+    if (-not (Test-Path -LiteralPath $clientScript)) { return }
+    . $clientScript
+    if (Get-Command -Name $Step -CommandType Function -ErrorAction SilentlyContinue) { & $Step }
+}
+
+# --- toolkit render (PowerShell, no Node needed: the toolkit step installs Node)
+
+# The text with every {{agents:<slot>}} marker filled from the phrases, as tools/render.mjs fills it.
+function Expand-PhraseSlot([string]$Text, $Phrases, [string]$Where, [int]$Depth = 0) {
+    if ($Depth -gt $MaximumPhraseNesting) { throw "${Where}: slots nested deeper than $MaximumPhraseNesting (a cycle?)" }
+    $markerCount = ($Text.Length - $Text.Replace($PhraseMarkerStart, '').Length) / $PhraseMarkerStart.Length
+    $markerMatches = [regex]::Matches($Text, $PhraseMarkerPattern)
+    if ($markerCount -ne $markerMatches.Count) { throw "${Where}: malformed $PhraseMarkerStart...}} marker" }
+    $builder = [Text.StringBuilder]::new()
+    $position = 0
+    foreach ($match in $markerMatches) {
+        $name = $match.Groups[1].Value
+        if (-not $Phrases.Contains($name)) { throw "${Where}: unknown slot $name" }
+        $value = $Phrases[$name]
+        $valueText = if ($value -is [string]) { $value } else { @($value) -join "`n" }
+        [void]$builder.Append($Text.Substring($position, $match.Index - $position))
+        [void]$builder.Append((Expand-PhraseSlot $valueText $Phrases "$Where (slot $name)" ($Depth + 1)))
+        $position = $match.Index + $match.Length
+    }
+    [void]$builder.Append($Text.Substring($position))
+    return $builder.ToString()
+}
+
+# Renders a client's skills/fresh-pc-setup folder (core, then the client's own files) into <Destination>, byte for
+# byte as tools/render.mjs does; returns the rendered toolkit folder.
+function Expand-ToolkitTree([string]$Client, [string]$Destination) {
+    $phrases = Read-JsonFile (Join-Path $RepoDir "clients\$Client\phrases.json")
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    foreach ($layer in @('core', "clients\$Client\files")) {
+        $layerToolkit = Join-Path $RepoDir "$layer\$ToolkitFolder"
+        if (-not (Test-Path -LiteralPath $layerToolkit)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $layerToolkit -Recurse -File)) {
+            $relativePath = $file.FullName.Substring($layerToolkit.Length + 1)
+            $targetPath = Join-Path $Destination "$ToolkitFolder\$relativePath"
+            New-Item -ItemType Directory -Force (Split-Path -Parent $targetPath) | Out-Null
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            # GetString keeps a BOM as U+FEFF, so a BOM survives the round trip like render.mjs's toString('utf8').
+            $text = $utf8.GetString($bytes)
+            if (-not $text.Contains($PhraseMarkerStart)) { [IO.File]::WriteAllBytes($targetPath, $bytes); continue }
+            $installedPath = "$ToolkitFolder\$relativePath".Replace('\', '/')
+            [IO.File]::WriteAllBytes($targetPath, $utf8.GetBytes((Expand-PhraseSlot $text $phrases $installedPath)))
+        }
+    }
+    return Join-Path $Destination $ToolkitFolder
+}
+
+# One inventory for every chosen client: the first client's, plus groups and items only another client has.
+function Merge-Inventory($Inventories) {
+    $merged = [ordered]@{}
+    foreach ($inventory in $Inventories) {
+        foreach ($key in @($inventory.Keys)) {
+            if (-not $merged.Contains($key)) { $merged[$key] = @($inventory[$key]); continue }
+            if ($inventory[$key] -isnot [System.Collections.IList]) { continue }
+            $knownIds = @($merged[$key] | ForEach-Object { if ($_ -is [System.Collections.IDictionary]) { $_['id'] } })
+            $merged[$key] = @($merged[$key]) + @($inventory[$key] | Where-Object { $_ -is [System.Collections.IDictionary] -and $_['id'] -notin $knownIds })
+        }
+    }
+    return $merged
+}
+
+# --- selection
+
+# Numbers pick menu entries; any other word is a group or item name, checked against the inventory.
+function Read-OptionalPick($Inventory, $MenuEntries) {
+    $lines = for ($index = 0; $index -lt $MenuEntries.Count; $index++) {
+        '{0,3}. {1}: {2}' -f ($index + 1), $MenuEntries[$index]['name'], $MenuEntries[$index]['text']
+    }
+    $prompt = "Optional groups:`n$($lines -join "`n")`nNumbers or group/tool names, comma-separated (empty = none)"
+    for (;;) {
+        $answer = (Read-Host -Prompt $prompt).Trim()
+        if ($answer -eq '') { return @() }
+        $tokens = @($answer -split '[,\s]+' | Where-Object { $_ })
+        $outOfRange = @($tokens | Where-Object { $_ -match '^\d+$' -and ([int]$_ -lt 1 -or [int]$_ -gt $MenuEntries.Count) })
+        if ($outOfRange.Count -gt 0) {
+            $prompt = "Numbers go from 1 to $($MenuEntries.Count); numbers or group/tool names, comma-separated (empty = none)"
+            continue
+        }
+        $names = @($tokens | ForEach-Object { if ($_ -match '^\d+$') { $MenuEntries[[int]$_ - 1]['name'] } else { $_ } })
+        try {
+            Resolve-InventoryName -Inventory $Inventory -Names $names | Out-Null
+            return @($names | Select-Object -Unique)
+        }
+        catch {
+            $prompt = "$($_.Exception.Message)`nNumbers or group/tool names, comma-separated (empty = none)"
+        }
+    }
+}
+
+function Read-SetChoice($Inventory, $MenuEntries) {
+    $allNames = @(Get-AllOptionalName $Inventory)
+    $installableCount = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and (Test-InstallableItem $_) }).Count
+    $prompt = "Install 1 = everything ($installableCount optional items, many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), " +
+    '2 = essentials only, 3 = essentials + groups you pick [2]'
+    for (;;) {
+        switch ((Read-Host -Prompt $prompt).Trim()) {
+            '1' { return $allNames }
+            { $_ -in @('', '2') } { return @() }
+            '3' { return @(Read-OptionalPick $Inventory $MenuEntries) }
+        }
+        $prompt = 'Answer 1, 2 or 3'
+    }
+}
+
+# Everything optional, named as the menu names it: every group, then the items without a group.
+function Get-AllOptionalName($Inventory) {
+    $entries = Get-MenuEntry $Inventory
+    return @($entries | ForEach-Object { $_['name'] })
+}
+
+function Get-KnownInventoryName($Inventory) {
+    return @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] }) + @($Inventory['groups'] | ForEach-Object { $_['id'] })
+}
+
+# Names chosen: -Optional, else -Set, else the menu (interactive), else this PC's last choice, else none.
+function Resolve-Selection($Inventory, $MenuEntries, $PreviousSelection, [string]$SetChoice, [string[]]$OptionalChoice) {
+    if ($OptionalChoice) {
+        if ($SetChoice -and $SetChoice -ne 'Pick') { throw "-Optional goes with -Set Pick or alone, not with -Set $SetChoice" }
+        # pwsh -File passes "a,b" as one string
+        $requested = @($OptionalChoice | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        Resolve-InventoryName -Inventory $Inventory -Names $requested | Out-Null
+        return @($requested | Select-Object -Unique)
+    }
+    if ($SetChoice -eq 'All') { return @(Get-AllOptionalName $Inventory) }
+    if ($SetChoice -eq 'Essentials') { return @() }
+    $interactive = Test-InteractiveConsole
+    if ($SetChoice -eq 'Pick') {
+        if (-not $interactive) { throw '-Set Pick needs -Optional <groups or names> or an interactive console' }
+        return @(Read-OptionalPick $Inventory $MenuEntries)
+    }
+    if ($interactive) { return @(Read-SetChoice $Inventory $MenuEntries) }
+    if ($PreviousSelection) {
+        # Names dropped from the inventory since the choice was recorded are ignored.
+        $knownNames = Get-KnownInventoryName $Inventory
+        # Older profiles kept only the expanded item names.
+        $previousNames = if ($PreviousSelection.Contains('chosen')) { $PreviousSelection['chosen'] } else { $PreviousSelection['optional'] }
+        return @($previousNames | Where-Object { $_ -in $knownNames })
+    }
+    return @()
+}
+
+# This PC's last choice: the installer's selection.json, else the selection a client's pc-profile.json recorded (an
+# older bootstrap.ps1 kept it only there); $null when there is none.
+function Read-PreviousSelection([string]$SelectionPath, [string[]]$ProfilePaths) {
+    $document = Read-JsonFile $SelectionPath
+    if ($document -is [System.Collections.IDictionary]) { return $document }
+    foreach ($profilePath in $ProfilePaths) {
+        $pcProfile = Read-JsonFile $profilePath
+        if ($pcProfile -is [System.Collections.IDictionary] -and $pcProfile['selection'] -is [System.Collections.IDictionary]) { return $pcProfile['selection'] }
+    }
+    return $null
+}
+
+# --- this PC
+
+function Invoke-Probe([string]$Name, [scriptblock]$Probe, $Fallback) {
+    try { return & $Probe }
+    catch {
+        Write-Warning "probe: $Name $UnknownValue ($($_.Exception.Message))"
+        return $Fallback
+    }
+}
+
+function Get-DriveKind($Disk) {
+    if ("$($Disk.MediaType)" -eq 'HDD') { return 'HDD (slow)' }
+    if ("$($Disk.BusType)" -eq 'NVMe') { return 'NVMe SSD' }
+    if ("$($Disk.MediaType)" -eq 'SSD') { return "$($Disk.BusType) SSD" }
+    return "$($Disk.BusType) drive"
+}
+
+function Get-DriveSummary {
+    $entries = foreach ($disk in @(Get-PhysicalDisk)) {
+        $kind = Get-DriveKind $disk
+        foreach ($partition in @(Get-Partition -DiskNumber $disk.DeviceId -ErrorAction SilentlyContinue | Where-Object DriveLetter)) {
+            "$($partition.DriveLetter): $kind"
+        }
+    }
+    return (@($entries) | Sort-Object) -join ', '
+}
+
+# Security Center productState: bits 12-15 equal to 1 mean the product is on. A third-party product wins over Defender.
+function Get-AntivirusName {
+    $products = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct)
+    $enabled = @($products | Where-Object { (($_.productState -shr 12) -band 0xF) -eq $AntivirusStateEnabled } | ForEach-Object { $_.displayName })
+    $thirdParty = @($enabled | Where-Object { $_ -ne $DefenderName })
+    if ($thirdParty.Count -gt 0) { return $thirdParty -join ', ' }
+    if ($enabled.Count -gt 0) { return $enabled -join ', ' }
+    return 'none detected'
+}
+
+# git.exe sits in <Git>\cmd, <Git>\bin or <Git>\mingw64\bin; bash.exe in <Git>\bin.
+function Get-GitBashPath {
+    $git = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $git) { return $null }
+    $folder = Split-Path -Parent $git.Source
+    for ($level = 0; $level -lt 3; $level++) {
+        $folder = Split-Path -Parent $folder
+        $candidate = Join-Path $folder 'bin\bash.exe'
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+function Get-PcProfile {
+    $processors = @(Invoke-Probe -Name 'cpu' -Probe { @(Get-CimInstance Win32_Processor) } -Fallback @())
+    $threads = if ($processors.Count -gt 0) { [int]($processors | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum } else { [Environment]::ProcessorCount }
+    $cores = if ($processors.Count -gt 0) { [int]($processors | Measure-Object -Property NumberOfCores -Sum).Sum } else { $threads }
+    $ramGb = Invoke-Probe -Name 'ram' -Probe { [int][Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) } -Fallback 0
+    $heavySlots = [int][Math]::Max(1, [Math]::Floor($threads / $ThreadsPerHeavySlot))
+    return [ordered]@{
+        os             = Invoke-Probe -Name 'os' -Probe { $os = Get-CimInstance Win32_OperatingSystem; "$($os.Caption) build $($os.BuildNumber)" } -Fallback $UnknownValue
+        cpu            = if ($processors.Count -gt 0) { "$($processors[0].Name)".Trim() } else { $UnknownValue }
+        cores          = $cores
+        threads        = $threads
+        ramGb          = $ramGb
+        drives         = Invoke-Probe -Name 'drives' -Probe { Get-DriveSummary } -Fallback $UnknownValue
+        homeDrive      = Split-Path -Qualifier $HOME
+        pwsh           = $PSVersionTable.PSVersion.ToString()
+        antivirus      = Invoke-Probe -Name 'antivirus' -Probe { Get-AntivirusName } -Fallback $UnknownValue
+        gitBash        = Get-GitBashPath
+        heavySlots     = $heavySlots
+        maxSubagents   = $heavySlots * $SubagentsPerHeavySlot
+        freeRamFloorGb = [int][Math]::Max($MinimumFreeRamFloorGb, [Math]::Floor($ramGb / $RamPerFreeRamFloor))
+    }
+}
+
+function Get-ListText([string[]]$Names) {
+    if ($Names.Count -eq 0) { return 'none' }
+    return $Names -join ', '
+}
+
+function Get-MachineRuleText($PcProfile, $Inventory, [string[]]$ChosenNames) {
+    $groupIds = @($Inventory['groups'] | ForEach-Object { $_['id'] })
+    $chosenGroups = @($ChosenNames | Where-Object { $_ -in $groupIds })
+    $chosenItems = @($ChosenNames | Where-Object { $_ -notin $groupIds })
+    $ramText = if ($PcProfile.ramGb -gt 0) { "$($PcProfile.ramGb) GB RAM" } else { "RAM $UnknownValue" }
+    return @(
+        '# This PC'
+        ''
+        'Generated by install.ps1 from this PC''s hardware; run it again after a hardware change instead of editing this file.'
+        ''
+        "- $($PcProfile.os), $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T, $ramText; drives: $($PcProfile.drives); home on $($PcProfile.homeDrive). pwsh $($PcProfile.pwsh) default."
+        "- Heavy slots: $($PcProfile.heavySlots) (CPU-heavy jobs, and agents that build or test, at once PC-wide). Free-RAM floor: $($PcProfile.freeRamFloorGb) GB."
+        "- Antivirus: $($PcProfile.antivirus)."
+        "- Optional toolkit chosen here (skill fresh-pc-setup's inventory.json, with the runtimes they need): groups $(Get-ListText $chosenGroups); single items $(Get-ListText $chosenItems). Any other optional item is not installed: ask me before installing one."
+        ''
+    ) -join "`n"
+}
+
+# Writes a per-PC generated file (never synced back to the repo); unchanged text is left alone.
+function Install-GeneratedFile([string]$Path, [string]$Text, [string]$Label) {
+    # ConvertTo-Json writes CRLF on Windows; the file is stored with LF.
+    $Text = $Text -replace "`r`n", "`n"
+    if ((Test-Path -LiteralPath $Path) -and ((Get-Content -LiteralPath $Path -Raw) -eq $Text)) { $Counts.unchanged++; return }
+    $state = if (Test-Path -LiteralPath $Path) { 'replaced' } else { 'created' }
+    Backup-File $Path
+    if (-not $DryRun) { Write-Utf8LfFile $Path $Text }
+    $Counts[$state]++
+    Write-Change $state $Label
+}
+
+# The client's machine rules file and pc-profile.json (hardware, limits and the PC-level toolkit selection).
+function Install-PcFile {
+    Write-Output '--- this PC'
+    Write-Output "$($PcProfile.os) | $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T | $($PcProfile.ramGb) GB | $($PcProfile.drives) | antivirus $($PcProfile.antivirus) | heavy slots $($PcProfile.heavySlots), subagents $($PcProfile.maxSubagents), free-RAM floor $($PcProfile.freeRamFloorGb) GB"
+    $machineRule = $ClientManifest['install']['machineRule']
+    if ($machineRule) {
+        $machineRulePath = Join-Path $ConfigDir $machineRule.Replace('/', '\')
+        Install-GeneratedFile -Path $machineRulePath -Text (Get-MachineRuleText $PcProfile $Inventory $Selection.chosen) -Label $machineRule
+    }
+    $document = [ordered]@{}
+    foreach ($key in @($PcProfile.Keys)) { $document[$key] = $PcProfile[$key] }
+    # chosen = the names picked; optional = those names expanded to items and the runtimes they need.
+    $document['selection'] = [ordered]@{ chosen = @($Selection.chosen); optional = @($Selection.optional) }
+    Install-GeneratedFile -Path (Join-Path $ConfigDir 'pc-profile.json') -Text (($document | ConvertTo-Json -Depth 10) + "`n") -Label 'pc-profile.json'
+}
+
+# --- tree copy
+
+# Copies the rendered tree (without the merged files) into the client's folders. Identical files are skipped, a file
+# that changes is backed up first, files that exist only on the PC are never touched.
+function Install-ClientTree {
+    Write-Output '--- config files'
+    $mergedFiles = @($ClientManifest['install']['mergedFiles']) + @($RenderedMarkerName)
+    $files = @(Get-ChildItem -LiteralPath $ClientTree -Recurse -File | Where-Object { $_.Name -notin $mergedFiles -or $_.DirectoryName -ne $ClientTree })
+    $roots = Get-ClientRoot $ClientManifest $ConfigDir
+    $pathsByRoot = @{}
+    foreach ($root in $roots) { $pathsByRoot[$root.dir] = [System.Collections.Generic.List[string]]::new() }
+    foreach ($file in $files) {
+        $installedPath = $file.FullName.Substring($ClientTree.Length + 1)
+        # The first root whose prefix matches; the config dir (prefix '') comes last and takes the rest.
+        $root = @($roots | Where-Object { $installedPath.StartsWith($_.prefix, [StringComparison]::OrdinalIgnoreCase) })[0]
+        $relativePath = $installedPath.Substring($root.prefix.Length)
+        $pathsByRoot[$root.dir].Add($relativePath)
+        Copy-TreeFile -SourcePath $file.FullName -TargetPath (Join-Path $root.dir $relativePath) -Label $installedPath
+    }
+    foreach ($root in $roots) { Move-RetiredRepoFile -TargetDir $root.dir -RepoPaths $pathsByRoot[$root.dir] }
+}
+
+function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label) {
+    if (Test-SameByte $SourcePath $TargetPath) { $Counts.unchanged++; return }
+    $state = if (Test-Path -LiteralPath $TargetPath) { 'replaced' } else { 'created' }
+    Backup-File $TargetPath
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Force (Split-Path -Parent $TargetPath) | Out-Null
+        Copy-Item -LiteralPath $SourcePath -Destination $TargetPath -Force
+    }
+    $Counts[$state]++
+    Write-Change $state $Label
+}
+
+# Each target folder's repo-files.json records each repo file installed there with its hash, so a later run touches
+# only its own files. A file the repo has since removed goes too (as a backup copy), unless it was changed on this
+# PC; files that never came from the repo are never touched.
+function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths) {
+    $manifestPath = Join-Path $TargetDir $OwnManifestName
+    $previous = Read-JsonFile $manifestPath
+    $manifest = [ordered]@{}
+    foreach ($relativePath in $RepoPaths) {
+        $targetPath = Join-Path $TargetDir $relativePath
+        $manifest[$relativePath] = if (Test-Path -LiteralPath $targetPath) { (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash } else { '' }
+    }
+    if ($previous) {
+        foreach ($relativePath in @($previous.Keys | Where-Object { $_ -notin $RepoPaths })) {
+            $targetPath = Join-Path $TargetDir $relativePath
+            if (-not (Test-Path -LiteralPath $targetPath)) { continue }
+            if ((Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash -ne $previous[$relativePath]) {
+                $ManualSteps.Add("$relativePath was removed from the repo but changed on this PC, so it stayed; delete it if unneeded")
+                continue
+            }
+            if (-not $DryRun) { Move-Item -LiteralPath $targetPath -Destination "$targetPath.bak-$Timestamp" -Force }
+            Write-Change 'removed (backed up)' $relativePath
+        }
+    }
+    if (-not $DryRun) { Write-Utf8LfFile $manifestPath (($manifest | ConvertTo-Json -Depth 5) + "`n") }
+}
+
+# --- JSON merge helpers
+
+# Puts this PC's config-dir path back where sync.ps1 wrote tokens (in values and in object keys).
+function ConvertFrom-PortableNode($Node) {
+    if ($Node -is [string]) { return $Node.Replace($ForwardToken, $ConfigDir.Replace('\', '/')).Replace($BackslashToken, $ConfigDir.Replace('/', '\')) }
+    if ($Node -is [System.Collections.IDictionary]) {
+        $copy = [ordered]@{}
+        foreach ($key in @($Node.Keys)) { $copy[(ConvertFrom-PortableNode $key)] = ConvertFrom-PortableNode $Node[$key] }
+        return $copy
+    }
+    if ($Node -is [System.Collections.IList]) {
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($item in $Node) { $list.Add((ConvertFrom-PortableNode $item)) }
+        return , $list
+    }
+    return $Node
+}
+
+function Merge-Dictionary($Existing, $Incoming) {
+    $merged = [ordered]@{}
+    if ($Existing -is [System.Collections.IDictionary]) { foreach ($key in @($Existing.Keys)) { $merged[$key] = $Existing[$key] } }
+    foreach ($key in @($Incoming.Keys)) { $merged[$key] = $Incoming[$key] }
+    return $merged
+}
+
+function Merge-UniqueList($Existing, $Incoming) {
+    $list = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in @($Existing) + @($Incoming)) { if ($null -ne $item -and -not $list.Contains($item)) { $list.Add($item) } }
+    return , $list
+}
+
+# True when a value is set in the given env map (a config's env block), in this process, or for the user or machine.
+function Test-EnvValueSet([string]$Name, $Environment = $null) {
+    if ($Environment -is [System.Collections.IDictionary] -and $Environment.Contains($Name) -and "$($Environment[$Name])") { return $true }
+    foreach ($scope in @('Process', 'User', 'Machine')) {
+        if ([Environment]::GetEnvironmentVariable($Name, $scope)) { return $true }
+    }
+    return $false
+}
+
+# A live native config file: its text, the parsed document ($null when missing or empty) and that document as JSON
+# before any merge changes it. A file that is not plain JSON (comments, a trailing comma) is reported and $null is
+# returned: PowerShell would read it and drop the comments on the rewrite.
+function Read-LiveJson([string]$Path, [string]$Label) {
+    $live = [ordered]@{ text = ''; document = [ordered]@{}; json = '' }
+    if (-not (Test-Path -LiteralPath $Path)) { return $live }
+    $live.text = Get-Content -LiteralPath $Path -Raw
+    if (-not "$($live.text)".Trim()) { $live.text = ''; return $live }
+    try { [System.Text.Json.JsonDocument]::Parse($live.text).Dispose() }
+    catch {
+        $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: merge the keys of the repo copy by hand")
+        return $null
+    }
+    $live.document = $live.text | ConvertFrom-Json -AsHashtable -Depth 50
+    $live.json = $live.document | ConvertTo-Json -Depth 50
+    return $live
+}
+
+# Writes a merged native config (after a backup) unless it equals what the PC has.
+function Save-MergedJson([string]$Path, $Live, $Merged, [string]$Label) {
+    $mergedJson = $Merged | ConvertTo-Json -Depth 50
+    if ($Live.text -and $Live.json -eq $mergedJson) { Write-Output "unchanged: $Label"; return }
+    Backup-File $Path
+    if (-not $DryRun) { Write-Utf8LfFile $Path ($mergedJson + "`n") }
+    Write-Change $(if ($Live.text) { 'merged' } else { 'created' }) $Label
+}
+
+# --- toolkit
+
+function Install-Toolkit([string]$SetupScript, [string[]]$ToolIds) {
+    Write-Output '--- toolkit (setup.ps1)'
+    Assert-NotTestInstall 'the toolkit step'
+    if (-not (Test-Path -LiteralPath $SetupScript)) { $Issues.Add('toolkit: setup.ps1 not in the repo'); return }
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $SetupScript, '-Only', ($ToolIds -join ','))
+    if ($DryRun) { $arguments += '-DryRun' }
+    $PSNativeCommandUseErrorActionPreference = $false
+    & pwsh @arguments
+    if ($LASTEXITCODE -ne 0) { $Issues.Add("toolkit: setup.ps1 exited with $LASTEXITCODE (see its output above)") }
+    # New installs changed the registry PATH; this process keeps its old PATH unless refreshed (keeping its own entries).
+    Add-RegistryPathToSession
+}
