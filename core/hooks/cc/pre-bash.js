@@ -1192,19 +1192,37 @@ function checkSearchRoots(name, args, context) {
   const roots = searchRoots(name, args);
   if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
   for (const root of roots.length > 0 ? roots : ['.']) {
-    const folders = SEARCH_GLOB_CHARACTER.test(root)
-      ? globPaths(lib.normalizeSlashes(root), context.pathDirectories, { left: MAX_GLOB_MATCHES })
-      : [foreign.directoryOf(root, context.pathDirectories)];
-    if (folders.some(folder => folder && (foreign.foreignRootBelow(folder) || foreign.foreignRootOfPath(folder)))) {
-      refuseForeign(root);
+    // bash makes /{tmp,x} into /tmp and /x without checking that they exist
+    for (const alternative of foreign.braceAlternatives(root)) {
+      const folders = SEARCH_GLOB_CHARACTER.test(alternative)
+        ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
+        : [foreign.directoryOf(alternative, context.pathDirectories)];
+      if (folders.some(folder => folder && (foreign.foreignRootBelow(folder) || foreign.foreignRootOfPath(folder)))) {
+        refuseForeign(root);
+      }
     }
   }
 }
 
-// The paths a glob path (forward slashes) matches, as directoryOf gives them: each glob segment is matched against
-// the entries of the folder before it; after a leading / (Git Bash) against the folders bash has there (tmp, the
-// drives). [a-z] classes count as one character of any kind, which only refuses more. A glob that matches more than
-// MAX_GLOB_MATCHES entries is refused rather than read in part.
+// A folder entry a glob matched: { name, linked } (linked: a junction or link, which can lead anywhere).
+function folderEntries(folder) {
+  return fs.readdirSync(folder, { withFileTypes: true }).map(entry => ({ name: entry.name, linked: entry.isSymbolicLink() }));
+}
+
+function resolvedFolder(folder) {
+  try {
+    return fs.realpathSync.native(folder);
+  } catch {
+    return folder;
+  }
+}
+
+// The paths a glob path (forward slashes) matches that may lead to another client's folder, as directoryOf gives
+// them: each glob segment is matched against the entries of the folder before it; after a leading / (Git Bash)
+// against the folders bash has there (tmp, the drives). Only a match that is a foreign root, holds one or lies in one
+// (compared as text, the folder also resolved), or is a link, is kept and checked in full; every other match cannot
+// reach one, so a glob over many files costs no disk look-ups. [a-z] classes count as one character of any kind,
+// which only refuses more. More than MAX_GLOB_MATCHES kept matches are refused rather than checked in part.
 function globPaths(text, directories, budget) {
   const segments = text.split('/');
   const globIndex = segments.findIndex(segment => SEARCH_GLOB_CHARACTER.test(segment));
@@ -1213,21 +1231,30 @@ function globPaths(text, directories, budget) {
   const glob = segments[globIndex].replace(/\[[^\]]*\]/g, '?');
   const rest = segments.slice(globIndex + 1);
   const fromGitBashRoot = prefix === '' && text.startsWith('/');
-  let names = GIT_BASH_ROOT_NAMES;
-  if (!fromGitBashRoot) {
+  let entries;
+  let mayLead;
+  if (fromGitBashRoot) {
+    entries = GIT_BASH_ROOT_NAMES.map(name => ({ name, linked: false }));
+    mayLead = name => {
+      const folder = foreign.directoryOf(`/${name}`, directories);
+      return Boolean(folder) && foreign.mayLeadToForeign(folder);
+    };
+  } else {
     const folder = foreign.directoryOf(prefix === '' ? '.' : `${prefix}/`, directories);
     if (!folder) return [];
     try {
-      names = fs.readdirSync(folder);
+      entries = folderEntries(folder);
     } catch {
       return [];
     }
+    const resolved = resolvedFolder(folder);
+    mayLead = name => foreign.mayLeadToForeign(path.join(folder, name)) || foreign.mayLeadToForeign(path.join(resolved, name));
   }
-  const matched = names.filter(entry => globMatches(glob, entry));
-  budget.left -= matched.length;
-  if (budget.left < 0) stop('search root glob matches too many entries', 'name the folders to search');
+  const kept = entries.filter(entry => globMatches(glob, entry.name) && (entry.linked || mayLead(entry.name)));
+  budget.left -= kept.length;
+  if (budget.left < 0) stop('search root glob matches too many folders near other clients\' folders', 'name the folders to search');
   const base = prefix === '' && !fromGitBashRoot ? '' : `${prefix}/`;
-  return matched.flatMap(entry => globPaths([`${base}${entry}`, ...rest].join('/'), directories, budget));
+  return kept.flatMap(entry => globPaths([`${base}${entry.name}`, ...rest].join('/'), directories, budget));
 }
 
 function isUnderTemp(target, cwd) {
