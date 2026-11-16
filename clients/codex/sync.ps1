@@ -42,13 +42,14 @@ function Get-PortableCodexConfig {
     $output = & node (Join-Path $RepoDir 'tools\toml-merge.mjs') 'export' $LiveCodexConfigPath (Join-Path $Target 'config.toml') $specPath 2>&1
     if ($LASTEXITCODE -ne 0) { throw "config.toml: toml-merge.mjs export failed: $(($output | ForEach-Object { "$_" }) -join ' ')" }
     $result = ($output -join "`n") | ConvertFrom-Json -AsHashtable
-    foreach ($note in @($result['notes'])) { if ($note) { Write-Output "note: $note" } }
-    if ($null -eq $result['text']) { return $null }
     return [ordered]@{ text = $result['text']; secretPaths = @(@($result['secretPaths']) | Where-Object { $_ } | Sort-Object -Unique) }
 }
 
 function Get-ClientExport {
+    # every output line of this function is an export record (sync.ps1 collects them), so the export's only note
+    # (no managed block) is the summary of the absent record instead of a printed line
     $config = Get-PortableCodexConfig
+    if ($config -and $null -eq $config.text) { $config = $null }
     if ($config) { ConvertTo-ExportRecord 'config.toml' $config.text @($LiveCodexConfigPath) $true "config.toml exported ($($config.secretPaths.Count) secret value(s) left out)" }
     else { ConvertTo-ExportRecord 'config.toml' $null @() $false 'absent: config.toml or its optimize-agents block' }
     $meta = [ordered]@{

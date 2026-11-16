@@ -32,6 +32,7 @@ function Merge-ClientConfig {
     Install-CodexConfig
     Install-CodexHook
     Install-CodexInstruction
+    Add-CodexOverrideStep
 }
 
 function Complete-ClientInstall {
@@ -216,6 +217,10 @@ function Install-CodexInstruction {
     if ($byteCount -gt $InstructionByteLimit) { $Issues.Add("$InstructionFileName would be $byteCount bytes; Codex reads only the first $InstructionByteLimit (project_doc_max_bytes): shorten your own text in it") }
     if ($exists -and $merged -ceq $original) { Write-Output "unchanged: $InstructionFileName" }
     else { Save-CodexText -Path $targetPath -Text $merged -State $(if ($exists) { 'merged' } else { 'created' }) -Label $InstructionFileName }
+}
+
+# A manual step when AGENTS.override.md exists: Codex then reads it instead of AGENTS.md, whatever the merge did.
+function Add-CodexOverrideStep {
     if (Test-Path -LiteralPath (Join-Path $ConfigDir $OverrideFileName)) {
         $ManualSteps.Add("$OverrideFileName in $ConfigDir replaces $InstructionFileName, so Codex ignores this setup's rules while it exists: move its text into $InstructionFileName (outside the marked block) and delete it")
     }
