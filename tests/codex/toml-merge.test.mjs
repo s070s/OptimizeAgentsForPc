@@ -103,6 +103,30 @@ test('a new template replaces the old block; tables Codex appended inside it are
   assert.equal(mergeManagedBlock(result.text, newBlock).state, 'unchanged');
 });
 
+test('the PC\'s edits inside a block table survive a re-install: extra keys and an MCP server\'s enabled stay, other values reset with a note', () => {
+  const template = `${BLOCK}[sandbox_workspace_write]\nnetwork_access = false\nwritable_roots = ["C:/a"]\n`;
+  const installed = mergeManagedBlock('model = "x"\n', template).text;
+  const edited = installed
+    .replace('enabled = false', 'enabled = true\nstartup_timeout_sec = 60')
+    .replace('network_access = false', 'network_access = true')
+    .replace('["C:/a"]', '["C:/a", "C:/b"]');
+  const result = mergeManagedBlock(edited, template);
+  assert.equal(result.state, 'merged');
+  const data = plain(parseToml(result.text).data);
+  assert.equal(data.mcp_servers.playwright.enabled, true, 'enabled stays the PC\'s');
+  assert.equal(data.mcp_servers.playwright.startup_timeout_sec, 60, 'a key the template does not set stays');
+  assert.equal(data.sandbox_workspace_write.network_access, false, 'another differing value goes back to the repo value');
+  assert.deepEqual(data.sandbox_workspace_write.writable_roots, ['C:/a']);
+  assert.deepEqual(result.notes, [
+    'config.toml: sandbox_workspace_write.network_access reset to the repo value (was true)',
+    'config.toml: sandbox_workspace_write.writable_roots reset to the repo value (was ["C:/a", "C:/b"])',
+  ]);
+  assert.ok(result.text.indexOf('startup_timeout_sec') < result.text.indexOf(END_MARKER));
+  const again = mergeManagedBlock(result.text, template);
+  assert.equal(again.state, 'unchanged');
+  assert.deepEqual(again.notes, []);
+});
+
 test('a table the user defines is kept and the block leaves it out; omitted tables are not written', () => {
   const live = '[mcp_servers.playwright]\ncommand = "my-own"\n';
   const result = mergeManagedBlock(live, BLOCK);

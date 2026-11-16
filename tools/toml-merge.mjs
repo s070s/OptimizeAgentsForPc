@@ -566,6 +566,41 @@ function detectLayout(rawText) {
 
 const restoreLayout = (text, layout) => `${layout.hasBom ? BOM : ''}${layout.crlf ? text.replace(/\n/g, '\r\n') : text}`;
 
+const pairsOf = section => section.statements.filter(statement => statement.kind === 'pair');
+const tableOf = section => lookUp(parseToml(section.text).data, section.key).value;
+// An MCP server's own `enabled` switch is the PC's (Codex's /mcp toggle writes it, and the repo ships it off).
+const keepsPcValue = (tableKey, pairKey) => tableKey[0] === 'mcp_servers' && keyId(pairKey) === keyId(['enabled']);
+
+// The template section with the PC's edits of the old block's section of the same table: keys the template does not set
+// stay, an MCP server's `enabled` stays, any other differing value goes back to the template's and is noted.
+function carryPcEdits(template, live, liveText, notes) {
+  const templatePairs = pairsOf(template);
+  const templateTable = tableOf(template);
+  const liveTable = tableOf(live);
+  const base = template.statements[0].start;
+  const edits = [];
+  const extraLines = [];
+  for (const livePair of pairsOf(live)) {
+    const liveLine = ensureNewline(liveText.slice(livePair.start, livePair.end));
+    const match = templatePairs.find(pair => keyId(pair.key) === keyId(livePair.key));
+    if (!match) {
+      extraLines.push(liveLine);
+      continue;
+    }
+    if (isDeepStrictEqual(lookUp(templateTable, match.key).value, lookUp(liveTable, livePair.key).value)) continue;
+    if (keepsPcValue(template.key, livePair.key)) {
+      edits.push({ start: match.start - base, end: match.end - base, text: liveLine });
+      continue;
+    }
+    const oldValue = liveLine.replace(/^[^=]*=/, '').trim().replace(/\s*\n\s*/g, ' ');
+    notes.push(`config.toml: ${[...template.key, ...livePair.key].join('.')} reset to the repo value (was ${oldValue})`);
+  }
+  let text = template.text;
+  for (const edit of edits.sort((a, b) => b.start - a.start)) text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  const body = ensureNewline(text).replace(/\n+$/, '\n');
+  return { ...template, text: body + extraLines.join('') + ensureNewline(text).slice(body.length) };
+}
+
 // The merge itself on LF text: { text, kept[], notes[] }.
 function mergeText(liveText, blockTemplate, omit) {
   const notes = [];
@@ -579,11 +614,13 @@ function mergeText(liveText, blockTemplate, omit) {
   let before = liveText;
   let after = '';
   let moved = '';
+  const oldBlockSections = new Map();
   if (block) {
     const [preamble, ...inner] = sections(liveText, parsed.statements, block.bodyStart, block.bodyEnd);
     const ownedIds = new Set(block.owned.map(keyId));
     // keys right after the owned line belong to the table above the block: they stay above it
     const keptPreamble = preamble.statements.some(statement => statement.kind === 'pair') ? preamble.text : '';
+    for (const section of inner.filter(section => ownedIds.has(keyId(section.key)))) oldBlockSections.set(keyId(section.key), section);
     const foreign = inner.filter(section => !ownedIds.has(keyId(section.key)));
     for (const section of foreign) notes.push(`[${section.key.join('.')}] was inside the managed block but is not the repo's: moved below it`);
     before = ensureNewline(liveText.slice(0, block.start) + keptPreamble);
@@ -613,7 +650,9 @@ function mergeText(liveText, blockTemplate, omit) {
     return false;
   });
   const keptKeys = kept.map(name => parseDottedKey(name));
-  const finalSections = chosen.filter(section => !keptKeys.some(prefix => startsWithKey(section.key, prefix)));
+  const finalSections = chosen
+    .filter(section => !keptKeys.some(prefix => startsWithKey(section.key, prefix)))
+    .map(section => (oldBlockSections.has(keyId(section.key)) ? carryPcEdits(section, oldBlockSections.get(keyId(section.key)), liveText, notes) : section));
   const newBlock = finalSections.length > 0 ? blockText(finalSections) : '';
   const separator = before !== '' && !before.endsWith('\n\n') && newBlock !== '' ? '\n' : '';
   const text = `${ensureNewline(before)}${separator}${newBlock}${moved !== '' ? ensureNewline(moved) : ''}${after}`;
