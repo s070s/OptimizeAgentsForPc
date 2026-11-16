@@ -7,7 +7,7 @@ description: Use when work spans several sessions, compactions or days (multi-ba
 
 Run long programs from two files outside the repo: a **plan** (the spec, stable) and a **ledger** (the only live state, newest entry first, every entry ending in a `RESUME:` line). Every fact in either file is a snapshot that goes stale: verify against git before acting on it.
 
-**Adapter:** read `adapters/<project>.md` in this skill's folder (`<project>` = the main checkout's folder name, lowercased; `git worktree list | head -1`). If none exists, discover the fields in "Adapter fields" below at run time and offer to write one. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** read `adapters/<project>.md` in this skill's folder (`<project>` = the main checkout's folder name, lowercased; `git worktree list | head -1`). If none exists, discover the fields in "Adapter fields" below at run time and offer to write one. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## Files
 
@@ -54,7 +54,7 @@ The top of the ledger (and of a session's `wip.md`) is one table of what is runn
 
 Plan table `| # | Decision | Effect |` (Effect = item/package IDs touched). Numbering continues across programs.
 - **Delegated forks** (the user said "move on with your recommendations", or the program prompt delegates): pick the recommended option, record the D-row in the plan AND in any design doc it changes, report it in the next status line. Do not stop to ask.
-- **Ask** (AskUserQuestion, recommended option first, one round of at most 4 questions) only for: irreversible actions outside the program, things only a human can do (logins, hardware, legal/branding), confirmations the harness requires.
+- **Ask** ({{agents:program-ledger-1}}, recommended option first, one round of at most 4 questions) only for: irreversible actions outside the program, things only a human can do (logins, hardware, legal/branding), confirmations the harness requires.
 - A rule that replaces an older one goes in the supersession table `| Older rule | Superseded by | Where |` so two documents never both claim authority.
 
 ## Program start: reconciliation map

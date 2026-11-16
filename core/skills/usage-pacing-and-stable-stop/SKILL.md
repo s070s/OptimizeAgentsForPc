@@ -7,11 +7,11 @@ description: Use before launching agent batches or long test sweeps, when the us
 
 Plan usage is a budget with a hard edge, and the user's remaining capacity may belong to other work. Two rules carry everything: **read usage before every batch**, and **plan backwards from the stop** so every started unit lands green before it. A smaller finished change beats a larger one cut off by a limit.
 
-**Adapter:** `adapters/<project>.md` (owner's gates, stop rules, wrap-up wording, item and CI durations, machine size). Without one, use the defaults below and ask the user once for any stop time. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** `adapters/<project>.md` (owner's gates, stop rules, wrap-up wording, item and CI durations, machine size). Without one, use the defaults below and ask the user once for any stop time. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## Before every batch
 
-1. Read usage fresh: `mcp__ccd_session_mgmt__get_usage` (load it with ToolSearch `select:mcp__ccd_session_mgmt__get_usage`). Log `| time | 5h % | weekly % | note |` in the program ledger (see `program-ledger`). Usage is per account: a new account starts a new row. If no usage tool exists, say so once and pace by time plus the user's stated limits; never pretend to know the numbers (a "before 90% of 5-hour usage" rule ran blind for weeks in 2026-08).
+1. Read usage fresh: `{{agents:usage-pacing-and-stable-stop-1}}). Log `| time | 5h % | weekly % | note |` in the program ledger (see `program-ledger`). Usage is per account: a new account starts a new row. If no usage tool exists, say so once and pace by time plus the user's stated limits; never pretend to know the numbers (a "before 90% of 5-hour usage" rule ran blind for weeks in 2026-08).
 2. Start the batch only if all gates pass (defaults; the adapter or a dated owner instruction overrides):
    - 5-hour window at most 40% used;
    - weekly window rose fewer than 13 points since the first reading of the local day;
@@ -25,7 +25,7 @@ A stop time ("work until the reset at 05:00") is a deadline, not permission to s
 
 `last start for an item of size X = stop - (longest observed duration of X) - wrap-up block`
 
-The wrap-up block covers: everything merged, push, CI to the end, fix red, cleanup, ledger, report. Run `python "$HOME/.claude/skills/usage-pacing-and-stable-stop/scripts/stop_math.py" --stop 05:00 --item M=3h12 --item S=2h15 --ci 48m` for the times. Evidence-based defaults (2026-10-07, 4 items in flight): M items took up to 3.2 h, S about 2.25 h, CI 48 min, so a 05:00 stop gave **no new M after ~00:45, no new S after ~01:45, everything merged by ~04:00**.
+The wrap-up block covers: everything merged, push, CI to the end, fix red, cleanup, ledger, report. Run `python "{{agents:skills-dir}}/usage-pacing-and-stable-stop/scripts/stop_math.py" --stop 05:00 --item M=3h12 --item S=2h15 --ci 48m` for the times. Evidence-based defaults (2026-10-07, 4 items in flight): M items took up to 3.2 h, S about 2.25 h, CI 48 min, so a 05:00 stop gave **no new M after ~00:45, no new S after ~01:45, everything merged by ~04:00**.
 
 - Never start a large or critical item close to the boundary just because a slot is free: finishing already-designed held work is the better use (2026-09-27: four big items deliberately not started 1.5 h before a stop).
 - **Never schedule a self-resume** (no CronCreate, ScheduleWakeup or `/loop`) for a long program unless the user asks for one in this session; the window after a reset may be reserved for the user's own work (owner rule 2026-10-07 18:40). Print `PAUSED: <reason>. Resume with: resume` and stop.
@@ -38,7 +38,7 @@ The wrap-up block covers: everything merged, push, CI to the end, fix red, clean
 4. Approved but unmerged when time runs out: park on `wip/<id>` with the tip SHA and finishing instructions in the ledger's RESUME line.
 5. Then the wrap-up. On a gate breach with nothing left to land, print `PAUSED: <reason>. Resume with: resume` and stop.
 
-A workflow killed by a usage limit resumes from cache (`Workflow({scriptPath, resumeFromRunId})`); agents that errored are **unverified**, not "rejected" or "refuted" (2026-09-03: 23 of 28 agents errored).
+{{agents:usage-pacing-and-stable-stop-2}} are **unverified**, not "rejected" or "refuted" (2026-09-03: 23 of 28 agents errored).
 
 ## Wrap-up (stable stop)
 

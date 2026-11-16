@@ -4,7 +4,7 @@
     Installs or repairs the standard Windows toolkit. Idempotent: every step skips what is already present.
 .DESCRIPTION
     The tools, their tiers and groups come from ../inventory.json. Always installs the essentials. -Only adds the named
-    groups or tools; without it, the optional tools this PC chose (pc-profile.json in the Claude config dir, written by
+{{agents:fresh-pc-setup-setup-ps1-1}}
     bootstrap.ps1). A chosen tool brings the runtime it needs. Reference items are listed, never installed.
 .EXAMPLE
     pwsh -NoProfile -NonInteractive -File .\setup.ps1 -DryRun -Only python,hyperfine
@@ -20,7 +20,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 . (Join-Path $PSScriptRoot 'inventory.ps1')
 . (Join-Path $PSScriptRoot 'shared.ps1')
 $InventoryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'inventory.json'
-$ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+{{agents:fresh-pc-setup-setup-ps1-2}}
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
 # winget exit codes that mean "nothing to do": already installed, no applicable update
 $WingetOkCodes = @(0, -1978335135, -1978335189)
@@ -74,7 +74,7 @@ function Get-RequestedName {
     $pcProfile = Get-Content -LiteralPath $PcProfilePath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
     if (-not $pcProfile.Contains('selection')) { return @() }
     # Names dropped from the inventory since the choice was recorded are ignored.
-    $knownNames = @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] })
+{{agents:fresh-pc-setup-setup-ps1-3}}
     return @($pcProfile['selection']['optional'] | Where-Object { $_ -in $knownNames })
 }
 
@@ -200,10 +200,10 @@ if ('git' -in $selectedIds) {
 }
 
 Invoke-Step 'browser-profiles folder' {
-    New-Item -ItemType Directory -Force "$env:TEMP\claude\browser-profiles" | Out-Null
+    New-Item -ItemType Directory -Force "{{agents:temp}}\browser-profiles" | Out-Null
 }
 
-# MCP servers are added per project (-s local) when first needed, never here.
+{{agents:fresh-pc-setup-setup-ps1-4}}
 if ($Failures.Count -gt 0) {
     Write-Output "FAILED STEPS ($($Failures.Count)):"
     $Failures | ForEach-Object { Write-Output "  $_" }

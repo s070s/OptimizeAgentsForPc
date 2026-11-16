@@ -3,12 +3,12 @@ name: security-audit
 description: "Scan a project for vulnerable dependencies, leaked secrets and insecure code with its stack's scanners and fix what they find. Use when asked for a security check, audit, vulnerability or secret scan."
 ---
 
-Every build, test and tool run below is a heavy job: `node ~/.claude/scripts/heavy.mjs -- <cmd>`. Output goes to
+Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Output goes to
 `<temp>/security-audit/`, never into the repo.
 
-1. Plan: `node "${CLAUDE_SKILL_DIR}/../optimize-performance/scripts/plan.mjs" <project folder> --roles security,secrets,sast`.
+1. Plan: `node "{{agents:security-audit-1}}/../optimize-performance/scripts/plan.mjs" <project folder> --roles security,secrets,sast`.
    "install now" → run it (skill fresh-pc-setup, `-DryRun` first). "only after the user agrees" (scanners are optional
-   tools) → ask-first (CLAUDE.md), one batched question. "by hand" → tell the user.
+   tools) → ask-first ({{agents:instruction-file}}), one batched question. "by hand" → tell the user.
 2. Read the tech guides the plan prints (Security sections) before changing code.
 3. Tests must pass first (skill code-health step 3). Run every scanner the plan prints and record the finding count per
    tool in `<temp>/security-audit/before.md`.

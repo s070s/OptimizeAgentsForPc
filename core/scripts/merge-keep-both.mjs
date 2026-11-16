@@ -1,5 +1,5 @@
 // Resolves diff3 merge conflicts in append-only files (test lists, appendices, logs) by keeping both sides. Usage:
-//   node ~/.claude/scripts/merge-keep-both.mjs <file>...
+//   node {{agents:config-dir}}/scripts/merge-keep-both.mjs <file>...
 // Each block (<<<<<<< ours, ||||||| base, =======, >>>>>>> theirs) becomes ours followed by what theirs added, with one
 // blank line between them when ours does not end with one. That holds only when the base is empty or a prefix of both
 // sides (both sides only appended); the base is then kept once. Any other block, two-way markers (no ||||||| section:

@@ -7,7 +7,7 @@ description: Use when a test or CI check passes sometimes and fails other times,
 
 A "flake" is a hypothesis, not a diagnosis. Most of the reds called flakes in this project's history were real: a product bug that showed 1 run in 6, a test racing its own fixture, an ordering difference between operating systems. **"Passed on rerun" is never a fix**, and loosening an assertion, adding a delay or skipping a check is never the fix either.
 
-REQUIRED BACKGROUND: `debug-protocol` (root cause before fixes). Test commands and verdict rule: `gate-and-ci-verdict` (its adapter). Project injectors and pins: `adapters/<project>.md`. `scripts/repeat_run.sh` kills its noise copies with their child processes when a run ends or the script gets Ctrl+C or TERM (a hard kill of the script itself leaves them to their own timeout). A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+REQUIRED BACKGROUND: `debug-protocol` (root cause before fixes). Test commands and verdict rule: `gate-and-ci-verdict` (its adapter). Project injectors and pins: `adapters/<project>.md`. `scripts/repeat_run.sh` kills its noise copies with their child processes when a run ends or the script gets Ctrl+C or TERM (a hard kill of the script itself leaves them to their own timeout). A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## Triage
 

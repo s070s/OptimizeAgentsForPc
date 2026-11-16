@@ -7,7 +7,7 @@ description: Use when replacing placeholder art, audio, fonts, icons, models or 
 
 Wrong licenses are expensive to undo once assets ship, and download sites are hostile to automation. The method: **inventory -> candidates with license verified on the source's own page -> one batched approval -> download (or a link list for login-gated sources) into a staging folder outside the repo -> import plan -> manifest with a guard test -> replace placeholders only after the replacement is verified.**
 
-**Adapter:** `adapters/<project>.md` holds the license policy, technical standards (formats, sizes, rig), staging folder, target folder and manifest location. Without one, ask the user for the license policy once (recommend CC0 / public domain only) and propose the rest. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** `adapters/<project>.md` holds the license policy, technical standards (formats, sizes, rig), staging folder, target folder and manifest location. Without one, ask the user for the license policy once (recommend CC0 / public domain only) and propose the rest. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## Hard rules
 

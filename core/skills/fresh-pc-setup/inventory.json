@@ -33,13 +33,10 @@
     { "id": "media-serialization", "title": "Serialization / compression / media" },
     { "id": "benchmarking-profiling", "title": "Cross-language benchmarking / profiling" },
     { "id": "static-analysis", "title": "Cross-language static analysis" },
-    { "id": "terminal-for-you", "title": "Terminal tools for you (not for Claude)" },
-    { "id": "claude-extending", "title": "Claude plugins: building skills, plugins, MCP" },
-    { "id": "claude-web", "title": "Claude plugins: web design" },
-    { "id": "claude-workflow", "title": "Claude plugins: workflow skills (superpowers)" }
+{{agents:fresh-pc-setup-inventory-json-1}}
   ],
   "tools": [
-    { "id": "git", "tier": "essential", "kind": "winget", "package": "Git.Git", "groups": ["git-repo"], "why": "version control and Git Bash, which runs the Bash tool" },
+{{agents:fresh-pc-setup-inventory-json-2}}
     { "id": "pwsh", "tier": "essential", "kind": "winget", "package": "Microsoft.PowerShell", "groups": ["shell-automation"], "why": "PowerShell 7, the default shell and the scripts' runtime" },
     { "id": "gh", "tier": "essential", "kind": "winget", "package": "GitHub.cli", "groups": ["devops"], "why": "GitHub PRs, CI logs and checks" },
     { "id": "ripgrep", "tier": "essential", "kind": "winget", "package": "BurntSushi.ripgrep.MSVC", "groups": ["git-repo"], "why": "content search; the hooks send grep/findstr here" },
@@ -460,26 +457,10 @@
     { "id": "gcov-aflpp", "tier": "optional", "kind": "reference", "groups": ["cpp", "security"], "reason": "gcov (GCC) and AFL++: Linux; use llvm-cov and libFuzzer" },
     { "id": "stryker-js", "tier": "optional", "kind": "reference", "groups": ["javascript", "typescript"], "reason": "StrykerJS is a project dev dependency" },
 
-    { "id": "fzf", "tier": "optional", "kind": "winget", "package": "junegunn.fzf", "groups": ["terminal-for-you"], "why": "fuzzy finder, for you (Claude may use it only as a filter)" },
+{{agents:fresh-pc-setup-inventory-json-3}}
     { "id": "bat", "tier": "optional", "kind": "winget", "package": "sharkdp.bat", "groups": ["terminal-for-you"], "why": "file viewer with colours, for you" },
     { "id": "delta", "tier": "optional", "kind": "winget", "package": "dandavison.delta", "groups": ["terminal-for-you"], "why": "readable git diffs, for you (also set as git's pager)" }
   ],
-  "plugins": [
-    { "id": "superpowers@claude-plugins-official", "tier": "optional", "enabled": false, "groups": ["claude-workflow"], "why": "planning, TDD and review skills; off until a project enables it (its start-up text pushes a skill check before every reply)" },
-    { "id": "feature-dev@claude-plugins-official", "tier": "essential", "why": "code explorer, architect and reviewer agents" },
-    { "id": "playwright@claude-plugins-official", "tier": "essential", "enabled": false, "why": "browser checks of web apps; disabled until a project enables it" },
-    { "id": "skill-creator@claude-plugins-official", "tier": "optional", "groups": ["claude-extending"], "why": "writing and testing your own skills" },
-    { "id": "plugin-dev@claude-plugins-official", "tier": "optional", "groups": ["claude-extending"], "why": "building Claude Code plugins, hooks and agents" },
-    { "id": "mcp-apps@claude-plugins-official", "tier": "optional", "groups": ["claude-extending"], "why": "building MCP apps" },
-    { "id": "mcp-server-dev@claude-plugins-official", "tier": "optional", "groups": ["claude-extending"], "why": "building MCP servers" },
-    { "id": "mcp-tunnels@claude-plugins-official", "tier": "optional", "groups": ["claude-extending"], "why": "reaching private MCP servers" },
-    { "id": "preset-cli-skills@claude-plugins-official", "tier": "optional", "groups": ["claude-extending"], "why": "preset CLI skills" },
-    { "id": "frontend-design@claude-plugins-official", "tier": "optional", "groups": ["claude-web", "frontend"], "why": "web UI design guidance" },
-    { "id": "superdesign@claude-plugins-official", "tier": "optional", "groups": ["claude-web"], "why": "UI mock-ups and design iterations" },
-    { "id": "modern-web-guidance@claude-plugins-official", "tier": "optional", "enabled": false, "groups": ["claude-web", "frontend"], "why": "current web platform guidance" },
-    { "id": "playground@claude-plugins-official", "tier": "optional", "groups": ["claude-web"], "why": "interactive HTML playgrounds" },
-    { "id": "microsoft-docs@claude-plugins-official", "tier": "optional", "enabled": false, "groups": ["dotnet"], "why": "Microsoft and Azure documentation search" },
-    { "id": "unity@claude-plugins-official", "tier": "optional", "enabled": false, "groups": ["gamedev"], "why": "Unity game development (31 skills: enable per Unity project)" },
-    { "id": "github@claude-plugins-official", "tier": "optional", "enabled": false, "groups": ["devops"], "why": "GitHub MCP server; stays disabled (needs a token), gh covers GitHub" }
+{{agents:fresh-pc-setup-inventory-json-4}}
   ]
 }

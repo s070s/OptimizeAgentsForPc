@@ -13,13 +13,13 @@ Relation to usage-pacing-and-stable-stop: that skill owns the budget gates, the 
 merge/push/CI part of a wrap-up; this one does the notes, memory and cleanup. program-ledger keeps the multi-session
 plan and resume point — update its ledger in step 4 when the project has one.
 
-Script paths are in the skills' folders: `node "$HOME/.claude/skills/<skill>/scripts/<file>"` (the quoted `$HOME`
+Script paths are in the skills' folders: `node "{{agents:skills-dir}}/<skill>/scripts/<file>"` (the quoted `$HOME`
 form works in PowerShell and Git Bash; `~` does not reach node from PowerShell).
 
 ## 0. Read the project profile first
-Read `.claude/project-profile.md` (walk up from the working directory) → "Workspace and repos" (which repos to check),
-"Browser and servers" / `.claude/launch.json` (dev-server ports), "Bookkeeping": where the state lines live
-(CLAUDE.md "Current state", context file), the memory folder and index, the todo queue + DONE log + schedule rules,
+Read {{agents:project-profile}} (walk up from the working directory) → "Workspace and repos" (which repos to check),
+"Browser and servers" {{agents:session-closeout-1}}(dev-server ports), "Bookkeeping": where the state lines live
+({{agents:instruction-file}} "Current state", context file), the memory folder and index, the todo queue + DONE log + schedule rules,
 temp-folder patterns, worktree naming, the pending-cleanup memory name. If missing, ask once: which file holds the
 project's current state; is there a done-log/schedule; which temp folders the work creates. Write the profile and
 continue. Ports you cannot find: say so in the report rather than guessing a list.
@@ -36,7 +36,7 @@ is left (else rewrite its list to the current truth).
    name the branch and why.
 2. **Find leftovers** (read-only). Run `git -C <repo> fetch` first (with a timeout), or read "pushed" as "as of the last
    fetch":
-   `node "$HOME/.claude/skills/session-closeout/scripts/leftovers.mjs" --repo <repo> [--repo <repo2>] --mine "<name glob>"... --temp "<glob>"... --logs "<folder>/*.log" --ports <dev ports>`
+   `node "{{agents:skills-dir}}/session-closeout/scripts/leftovers.mjs" --repo <repo> [--repo <repo2>] --mine "<name glob>"... --temp "<glob>"... --logs "<folder>/*.log" --ports <dev ports>`
    Globs take `*` in the last path segment only (`C:/Users/me/tmp-*`, not `C:/**/tmp-*`): one `--temp` per profile
    pattern. `--mine` = the worktree and temp-folder names this session created (from the plan, the rules file or your own
    commands). **After a context compaction** (or a resume) your memory of what you created is gone: put in `--mine`
@@ -48,11 +48,11 @@ is left (else rewrite its list to the current truth).
    that is not a git repo, or an `origin/<base>` that cannot be compared, prints `unknown` — never read that as clean.
 3. **Clean up only what this session created** — parallel sessions share these folders, and deleting a live
    session's worktree loses its uncommitted work:
-   - stop its servers (preview_stop / its background task);
-   - SAFE-TO-REMOVE worktrees: `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" remove --repo <repo> --name <folder> --branch <branch>`
+   - stop its servers ({{agents:session-closeout-2}});
+   - SAFE-TO-REMOVE worktrees: `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" remove --repo <repo> --name <folder> --branch <branch>`
      (it refuses uncommitted work, a locked worktree, the main checkout and any folder `git worktree list` does not
      name for that repo, exit 1 with a `reason` — report the reason, never add `--force` or delete it another way);
-   - its temp folders and logs: `node "$HOME/.claude/skills/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`
+   - its temp folders and logs: `node "{{agents:skills-dir}}/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`
      on Windows (exit 1 = something refused or locked → step 7);
    - without those scripts: `git worktree remove <wt>` (no `--force`; a refusal means uncommitted work — report it),
      `git worktree prune`, `git branch -d <b>`, each a separate command;

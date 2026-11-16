@@ -1,5 +1,5 @@
 // Lands a reviewed worktree branch in one call and prints one JSON line. Usage:
-//   node ~/.claude/scripts/land.mjs --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"]
+//   node {{agents:config-dir}}/scripts/land.mjs --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"]
 //     [--message <text>] [--push-helper gh:<user>] [--no-push] [--base main] [--remote origin] [--timeout <minutes>]
 // Steps, stopping at the first failure: (1) merge the base branch into the branch, in its worktree; a conflict goes to
 // merge-keep-both.mjs and, when that refuses, the merge is aborted; (2) run --gate in the worktree; (3) merge --no-ff

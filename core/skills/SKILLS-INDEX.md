@@ -1,6 +1,6 @@
 # Engineering skills index (built 2026-10-10 from the CyberJank sessions)
 
-User-level engineering skills, project-agnostic (the table below lists them; other skill folders here are not part of this index). Each has `SKILL.md` (generic), `adapters/cyberjank.md` + `adapters/restoria.md` (example web/CMS adapter), `evals/evals.json`, and scripts/references where useful. Project facts are discovered from `adapters/<repo-folder-name>.md`, then the repo's `.claude/project-profile.md`, then at run time. Test commands and the verdict rule live once, in `gate-and-ci-verdict/adapters/`; other skills point there.
+User-level engineering skills, project-agnostic (the table below lists them; other skill folders here are not part of this index). Each has `SKILL.md` (generic), `adapters/cyberjank.md` + `adapters/restoria.md` (example web/CMS adapter), `evals/evals.json`, and scripts/references where useful. Project facts are discovered from `adapters/<repo-folder-name>.md`, then the repo's {{agents:project-profile}}, then at run time. Test commands and the verdict rule live once, in `gate-and-ci-verdict/adapters/`; other skills point there.
 
 | Skill | Triggers on | Prevents (evidence) | Adapter needs |
 |---|---|---|---|
@@ -20,7 +20,7 @@ Related skills from the parallel Restoria session (installed 2026-10-09, cross-l
 
 Applied 2026-10-10 at the owner's request: the 7 "whole" files were deleted and the "part" files trimmed to a "See skill X" line; CyberJank-only facts moved into the skills' `adapters/cyberjank.md` first; every removed text is verbatim in `memory\archive\superseded-memories-2026-10-10.txt`.
 
-Memory dir = `~/.claude/projects/<project-folder-slug>/memory/`. Keep a one-line pointer where a program prompt cites the file name (master prompt step 0.2).
+Memory dir = `{{agents:config-dir}}/projects/<project-folder-slug>/memory/`{{agents:skills-index-1}}. Keep a one-line pointer where a program prompt cites the file name (master prompt step 0.2).
 
 | Skill | Supersedes (whole) | Supersedes (part) |
 |---|---|---|

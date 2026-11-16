@@ -7,7 +7,7 @@ description: Use when running shell commands, scripted edits, git or process man
 
 On Windows every layer (Git Bash/MSYS, PowerShell, Python's cp1252 default, Git's autocrlf, the agent's own tools) can silently change bytes, paths or exit codes. The failure mode is rarely an error: it is an edit that did nothing, a search that found nothing, or a mass edit that broke 1 file in 2,160. **Rule: after any scripted change, verify the bytes, not the exit code.**
 
-**Adapter (optional):** `adapters/<project>.md` lists project-specific files and processes (machine-local files, engine/tool executables, caches). A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter (optional):** `adapters/<project>.md` lists project-specific files and processes (machine-local files, engine/tool executables, caches). A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on Windows; this one covers what agents do in any shell (scripted edits, encoding, paths, exit codes, search blind spots, process control). Overlapping recipes (CRLF, Git Bash path mangling, folder removal) agree.
 
@@ -33,8 +33,8 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 |---|---|
 | Git Bash rewrites a leading-slash argument into a Windows path (`git grep '/root/X'` matches nothing) | `MSYS_NO_PATHCONV=1`, or drop the leading slash (`-e root/X`) |
 | A bare `/` argument is rewritten too: `rg --path-separator /` received `C:/Program Files/Git/` and failed (2026-10-25) | double it (`//`), or `MSYS_NO_PATHCONV=1` |
-| Git Bash `/tmp` is not the Windows `/tmp` Python sees | use `<temp>` (`$env:TEMP\claude`); pass `"$(cygpath -w "$p")"` to native tools |
-| `/tmp/...` inside the quoted code of `node -e`, `python -c` or `pwsh -Command`: Git Bash converts plain arguments only, so the program reads `C:\tmp\...` (ENOENT, 2026-11-10; the pre-bash hook blocks it) | pass it as a plain argument (`node -e "...process.argv[1]" /tmp/claude/x`, Git Bash converts it), read `process.env.TEMP` / `os.environ['TEMP']` in the code, or `"$(cygpath -m /tmp/claude/x)"` (forward slashes); never `$TEMP` or `cygpath -w` inside the string: its backslashes are escapes (JS ENOENT, Python `unicodeescape` SyntaxError) |
+| Git Bash `/tmp` is not the Windows `/tmp` Python sees | use `<temp>` (`{{agents:temp}}`); pass `"$(cygpath -w "$p")"` to native tools |
+| `/tmp/...` inside the quoted code of `node -e`, `python -c` or `pwsh -Command`: Git Bash converts plain arguments only, so the program reads `C:\tmp\...` (ENOENT, 2026-11-10; the {{agents:pre-bash-hook}} blocks it) | pass it as a plain argument (`node -e "...process.argv[1]" {{agents:temp-git-bash}}/x`, Git Bash converts it), read `process.env.TEMP` / `os.environ['TEMP']` in the code, or `"$(cygpath -m {{agents:temp-git-bash}}/x)"` (forward slashes); never `$TEMP` or `cygpath -w` inside the string: its backslashes are escapes (JS ENOENT, Python `unicodeescape` SyntaxError) |
 | PowerShell vs Bash syntax mixed up (`rm -rf` in PowerShell, `$env:X` in Bash) | check which tool runs the command; PowerShell: `Remove-Item -Recurse -Force`, Bash: `rm -rf` |
 | `rm -rf "$VAR"/*` blocked by a safety check (unset var = `/`) | literal absolute paths, or `"${VAR:?}"/*`; never retry through another tool to get around a block |
 | `robocopy` exit 1-7 | success codes; only >= 8 is failure |
@@ -45,7 +45,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 
 ## Search and tools
 
-- The Grep/Glob tools honour `.gitignore`: inside ignored folders (`.claude/`, build dirs) they return **nothing, silently**. A dangling-reference check came back falsely clean this way. Use Bash `rg -uu -n <pattern> <dir>` there (the hook blocks recursive `grep`; `-uu` makes rg search ignored folders), and say so in every subagent brief.
+- The {{agents:windows-agent-traps-1}} tools honour `.gitignore`: inside ignored folders (`.claude/`, build dirs) they return **nothing, silently**. A dangling-reference check came back falsely clean this way. Use {{agents:windows-agent-traps-2}} `rg -uu -n <pattern> <dir>` there (the hook blocks recursive `grep`; `-uu` makes rg search ignored folders), and say so in every subagent brief.
 - GUI programs launched from a tool (`explorer.exe`, editors) outlive the command; native Save/Open dialogs block until a human acts: never open them unannounced.
 
 ## Processes
@@ -65,6 +65,6 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 |---|---|
 | "Edit succeeded" = changed | diff the bytes |
 | Heredoc for anything non-trivial | Write tool + run the file |
-| Grep tool in `.claude/` | Bash `rg -uu` |
+| {{agents:windows-agent-traps-3}} tool in `.claude/` | {{agents:windows-agent-traps-4}} `rg -uu` |
 | Kill by name | exact PID |
 | Exit code of a pipeline | `rc=$?` on the command itself |

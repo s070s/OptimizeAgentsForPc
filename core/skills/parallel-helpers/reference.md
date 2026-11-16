@@ -1,7 +1,7 @@
 # parallel-helpers — reference
 
 ## Profile sections
-A new `.claude/project-profile.md` needs at least: People (owner, client), Workspace and repos, Forbidden, Shell and
+A new {{agents:project-profile}} needs at least: People (owner, client), Workspace and repos, Forbidden, Shell and
 files (line endings, temp dirs), Checks (check chain, quick chain, e2e), CI (known flaky failures), Git policy
 (prefixes, commit message style, standing go), Worktrees and parallel helpers, Browser and servers, Live client sites, Client
 rules, Reports, Bookkeeping. Unknown values: write `(unknown — ask)`.
@@ -17,7 +17,7 @@ Goal: <one line>. Repo `<repo>`, base `main` <sha>. Rules: `plans/<n>/HELPER-RUL
 
 Merge order: <id> → <id> → <id> (producers before consumers).
 Contract: <the "Contract" section below, every value fixed — or "none: the parts share nothing">.
-Drift: when main moves or a merge conflicts, the lead aborts the merge and SendMessages the helper to run
+Drift: when main moves or a merge conflicts, the lead aborts the merge and {{agents:parallel-helpers-reference-1}} to run
 `git merge main` in its own branch, keep both sides, rerun its checks and report the new head (never a rebase).
 Lead checks: <per helper: what to spot-read, which chain runs on the merged commit>.
 Result: <filled at the end: commits, what is left>.
@@ -72,10 +72,7 @@ Worktree: <path> on branch <branch> (create it as the rules say if it does not e
 Your part: <2–6 lines: what to change, which files you own, what not to touch>.
 Done when: <acceptance checks>. Keep your final report short (≤ 40 lines) in the rules-file format.
 ```
-Agent call: `subagent_type` general-purpose (or the project's implementer agent), always both `model` and `effort`:
-`opus` + `high` for design/refactors, `sonnet` + `medium` for specified fixes; a reviewer or verifier agent `opus` +
-`high` at least. `name` per helper so you can SendMessage it. No `isolation` — the worktree above is the helper's
-isolation.
+{{agents:parallel-helpers-reference-2}}
 
 ## Merge order heuristics
 - Producers before consumers (back end → editor/UI → provisioning/docs).
@@ -83,7 +80,7 @@ isolation.
 - Text/label catalogues: merge sweeps, then reconcile duplicates once (one wording per source text).
 
 ## Asking a helper to take main
-SendMessage: "main moved to <sha> (merged <branches>). In your worktree run `git merge main`, resolve conflicts
+{{agents:parallel-helpers-reference-3}}: "main moved to <sha> (merged <branches>). In your worktree run `git merge main`, resolve conflicts
 keeping both sides, rerun the check chain, commit, and report the new head." Then merge again `--no-ff`.
 
 ## worktree.mjs output and exit codes

@@ -82,7 +82,7 @@ Applies to: Bash 5.x (GNU Bash reference manual), ShellCheck wiki, Git Bash / MS
 - Functional: `failglob` turns a non-matching pattern into an error, which suits scripts that require at least one file. [The Shopt builtin](https://www.gnu.org/software/bash/manual/html_node/The-Shopt-Builtin.html)
 - Non-functional (reliability): `lastpipe` only works when job control is inactive (scripts), not in an interactive shell. [The Shopt builtin](https://www.gnu.org/software/bash/manual/html_node/The-Shopt-Builtin.html)
 - Non-functional (reliability): `set -e` is not a replacement for checking critical commands; its exceptions make behavior depend on context. [The Set builtin](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)
-- Non-functional (reliability): Git Bash: a force-killed shell (taskkill /F, a crashed session) leaves the programs it started running, and `taskkill /T` does not reach them, because Windows already lists their parent as exited; find them in Git Bash's own process table (`/proc/<pid>/winpid`, `ppid`) and stop them by Windows PID. [sweep hook](../../../hooks/cc/sweep.js)
+- Non-functional (reliability): Git Bash: a force-killed shell (taskkill /F, a crashed session) leaves the programs it started running, and `taskkill /T` does not reach them, because Windows already lists their parent as exited; find them in Git Bash's own process table (`/proc/<pid>/winpid`, `ppid`) and stop them by Windows PID. [{{agents:sweep-hook}}](../../../hooks/cc/sweep.js)
 - Non-functional (portability): `find -printf` is GNU-specific; `find -exec ... {} +` is the portable batch form. [ShellCheck SC2012](https://www.shellcheck.net/wiki/SC2012), [SC2038](https://www.shellcheck.net/wiki/SC2038)
 - Git Bash (MSYS2): when an MSYS program calls a native Windows program, arguments that look like Unix paths are converted to Windows paths; this can corrupt arguments that only look like paths. [MSYS2 filesystem paths](https://www.msys2.org/docs/filesystem-paths/)
 - Git Bash: `MSYS2_ARG_CONV_EXCL` (`*` for all, or `;`-separated argument prefixes) excludes arguments from conversion. [MSYS2 filesystem paths](https://www.msys2.org/docs/filesystem-paths/)
@@ -98,4 +98,4 @@ Applies to: Bash 5.x (GNU Bash reference manual), ShellCheck wiki, Git Bash / MS
 ## Verify
 - `shellcheck script.sh` on every script; it reports the SC codes cited above. [ShellCheck wiki](https://www.shellcheck.net/wiki/SC2086)
 - Test with filenames containing spaces, a leading `-`, a newline and `*`; and with an empty and an unset variable. See [testing](../cross-cutting/testing.md).
-- The `find`, `wc` and `ls` shown above are fine inside scripts; the Claude Code pre-bash hook blocks them as direct agent commands (use `fd`, `rg -c`).
+- The `find`, `wc` and `ls` shown above are fine inside scripts; the {{agents:tech-guides-command-line-bash-1}}{{agents:pre-bash-hook}} blocks them as direct agent commands (use `fd`, `rg -c`).

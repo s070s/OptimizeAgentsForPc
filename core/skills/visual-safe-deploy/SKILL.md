@@ -11,7 +11,7 @@ edited. Live pages are loaded with GET only, same-host requests only and no trac
 anything and never counts as a visit in the client's statistics.
 
 ## 0. Read the project profile first
-Read `.claude/project-profile.md` (walk up from the working directory). You need, per live site: live URL, repo +
+Read {{agents:project-profile}} (walk up from the working directory). You need, per live site: live URL, repo +
 production branch (does a push deploy?), build command and output folder, root redirect, version-check URL and
 field, compare widths, deploy method (e.g. engine read-tree), baseline location, who approves, standing deploy go
 (if any), client rules and the approved-items list. If missing, ask the user once for: the live URL; the repo/branch
@@ -21,13 +21,13 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
 
 ## Steps
 1. **Prepare in a worktree**, never in the production checkout (the profile's worktree command, or
-   `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" add … --node-modules copy`). Apply the change
+   `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" add … --node-modules copy`). Apply the change
    (or the engine upgrade by the profile's method). Run the project's checks.
-2. **Build** (profile command), then serve the output through `.claude/launch.json` and the preview tools (`preview_start`), never a background shell; the command is:
-   `node "$HOME/.claude/skills/visual-safe-deploy/scripts/serve-static.mjs" --root <out> --port <free port> [--root-redirect /el]`
+2. **Build** (profile command), then serve the output {{agents:visual-safe-deploy-1}}), never a background shell; the command is:
+   `node "{{agents:skills-dir}}/visual-safe-deploy/scripts/serve-static.mjs" --root <out> --port <free port> [--root-redirect /el]`
 3. **Compare** every sitemap page at the profile widths (default 1280 and 390):
    ```
-   node ~/.claude/scripts/heavy.mjs -- node "$HOME/.claude/skills/visual-safe-deploy/scripts/page-compare.mjs" --live <live url> --local http://127.0.0.1:<port> \
+   node {{agents:config-dir}}/scripts/heavy.mjs -- node "{{agents:skills-dir}}/visual-safe-deploy/scripts/page-compare.mjs" --live <live url> --local http://127.0.0.1:<port> \
      --out <scratch>/compare --shots <plan folder>/shots [--prefixes /el,/en] [--refresh-live]
    ```
    Pages come from the build's `sitemap.xml`; only the path of each `<loc>` is used, so locs naming the live host
@@ -68,8 +68,8 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
    follow a deploy; any plan or answer that includes a deploy names them (wait live, re-compare live, rollback if
    different, baseline), and any message reports numbers only from runs already done — never "N/N identical" typed
    before the run.
-8. **Wait for live:** `node "$HOME/.claude/skills/visual-safe-deploy/scripts/wait-live.mjs" --url <live>/build-info.json --expect <sha> [--field commitSha]`
-   (background; adds `?x=<time>` to skip edge caches; a short SHA matches the full one; exit 1 on timeout).
+8. **Wait for live:** `node "{{agents:skills-dir}}/visual-safe-deploy/scripts/wait-live.mjs" --url <live>/build-info.json --expect <sha> [--field commitSha]`
+   ({{agents:visual-safe-deploy-2}}; adds `?x=<time>` to skip edge caches; a short SHA matches the full one; exit 1 on timeout).
 9. **Verify live:** rerun page-compare with `--refresh-live` against the same local build, in every mode compared
    before → expect N/N identical (live now equals what you tested). Look at the `--shots` of the changed pages (taken
    GET-only): they must show the approved "after". Do not click on the live site, never submit forms or press
@@ -81,7 +81,7 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
     grants a standing rollback go for the case at hand, push the revert (back to the last version verified live
     only) and tell the Owner right after. Then wait-live and re-compare against the last approved build.
 11. **Re-record the baseline** if the profile keeps one:
-    `node "$HOME/.claude/skills/visual-safe-deploy/scripts/repo-fingerprint.mjs" --repo <production checkout> --out <baseline folder>`
+    `node "{{agents:skills-dir}}/visual-safe-deploy/scripts/repo-fingerprint.mjs" --repo <production checkout> --out <baseline folder>`
     (after pulling the production checkout to the deployed SHA).
 12. **Clean up** the server, worktree and temp folders; report "deployed <sha>; N/N identical except <approved
     pages>; live verified; baseline re-recorded".

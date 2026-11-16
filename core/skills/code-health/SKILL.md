@@ -3,11 +3,11 @@ name: code-health
 description: "Run a project's tests and every analyzer, linter and type check its stack has, and fix all findings at the root. Use when asked to clean up, lint, type-check or improve the code health of a project."
 ---
 
-Every build, test and tool run below is a heavy job: `node ~/.claude/scripts/heavy.mjs -- <cmd>`. Output goes to
+Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Output goes to
 `<temp>/code-health/`, never into the repo.
 
-1. Plan: `node "${CLAUDE_SKILL_DIR}/../optimize-performance/scripts/plan.mjs" <project folder> --roles tests,analyze`.
-   "install now" → run it (skill fresh-pc-setup, `-DryRun` first). "only after the user agrees" → ask-first (CLAUDE.md), one batched question.
+1. Plan: `node "{{agents:code-health-1}}/../optimize-performance/scripts/plan.mjs" <project folder> --roles tests,analyze`.
+   "install now" → run it (skill fresh-pc-setup, `-DryRun` first). "only after the user agrees" → ask-first ({{agents:instruction-file}}), one batched question.
    "by hand" → tell the user. The project's own scripts (package.json, justfile, mise tasks) come before the printed
    commands.
 2. Read the tech guides the plan prints before changing code.

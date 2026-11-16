@@ -1,13 +1,9 @@
 # Dot-sourced by setup.ps1 and bootstrap.ps1: reads ../inventory.json items, turns group or item names into item
 # names and builds bootstrap's menu entries.
 
-# Items are named by id; plugins by their short name (superpowers for superpowers@claude-plugins-official).
-function Get-PluginName([string]$PluginId) {
-    return $PluginId.Split('@')[0]
-}
-
+{{agents:fresh-pc-setup-inventory-ps1-1}}
 function Get-InventoryItem($Inventory) {
-    return @(@($Inventory['tools']) + @($Inventory['plugins']))
+{{agents:fresh-pc-setup-inventory-ps1-2}}
 }
 
 # What an item pulls in: the runtimes it needs and the item it comes with.
@@ -35,7 +31,7 @@ function Get-GroupMember($Inventory, [string]$GroupId) {
 function Get-MenuEntry($Inventory) {
     $entries = [System.Collections.Generic.List[object]]::new()
     $itemsByName = @{}
-    foreach ($item in Get-InventoryItem $Inventory) { $itemsByName[(Get-PluginName $item['id'])] = $item }
+{{agents:fresh-pc-setup-inventory-ps1-3}}
     foreach ($group in @($Inventory['groups'])) {
         $memberCount = @(Get-GroupMember $Inventory $group['id']).Count
         if ($memberCount -eq 0) { continue }
@@ -47,7 +43,7 @@ function Get-MenuEntry($Inventory) {
     }
     $ungrouped = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and -not $_.Contains('groups') })
     foreach ($item in $ungrouped) {
-        $entries.Add([ordered]@{ name = Get-PluginName $item['id']; text = $item['why'] })
+{{agents:fresh-pc-setup-inventory-ps1-4}}
     }
     return , $entries
 }
@@ -57,7 +53,7 @@ function Resolve-InventoryName($Inventory, [string[]]$Names) {
     $items = Get-InventoryItem $Inventory
     $groupIds = @($Inventory['groups'] | ForEach-Object { $_['id'] })
     $itemsByName = @{}
-    foreach ($item in $items) { $itemsByName[(Get-PluginName $item['id'])] = $item }
+{{agents:fresh-pc-setup-inventory-ps1-5}}
     # pwsh -File passes "a,b" as one string
     $requested = @($Names | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $unknown = @($requested | Where-Object { $_ -notin $groupIds -and -not $itemsByName.ContainsKey($_) })
@@ -67,7 +63,7 @@ function Resolve-InventoryName($Inventory, [string[]]$Names) {
     foreach ($name in $requested) {
         if ($itemsByName.ContainsKey($name)) { $pending.Enqueue($name); continue }
         $members = @($items | Where-Object { $_.Contains('groups') -and $name -in $_['groups'] })
-        foreach ($member in $members) { $pending.Enqueue((Get-PluginName $member['id'])) }
+{{agents:fresh-pc-setup-inventory-ps1-6}}
     }
     $chosen = [System.Collections.Generic.HashSet[string]]::new()
     while ($pending.Count -gt 0) {
@@ -75,5 +71,5 @@ function Resolve-InventoryName($Inventory, [string[]]$Names) {
         if (-not $chosen.Add($name)) { continue }
         foreach ($dependency in Get-ItemDependency $itemsByName[$name]) { $pending.Enqueue($dependency) }
     }
-    return @($items | ForEach-Object { Get-PluginName $_['id'] } | Where-Object { $chosen.Contains($_) })
+{{agents:fresh-pc-setup-inventory-ps1-7}}
 }

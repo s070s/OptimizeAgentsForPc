@@ -9,7 +9,7 @@ The client owns their words, photos and brand. A well-meant "improvement" that n
 and a stray test message to a real client is embarrassing and impossible to take back.
 
 ## 0. Read the project profile first
-Read `.claude/project-profile.md` (walk up from the working directory): the client's name and site, what counts as
+Read {{agents:project-profile}} (walk up from the working directory): the client's name and site, what counts as
 content (files/fields), the colour/brand rules, the fixed decisions (e.g. layout choices), where the **approved-items
 list** lives, how forms may be tested safely, who approves. If missing, ask once: which site and repo; who approves
 changes; where content lives; anything already approved or forbidden. Propose the profile text and write it at the

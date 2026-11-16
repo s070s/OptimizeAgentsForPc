@@ -3,12 +3,11 @@ name: optimize-performance
 description: "Test, analyze, profile and speed up an app with its stack's tools (.NET, Python, Node/web, Rust, C/C++, Godot, Unity, shells, SQL): baseline, hotspots, one measured change at a time. Use when asked to profile, optimize or find what makes an app slow."
 ---
 
-Every build, test, profile and benchmark run below is a heavy job: `node ~/.claude/scripts/heavy.mjs -- <cmd>` (it
+Every build, test, profile and benchmark run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>` (it
 runs at below-normal priority, so baseline and later runs share the same conditions; keep the PC otherwise idle).
-Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: start them through
-`.claude/launch.json` or the preview tools, never a shell, and stop them by PID when done.
+{{agents:optimize-performance-1}}
 
-1. Plan: `node "${CLAUDE_SKILL_DIR}/scripts/plan.mjs" <project folder>`. It prints each stack it finds, the tech guides
+1. Plan: `node "{{agents:optimize-performance-2}}/scripts/plan.mjs" <project folder>`. It prints each stack it finds, the tech guides
    to read, the command per role (tests, coverage, analyze, security, cpu, memory, benchmark, load, page) of the first
    tool that is ready, and the missing tools in lists. "install now" → run it (skill fresh-pc-setup, `-DryRun` first).
    "only after the user agrees" (optional tools, project dependencies) → one batched question with the goal questions

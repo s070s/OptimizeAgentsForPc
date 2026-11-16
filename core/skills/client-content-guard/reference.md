@@ -3,8 +3,8 @@
 ## Preview
 The script lives in the web-quality-audit skill:
 ```
-node "$HOME/.claude/skills/web-quality-audit/scripts/preview-css.mjs" --url <page> --find-variable --out <folder>
-node "$HOME/.claude/skills/web-quality-audit/scripts/preview-css.mjs" --url <page> --css ":root { --<variable>: <colour> !important }" [--focus "main p"] [--width 390] [--color-scheme dark] --out <folder>
+node "{{agents:skills-dir}}/web-quality-audit/scripts/preview-css.mjs" --url <page> --find-variable --out <folder>
+node "{{agents:skills-dir}}/web-quality-audit/scripts/preview-css.mjs" --url <page> --css ":root { --<variable>: <colour> !important }" [--focus "main p"] [--width 390] [--color-scheme dark] --out <folder>
 ```
 - `--color-scheme dark` emulates the visitor's dark mode; its shots are `before-dark.png` / `after-dark.png`, so the
   light and dark runs can share one `--out` folder.

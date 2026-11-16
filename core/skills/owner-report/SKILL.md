@@ -9,7 +9,7 @@ The reader decides and pays but does not read code. They should understand the r
 question by number, and do their own steps without guessing which button is meant.
 
 ## 0. Read the project profile first
-Read the "People" and "Reports" sections of `.claude/project-profile.md` (walk up from the working directory) — who
+Read the "People" and "Reports" sections of {{agents:project-profile}} (walk up from the working directory) — who
 the reader is (e.g. "Owner" = us, "Doctor" = the client), the report format, where screenshots go — and, when a
 question touches the client's site, its client rules (colours, fonts, approvals). If missing, ask once: who reads
 the report; any required section names. Propose the profile text and write it at the workspace root only after the
@@ -40,7 +40,7 @@ stray message cannot be taken back.
    Recommend what is best for the site, even when it needs someone else's OK; then say whose OK and who asks
    ("needs the Doctor's OK — you ask him; we never contact him"). Ask only the questions the task raised.
    If they answer with something that reframes the question, answer that reframed question directly.
-   Use the AskUserQuestion tool when one quick answer unblocks you; numbered text for packs or when they are away.
+   Use the {{agents:owner-report-1}} when one quick answer unblocks you; numbered text for packs or when they are away.
 4. **Human steps:** exact click path with the names exactly as shown on screen, in order, with the value to enter:
    `Cloudflare → Workers & Pages → <project name, checked> → Settings → Variables and Secrets → Add → Name: STAFF_EMAILS → Save`.
    **One human step = one numbered item of at most 2 sentences:** sentence 1 is the click path, sentence 2 the value
@@ -62,9 +62,7 @@ stray message cannot be taken back.
    file's absolute path (`C:\…\plans\<n>-<name>\<page>-before.png`) or puts the pictures on the artifact page, and
    never says "attached", "sent" or "see the pictures below" for a file that was not sent. The caption says which is
    before, which is after, and what to look at.
-6. **Longer packs** (more than 5 decisions, a handover, an audit, anything longer than one screen): publish an
-   artifact page (Artifact tool; load the artifact-design skill first: it comes from the Claude app, not this repo) and keep a copy in the plan folder; the chat
-   message gives the link plus the top 3 items. Before publishing, remove account IDs, emails, phone numbers, keys,
+{{agents:owner-report-2}}
    real names beyond "the Doctor", and any personal data: artifact pages are private but still leave the machine.
 7. **Progress updates** during long jobs: one line per milestone — done / running / next, with a realistic time
    estimate when asked. For long programs, program-ledger supplies the facts; this skill only formats them.

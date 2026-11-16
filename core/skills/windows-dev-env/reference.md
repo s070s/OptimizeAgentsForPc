@@ -2,7 +2,7 @@
 
 ## Line endings
 - `git ls-files --eol <file>` → `i/lf w/crlf` means LF in the repo, CRLF on disk (core.autocrlf or .gitattributes).
-- Tools that keep CRLF: the Edit/Write tools, `scripts/edit-keep-eol.mjs`, node scripts that read → change → write
+- Tools that keep CRLF: the {{agents:windows-dev-env-reference-1}} tools, `scripts/edit-keep-eol.mjs`, node scripts that read → change → write
   and restore `\r\n`. Tools that strip it: Git Bash `sed -i`, `awk > file`, many heredoc rewrites.
 - Damage check: `git diff --stat` shows every line of a file changed → endings flipped. To prove an edit touched only
   the intended lines, read the full `git diff` (`--stat` shows counts, not content).
@@ -16,8 +16,8 @@
 - Real-time scanning of `%TEMP%` makes folder renames take seconds; e2e flows that create sites time out.
 - Build/test override, only into the project's AV-excluded work folder (profile): `$env:TEMP = $env:TMP = "<excluded folder>\tmp-<id>"; New-Item -ItemType Directory -Force $env:TEMP`
   (Git Bash: `export TEMP=... TMP=...`). Delete the folder after the run. A folder under `%TEMP%` is still scanned.
-- Test browsers always get `TEMP`/`TMP` = `<temp>/browser-profiles` (PowerShell `"$env:TEMP\claude\browser-profiles"`);
-  a persistent profile lives only under `<temp>/browser-profiles/persistent/<project>-<purpose>`; the sweep hook cleans leftovers.
+- Test browsers always get `TEMP`/`TMP` = `<temp>/browser-profiles` (PowerShell `"{{agents:temp}}\browser-profiles"`);
+  a persistent profile lives only under `<temp>/browser-profiles/persistent/<project>-<purpose>`; the {{agents:sweep-hook}} cleans leftovers.
 
 ## node_modules for worktrees
 | need | method | can build/dev? |
@@ -29,7 +29,7 @@ Remove a junction before deleting the worktree: `scripts/remove-folder.mjs --pat
 `Remove-Item -Recurse` on a junction can delete the TARGET. Check first: `(Get-Item <path>).LinkType` → `Junction`.
 
 ## Deleting folders
-1. `node "$HOME/.claude/skills/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`. Exit 0 = gone; 1 = a
+1. `node "{{agents:skills-dir}}/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`. Exit 0 = gone; 1 = a
    `refused` (drive root, home or above, main repo checkout, folder holding the cwd) or `locked` line.
 2. "path too long": robocopy `/MIR` of an empty folder over it (the script does this).
 3. "locked": the script names processes whose command line mentions the folder (often `chrome.exe --user-data-dir=<folder>`).

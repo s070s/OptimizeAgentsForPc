@@ -7,7 +7,7 @@ description: Use to audit a whole codebase or release candidate, verify a 'no kn
 
 Many narrow auditors find more than one broad one, but their raw output is noisy: unverified, duplicated, mis-ranked. The pipeline is **evidence baseline -> lensed auditors -> adversarial verifier per auditor -> dedupe by root cause -> severity + routing -> registry -> fix items -> disjoint-file batches -> second independent audit**. Precedent: 25 auditors + 25 verifiers (50 agents, ~2.6 h) produced 360 raw findings -> 347 confirmed -> 249 root-cause rows -> 45 fix items in 15 batches (2026-10-07); an earlier swarm turned a false "feature-complete" claim into 48 verified defects (2026-09-24).
 
-**Adapter:** `adapters/<project>.md` (domains, cross-cutting lenses, baseline commands, existing audit tools, where the registry lives, later packages that own code). Large swarms need the user's opt-in and a usage reading (`usage-pacing-and-stable-stop`). A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** `adapters/<project>.md` (domains, cross-cutting lenses, baseline commands, existing audit tools, where the registry lives, later packages that own code). Large swarms need the user's opt-in and a usage reading (`usage-pacing-and-stable-stop`). A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## 1. Evidence baseline (before any auditor)
 

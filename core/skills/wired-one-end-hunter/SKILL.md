@@ -7,7 +7,7 @@ description: Use when a feature is reported done and tests are green but nothing
 
 The most expensive defect class in a mature codebase is a system that is **built and tested but connected on one end only**: a producer nobody consumes, a consumer nobody feeds, a key written but never read, content no code path reaches. Every suite stays green because each test calls the consumer directly, joins the group itself, or asserts a hard-coded count. In one project this was the dominant class: 179 of 180 tech effects had no reader, 47 of 153 signals were never connected, a class's signature ability had zero consumers, enemy hacking had no caller at all.
 
-**Adapter:** `adapters/<project>.md` lists the channel types, scan presets, test locations, existing static auditors and allowlists. Without one, build the channel inventory below from the code. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** `adapters/<project>.md` lists the channel types, scan presets, test locations, existing static auditors and allowlists. Without one, build the channel inventory below from the code. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## 1. Inventory the channels
 
@@ -31,7 +31,7 @@ The most expensive defect class in a mature codebase is a system that is **built
 ## 3. Prove it with the right test
 
 - The red test drives the **real producer into the real consumer** and reads what the user would see or hold: boot the real scene/page/zone, fire the real input, assert the outcome. A test that calls the consumer directly, joins the group itself, emits the signal itself, or asserts a hard-coded list where code decides, proves nothing.
-- Prove teeth: A/B the fix (save your fix with `git diff > <temp>/fix.patch`, revert it with the Edit tool, watch the test go red, re-apply the patch; `git stash` and restore are blocked, and only your own edits are touched). Long end-to-end tests get a liveness assertion (the scenario actually ran).
+- Prove teeth: A/B the fix (save your fix with `git diff > <temp>/fix.patch`, revert it with the {{agents:wired-one-end-hunter-1}} tool, watch the test go red, re-apply the patch; `git stash` and restore are blocked, and only your own edits are touched). Long end-to-end tests get a liveness assertion (the scenario actually ran).
 - If a fix turns other tests red, first ask whether they passed only because of the bug (an "unarmed victim" test was unarmed only because NPC weapons were never assigned). Do not revert the fix or weaken those tests: rewrite them to the real invariant.
 
 ## 4. Arming a dormant system: checklist

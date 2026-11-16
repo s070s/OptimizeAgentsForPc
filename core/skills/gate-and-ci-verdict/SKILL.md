@@ -9,7 +9,7 @@ description: Use before saying tests, build or CI pass, are green or verified; b
 
 REQUIRED BACKGROUND: `finish-checklist` (evidence before claims). This skill supplies what "evidence" means for test and CI runs.
 
-**Adapter:** `adapters/<project>.md` holds the test commands, the error markers, the debug mode, the CI repo and summary line. Other skills (worktree-item-pipeline, flake-triage) read their test facts from this adapter. Without one, discover: the runner (package.json scripts, Makefile, CI yaml), how it reports failures, which strings mean "error" even at exit 0. A `.claude/project-profile.md` found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** `adapters/<project>.md` holds the test commands, the error markers, the debug mode, the CI repo and summary line. Other skills (worktree-item-pipeline, flake-triage) read their test facts from this adapter. Without one, discover: the runner (package.json scripts, Makefile, CI yaml), how it reports failures, which strings mean "error" even at exit 0. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## The verdict rule
 
@@ -40,7 +40,7 @@ Relation to `gated-ship`: gated-ship executes "check, then push, then look at CI
 | Item | new tests (both modes) + every test that references a changed file or class | before review and before merge |
 | After each merge | union of the tests touched by every item merged since the last gate | parallel branches pass alone and still break together |
 | Phase gate | full suite, both modes, in a **detached gate worktree** (`git worktree add --detach <dir> main`, rebuild caches there) | phase end, before a release, before a stable stop |
-| CI | the pushed SHA, watched to completion | after every push that changes code, only with `ci=github-actions` (Settings in CLAUDE.md); `ci=off` → no CI level, report "CI: off by setting" |
+| CI | the pushed SHA, watched to completion | after every push that changes code, only with `ci=github-actions` (Settings in {{agents:instruction-file}}); `ci=off` → no CI level, report "CI: off by setting" |
 
 Rerun any red alone 3 times before calling it a flake, then treat it with `flake-triage`. Never run gates in the main checkout when its caches go stale between merges (adapter), and never run two sweeps over the same tests at once if they share state on disk.
 

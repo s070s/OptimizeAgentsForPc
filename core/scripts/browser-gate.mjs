@@ -1,5 +1,5 @@
 // Runs a page's in-browser self-test in headless Chromium and prints one JSON summary. Usage:
-//   node ~/.claude/scripts/browser-gate.mjs --url <url> --ready "<js expr>" --run "<js expr, may return a promise>"
+//   node {{agents:config-dir}}/scripts/browser-gate.mjs --url <url> --ready "<js expr>" --run "<js expr, may return a promise>"
 //     [--summary "<js fn(results) -> {total, pass, failures:[{name, detail}]}>"] [--viewport 1280x720] [--timeout <s>]
 // --ready is polled in the page until truthy; --run is then evaluated in the page; without --summary its result must be an
 // array of {name, pass, detail}. Dialogs are accepted. --timeout (default 60 s) covers load, ready and run together; the

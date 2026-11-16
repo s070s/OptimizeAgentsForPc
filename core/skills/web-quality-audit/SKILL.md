@@ -9,7 +9,7 @@ Measure, don't eyeball: each script reads what Chrome really renders (computed c
 background, the platform fonts that drew the glyphs), so the findings hold up when a client asks "are you sure?".
 
 ## 0. Read the project profile first
-Read `.claude/project-profile.md` (walk up from the working directory). You need: browser paths (`PLAYWRIGHT_CORE`,
+Read {{agents:project-profile}} (walk up from the working directory). You need: browser paths (`PLAYWRIGHT_CORE`,
 `CHROME_PATH`), the site's local build/serve command and live URL, compare widths, contrast targets (e.g. 7:1 for
 Light text), sitemap prefixes, client rules (never change brand colours without asking). If missing, ask the user once
 for: the site URL (live or local); whether its colours/fonts may be changed or only reported; the language prefixes
@@ -17,8 +17,8 @@ of its pages (or none). Propose the profile text and write it at the workspace r
 scripts find Chrome and playwright-core themselves when the env vars are unset.
 
 ## Scripts (Node, no packages; settings by arguments)
-Run every browser script below through `node ~/.claude/scripts/heavy.mjs -- node "$S/<script>.mjs" …`; the scripts set their own `TEMP`/`TMP` for the browser.
-`S="$HOME/.claude/skills/web-quality-audit/scripts"` (in PowerShell: `$S = "$HOME/.claude/skills/web-quality-audit/scripts"`)
+Run every browser script below through `node {{agents:config-dir}}/scripts/heavy.mjs -- node "$S/<script>.mjs" …`; the scripts set their own `TEMP`/`TMP` for the browser.
+`S="{{agents:skills-dir}}/web-quality-audit/scripts"` (in PowerShell: `$S = "{{agents:skills-dir}}/web-quality-audit/scripts"`)
 | need | command |
 |---|---|
 | contrast of all text | `node "$S/contrast-scan.mjs" --base <url> [--prefixes /el,/en] [--widths 390,1280] [--light-weight 300] [--color-scheme dark] [--json f]` |

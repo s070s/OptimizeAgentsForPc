@@ -15,11 +15,11 @@ apply its verdict rule to every output here. Relation to visual-safe-deploy: a p
 to it; this skill only does that push as its step 7, after its comparison and the Owner's go. A failure that is not
 on the profile's known-flake list and passes on rerun is a bug for flake-triage, not a retry.
 
-Script paths are in this skill's folder: `node "$HOME/.claude/skills/gated-ship/scripts/<script>"` (the quoted
+Script paths are in this skill's folder: `node "{{agents:skills-dir}}/gated-ship/scripts/<script>"` (the quoted
 `$HOME` form works in PowerShell and Git Bash; `~` does not reach node from PowerShell). Quote paths with spaces.
 
 ## 0. Read the project profile first
-Read `.claude/project-profile.md` (walk up from the working directory). You need: the repos and which push is a
+Read {{agents:project-profile}} (walk up from the working directory). You need: the repos and which push is a
 production deploy, the full check chain, the e2e command + run count + its environment, the GitHub `owner/repo`,
 known flaky CI patterns, and the git policy (standing go to push?). If missing, ask the user once for: the check
 command(s); the e2e command (or none) and how many runs; the remote/branch; whether a push there deploys anything;
@@ -38,7 +38,7 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    exists nowhere else. Land branches with
    `git merge --no-ff` (busy main checkout: a detached temp worktree, parallel-helpers step 4.2). Don't run a build in
    a checkout whose dev server is running. A reviewed worktree branch lands in one call with
-   `node "$HOME/.claude/scripts/land.mjs" --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] [--push-helper gh:<user>] [--no-push]`:
+   `node "{{agents:config-dir-home}}/scripts/land.mjs" --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] [--push-helper gh:<user>] [--no-push]`:
    it merges main in (append-only conflicts via merge-keep-both.mjs, anything else aborts), runs the gate in the
    worktree, merges `--no-ff` under a lock (exit 12 = main moved: rerun), pushes without force, runs `--post`, removes
    the worktree and deletes the branch locally and on origin (only when origin's tip is already merged). `--gate` and
@@ -48,19 +48,19 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    ahead": `state` lists the commands to finish by hand. It prints one JSON line (`ok`, `failedStep`, `state`,
    `detail`, `mergeSha`, `gateExit`, `pushOk`, `postExit`, `cleanupOk`); report from it. It does not
    replace this skill's gate for a project with a profile: pass that gate's chain as `--gate`. Write the gate as
-   `node ~/.claude/scripts/heavy.mjs --cache -- <suite>`: when main has not moved, the merge leaves the reviewed tree
+   `node {{agents:config-dir}}/scripts/heavy.mjs --cache -- <suite>`: when main has not moved, the merge leaves the reviewed tree
    as it was and the gate reprints the pass the implementer or reviewer already got on it instead of running again.
 3. **Prepare the e2e environment** the profile describes (server on a free port, temp data folders, temp secrets file
    that does not exist). The e2e server never runs in `--repo`: the chain's build (e.g. `npm run build`) would break a
    server running in the same checkout or give false e2e failures. Start it from a second, detached checkout of the
    tested commit: `git -C <repo> worktree add --detach "<workspace>\<Repo>-wt-e2e" HEAD`, dependencies per the profile
    (e.g. a real node_modules copy with robocopy, not a junction), then start the profile's server command with that worktree
-   as its working directory through `.claude/launch.json` and the preview tools (`preview_start`), never a background
+   as its working directory {{agents:gated-ship-1}}), never a background
    shell (a Playwright `webServer` stays allowed); note the server's PID. The gate still runs (chain + e2e) in `--repo`, with `BASE_URL` pointing at
    that server. A `--dry-run` that includes `--e2e` needs the server too; one without `--e2e` does not.
-4. **Run the gate** (long — run it in the background and wait for the notification; don't poll):
+4. **Run the gate** (long — run it {{agents:gated-ship-2}}):
    ```
-   node "$HOME/.claude/skills/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" \
+   node "{{agents:skills-dir}}/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" \
      --e2e "<profile e2e command>" --runs <N> --remote origin --branch <branch> --log <scratch>/gate.log
    ```
    - Environment variables (BASE_URL, E2E_SITES_DIR, TEMP/TMP, the temp secrets path): set them in the shell that
@@ -79,13 +79,13 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    "tracked files changed" — commit the regenerated files and rerun. A local `--no-ff` merge stays unpushed meanwhile:
    fix forward (commit the fix on top, rerun). To abandon the merge instead, ask first, then
    `git reset --keep origin/<branch>` — the feature branch keeps its commits.
-6. **Watch CI once** after a real push, only with `ci=github-actions` (Settings in `~/.claude/CLAUDE.md` or the
-   project's CLAUDE.md); with `ci=off` skip this step and report "CI: off by setting", never "CI unchecked":
+6. **Watch CI once** after a real push, only with `ci=github-actions` (Settings in `{{agents:config-dir}}/{{agents:instruction-file}}` or the
+   project's {{agents:instruction-file}}); with `ci=off` skip this step and report "CI: off by setting", never "CI unchecked":
    ```
-   node "$HOME/.claude/skills/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"] [--timeout <minutes>]
+   node "{{agents:skills-dir}}/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"] [--timeout <minutes>]
    ```
    (`--repo` here is the GitHub `owner/name`, not the local path.) It watches every workflow of the commit once and
-   reruns a known-flake failure once (never a run already on attempt 2+). Run it in the background; no polling loop,
+   reruns a known-flake failure once (never a run already on attempt 2+). Run it {{agents:gated-ship-3}} polling loop,
    cron or wake-up around it. Judge the result by gate-and-ci-verdict's rule (summary line, duration vs usual).
    `--timeout` is the overall deadline in minutes (default 30); on timeout it prints `CI unchecked: timed out` and
    exits 3, which is not a pass.

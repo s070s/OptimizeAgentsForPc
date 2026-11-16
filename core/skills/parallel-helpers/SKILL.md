@@ -14,11 +14,11 @@ adversarial review and merges as soon as approved; use this one for one job spli
 set order. Also related: audit-swarm-to-fix-batches (audit → batches), usage-pacing-and-stable-stop (budget before
 launching), gated-ship (every push).
 
-Script paths are in this skill's folder: `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" …` —
+Script paths are in this skill's folder: `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" …` —
 the quoted `$HOME` form works in PowerShell and Git Bash; `~` does not reach node from PowerShell.
 
 ## 0. Read the project profile first
-Read `.claude/project-profile.md` at the project root (walk up from the working directory). You need: repos,
+Read {{agents:project-profile}} at the project root (walk up from the working directory). You need: repos,
 worktree recipe, node_modules recipe, quick and full check chains, e2e command, commit message style, branch prefixes,
 max helpers, forbidden paths, temp-folder pattern, standing git go.
 If it is missing, ask the user once for: repo path + main branch; the check command(s); the e2e command (or none);
@@ -30,7 +30,7 @@ whose push is a production deploy (profile "Live client sites"): a wrong guess c
 A part that must change such a repo is not merged or pushed here; finish the rest and hand it to visual-safe-deploy.
 
 ## 1. Plan the split
-1. **Check what already exists:** `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" list --repo <repo>`
+1. **Check what already exists:** `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" list --repo <repo>`
    shows each worktree's branch, commits ahead of main, changed files and node_modules kind. Resume a worktree that
    belongs to this job (tell its helper to continue); never touch a worktree with work you did not start — list it, ask.
 2. Write a short resumable plan `plans/<n>-<name>/PLAN.md` (or the profile's plan location) from `reference.md` →
@@ -39,7 +39,7 @@ A part that must change such a repo is not merged or pushed here; finish the res
    there: extend it. Every plan or launch message you write restates the table and pastes this Drift line word for
    word — never "as in scenario N" or "as above" (a helper without its own named worktree and branch ends up in a
    shared checkout; one without the line rebases or waits):
-   `Drift: when main moves or a merge conflicts, the lead aborts the merge and SendMessages the helper to run`
+   `Drift: when main moves or a merge conflicts, the lead aborts the merge and {{agents:parallel-helpers-1}} to run`
    `` `git merge main` in its own branch, keep both sides, rerun its checks and report the new head (never a rebase). ``
 3. Split by **file ownership**, not by topic: two helpers editing the same file = conflicts. Shared files go to one
    owner (default: the UI helper owns text catalogues, the last helper in merge order owns shared docs); others keep
@@ -69,17 +69,17 @@ check it has each line before launching — these are the ones that went missing
 - [ ] the exact check chain it runs (quick or full, from the profile) and that it must pass before the report
 - [ ] safety: the profile's Forbidden section; no push, no merge into main, no git/build in the main checkouts
 - [ ] code style and commit format, with no AI attribution (no `Co-Authored-By` or "Generated with" lines: the
-      CLAUDE.md Git rule; a profile that asks for a trailer is outdated)
+      {{agents:instruction-file}} Git rule; a profile that asks for a trailer is outdated)
 - [ ] report format, ≤ 40 lines, with the evidence table (one row per requirement: claim | evidence | measured or
       predicted) and a "Not verified" list
 
 ## 3. Start the helpers
 - Create worktrees yourself or let each helper do it:
-  `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" add --repo <repo> --name <wt-folder> --branch <branch> --node-modules copy|junction|none`.
+  `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" add --repo <repo> --name <wt-folder> --branch <branch> --node-modules copy|junction|none`.
   Use `copy` when the helper must build or run a server, `junction` for typecheck/lint/test only.
-- Launch all independent helpers **in one message** (Agent tool, `run_in_background` default). Prompt template:
-  `reference.md` → "Helper prompt". Do not pass the Agent tool's `isolation: "worktree"`: it creates a second,
-  auto-named worktree and the helper edits the wrong tree.
+- Launch all independent helpers **in one message** ({{agents:parallel-helpers-2}}). Prompt template:
+  `reference.md` → "Helper prompt". {{agents:parallel-helpers-3}} a second,
+  auto-named worktree and the helper {{agents:parallel-helpers-4}}.
 - Work with no contract that needs other parts' code (e.g. a refactor of files they change) starts after they merge.
 
 ## 4. Review and merge (lead only)
@@ -95,7 +95,7 @@ For each finished helper, in the plan's merge order (none given: producers befor
      later, when the main checkout is idle, `git -C <repo> merge --ff-only origin/main`.
 3. **Conflicts and drift** (the plan's Drift line): hand-resolve only a handful of lines (about 10) in files you
    understand where both sides clearly add. More than that, or a branch that fell behind main: `git merge --abort`
-   and ask the helper (SendMessage, or a fresh helper in the same worktree) to run `git merge main` **in its own
+   and ask the helper ({{agents:parallel-helpers-5}}a fresh helper in the same worktree) to run `git merge main` **in its own
    branch**, resolve keeping both sides and rerun its checks; then merge again `--no-ff`. Never rebase a helper's
    branch or merge it into main with conflicts resolved blind.
 4. **Push only through gated-ship**, after the full check chain + e2e pass on the merged commit. "Merge and push when
@@ -105,7 +105,7 @@ For each finished helper, in the plan's merge order (none given: producers befor
 
 ## 5. Clean up
 When everything is merged and pushed:
-- `node "$HOME/.claude/skills/parallel-helpers/scripts/worktree.mjs" remove --repo <repo> --name <wt-folder> --branch <branch>`
+- `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" remove --repo <repo> --name <wt-folder> --branch <branch>`
   per helper: unlinks every junction and link inside it (node_modules at any depth), removes the worktree, deletes
   the branch only if merged. It removes only a linked worktree that `git worktree list` names for `--repo`; it
   refuses (exit 1, JSON `reason`, nothing deleted) the main checkout, any unlisted folder, a locked worktree (the
