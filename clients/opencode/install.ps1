@@ -340,9 +340,9 @@ function Add-McpTokenStep {
     }
 }
 
-# Once OpenCode has a temp folder of its own (task T7 renames it in the manifest), the measured step durations move
-# with it: durations.jsonl is copied once from the folder it shared with Claude Code. While the manifest still names
-# the shared folder this does nothing.
+# OpenCode has a temp folder of its own since task T7, and the measured step durations move with it: durations.jsonl
+# is copied once from the folder it shared with Claude Code. Should the manifest name the shared folder again, this
+# does nothing.
 function Copy-SharedDuration {
     $ownTemp = Get-ClientTempDir $ClientManifest
     if ($ClientManifest['install']['tempName'] -eq $SharedTempName) { return }
