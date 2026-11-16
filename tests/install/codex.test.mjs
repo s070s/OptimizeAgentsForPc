@@ -1,0 +1,177 @@
+// install.ps1 -Clients codex against scratch homes: the tree in CODEX_HOME, the skills in ~/.agents/skills, the
+// managed blocks of config.toml and AGENTS.md, the hook group in hooks.json, a PC's own Codex set-up kept, a second run
+// and a dry run that change nothing. The real ~/.codex and ~/.agents are never read.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseToml } from '../../tools/toml-merge.mjs';
+import { fileHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
+
+const INSTRUCTION_START = '<!-- >>> optimize-agents';
+const INSTRUCTION_END = '<!-- <<< optimize-agents -->';
+const CODEX_INSTRUCTION_LIMIT = 32768;
+
+let scratchRoot;
+
+before(() => { scratchRoot = newScratchRoot(); });
+after(() => removeScratchRoot(scratchRoot));
+
+// A scratch home with the Codex folders: CODEX_HOME (helpers' scratchEnv sets it to <home>/.codex) and ~/.agents/skills.
+function newCodexHome(name) {
+  const layout = newHome(scratchRoot, name);
+  return { ...layout, codex: path.join(layout.home, '.codex'), skills: path.join(layout.home, '.agents', 'skills') };
+}
+
+function installCodex(layout, extraArgs = []) {
+  return runInstall(layout, ['-Clients', 'codex', '-Set', 'Essentials', ...extraArgs]);
+}
+
+const forward = text => text.replace(/\\/g, '/');
+const readText = filePath => fs.readFileSync(filePath, 'utf8');
+const codexHashes = layout => ({ codex: fileHashes(layout.codex), skills: fileHashes(layout.skills) });
+
+test('install codex puts the tree into CODEX_HOME and the skills into ~/.agents/skills', { skip: noPwsh }, () => {
+  const layout = newCodexHome('fresh');
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  for (const relative of ['AGENTS.md', 'config.toml', 'hooks.json', 'hooks/codex-adapter.mjs', 'hooks/codex-asks.mjs', 'hooks/cc/pre-bash.js',
+    'hooks/cc/patch.js', 'hooks/cc/client.json', 'rules/optimize-agents.rules', 'rules/machine.md', 'agents/reviewer.toml', 'scripts/heavy.mjs',
+    'project/README.md', 'pc-profile.json', 'repo-files.json']) {
+    assert.ok(fs.existsSync(path.join(layout.codex, ...relative.split('/'))), relative);
+  }
+  for (const relative of ['finish-checklist/SKILL.md', 'rules-tests/SKILL.md', 'fresh-pc-setup/inventory.json', 'repo-files.json']) {
+    assert.ok(fs.existsSync(path.join(layout.skills, ...relative.split('/'))), `~/.agents/skills/${relative}`);
+  }
+  for (const stays of ['skills', 'codex-hooks.json', 'codex.meta.json', '.rendered', 'auth.json']) assert.ok(!fs.existsSync(path.join(layout.codex, stays)), stays);
+  for (const other of [layout.claude, layout.opencode, path.join(layout.home, '.copilot')]) assert.ok(!fs.existsSync(other), `nothing of another client: ${other}`);
+  assert.ok(fs.existsSync(path.join(layout.temp, 'codex', 'browser-profiles')));
+  assert.match(result.output, /run `\/hooks` and approve the OptimizeAgentsForPc hooks/);
+  assert.match(result.output, /sign in with ChatGPT/);
+});
+
+test('install codex writes the managed config.toml block, the hook group and the AGENTS.md block with this PC\'s machine rules', { skip: noPwsh }, () => {
+  const layout = newCodexHome('content');
+  assert.equal(installCodex(layout).status, 0);
+  const config = parseToml(readText(path.join(layout.codex, 'config.toml'))).data;
+  assert.deepEqual(Object.keys(config.agents).sort(), ['implementer', 'reviewer', 'searcher']);
+  assert.equal(config.agents.reviewer.config_file, 'agents/reviewer.toml');
+  assert.deepEqual(Object.keys(config.mcp_servers), ['playwright'], 'only the essential inventory server; microsoft-docs is optional');
+  assert.equal(config.mcp_servers.playwright.enabled, false);
+  assert.deepEqual(config.sandbox_workspace_write.writable_roots, [forward(path.join(layout.temp, 'codex'))]);
+  const role = parseToml(readText(path.join(layout.codex, 'agents', 'reviewer.toml'))).data;
+  assert.equal(role.model_reasoning_effort, 'high');
+  assert.match(role.developer_instructions, /\S/);
+
+  const hooks = readJson(path.join(layout.codex, 'hooks.json'));
+  assert.deepEqual(Object.keys(hooks.hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  const command = hooks.hooks.PreToolUse[0].hooks[0].command;
+  assert.equal(command, `node '${forward(layout.codex)}/hooks/codex-adapter.mjs' pre-tool`);
+  assert.ok(hooks.hooks.SessionEnd[0].hooks[0].timeout <= 3, 'Codex waits at most 3 s at session end');
+
+  const instructions = readText(path.join(layout.codex, 'AGENTS.md'));
+  assert.ok(instructions.startsWith(INSTRUCTION_START), instructions.slice(0, 80));
+  assert.ok(instructions.trimEnd().endsWith(INSTRUCTION_END));
+  assert.match(instructions, /^# This PC$/m, 'machine rules inline');
+  assert.match(instructions, /Heavy slots: \d+ /);
+  assert.ok(Buffer.byteLength(instructions) <= CODEX_INSTRUCTION_LIMIT, `${Buffer.byteLength(instructions)} bytes`);
+  assert.match(readText(path.join(layout.codex, 'rules', 'optimize-agents.rules')), /^prefix_rule\(pattern = \["git","push"\], decision = "prompt"/m);
+});
+
+const USER_CONFIG = [
+  '# my Codex settings', 'model = "my-model"', 'approval_policy = "on-request"', '',
+  '# my own server', '[mcp_servers.mine]', 'command = "my-server" # why', '', '[profiles.fast]', 'model = "fast-model"', '',
+].join('\r\n');
+const USER_HOOKS = { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node my-hook.mjs' }] }], Notification: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } };
+const USER_INSTRUCTIONS = '# My own rules\n\n- Keep this line.\n';
+
+test('install codex over an existing set-up keeps the PC\'s keys, servers, profiles, hooks, AGENTS.md text and skills; a second run changes nothing', { skip: noPwsh }, () => {
+  const layout = newCodexHome('existing');
+  fs.mkdirSync(layout.codex, { recursive: true });
+  fs.writeFileSync(path.join(layout.codex, 'config.toml'), `﻿${USER_CONFIG}`);
+  writeJson(path.join(layout.codex, 'hooks.json'), USER_HOOKS);
+  fs.writeFileSync(path.join(layout.codex, 'AGENTS.md'), USER_INSTRUCTIONS);
+  fs.writeFileSync(path.join(layout.codex, 'auth.json'), '{"note":"scratch sign-in stand-in"}');
+  const ownSkill = path.join(layout.skills, 'my-skill', 'SKILL.md');
+  fs.mkdirSync(path.dirname(ownSkill), { recursive: true });
+  fs.writeFileSync(ownSkill, '---\nname: my-skill\ndescription: mine\n---\n');
+
+  const first = installCodex(layout);
+  assert.equal(first.status, 0, first.output);
+  const configText = readText(path.join(layout.codex, 'config.toml'));
+  assert.ok(configText.startsWith(`﻿# my Codex settings\r\nmodel = "my-model"\r\n`), 'BOM, CRLF and the root keys stay first');
+  assert.ok(configText.includes('[mcp_servers.mine]\r\ncommand = "my-server" # why\r\n'), 'the PC\'s table and comment stay');
+  const config = parseToml(configText.replace(/^﻿/, '')).data;
+  assert.equal(config.model, 'my-model');
+  assert.equal(config.profiles.fast.model, 'fast-model');
+  assert.deepEqual(Object.keys(config.mcp_servers).sort(), ['mine', 'playwright']);
+  assert.ok(fs.readdirSync(layout.codex).some(name => name.startsWith('config.toml.bak-')), 'the changed config.toml was backed up');
+
+  const hooks = readJson(path.join(layout.codex, 'hooks.json'));
+  assert.equal(hooks.hooks.PreToolUse.length, 2);
+  assert.equal(hooks.hooks.PreToolUse[0].hooks[0].command, 'node my-hook.mjs', 'the PC\'s group keeps its place');
+  assert.match(hooks.hooks.PreToolUse[1].hooks[0].command, /codex-adapter\.mjs' pre-tool$/);
+  assert.deepEqual(hooks.hooks.Notification, USER_HOOKS.hooks.Notification);
+
+  const instructions = readText(path.join(layout.codex, 'AGENTS.md'));
+  assert.ok(instructions.startsWith(INSTRUCTION_START));
+  assert.ok(instructions.endsWith(`${INSTRUCTION_END}\n\n${USER_INSTRUCTIONS}`), 'the PC\'s text follows the block');
+  assert.equal(readText(ownSkill), '---\nname: my-skill\ndescription: mine\n---\n');
+  assert.ok(fs.existsSync(path.join(layout.codex, 'auth.json')));
+
+  const before = codexHashes(layout);
+  const second = installCodex(layout);
+  assert.equal(second.status, 0, second.output);
+  assert.deepEqual(codexHashes(layout), before, 'a second run writes nothing');
+  assert.match(second.output, /unchanged: config\.toml/);
+  assert.match(second.output, /unchanged: hooks\.json/);
+  assert.match(second.output, /unchanged: AGENTS\.md/);
+});
+
+test('install codex keeps the hook group in place when Codex appended its trust tables inside the config block', { skip: noPwsh }, () => {
+  const layout = newCodexHome('trust');
+  assert.equal(installCodex(layout).status, 0);
+  const configPath = path.join(layout.codex, 'config.toml');
+  const trust = `[hooks.state."${forward(layout.codex)}/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "abc"\n`;
+  fs.writeFileSync(configPath, readText(configPath).replace('# <<< optimize-agents', `${trust}# <<< optimize-agents`));
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const text = readText(configPath);
+  assert.ok(text.indexOf('[hooks.state.') > text.indexOf('# <<< optimize-agents'), 'moved below the block');
+  assert.equal(parseToml(text).data.hooks.state[`${forward(layout.codex)}/hooks.json:pre_tool_use:0:0`].trusted_hash, 'abc');
+  assert.match(result.output, /moved below it/);
+});
+
+test('install codex -DryRun writes nothing in a fresh home or over an existing set-up', { skip: noPwsh }, () => {
+  const fresh = newCodexHome('dry-fresh');
+  const result = installCodex(fresh, ['-DryRun']);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(codexHashes(fresh), { codex: {}, skills: {} });
+  assert.match(result.output, /would create: config\.toml/);
+  const existing = newCodexHome('dry-existing');
+  fs.mkdirSync(existing.codex, { recursive: true });
+  fs.writeFileSync(path.join(existing.codex, 'config.toml'), USER_CONFIG);
+  fs.writeFileSync(path.join(existing.codex, 'AGENTS.md'), USER_INSTRUCTIONS);
+  const before = codexHashes(existing);
+  const dry = installCodex(existing, ['-DryRun']);
+  assert.equal(dry.status, 0, dry.output);
+  assert.deepEqual(codexHashes(existing), before);
+  assert.match(dry.output, /would merge \(live file differs\): config\.toml/);
+});
+
+test('install codex leaves an unreadable config.toml and a broken AGENTS.md block alone, and names AGENTS.override.md', { skip: noPwsh }, () => {
+  const layout = newCodexHome('broken');
+  fs.mkdirSync(layout.codex, { recursive: true });
+  const brokenConfig = 'model = "unterminated\n';
+  const brokenInstructions = `${INSTRUCTION_START} x -->\nmine\n`;
+  fs.writeFileSync(path.join(layout.codex, 'config.toml'), brokenConfig);
+  fs.writeFileSync(path.join(layout.codex, 'AGENTS.md'), brokenInstructions);
+  fs.writeFileSync(path.join(layout.codex, 'AGENTS.override.md'), 'override\n');
+  const result = installCodex(layout);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /config\.toml was left alone: it is not valid TOML/);
+  assert.match(result.output, /AGENTS\.md on this PC has a broken optimize-agents block/);
+  assert.match(result.output, /AGENTS\.override\.md in .* replaces AGENTS\.md/);
+  assert.equal(readText(path.join(layout.codex, 'config.toml')), brokenConfig);
+  assert.equal(readText(path.join(layout.codex, 'AGENTS.md')), brokenInstructions);
+});

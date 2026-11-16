@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runPwsh, scratchEnv } from './helpers.mjs';
 
-const CLIENTS = ['claude', 'opencode'];
+const CLIENTS = ['claude', 'opencode', 'codex'];
 const TOOLKIT = path.join('skills', 'fresh-pc-setup');
 
 let scratchRoot;
@@ -32,7 +32,8 @@ function listedTools(output) {
 
 // Each client's config dir in the scratch home, where setup.ps1 reads pc-profile.json.
 function configDirOf(layout, client) {
-  return client === 'claude' ? layout.claude : layout.opencode;
+  const configDirs = { claude: layout.claude, opencode: layout.opencode, codex: path.join(layout.home, '.codex') };
+  return configDirs[client];
 }
 
 for (const client of CLIENTS) {

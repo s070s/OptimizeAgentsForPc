@@ -44,6 +44,8 @@ export function newHome(root, name) {
     claude: path.join(home, '.claude'),
     opencode: path.join(home, '.config', 'opencode'),
     copilot: path.join(home, '.copilot'),
+    codex: path.join(home, '.codex'),
+    agentsSkills: path.join(home, '.agents', 'skills'),
     localAppData: path.join(home, 'AppData', 'Local'),
     temp: path.join(home, 'tmp'),
     bin: path.join(home, 'fake-bin'),
@@ -71,7 +73,7 @@ export function scratchEnv(layout, extra = {}) {
     XDG_CONFIG_HOME: path.join(layout.home, '.config'),
     CLAUDE_CONFIG_DIR: layout.claude,
     COPILOT_HOME: layout.copilot,
-    CODEX_HOME: path.join(layout.home, '.codex'),
+    CODEX_HOME: layout.codex,
     TEMP: layout.temp,
     TMP: layout.temp,
     AGENTS_INSTALL_TEST: '1',
@@ -111,6 +113,8 @@ export function installedHashes(layout) {
     claude: fileHashes(layout.claude),
     opencode: fileHashes(layout.opencode),
     copilot: fileHashes(layout.copilot),
+    codex: fileHashes(layout.codex),
+    agentsSkills: fileHashes(layout.agentsSkills),
     selection: fileHashes(path.dirname(layout.selection)),
   };
 }
