@@ -1,9 +1,10 @@
 // Replays the Bash and PowerShell commands of this PC's Claude Code transcripts through two versions of the pre-bash
 // hook (a git ref, default HEAD, and the working tree) and lists every command whose verdict changed. Run it after a
 // pre-bash change, before committing: new blocks are likely false blocks of real work, new allows are weakened rules.
-// Local only, never in CI: it reads the transcripts under <config dir>/projects (CLAUDE_CONFIG_DIR or ~/.claude).
+// Local only, never in CI: it reads the transcripts under <config dir>/projects (CLAUDE_CONFIG_DIR or ~/.claude). The
+// working-tree hook is a scratch render of the claude client (tools/render.mjs).
 //
-// usage: node tests/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]
+// usage: node tools/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]
 // Exit 0 = no new blocks; 1 = new blocks, new timeouts (a hook run past its 10 s) or new errors (an exit code other
 // than 0 and 2) found; 2 = bad arguments, the base hook could not be read, or it failed on some command.
 import { execFileSync, spawn } from 'node:child_process';
@@ -11,9 +12,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { REPO_DIR, renderTo } from './render.mjs';
 
-const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // A base ref's hook, as the Claude render installs it: core/hooks/cc/ with the Claude client.json and the ask list
 // next to it (paths from the repo root; refs before the hooks moved to core/ are not supported).
 const HOOK_SOURCE_DIR = 'core/hooks/cc';
@@ -21,10 +21,10 @@ const BASE_EXTRA_FILES = [
   ['clients/claude/files/hooks/cc/client.json', 'client.json'],
   ['core/policy/shell-policy.json', 'shell-policy.json'],
 ];
-const CURRENT_HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
+const CLIENT = 'claude';
 const DEFAULT_LIMIT = 2000;
 const CONCURRENCY = 4;
-// the pre-bash timeout in claude/settings.json
+// the pre-bash timeout in clients/claude/files/settings.json
 const HOOK_TIMEOUT_MS = 10000;
 const SHOWN_COMMAND_CHARS = 200;
 const SHOWN_REASON_CHARS = 160;
@@ -37,7 +37,7 @@ function parseArguments(argv) {
     if (arg === '--base' && argv[index + 1]) options.base = argv[++index];
     else if (arg === '--limit' && Number(argv[index + 1]) > 0) options.limit = Number(argv[++index]);
     else {
-      console.error('usage: node tests/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]');
+      console.error('usage: node tools/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]');
       process.exit(2);
     }
   }
@@ -50,7 +50,7 @@ function gitShow(ref, repoPath) {
 
 // The base hook (with every module it requires, client.json and the ask list) written to a fresh temp folder.
 function extractBaseHook(ref, folder) {
-  // --full-tree: REPO_DIR is a subfolder, and ls-tree would otherwise list only the paths below it
+  // --full-tree: paths from the repo root, whatever the current folder
   const listing = execFileSync('git', ['-C', REPO_DIR, 'ls-tree', '--full-tree', '--name-only', ref, `${HOOK_SOURCE_DIR}/`], { encoding: 'utf8' });
   const files = listing.split('\n').filter(repoPath => repoPath.endsWith('.js')).map(repoPath => [repoPath, path.basename(repoPath)]);
   if (files.length === 0) throw new Error(`no ${HOOK_SOURCE_DIR}/*.js at ${ref}`);
@@ -117,7 +117,13 @@ function verdict(result) {
   return result.asks ? 'ask' : 'allow';
 }
 
-async function compareAll(cases, baseHook) {
+// The working tree's hook, as the claude render installs it, written to a fresh temp folder.
+function renderCurrentHook(folder) {
+  renderTo(CLIENT, folder);
+  return path.join(folder, 'hooks', 'cc', 'pre-bash.js');
+}
+
+async function compareAll(cases, baseHook, currentHook) {
   const changes = { 'new blocks': [], 'new timeouts': [], 'new errors': [], 'new asks': [], 'new allows': [] };
   let baseErrors = 0;
   let next = 0;
@@ -125,7 +131,7 @@ async function compareAll(cases, baseHook) {
     while (next < cases.length) {
       const current = cases[next++];
       const [before, after] = await Promise.all([runHook(baseHook, current.tool, current.command),
-        runHook(CURRENT_HOOK, current.tool, current.command)]);
+        runHook(currentHook, current.tool, current.command)]);
       const was = verdict(before);
       const now = verdict(after);
       if (was === 'error') baseErrors += 1;
@@ -144,18 +150,20 @@ async function compareAll(cases, baseHook) {
 
 const options = parseArguments(process.argv.slice(2));
 const tempFolder = path.join(os.tmpdir(), 'claude', `replay-${crypto.randomBytes(6).toString('hex')}`);
-fs.mkdirSync(tempFolder, { recursive: true });
+const baseFolder = path.join(tempFolder, 'base');
+fs.mkdirSync(baseFolder, { recursive: true });
 try {
   let baseHook;
   try {
-    baseHook = extractBaseHook(options.base, tempFolder);
+    baseHook = extractBaseHook(options.base, baseFolder);
   } catch (error) {
     console.error(`cannot read the pre-bash hook at ${options.base}: ${error.message.split('\n')[0]}`);
     process.exitCode = 2;
   }
   if (baseHook) {
+    const currentHook = renderCurrentHook(path.join(tempFolder, 'current'));
     const cases = collectCommands(options.limit);
-    const { changes, baseErrors } = await compareAll(cases, baseHook);
+    const { changes, baseErrors } = await compareAll(cases, baseHook, currentHook);
     console.log(`replayed ${cases.length} unique commands: ${options.base} hook vs working tree`);
     for (const [label, lines] of Object.entries(changes)) console.log(`\n${label.toUpperCase()} (${lines.length})${lines.length ? `:\n${lines.join('\n')}` : ''}`);
     const regressions = changes['new blocks'].length + changes['new timeouts'].length + changes['new errors'].length;
