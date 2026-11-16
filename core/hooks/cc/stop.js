@@ -1,9 +1,9 @@
 'use strict';
 // Stop: blocks the stop once while a wip memory exists, files are uncommitted or HEAD carries AI attribution.
+// (OpenCode: the plugin runs it when a turn finishes; a block becomes a follow-up prompt to the session.)
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+require('./paths').ensureTempDir();
 const lib = require('./lib');
 
 const HOOK = 'stop';
@@ -12,9 +12,13 @@ const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const TRAILING_MARKUP = /[\s*_)\]"'`>]+$/;
 // ASCII, Greek (U+037E) and fullwidth (U+FF1F) question marks, as code points so the file stays plain ASCII.
 const QUESTION_MARKS = [0x3f, 0x37e, 0xff1f].map(code => String.fromCharCode(code));
-const ATTRIBUTION = /Co-Authored-By:.*(Claude|Anthropic|anthropic\.com)|Generated with \[Claude Code\]|Claude-Session:|claude\.ai\/code\/session/i;
+// client.json attributionPatterns: regular expression texts, any of which marks a commit message as AI-attributed
+const ATTRIBUTION = new RegExp(lib.client.attributionPatterns.join('|'), 'i');
+// client.json questionTools: { name, inputField? }; with inputField the call asks only when that input is set
+const QUESTION_TOOLS = lib.client.questionTools;
 
-// Claude's project memory folder name: the Windows path with every non-alphanumeric character as '-'.
+// The project memory folder name: the Windows path with every non-alphanumeric character as '-'
+// (<config dir>/projects/<slug>/memory/wip.md: Claude Code's memory folder; the OpenCode rules name the same one).
 function projectSlug(directory) {
   return directory.replace(/\//g, '\\').replace(/[^A-Za-z0-9]/g, '-');
 }
@@ -81,14 +85,19 @@ function isToolResultOnly(entry) {
   return blocks.length > 0 && blocks.every(block => block && block.type === 'tool_result');
 }
 
+// A tool call to one of the client's question tools (with its inputField set, when the tool names one).
+function isQuestionCall(block) {
+  return QUESTION_TOOLS.some(tool => block.name === tool.name
+    && (!tool.inputField || Boolean(block.input && block.input[tool.inputField])));
+}
+
 // True when the last assistant turn asks the user something: a question tool, or a closing paragraph with '?'.
 function isWaitingForAnswer(transcriptPath) {
   const entries = readTranscript(transcriptPath);
   let turnStart = entries.length - 1;
   while (turnStart >= 0 && !(entries[turnStart].type === 'user' && !isToolResultOnly(entries[turnStart]))) turnStart--;
   const blocks = entries.slice(turnStart + 1).filter(entry => entry.type === 'assistant').flatMap(contentBlocks);
-  const askedByTool = blocks.some(block => block && block.type === 'tool_use'
-    && (block.name === 'AskUserQuestion' || (block.name === 'mcp__ccd_turn__wrap_up' && block.input && block.input.ask)));
+  const askedByTool = blocks.some(block => block && block.type === 'tool_use' && isQuestionCall(block));
   if (askedByTool) return true;
   const texts = blocks.filter(block => block && block.type === 'text' && String(block.text || '').trim() !== '');
   if (texts.length === 0) return false;

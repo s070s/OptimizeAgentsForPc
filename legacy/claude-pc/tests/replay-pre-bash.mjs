@@ -14,7 +14,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOOK_FILES = ['pre-bash.js', 'lib.js'];
+// A base ref's hook, as the Claude render installs it: core/hooks/cc/ with the Claude client.json and the ask list
+// next to it (paths from the repo root; refs before the hooks moved to core/ are not supported).
+const HOOK_SOURCE_DIR = 'core/hooks/cc';
+const BASE_EXTRA_FILES = [
+  ['clients/claude/files/hooks/cc/client.json', 'client.json'],
+  ['core/policy/shell-policy.json', 'shell-policy.json'],
+];
 const CURRENT_HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
 const DEFAULT_LIMIT = 2000;
 const CONCURRENCY = 4;
@@ -38,11 +44,16 @@ function parseArguments(argv) {
   return options;
 }
 
-// The base hook (and the lib.js it requires) written to a fresh temp folder.
+function gitShow(ref, repoPath) {
+  return execFileSync('git', ['-C', REPO_DIR, 'show', `${ref}:${repoPath}`], { encoding: 'utf8' });
+}
+
+// The base hook (with every module it requires, client.json and the ask list) written to a fresh temp folder.
 function extractBaseHook(ref, folder) {
-  for (const file of HOOK_FILES) {
-    const text = execFileSync('git', ['-C', REPO_DIR, 'show', `${ref}:claude/hooks/cc/${file}`], { encoding: 'utf8' });
-    fs.writeFileSync(path.join(folder, file), text);
+  const listing = execFileSync('git', ['-C', REPO_DIR, 'ls-tree', '--name-only', `${ref}:${HOOK_SOURCE_DIR}`], { encoding: 'utf8' });
+  const files = listing.split('\n').filter(name => name.endsWith('.js')).map(name => [`${HOOK_SOURCE_DIR}/${name}`, name]);
+  for (const [repoPath, fileName] of [...files, ...BASE_EXTRA_FILES]) {
+    fs.writeFileSync(path.join(folder, fileName), gitShow(ref, repoPath));
   }
   return path.join(folder, 'pre-bash.js');
 }

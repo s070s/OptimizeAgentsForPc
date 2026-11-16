@@ -1,9 +1,10 @@
 'use strict';
-// PostToolUse for Edit and Write: runs the formatter/linter the project already has on the changed file.
+// PostToolUse for Edit and Write: runs the formatter/linter the project already has on the changed file. OpenCode
+// formats nothing unless the config enables its formatters, so there this is the formatter: prettier, eslint --fix,
+// biome, ruff, rustfmt, gofmt, plus PSScriptAnalyzer findings.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+require('./paths').ensureTempDir();
 const lib = require('./lib');
 
 const HOOK = 'post-edit-write';

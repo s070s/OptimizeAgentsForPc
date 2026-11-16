@@ -11,20 +11,26 @@
 //                                            "ask", so OpenCode shows its own permission dialog with the reason
 //   stdout text                           -> session start: system prompt; prompt note: a text part on its user message
 // Scripts run as asynchronous child processes, so a slow script never blocks OpenCode's event loop.
-// Every internal failure fails open (logged to <temp>/claude/hooks.log), as the Claude hooks do.
+// Every internal failure fails open (logged to the hooks.log of the client's temp folder), as the Claude hooks do.
+// The temp folder, the config dir variable and the script timeouts come from hooks/cc/client.json, through the
+// guard scripts' own modules.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
+const require = createRequire(import.meta.url);
+const client = require('./cc/client.js');
+const paths = require('./cc/paths.js');
+
 const EXIT_BLOCK = 2;
-const TEMP_DIR = path.join(os.tmpdir(), 'claude');
-const LOG_FILE = path.join(TEMP_DIR, 'hooks.log');
+const TEMP_DIR = paths.TEMP_DIR;
+const LOG_FILE = paths.LOG_FILE;
 const KILL_MARGIN_MS = 1000;
 const SECOND_MS = 1000;
 const PLAN_AGENT = 'plan';
 // the child scripts read this to find pc-profile.json, projects/<slug>/memory/wip.md and so on
-const CONFIG_DIR_ENV = 'OPENCODE_GUARDS_CONFIG_DIR';
+const CONFIG_DIR_ENV = client.configDirEnv;
 const DIALECT_ENV = 'OPENCODE_GUARDS_DIALECT';
 const SHELL_TOOL = 'shell';
 // OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check.
@@ -38,18 +44,8 @@ const MAX_TRANSCRIPT_ENTRIES = 40;
 const GUARDS_INACTIVE_NOTE = 'guards inactive: node was not found on PATH, so none of the guard scripts (shell, edit, stop checks) ran; '
   + 'install Node.js (mise use -g node@lts) and restart OpenCode';
 
-// Seconds a guard script may run: the same numbers as the timeouts hooks/cc/lib.js knows (tests/hook-lib.test.mjs).
-export const HOOK_TIMEOUTS_MS = {
-  'session-start.js': 20 * SECOND_MS,
-  'sweep.js --report': 30 * SECOND_MS,
-  'user-prompt-submit.js': 10 * SECOND_MS,
-  'pre-bash.js': 10 * SECOND_MS,
-  'sweep.js --quick': 10 * SECOND_MS,
-  'pre-edit-write.js': 10 * SECOND_MS,
-  'post-edit-write.js': 60 * SECOND_MS,
-  'stop.js': 20 * SECOND_MS,
-  'sweep.js': 60 * SECOND_MS,
-};
+// Milliseconds a guard script may run: client.json hookBudgetsMs, the time budgets hooks/cc/lib.js keeps to.
+export const HOOK_TIMEOUTS_MS = client.hookBudgetsMs;
 
 function log(message) {
   try {

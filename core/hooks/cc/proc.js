@@ -1,0 +1,157 @@
+'use strict';
+// The hook process: its time budget, its input and output, running other programs inside that budget, and main().
+const fs = require('fs');
+const path = require('path');
+const childProcess = require('child_process');
+const client = require('./client');
+const paths = require('./paths');
+
+const DEFAULT_RUN_TIMEOUT_MS = 30000;
+// Each hook's timeout (script name plus mode flag), from client.json: run() ends child processes before the client
+// would kill the hook, which lets the call through and can leave the children running. The hook-lib tests keep these
+// equal to the client's own timeouts (Claude Code: settings.json; OpenCode: the plugin's HOOK_TIMEOUTS_MS).
+// 'sweep.js --orphans' is started detached by --quick, so no client timeout applies; it is bounded all the same.
+const HOOK_TIME_BUDGETS_MS = client.hookBudgetsMs;
+// node start-up, output and exit after the last child ends
+const BUDGET_MARGIN_MS = 2000;
+// a child given less time than this could not do anything useful
+const MIN_RUN_MS = 200;
+let deadlineMs = Infinity;
+
+// The hook's time ends `budgetMs` after this process started, less the margin.
+function startTimeBudget(budgetMs) {
+  const processStartMs = Date.now() - process.uptime() * 1000;
+  deadlineMs = processStartMs + budgetMs - BUDGET_MARGIN_MS;
+}
+
+function remainingMs() {
+  return deadlineMs - Date.now();
+}
+
+// 'sweep.js --report' for node sweep.js --report: the script name and its mode flags.
+function budgetKey(argv) {
+  const modes = argv.slice(2).filter(arg => arg.startsWith('--'));
+  return [path.basename(argv[1] || ''), ...modes].join(' ');
+}
+
+function readInput() {
+  let text = '';
+  try {
+    text = fs.readFileSync(0, 'utf8');
+  } catch {
+    text = '';
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  if (text.trim() === '') return {};
+  const parsed = JSON.parse(text);
+  return parsed && typeof parsed === 'object' ? parsed : {};
+}
+
+// Optional fields are null when absent, never undefined.
+function field(object, name) {
+  if (!object || typeof object !== 'object') return null;
+  return Object.prototype.hasOwnProperty.call(object, name) ? object[name] : null;
+}
+
+function writeOut(text) {
+  fs.writeSync(1, text);
+}
+
+function writeErr(text) {
+  fs.writeSync(2, text);
+}
+
+function log(hookName, message) {
+  try {
+    paths.ensureTempDir();
+    fs.appendFileSync(paths.LOG_FILE, `${new Date().toISOString()} ${hookName}: ${message}\n`);
+  } catch {
+    // logging must never break a hook
+  }
+}
+
+function block(hookName, rule, replacement) {
+  writeErr(`hook ${hookName}: ${rule}. Use: ${replacement}.\n`);
+  process.exit(2);
+}
+
+// cmd expands %NAME% even inside quotes; a % outside them, escaped with ^, reaches the program as a plain %
+// ("100"^%"" is 100%), and the % never pairs with another into a variable name.
+function quoteForCmd(argument) {
+  if (!/[\s"&|<>^()%]/.test(argument)) return argument;
+  return `"${argument.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
+}
+
+// Runs a program without a shell; .cmd/.bat files need one, so they get shell: true and quoted arguments.
+// The timeout never reaches past the hook's own (see HOOK_TIME_BUDGETS_MS); without time left nothing runs.
+function run(command, args, options = {}) {
+  // spawnSync takes whole milliseconds only
+  const timeout = Math.floor(Math.min(options.timeout || DEFAULT_RUN_TIMEOUT_MS, remainingMs()));
+  if (timeout < MIN_RUN_MS) return { status: -1, stdout: '', stderr: 'no time left in the hook\'s timeout' };
+  const spawnOptions = {
+    encoding: 'utf8',
+    timeout,
+    cwd: options.cwd,
+    env: options.env || process.env,
+    windowsHide: true,
+  };
+  const isBatchFile = /\.(cmd|bat)$/i.test(command);
+  const result = isBatchFile
+    ? childProcess.spawnSync([command, ...args].map(quoteForCmd).join(' '), { ...spawnOptions, shell: true })
+    : childProcess.spawnSync(command, args, spawnOptions);
+  return {
+    status: result.status === null ? -1 : result.status,
+    stdout: result.stdout || '',
+    stderr: result.stderr || '',
+  };
+}
+
+// Finds an executable on PATH the way a shell would; null when it does not resolve.
+function resolveCommand(name) {
+  const pathText = process.env.PATH || process.env.Path || '';
+  const directories = pathText.split(path.delimiter).filter(Boolean);
+  const extensions = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map(extension => extension.toLowerCase()).concat([''])
+    : [''];
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, name + extension);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return null;
+}
+
+// Runs a hook body; any error is logged and the hook exits 0 (fail open).
+function main(hookName, handler) {
+  try {
+    const budgetMs = HOOK_TIME_BUDGETS_MS[budgetKey(process.argv)];
+    if (budgetMs) startTimeBudget(budgetMs);
+    paths.ensureTempDir();
+    handler(readInput());
+    process.exit(0);
+  } catch (error) {
+    log(hookName, `error: ${error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ') : error}`);
+    process.exit(0);
+  }
+}
+
+module.exports = {
+  HOOK_TIME_BUDGETS_MS,
+  block,
+  field,
+  log,
+  main,
+  quoteForCmd,
+  readInput,
+  remainingMs,
+  resolveCommand,
+  run,
+  startTimeBudget,
+  writeErr,
+  writeOut,
+};

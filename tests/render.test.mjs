@@ -1,14 +1,14 @@
-// tools/render.mjs slot filling: values (strings, line arrays, nested slots) go in byte for byte, and an unknown,
-// unused, malformed or cyclic slot stops the render. The manifest checks (plain paths, one file per installed path, no
-// case collisions, exclude, targets) and the output folder rules (.rendered marker) are tested here too. Source files
-// live in <tmp>/claude/test-<random>.
+// tools/render.mjs slot filling: values (strings, line arrays, nested slots, generated slots) go in byte for byte, and
+// an unknown, unused, malformed or cyclic slot, or a generated slot without a generator, stops the render. The manifest
+// checks (plain paths, one file per installed path, no case collisions, exclude, targets) and the output folder rules
+// (.rendered marker) are tested here too. Source files live in <tmp>/claude/test-<random>.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, renderFiles, renderTo } from '../tools/render.mjs';
+import { RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, readManifest, readPhrases, renderFiles, renderTo } from '../tools/render.mjs';
 
 const BOM = '﻿';
 let scratchDir;
@@ -64,6 +64,16 @@ test('render stops on a value that is not a string or an array of strings', () =
 
 test('render stops on a malformed marker', () => {
   assert.throws(() => render('{{agents:Bad Name}}', {}), error => error instanceof RenderError && /malformed/.test(error.message));
+});
+
+test('a generated slot gets its value from tools/generators.mjs', () => {
+  const phrases = readPhrases(readManifest('opencode'));
+  assert.match(phrases.get('opencode-shell-asks'), /^ {4}\{ "action": "shell", "resource": "git push", "effect": "ask" \},$/m);
+});
+
+test('render stops on a generated slot without a generator', () => {
+  const manifest = { client: 'claude', phrases: 'clients/claude/phrases.json', generatedSlots: ['no-such-slot'] };
+  assert.throws(() => readPhrases(manifest), error => error instanceof RenderError && /no generator for slot no-such-slot/.test(error.message));
 });
 
 test('render stops on slots that name each other', () => {

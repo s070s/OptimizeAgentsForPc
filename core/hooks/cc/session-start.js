@@ -1,13 +1,14 @@
 'use strict';
-// SessionStart: time, git state and task list into context; records the session start time.
+// SessionStart: time, git state and task list into context; records the session start time. (OpenCode: the plugin
+// runs it on the first chat.message of a primary agent and adds its output to the system prompt.)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+require('./paths').ensureTempDir();
 const lib = require('./lib');
 
 const MAX_LINES = 60;
-const COMPACT_NOTE = "Context was compacted: read wip.md in Claude's project memory folder before continuing.";
+const COMPACT_NOTE = lib.client.compactNote;
 const JUSTFILE_NAMES = ['justfile', 'Justfile', '.justfile'];
 const MISE_FILE_NAMES = ['mise.toml', '.mise.toml'];
 const BYTES_PER_GB = 1024 ** 3;

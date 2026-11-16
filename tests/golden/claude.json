@@ -123,5 +123,7 @@
     "skills/re-dynamic/",
     "skills/re-spec/"
   ],
-  "behaviourTested": []
+  "behaviourTested": [
+    "hooks/"
+  ]
 }

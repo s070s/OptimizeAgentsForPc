@@ -1,10 +1,11 @@
 'use strict';
-// PreToolUse for Edit, MultiEdit, Write and NotebookEdit: blocks lockfiles, secret files, generated files and
-// check-silencing code.
+// PreToolUse for Edit, MultiEdit, Write and NotebookEdit (OpenCode: the edit, multiedit, write and patch tools, whose
+// arguments the plugin maps to file_path, old_string, new_string and content): blocks lockfiles, secret files,
+// generated files and check-silencing code.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+require('./paths').ensureTempDir();
 const lib = require('./lib');
 
 const HOOK = 'pre-edit-write';
@@ -16,7 +17,13 @@ const SECRET_NAMES = new Set(['mise.local.toml', '.envrc']);
 const GENERATED_SEGMENTS = new Set(['node_modules', '.next', 'coverage', 'obj']);
 const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/i;
 const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
-const IGNORED_BUT_EDITABLE = /^(CLAUDE\.local\.md|settings\.local\.json)$|\.local\./i;
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// the client's local instruction file (CLAUDE.local.md, AGENTS.local.md) is git-ignored on purpose
+const IGNORED_BUT_EDITABLE = new RegExp(`^(${escapeRegExp(lib.client.localInstructionFile)}|settings\\.local\\.json)$|\\.local\\.`, 'i');
 const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt',
   '.ipynb']);
 // Counted per pattern, so that swapping one silencer for another is still an addition.

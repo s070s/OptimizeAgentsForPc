@@ -12,7 +12,7 @@ const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+require('./paths').ensureTempDir();
 const lib = require('./lib');
 
 const HOOK = 'sweep';
@@ -93,7 +93,8 @@ function readSystemState() {
 
 function gitBashPath() {
   const profile = lib.readPcProfile();
-  const candidates = [profile && profile.gitBash, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
+  const candidates = [profile && profile.gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
   return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 

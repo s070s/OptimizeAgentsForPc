@@ -5,6 +5,7 @@
   "phrases": "clients/claude/phrases.json",
   "exclude": [],
   "targets": {
+    "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "CLAUDE.md"
   }
 }
