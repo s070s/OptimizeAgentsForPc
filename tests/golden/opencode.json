@@ -118,8 +118,8 @@
       "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "scripts/land.mjs": {
-      "sha256": "55628ab2dcd9093eb597346d8e76f72edb6727471eb28ec15bd33d09d1fee6a9",
-      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+      "sha256": "19e0fa80ef35849449343c1d89f6a7bb7718197f52a745c17a013e837a856a13",
+      "reason": "the merge lock is <git common dir>/land.lock, shared by every agent client landing into the repo (T8), no longer in Claude's %TEMP%\\claude"
     },
     "skills/windows-dev-env/reference.md": {
       "sha256": "bec873b4b0c1f8b0dbe10694dfe9a4880ef089e48cef570d43dc24b9cc91d138",

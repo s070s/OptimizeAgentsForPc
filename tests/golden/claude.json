@@ -109,6 +109,10 @@
       "sha256": "01da9bd6d02683b6ec3b0b69e68aa3d3de537a678765bd9ed47b03b7afc64827",
       "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable); the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8)"
     },
+    "scripts/land.mjs": {
+      "sha256": "5d8c79073ba44cac3b6751f85dd229ed343dc847ae1c9f94decc6cf261d4c1e2",
+      "reason": "the merge lock is <git common dir>/land.lock, shared by every agent client landing into the repo (T8)"
+    },
     "settings.json": {
       "sha256": "a50de1a05a7e186a3fe5b3740699a60dc6f19bf99b5c278809dc1944bb1c8ed1",
       "reason": "T7 review: Read, Glob and Grep run hooks/cc/pre-read.js, which refuses reads of another client's folders"

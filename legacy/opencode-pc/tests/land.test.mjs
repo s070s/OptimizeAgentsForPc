@@ -255,6 +255,27 @@ test('main moved after the branch was prepared (not an ancestor under the lock):
   assert.equal(branchExists(fixture.main, BRANCH), true);
 });
 
+test('the merge lock is <git common dir>/land.lock: a held lock stops the landing before the merge, a stale one is cleared', () => {
+  const fixture = makeFixture();
+  // every agent client's land.mjs takes this one lock in the repo, not one in its own temp folder
+  const lockDir = path.join(fixture.main, '.git', 'land.lock');
+  fs.mkdirSync(lockDir);
+  const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+  const held = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '1500' } });
+  assert.equal(held.status, FAILED_EXIT_CODE, JSON.stringify(held.json));
+  assert.equal(held.json.failedStep, 'merge');
+  assert.ok(held.json.detail.toLowerCase().includes(`holds the lock ${lockDir.toLowerCase()}`), held.json.detail);
+  assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+  assert.equal(fs.existsSync(lockDir), true, 'a live lock is left alone');
+
+  // a lock older than the stale limit (10 minutes) is from a killed landing
+  const longAgo = new Date(Date.now() - 20 * 60 * 1000);
+  fs.utimesSync(lockDir, longAgo, longAgo);
+  const landed = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '5000' } });
+  assert.equal(landed.status, 0, JSON.stringify(landed.json));
+  assert.equal(fs.existsSync(lockDir), false, 'the lock is released after the merge');
+});
+
 test('main checkout switched to another branch during the gate: nothing is merged into it', () => {
   const fixture = makeFixture();
   const switcher = path.join(fixture.root, 'switch-branch.mjs');
