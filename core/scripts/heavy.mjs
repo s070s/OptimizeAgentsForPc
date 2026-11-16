@@ -120,9 +120,11 @@ function readLimits() {
   return { slots, ramFloorGb, gitBash: profile?.gitBash };
 }
 
-// Image name (lower case) of every running process, by PID: one tasklist call per check.
+// Image name (lower case) of every running process, by PID: one tasklist call per check. Null when tasklist fails or
+// runs out of time (it waits for WMI, which a busy PC can hold up for minutes).
 function runningImages() {
-  const result = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+  const result = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: PROCESS_LIST_TIMEOUT_MS });
+  if (result.status !== 0) return null;
   const images = new Map();
   for (const line of (result.stdout || '').split(/\r?\n/)) {
     const fields = line.match(/^"([^"]*)","(\d+)"/);
@@ -170,7 +172,8 @@ function lockHolds(lock, images, times) {
   return Math.abs(times.get(lock.ownerPid) - lock.startedAt) <= START_TIME_TOLERANCE_MS;
 }
 
-// Live locks, oldest first; locks of jobs that died without cleaning up are removed.
+// Live locks, oldest first; locks of jobs that died without cleaning up are removed. Without the process images every
+// readable lock counts as live: a needless wait beats two jobs in one slot.
 function liveLocks() {
   const images = runningImages();
   const locks = [];
@@ -179,9 +182,10 @@ function liveLocks() {
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
-    if (lock && lock.ownerPid === process.pid) locks.push(lock);
+    if (lock && (lock.ownerPid === process.pid || !images)) locks.push(lock);
     else others.push({ lockPath, lock });
   }
+  if (!images) return sortedLocks(locks);
   // start times only for locks whose PID still runs node.exe: usually none, or the other heavy jobs
   const nodePids = others.filter(({ lock }) => lock && images.get(lock.ownerPid) === 'node.exe').map(({ lock }) => lock.ownerPid);
   const times = startTimes(nodePids);
@@ -189,6 +193,10 @@ function liveLocks() {
     if (lockHolds(lock, images, times)) locks.push(lock);
     else fs.rmSync(lockPath, { force: true });
   }
+  return sortedLocks(locks);
+}
+
+function sortedLocks(locks) {
   return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
 }
 
