@@ -173,11 +173,13 @@ test('exportManagedBlock turns every spelling of a PC path into its token, only 
 test('exportManagedBlock leaves out a long random word in an inline table or an env table, not an ordinary value', () => {
   const template = '[mcp_servers.svc]\ncommand = "x"\n';
   const token = 'a1b2c3d4e5f6'.repeat(3);
-  const liveBlock = `[mcp_servers.svc]\ncommand = "x"\nhttp_headers = { MY_SVC = "${token}" }\nargs = ["${token}"]\n\n[mcp_servers.svc.env]\nOTHER = "${token}"\nPLAIN = "C:/tools/bin"\n`;
+  const liveBlock = `[mcp_servers.svc]\ncommand = "x"\nhttp_headers = { MY_SVC = "${token}" }\nargs = ["${token}"]\n\n[mcp_servers.svc.env]\nOTHER = "${token}"\nPLAIN = "C:/tools/bin"\n\n`
+    + `[mcp_servers.dotted]\nenv.OTHER = "${token}"\nenv_http_headers.X = "${token}"\nhttp_headers.X = "${token}"\n`;
   const live = mergeManagedBlock('', liveBlock).text;
   const spec = { paths: [], secrets: { namePattern: 'x^', valuePatterns: [], longWordPattern: '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$' } };
   const result = exportManagedBlock(live, template, spec);
-  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.svc.env.OTHER', 'mcp_servers.svc.http_headers']);
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.dotted.env.OTHER', 'mcp_servers.dotted.http_headers.X', 'mcp_servers.svc.env.OTHER', 'mcp_servers.svc.http_headers']);
+  assert.ok(result.text.includes(`env_http_headers.X = "${token}"`), 'env_http_headers names variables, it holds no values');
   assert.ok(result.text.includes(`args = ["${token}"]`), 'an argument list is no name -> value map');
   assert.ok(result.text.includes('PLAIN = "C:/tools/bin"'));
 });

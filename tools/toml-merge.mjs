@@ -678,7 +678,9 @@ function isSecretPair(statementText, key, secrets, sectionKey) {
   if ([...key, ...innerNames].some(name => namePattern.test(name))) return true;
   if (secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value))) return true;
   if (!secrets.longWordPattern) return false;
-  const isMapValue = value.trim().startsWith('{') || MAP_TABLE.test(String(sectionKey[sectionKey.length - 1] || ''));
+  // the table holding the value: the section, or the table a dotted key names inside it (env.OTHER = "...")
+  const parentName = String([...sectionKey, ...key.slice(0, -1)].at(-1) || '');
+  const isMapValue = value.trim().startsWith('{') || MAP_TABLE.test(parentName);
   const longWord = toRegExp(secrets.longWordPattern);
   return isMapValue && quotedTexts(value).some(text => longWord.test(text.trim()));
 }
