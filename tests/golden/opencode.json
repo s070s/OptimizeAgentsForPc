@@ -134,8 +134,8 @@
       "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "scripts/heavy.mjs": {
-      "sha256": "5b93c03e18203b6dc1b8e9a64a1f6d2ae15b71d2085704c53f07ffe5c4716462",
-      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable"
+      "sha256": "a2f870633979f910b988ec22061a193edde76f7ebdae95d7ea3035336df0fa8a",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable; the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8)"
     },
     "skills/SKILLS-INDEX.md": {
       "sha256": "41445a0edc5e5b909533afd6dd3409d949e51c13363b9872be2af1cb00bc8e0c",

@@ -106,8 +106,8 @@
       "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
     },
     "scripts/heavy.mjs": {
-      "sha256": "8eecc0fd1ba007d2c72bae847ed8e32474abd1bf16a6657990a136978879029e",
-      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable)"
+      "sha256": "01da9bd6d02683b6ec3b0b69e68aa3d3de537a678765bd9ed47b03b7afc64827",
+      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable); the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8)"
     },
     "settings.json": {
       "sha256": "a50de1a05a7e186a3fe5b3740699a60dc6f19bf99b5c278809dc1944bb1c8ed1",
