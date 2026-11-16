@@ -8,10 +8,8 @@ import { codexPromptPrefixes, codexShellRules, expandArgv, readShellPolicy } fro
 
 const PREFIXES = promptPrefixes(codexShellRules());
 
-test('scriptCommands splits a chain of plain words at &&, ||, ; and |', () => {
-  assert.deepEqual(scriptCommands('git add -A && git commit -m x && git push'), [['git', 'add', '-A'], ['git', 'commit', '-m', 'x'], ['git', 'push']]);
+test('scriptCommands splits a chain of plain words at ;, the one separator probed in Codex\'s PowerShell runs', () => {
   assert.deepEqual(scriptCommands('git status; git push origin main'), [['git', 'status'], ['git', 'push', 'origin', 'main']]);
-  assert.deepEqual(scriptCommands('a | b || c'), [['a'], ['b'], ['c']]);
   assert.deepEqual(scriptCommands('git status;git push'), [['git', 'status'], ['git', 'push']], 'a separator glued to a word');
   assert.deepEqual(scriptCommands('git push origin HEAD:main --force-with-lease=main'), [['git', 'push', 'origin', 'HEAD:main', '--force-with-lease=main']]);
   assert.deepEqual(scriptCommands('  rm -r build/out  '), [['rm', '-r', 'build/out']]);
@@ -25,6 +23,8 @@ const OPAQUE_SCRIPTS = [
   'rm x?', '$env:X=1; git push', 'X=1 git push', '$x = git push', 'git push\nrm x', 'git push\r\nrm x', 'git push &', '&& git push',
   'git push ;', 'git push | | rm', 'Remove-Item C:\\x', 'git push # comment', 'git push @args', 'iex "git push"', '-git push',
   'git -C ${D} push', 'git push %x%', 'if', 'for x', 'try { rm x }', '',
+  // pipeline chains and pipes: Codex's PowerShell split is unverified for these, so they count as opaque
+  'git add -A && git commit -m x && git push', 'git status||git push', 'a | b || c', 'ls | rm',
 ];
 
 test('scriptCommands gives null for every script Codex keeps as one opaque command', () => {
@@ -32,7 +32,7 @@ test('scriptCommands gives null for every script Codex keeps as one opaque comma
 });
 
 test('isCovered: a plain chain is covered when one command starts with a prompt prefix, in the exact letters', () => {
-  for (const script of ['git push', 'git push origin main', 'git status && git push', 'git branch -D old', 'npm install', 'npm i lodash',
+  for (const script of ['git push', 'git push origin main', 'git status; git push', 'git branch -D old', 'npm install', 'npm i lodash',
     'rm -r build', 'Remove-Item x', 'del x', 'python -m pip install x', 'uv pip install x', 'gh pr merge 3 --squash', 'mise use -g node']) {
     assert.ok(isCovered(script, PREFIXES), script);
   }

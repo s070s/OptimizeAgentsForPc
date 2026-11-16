@@ -8,7 +8,9 @@
 //                  becomes stdout {"hookSpecificOutput":{"permissionDecision":"deny",...}} with exit 0 (Codex's pwsh
 //                  wrapper turns exit 2 into 1). Codex has no "ask" answer for hooks (it would run the command), so an
 //                  ask is left to Codex only when one of the prompt rules in rules/optimize-agents.rules covers the
-//                  command (codex-asks.mjs); any other form is refused with a hint. An adapter failure refuses too.
+//                  command (codex-asks.mjs); any other form is refused with a hint. An adapter failure refuses too
+//                  (a module that cannot load, an edit with no file path, a shell call with no command text), and
+//                  hooks.json's pre-tool command prints a refusal itself when node fails to run this file.
 //   post-tool      PostToolUse of apply_patch: post-edit-write.js; its report goes back as additionalContext.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
 //                  workflow line; a startup also starts sweep.js --report in a process of its own.
@@ -23,14 +25,28 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { caseOnlyMatch, installedPrefixes, isCovered, RULES_FILE } from './codex-asks.mjs';
 
 const require = createRequire(import.meta.url);
 const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GUARDS_DIR = path.join(HOOKS_DIR, 'cc');
 export const CONFIG_DIR = path.dirname(HOOKS_DIR);
 const OWN_CONFIG_DIR_ENV = 'CODEX_HOME';
-const patch = require('./cc/patch.js');
+// The rules file name, for the hint (codex-asks.mjs holds the same name; this one is here so the hint exists even when
+// that module cannot load).
+const RULES_FILE_NAME = 'rules/optimize-agents.rules';
+
+// The patch parser and the ask coverage are loaded here, not imported, so a missing or broken file makes every
+// pre-tool call fail closed (answerText refuses it) instead of crashing before any answer, which Codex would read as
+// "run the tool".
+let patch = null;
+let asks = null;
+let loadError = null;
+try {
+  patch = require('./cc/patch.js');
+  asks = await import('./codex-asks.mjs');
+} catch (error) {
+  loadError = error;
+}
 
 let client = null;
 let paths = null;
@@ -50,8 +66,8 @@ const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'dontAsk', '
 const CONFIRMATION_SUFFIX = / \(skipped in Bypass permissions mode\)$/;
 export const ACTIVE_LINE = 'guards: active (OptimizeAgentsForPc hooks for Codex)';
 export const ASK_HINT = 'Codex asks before an ask-first command only when it runs as a plain top-level command spelled as '
-  + `in ${RULES_FILE.replace(/\\/g, '/')} (words of letters, digits and _ . / - : = only; no variables, quotes, wildcards, `
-  + 'redirects, backslashes, wrappers or line breaks), so this form was not run. Use: that plain form on its own, so '
+  + `in ${RULES_FILE_NAME} (words of letters, digits and _ . / - : = only, commands joined only by ;; no `
+  + 'variables, quotes, wildcards, redirects, backslashes, wrappers, && || | or line breaks), so this form was not run. Use: that plain form on its own, so '
   + 'Codex asks the user; or ask the user in chat and let them run it';
 const SHELL_TOOLS = new Set(['bash', 'shell', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell', 'pwsh']);
 const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
@@ -100,6 +116,10 @@ export function toolKind(toolName) {
   if (READ_TOOLS.has(name)) return 'read';
   return null;
 }
+
+// True when a tool input carries anything (a non-empty text, or an object with a field).
+const hasInput = toolInput => (typeof toolInput === 'string' ? toolInput.trim() !== ''
+  : Boolean(toolInput) && typeof toolInput === 'object' && Object.keys(toolInput).length > 0);
 
 // The script of a shell call: tool_input.command as a text, or an argument list joined with spaces.
 export function shellCommandOf(toolInput) {
@@ -175,13 +195,22 @@ const deny = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', per
 
 // An ask of pre-bash: nothing when Codex's own prompt rules cover the script (Codex then asks), else a refusal.
 export function askAnswer(command, reason, prefixes) {
-  if (isCovered(command, prefixes)) return null;
-  const spelling = caseOnlyMatch(command, prefixes);
+  if (asks.isCovered(command, prefixes)) return null;
+  const spelling = asks.caseOnlyMatch(command, prefixes);
   const caseHint = spelling ? ` (Codex compares the exact letters: write \`${spelling}\`)` : '';
   return deny(`hook pre-bash: ${reason}${caseHint}. ${ASK_HINT}.`);
 }
 
+const UNREADABLE_EDIT = 'the Codex guard adapter found no file path in this edit (no "*** Add/Update/Delete File:" line '
+  + 'and no file_path), so it was not run: write the patch with one such header line per file';
+const UNREADABLE_SHELL = 'the Codex guard adapter found no command text in this shell call (tool_input.command or cmd), '
+  + 'so it was not run: tell the user, the Codex tool input may have changed';
+
+// An apply_patch run through the shell: the patch text after the command name.
+const SHELL_PATCH = /(^|[\s;&|(])apply_patch\b/;
+
 function checkEdits(edits, base, cwd) {
+  if (edits.length === 0) return deny(UNREADABLE_EDIT);
   for (const edit of edits) {
     const verdict = verdictOf(runGuard('pre-edit-write.js', [], { ...base, ...edit }, cwd));
     if (verdict.kind !== 'allow') return deny(verdict.reason);
@@ -191,17 +220,19 @@ function checkEdits(edits, base, cwd) {
 
 function preShell(payload, base) {
   const command = shellCommandOf(payload.tool_input);
-  if (command.trim() === '') return null;
-  // a patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool
+  if (command.trim() === '') return hasInput(payload.tool_input) ? deny(UNREADABLE_SHELL) : null;
+  // a patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool; a patch text that
+  // only appears in another command (rg "*** Begin Patch") is left to pre-bash
   if (patch.hasPatch(command)) {
-    const refusal = checkEdits(patch.editPayloads(patch.patchTextOf(command), payload.cwd), base, payload.cwd);
+    const edits = patch.editPayloads(patch.patchTextOf(command), payload.cwd);
+    const refusal = edits.length > 0 || SHELL_PATCH.test(command) ? checkEdits(edits, base, payload.cwd) : null;
     if (refusal) return refusal;
   }
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
   const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd));
   if (verdict.kind === 'deny') return deny(verdict.reason);
   if (verdict.kind === 'ask') {
-    const answer = askAnswer(command, verdict.reason, installedPrefixes(CONFIG_DIR));
+    const answer = askAnswer(command, verdict.reason, asks.installedPrefixes(CONFIG_DIR));
     if (answer) return answer;
   }
   runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
@@ -309,6 +340,7 @@ const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': 
 export function handleEvent(eventName, rawPayload) {
   const handler = HANDLERS[eventName];
   if (!handler) throw new Error(`unknown event ${eventName}; known: ${Object.keys(HANDLERS).join(', ')}`);
+  if (loadError) throw loadError;
   return handler(normalizePayload(rawPayload));
 }
 

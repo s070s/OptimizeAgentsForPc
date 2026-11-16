@@ -4,8 +4,9 @@
 // Codex compares a rule's words with the exact start of a command's argument list, and splits a shell script into its
 // commands only when the script is a linear chain of plain words joined by &&, ||, ; or | (docs: /codex/rules, "Shell
 // wrappers and compound commands"); any other script is one opaque command no rule matches. This splitter accepts a
-// stricter subset (unquoted words of letters, digits and _ . / - : =, no line breaks), so whatever it calls covered
-// Codex splits the same way; a covered command it cannot read is refused with a hint (fail closed), never let through.
+// stricter subset (unquoted words of letters, digits and _ . / - : =, no line breaks, commands joined only by `;`,
+// the one separator probed in Codex's PowerShell runs, docs/CLIENT-FACTS.md), so whatever it calls covered Codex
+// splits the same way; a covered command it cannot read is refused with a hint (fail closed), never let through.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -14,7 +15,9 @@ export const RULES_FILE = path.join('rules', 'optimize-agents.rules');
 // PowerShell reads as operators) and holds no "=" (an assignment) or ":".
 const PLAIN_WORD = /^[A-Za-z0-9_./:=-]+$/;
 const PLAIN_FIRST_WORD = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
-const SEPARATORS = new Set(['&&', '||', ';', '|']);
+// &&, || and | are cut out of words too (below), but a script that uses them is not counted as split: Codex's
+// PowerShell split was probed for `;` only.
+const SEPARATORS = new Set([';']);
 // A line of the generated rules file: prefix_rule(pattern = [...], decision = "prompt", ...)
 const PROMPT_RULE = /^prefix_rule\(pattern = (\[[^\]]*\]), decision = "prompt"/;
 // Words like `if` start control flow, which Codex does not split.

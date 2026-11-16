@@ -133,9 +133,10 @@ test('the hooks template runs the adapter through pwsh-safe quoting for each eve
   const events = Object.entries(template.hooks).map(([event, groups]) => {
     assert.equal(groups.length, 1, event);
     const [handler] = groups[0].hooks;
-    const match = /^node '<CFG>\/hooks\/codex-adapter\.mjs' ([a-z-]+)$/.exec(handler.command);
+    const match = /^node '<CFG>\/hooks\/codex-adapter\.mjs' ([a-z-]+)(; if \(-not \$\?\) \{ '[^']+' \})?$/.exec(handler.command);
     assert.ok(match, handler.command);
     assert.equal(handler.type, 'command');
+    assert.equal(Boolean(match[2]), match[1] === 'pre-tool', `only pre-tool prints a refusal when node fails: ${handler.command}`);
     return [event, match[1]];
   });
   assert.deepEqual(Object.fromEntries(events), { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'pre-tool',
@@ -143,11 +144,43 @@ test('the hooks template runs the adapter through pwsh-safe quoting for each eve
   assert.ok(template.hooks.SessionEnd[0].hooks[0].timeout <= 3);
 });
 
+const pwshAvailable = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { timeout: HOOK_TIMEOUT_MS }).status === 0;
+
+test('the pre-tool hook command prints a deny when node cannot run the adapter', { skip: pwshAvailable ? false : 'pwsh is not installed' }, () => {
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'codex-hooks.json'), 'utf8'));
+  const missingDir = path.join(SCRATCH_DIR, 'no-such-config').replace(/\\/g, '/');
+  const command = template.hooks.PreToolUse[0].hooks[0].command.replace('<CFG>', missingDir);
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], { input: '{}', encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  assertDenied({ status: result.status, stdout: result.stdout, stderr: result.stderr, answer: JSON.parse(result.stdout) }, 'did not run');
+});
+
+test('a pre-tool call is refused when a module of the adapter cannot load', () => {
+  const brokenTree = path.join(SCRATCH_DIR, 'broken-tree');
+  fs.cpSync(path.join(TREE_DIR, 'hooks'), path.join(brokenTree, 'hooks'), { recursive: true });
+  fs.rmSync(path.join(brokenTree, 'hooks', 'codex-asks.mjs'));
+  const result = spawnSync(process.execPath, [path.join(brokenTree, 'hooks', 'codex-adapter.mjs'), 'pre-tool'], {
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: PROJECT_DIR }), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+  });
+  assertDenied({ status: result.status, stdout: result.stdout, stderr: result.stderr, answer: JSON.parse(result.stdout || 'null') }, 'the Codex guard adapter failed');
+});
+
 test('pre-tool refuses patches and image reads of another client\'s folders with a deny decision on stdout', () => {
   assertDenied(preTool('apply_patch', { command: patchText(FOREIGN_FILE) }), FOREIGN_REFUSAL);
   assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${patchText(FOREIGN_FILE)}EOF` }), FOREIGN_REFUSAL);
   assertDenied(preTool('view_image', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
   assertDenied(preTool('Bash', { command: `Get-Content ${FOREIGN_FILE}` }), FOREIGN_REFUSAL);
+  const indented = `*** Begin Patch\n  *** Update File: ${FOREIGN_FILE}\n@@\n-a\n+b\n*** End Patch\n`;
+  assertDenied(preTool('apply_patch', { command: indented }), FOREIGN_REFUSAL);
+});
+
+test('pre-tool refuses an edit with no file it can read and a shell call with no command text', () => {
+  assertDenied(preTool('apply_patch', { command: '*** Begin Patch\n*** End Patch\n' }), 'found no file path');
+  assertDenied(preTool('apply_patch', { input: 'x' }), 'found no file path');
+  assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n*** Begin Patch\n*** End Patch\nEOF` }), 'found no file path');
+  assertDenied(preTool('Bash', { script: 'git push' }), 'found no command text');
+  assertAllowed(preTool('Bash', {}));
+  assertAllowed(preTool('Bash', { command: 'rg -n -F "*** Begin Patch" notes.txt' }));
+  assert.ok(adapter.ASK_HINT.includes('rules/optimize-agents.rules') && asks.RULES_FILE.replace(/\\/g, '/') === 'rules/optimize-agents.rules');
 });
 
 test('pre-tool lets project patches, plain commands and other tools pass with no output', () => {
@@ -158,7 +191,8 @@ test('pre-tool lets project patches, plain commands and other tools pass with no
 
 test('pre-tool leaves a covered ask to Codex\'s prompt rule, refuses an uncovered one, follows plan and bypass modes', () => {
   assertAllowed(preTool('Bash', { command: 'git push origin main' }));
-  assertAllowed(preTool('Bash', { command: 'git add -A && git commit -m x && git push' }));
+  assertAllowed(preTool('Bash', { command: 'git add -A; git commit -m x; git push' }));
+  assertDenied(preTool('Bash', { command: 'git add -A && git commit -m x && git push' }), adapter.ASK_HINT);
   assertDenied(preTool('Bash', { command: 'git push origin main 2>&1' }), adapter.ASK_HINT);
   assertDenied(preTool('Bash', { command: 'remove-item x' }), 'write `Remove-Item`');
   assertDenied(preTool('Bash', { command: 'git push' }, { mode: 'plan' }), 'plan');
