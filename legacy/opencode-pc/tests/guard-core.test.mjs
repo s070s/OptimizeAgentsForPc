@@ -203,7 +203,7 @@ test('the plan agent gets the plan-mode refusal for ask-first commands; other ag
 // OpenCode 2 lets the plugin raise a call's permission to "ask", so every form pre-bash asks about gets the dialog: the
 // wrapped forms (bash -c, xargs, env prefixes) that no pattern of opencode.json can see through included.
 test('every ask case of pre-bash.cases.json becomes OpenCode\'s permission dialog, never a silent run', async () => {
-  const cases = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.cases.json'), 'utf8'))
+  const cases = JSON.parse(fs.readFileSync(path.join(REPO_DIR, '..', '..', 'tests', 'core', 'pre-bash.cases.json'), 'utf8'))
     .filter(testCase => testCase.expect === 'ask' && !testCase.cwd && !/@@[A-Z_]+@@/.test(testCase.command));
   assert.ok(cases.length >= 30, `${cases.length} ask cases`);
   const guards = await newGuards();

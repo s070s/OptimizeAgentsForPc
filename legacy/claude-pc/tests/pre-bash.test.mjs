@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
-const CASES = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.cases.json'), 'utf8'));
+const CASES = JSON.parse(fs.readFileSync(path.join(REPO_DIR, '..', '..', 'tests', 'core', 'pre-bash.cases.json'), 'utf8'));
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
 const TIMING_RUNS = 5;
