@@ -2,10 +2,9 @@
 // PermissionRequest: runs only when Claude Code is about to show a permission dialog. Bypass permissions mode approves
 // every such dialog; plan mode approves all but edits (plan mode keeps its own edit block, and pre-bash.js refuses the
 // commands that change things there). Questions and the plan approval are not permissions, so they always show.
-require('./paths').ensureTempDir();
-const lib = require('./lib');
 
 const HOOK = 'permission-request';
+const lib = require('./boot').loadLib(HOOK, 'note');
 const BYPASS_MODE = 'bypassPermissions';
 const PLAN_MODE = 'plan';
 // the user's own decisions, never approved by a mode

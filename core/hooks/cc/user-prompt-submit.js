@@ -1,9 +1,8 @@
 'use strict';
-// UserPromptSubmit (OpenCode: the plugin runs it from the chat.message hook): one line with the local time and the time
-// since the session started, plus the busy orphans sweep.js queued since the last prompt.
+// UserPromptSubmit (a client without hook events runs it from its plugin per prompt): one line with the local time and
+// the time since the session started, plus the busy orphans sweep.js queued since the last prompt.
 const fs = require('fs');
-require('./paths').ensureTempDir();
-const lib = require('./lib');
+const lib = require('./boot').loadLib('user-prompt-submit', 'context');
 
 // older entries may name processes that have exited (or PIDs reused) since
 const BUSY_REPORT_MAX_AGE_MS = 60 * 60 * 1000;

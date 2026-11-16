@@ -1,12 +1,11 @@
 'use strict';
 // Stop: blocks the stop once while a wip memory exists, files are uncommitted or HEAD carries AI attribution.
-// (OpenCode: the plugin runs it when a turn finishes; a block becomes a follow-up prompt to the session.)
+// (A client without hook events runs it from its plugin when a turn finishes; a block becomes a follow-up prompt.)
 const fs = require('fs');
 const path = require('path');
-require('./paths').ensureTempDir();
-const lib = require('./lib');
 
 const HOOK = 'stop';
+const lib = require('./boot').loadLib(HOOK, 'note');
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 // Markdown and brackets that may follow the final '?' of a closing question.
 const TRAILING_MARKUP = /[\s*_)\]"'`>]+$/;
@@ -18,7 +17,7 @@ const ATTRIBUTION = new RegExp(lib.client.attributionPatterns.join('|'), 'i');
 const QUESTION_TOOLS = lib.client.questionTools;
 
 // The project memory folder name: the Windows path with every non-alphanumeric character as '-'
-// (<config dir>/projects/<slug>/memory/wip.md: Claude Code's memory folder; the OpenCode rules name the same one).
+// (<config dir>/projects/<slug>/memory/wip.md: the client's memory folder, which its rules name).
 function projectSlug(directory) {
   return directory.replace(/\//g, '\\').replace(/[^A-Za-z0-9]/g, '-');
 }

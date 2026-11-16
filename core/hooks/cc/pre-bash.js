@@ -3,16 +3,18 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-require('./paths').ensureTempDir();
-const lib = require('./lib');
 
 const HOOK = 'pre-bash';
-// The commands that need your confirmation, one list for every client (render.mjs also turns it into OpenCode's
-// permission rules): core/policy/shell-policy.json, installed next to this file. Read on first use, so a missing or
-// broken file is logged by lib.main like any other error.
+const lib = require('./boot').loadLib(HOOK, 'refuse');
+// The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
+// rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
+// command is checked; a missing, unreadable or malformed file is logged and every command then needs confirmation,
+// while the blocks below still run.
 const SHELL_POLICY_FILE = path.join(__dirname, 'shell-policy.json');
-// command name -> its ask entries in file order (a Map, so a command named like an Object property finds nothing)
-let askEntriesCache = null;
+const POLICY_UNREADABLE_REASON = 'shell-policy.json unreadable: every command needs confirmation';
+// command name -> its ask entries in file order (a Map, so a command named like an Object property finds nothing);
+// undefined until read, null when the file could not be used
+let askEntriesCache;
 // client.json: the client's names for its edit and read tools, and where it starts dev servers instead of a shell
 const TOOL_NAMES = lib.client.toolNames;
 const DEV_SERVER_HINT = lib.client.devServerHint;
@@ -22,9 +24,28 @@ const MAX_COMMAND_BYTES = 64 * 1024;
 // The lexer's cost grows with the square of the bracket depth; real commands stay far below this.
 const MAX_BRACKET_DEPTH = 100;
 
-function askEntriesByCommand() {
-  if (askEntriesCache) return askEntriesCache;
-  const policy = JSON.parse(fs.readFileSync(SHELL_POLICY_FILE, 'utf8'));
+const isStringList = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+const isOptional = (value, check) => value === undefined || check(value);
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// True when the entry has every field confirmationReason and matchesPolicyEntry read, each of the type they expect.
+function isValidAskEntry(entry) {
+  if (!isPlainObject(entry) || !isStringList(entry.commands) || typeof entry.reason !== 'string') return false;
+  if (!isOptional(entry.words, words => Array.isArray(words) && words.every(isStringList))) return false;
+  if (!isOptional(entry.noArgs, noArgs => typeof noArgs === 'boolean')) return false;
+  const isModule = module => isPlainObject(module) && isStringList(module.names) && typeof module.then === 'string';
+  if (!isOptional(entry.module, isModule)) return false;
+  return isOptional(entry.options, options => isPlainObject(options)
+    && isOptional(options.exact, isStringList) && isOptional(options.withValue, isStringList)
+    && isOptional(options.shortLetters, letters => typeof letters === 'string')
+    && isOptional(options.shortValueLetters, letters => typeof letters === 'string'));
+}
+
+function readAskEntries() {
+  const policy = JSON.parse(fs.readFileSync(SHELL_POLICY_FILE, 'utf8').replace(/^﻿/, ''));
+  if (!isPlainObject(policy) || !Array.isArray(policy.ask)) throw new Error('no "ask" list');
+  const invalidIndex = policy.ask.findIndex(entry => !isValidAskEntry(entry));
+  if (invalidIndex >= 0) throw new Error(`ask entry ${invalidIndex} is malformed`);
   const byCommand = new Map();
   for (const entry of policy.ask) {
     for (const command of entry.commands) {
@@ -32,8 +53,19 @@ function askEntriesByCommand() {
       byCommand.get(command).push(entry);
     }
   }
-  askEntriesCache = byCommand;
   return byCommand;
+}
+
+// The ask entries by command, read once; null (logged) when the file is missing, unreadable or malformed.
+function askEntriesByCommand() {
+  if (askEntriesCache !== undefined) return askEntriesCache;
+  try {
+    askEntriesCache = readAskEntries();
+  } catch (error) {
+    lib.log(HOOK, `${SHELL_POLICY_FILE}: ${error.message}`);
+    askEntriesCache = null;
+  }
+  return askEntriesCache;
 }
 
 // The deepest run of open ( { [ in the raw text (quotes ignored: only an extreme depth matters).
@@ -1517,9 +1549,11 @@ function matchesPolicyEntry(entry, args, parsed) {
 }
 
 // Commands that need your confirmation outside bypassPermissions mode (the "ask" list of policy/shell-policy.json, the
-// first matching entry of the command); null when none is needed.
+// first matching entry of the command); null when none is needed. Without a usable list every command needs it.
 function confirmationReason(name, args) {
-  const entries = askEntriesByCommand().get(name);
+  const askEntries = askEntriesByCommand();
+  if (askEntries === null) return POLICY_UNREADABLE_REASON;
+  const entries = askEntries.get(name);
   if (!entries) return null;
   const parsed = policyWords(name, args);
   const entry = entries.find(candidate => matchesPolicyEntry(candidate, args, parsed));
@@ -2123,6 +2157,7 @@ lib.main(HOOK, input => {
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
     dialect: null, depth: 0, profileVariables: new Set() };
   const dialect = inputDialect(lib.field(input, 'tool_name'));
+  askEntriesByCommand();
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation) return;
   const decision = confirmationDecision(context.confirmation, lib.field(input, 'permission_mode'));

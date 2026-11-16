@@ -1,14 +1,13 @@
 'use strict';
-// PreToolUse for Edit, MultiEdit, Write and NotebookEdit (OpenCode: the edit, multiedit, write and patch tools, whose
-// arguments the plugin maps to file_path, old_string, new_string and content): blocks lockfiles, secret files,
+// PreToolUse for Edit, MultiEdit, Write and NotebookEdit (a client with other edit tools has its plugin map
+// their arguments to file_path, old_string, new_string and content): blocks lockfiles, secret files,
 // generated files and check-silencing code.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-require('./paths').ensureTempDir();
-const lib = require('./lib');
 
 const HOOK = 'pre-edit-write';
+const lib = require('./boot').loadLib(HOOK, 'refuse');
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
   'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
   'packages.lock.json', 'flake.lock']);
@@ -22,7 +21,7 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// the client's local instruction file (CLAUDE.local.md, AGENTS.local.md) is git-ignored on purpose
+// the client's local instruction file (client.json localInstructionFile) is git-ignored on purpose
 const IGNORED_BUT_EDITABLE = new RegExp(`^(${escapeRegExp(lib.client.localInstructionFile)}|settings\\.local\\.json)$|\\.local\\.`, 'i');
 const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt',
   '.ipynb']);

@@ -9,7 +9,7 @@ const paths = require('./paths');
 const DEFAULT_RUN_TIMEOUT_MS = 30000;
 // Each hook's timeout (script name plus mode flag), from client.json: run() ends child processes before the client
 // would kill the hook, which lets the call through and can leave the children running. The hook-lib tests keep these
-// equal to the client's own timeouts (Claude Code: settings.json; OpenCode: the plugin's HOOK_TIMEOUTS_MS).
+// equal to the client's own timeouts (its hook settings, or the timeouts of the plugin that runs the hooks).
 // 'sweep.js --orphans' is started detached by --quick, so no client timeout applies; it is bounded all the same.
 const HOOK_TIME_BUDGETS_MS = client.hookBudgetsMs;
 // node start-up, output and exit after the last child ends

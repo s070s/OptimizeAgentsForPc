@@ -1,11 +1,10 @@
 'use strict';
-// SessionStart: time, git state and task list into context; records the session start time. (OpenCode: the plugin
-// runs it on the first chat.message of a primary agent and adds its output to the system prompt.)
+// SessionStart: time, git state and task list into context; records the session start time. (A client without hook
+// events runs it from its plugin on the first prompt of a primary agent and adds its output to the system prompt.)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-require('./paths').ensureTempDir();
-const lib = require('./lib');
+const lib = require('./boot').loadLib('session-start', 'context');
 
 const MAX_LINES = 60;
 const COMPACT_NOTE = lib.client.compactNote;

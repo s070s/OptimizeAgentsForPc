@@ -1,7 +1,8 @@
 'use strict';
 // The client this tree is installed for: client.json next to this file (clients/<client>/files/hooks/cc/client.json
 // in the repo). It holds every way the clients differ (config dir, temp folder name, tool names, attribution
-// patterns, ...), so the hooks are one body for all of them. A missing or incomplete file stops the hook at load time.
+// patterns, ...), so the hooks are one body for all of them. A missing or invalid file throws at load time, and each
+// hook's first line (boot.js) turns that into a refusal or a note.
 const fs = require('fs');
 const path = require('path');
 
@@ -11,27 +12,74 @@ const STRING_FIELDS = ['id', 'configDirEnv', 'tempName', 'instructionFile', 'loc
 const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots'];
 const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint'];
 const SHELL_DIALECTS = new Set(['tool-name', 'posix', 'powershell']);
+const STRING_LIST_FIELDS = ['configDirDefault', 'attributionPatterns', 'gitBashEnv', 'foreignRoots'];
+// object field -> the string fields it must hold
+const OBJECT_STRING_FIELDS = { toolNames: ['edit', 'read'], devServerHint: ['rule', 'use'] };
+
+const isText = value => typeof value === 'string' && value !== '';
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 function readClientFile() {
   const text = fs.readFileSync(CLIENT_FILE, 'utf8').replace(/^﻿/, '');
   return JSON.parse(text);
 }
 
+// A regular expression text that compiles (stop.js joins the attribution patterns into one expression).
+function isPattern(text) {
+  try {
+    new RegExp(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isQuestionTool(tool) {
+  return isPlainObject(tool) && isText(tool.name) && (tool.inputField === undefined || isText(tool.inputField));
+}
+
+// The names of the inner fields that are missing or of the wrong type, as field.inner (lists: field[index]).
+function invalidInnerFields(client) {
+  const invalid = [];
+  for (const name of STRING_LIST_FIELDS) {
+    if (!Array.isArray(client[name])) continue;
+    client[name].forEach((item, index) => { if (!isText(item)) invalid.push(`${name}[${index}]`); });
+  }
+  if (Array.isArray(client.attributionPatterns)) {
+    client.attributionPatterns.forEach((item, index) => {
+      if (isText(item) && !isPattern(item)) invalid.push(`attributionPatterns[${index}]`);
+    });
+  }
+  if (Array.isArray(client.questionTools)) {
+    client.questionTools.forEach((tool, index) => {
+      if (!isQuestionTool(tool)) invalid.push(`questionTools[${index}]`);
+    });
+  }
+  for (const [name, innerNames] of Object.entries(OBJECT_STRING_FIELDS)) {
+    if (!isPlainObject(client[name])) continue;
+    for (const inner of innerNames) if (!isText(client[name][inner])) invalid.push(`${name}.${inner}`);
+  }
+  if (isPlainObject(client.hookBudgetsMs)) {
+    for (const [key, value] of Object.entries(client.hookBudgetsMs)) {
+      if (!Number.isFinite(value) || value <= 0) invalid.push(`hookBudgetsMs.${key}`);
+    }
+  }
+  return invalid;
+}
+
 // The names of the fields that are missing or of the wrong type.
 function invalidFields(client) {
   const invalid = [];
-  for (const name of STRING_FIELDS) if (typeof client[name] !== 'string' || client[name] === '') invalid.push(name);
+  for (const name of STRING_FIELDS) if (!isText(client[name])) invalid.push(name);
   for (const name of LIST_FIELDS) if (!Array.isArray(client[name])) invalid.push(name);
-  for (const name of OBJECT_FIELDS) {
-    if (!client[name] || typeof client[name] !== 'object' || Array.isArray(client[name])) invalid.push(name);
-  }
-  if (!SHELL_DIALECTS.has(client.shellDialect)) invalid.push('shellDialect');
-  return invalid;
+  for (const name of OBJECT_FIELDS) if (!isPlainObject(client[name])) invalid.push(name);
+  if (isText(client.shellDialect) && !SHELL_DIALECTS.has(client.shellDialect)) invalid.push('shellDialect');
+  return [...invalid, ...invalidInnerFields(client)];
 }
 
 function loadClient() {
   const client = readClientFile();
-  if (!client || typeof client !== 'object') throw new Error(`${CLIENT_FILE}: not a JSON object`);
+  if (!isPlainObject(client)) throw new Error(`${CLIENT_FILE}: not a JSON object`);
   const invalid = invalidFields(client);
   if (invalid.length > 0) throw new Error(`${CLIENT_FILE}: missing or invalid ${invalid.join(', ')}`);
   return Object.freeze(client);

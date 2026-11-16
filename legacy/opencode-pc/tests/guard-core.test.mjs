@@ -469,6 +469,23 @@ test('a missing node turns the guards off visibly: one note in the system prompt
   assert.match(request.system.map(part => part.text).join('\n'), /guards inactive: node was not found on PATH/);
 });
 
+// A missing client.json once made the plugin fail to load: OpenCode then ran with no guard and no note.
+test('without client.json the plugin still loads, refuses every tool call and names the reason in the system prompt', async () => {
+  const brokenDir = path.join(testDir, 'no-client-config');
+  fs.cpSync(path.join(configDir, 'hooks'), path.join(brokenDir, 'hooks'), { recursive: true });
+  fs.rmSync(path.join(brokenDir, 'hooks', 'cc', 'client.json'));
+  // a module of its own (another URL), which loads the copy's hooks/cc/client.js
+  const brokenCore = await import(pathToFileURL(path.join(brokenDir, 'hooks', 'guard-core.mjs')).href);
+  const ctx = fakeContext();
+  const cleanup = await brokenCore.createGuards({ configDir: brokenDir, ctx });
+  openGuards.push({ ctx, cleanup, hooks: ctx.hooks });
+  const inactive = /guards inactive: hooks\/cc\/client\.json missing or invalid \(.*ENOENT.*\)/;
+  await assert.rejects(ctx.hooks['tool.execute.before']({ tool: 'read', sessionID: 's1', agent: 'build', id: 'c1', input: {} }), inactive);
+  const request = { sessionID: 'no-client', agent: 'build', system: [], messages: [], tools: {}, options: {} };
+  await ctx.hooks['session.context'](request);
+  assert.match(request.system.map(part => part.text).join('\n'), inactive);
+});
+
 test('runGuardScript does not block the event loop and kills a child that outlasts its timeout', async () => {
   const slowDir = path.join(testDir, 'slow-config');
   fs.mkdirSync(path.join(slowDir, 'hooks', 'cc'), { recursive: true });

@@ -1,9 +1,9 @@
 'use strict';
 // Shared helpers for the hooks in this folder (Node built-ins only), gathered from the modules that hold them:
 // client.js (client.json), paths.js, proc.js, fsutil.js, git.js and timefmt.js. The hooks, scripts/heavy.mjs,
-// scripts/land.mjs and the tests require this file. The hooks speak the Claude Code hook protocol (a JSON payload on
-// stdin; exit code 2 plus a message on stderr blocks); OpenCode's plugin plugins/guards.js runs them as child
-// processes with a payload of that shape.
+// scripts/land.mjs and the tests require this file. The hooks speak one hook protocol (a JSON payload on stdin; exit
+// code 2 plus a message on stderr blocks); a client without hook events runs them from its plugin as child processes
+// with a payload of that shape.
 const client = require('./client');
 const paths = require('./paths');
 const proc = require('./proc');
