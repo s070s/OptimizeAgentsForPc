@@ -15,8 +15,6 @@ const TEMPLATE_JSONC = path.join(REPO, "core", "project", "task-template.jsonc")
 const TEMP_BASE = path.join(process.env.TEMP ?? os.tmpdir(), "claude");
 const COMMAND_TIMEOUT_MS = 60000;
 const IGNORE_PATTERN = ".agents/project/";
-// A real handoffs project folder on the owner's PC; when present it is adopted from a copy as well.
-const REAL_HANDOFFS_PROJECT = path.join(os.homedir(), "Desktop", "handoffs", "OptimizeOpenCodeForPc");
 
 function withTempDir(body) {
   fs.mkdirSync(TEMP_BASE, { recursive: true });
@@ -132,11 +130,11 @@ const SAMPLE_ROWS = [
   { id: "DM-004", title: "Later thing", objective: "Do later.", depends_on: ["DM-003"] },
 ];
 
-// A handoffs project folder (schema 2.0) built from imported tasks, so the adopt test also runs on PCs without the real one.
-function makeHandoffsFolder(dir) {
-  const scratch = makeProject(path.join(dir, "scratch"));
+// A handoffs project folder (schema 2.0) built from imported tasks. The minimal variant has no SPEC.md, docs or archive.
+function makeHandoffsFolder(dir, name = "Demo", { minimal = false } = {}) {
+  const scratch = makeProject(path.join(dir, `scratch-${name}`));
   assert.equal(run(scratch, "import", "--root", scratch, writeRows(dir, SAMPLE_ROWS)).code, 0);
-  const folder = path.join(dir, "handoffs-original", "Demo");
+  const folder = path.join(dir, "handoffs-original", name);
   writeJsonFile(path.join(folder, "project.json"), {
     project_id: "Demo",
     prefix: "DM",
@@ -154,12 +152,13 @@ function makeHandoffsFolder(dir) {
     writeJsonFile(path.join(folder, "tasks", `${row.id}.json`), downgradeTo20(task, "10.0.403"));
   }
   fs.writeFileSync(path.join(folder, "HANDOFF.md"), "# Handoff\n");
+  fs.writeFileSync(path.join(folder, "TASKS.md"), "generated, not copied\n");
+  if (minimal) return folder;
   fs.writeFileSync(path.join(folder, "SPEC.md"), "# Spec\n");
   fs.mkdirSync(path.join(folder, "docs"));
   fs.writeFileSync(path.join(folder, "docs", "plan.md"), "# Plan\n");
   fs.mkdirSync(path.join(folder, "archive"));
   fs.writeFileSync(path.join(folder, "archive", "old-tasks.md"), "# Old\n");
-  fs.writeFileSync(path.join(folder, "TASKS.md"), "generated, not copied\n");
   return folder;
 }
 
@@ -272,8 +271,13 @@ test("import rejects unsafe ids without writing any file", () => {
 test("check rejects owner tasks without human details", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
-    const rows = [{ id: "DM-001", title: "Owner", objective: "x", status: "blocked_owner" }];
+    const rows = [{ id: "DM-001", title: "Owner", objective: "x" }];
     assert.equal(run(root, "import", "--root", root, writeRows(dir, rows)).code, 0);
+    const filePath = projectFile(root, "tasks", "DM-001.json");
+    const task = readJsonFile(filePath);
+    task.tracking.status = "blocked_owner";
+    task.tracking.owner_required = true;
+    writeJsonFile(filePath, task);
     const checked = run(root, "check", "--root", root);
     assert.equal(checked.code, 1);
     assert.match(checked.out, /owner task needs human_intervention/);
@@ -528,9 +532,10 @@ function assertAdopts(dir, originalFolder, label) {
     assert.equal("target_frameworks" in task.context, false, name);
   }
   for (const name of ["project.json", "HANDOFF.md", "SPEC.md", "docs", "archive"]) {
-    assert.equal(fs.existsSync(projectFile(root, "archive", "handoffs", name)), fs.existsSync(path.join(source, name)), name);
+    const archived = projectFile(root, "archive", "handoffs", path.basename(source), name);
+    assert.equal(fs.existsSync(archived), fs.existsSync(path.join(source, name)), name);
   }
-  assert.equal(fs.existsSync(projectFile(root, "archive", "handoffs", "TASKS.md")), false);
+  assert.equal(fs.existsSync(projectFile(root, "archive", "handoffs", path.basename(source), "TASKS.md")), false);
   assert.deepEqual(snapshot(source), sourceBefore);
 
   const again = run(root, "adopt", "--root", root, source);
@@ -542,9 +547,9 @@ function assertAdopts(dir, originalFolder, label) {
 
 test("adopt brings a copy of a handoffs project folder in and builds it", () => {
   withTempDir((dir) => {
-    const folders = [{ folder: makeHandoffsFolder(dir), label: "fixture" }];
-    if (fs.existsSync(path.join(REAL_HANDOFFS_PROJECT, "project.json"))) folders.push({ folder: REAL_HANDOFFS_PROJECT, label: "real" });
-    for (const { folder, label } of folders) assertAdopts(dir, folder, label);
+    assertAdopts(dir, makeHandoffsFolder(dir), "full");
+    // Without SPEC.md, docs and archive the optional items are skipped, not required.
+    assertAdopts(dir, makeHandoffsFolder(dir, "Minimal", { minimal: true }), "minimal");
   });
 });
 
@@ -564,6 +569,141 @@ test("adopt maps sdk_version and keeps an existing config", () => {
     assert.match(adopted.out, /kept the existing config.json/);
     assert.equal(readJsonFile(projectFile(existing, "config.json")).title, "Demo project");
     assert.equal(run(existing, "check", "--root", existing).code, 0);
+  });
+});
+
+// ---------- review fixes ----------
+
+test("import with a bad later row writes no file", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    const good = { id: "DM-001", title: "Fine", objective: "x" };
+    const badRows = [
+      { id: "DM-002", title: "Null requirement", objective: "y", nfr: [null] },
+      { id: "DM-002", title: "Bad status", objective: "y", status: "finished" },
+      { id: "DM-002", title: "Bad order", objective: "y", order: "first" },
+      { id: "DM-002", title: "Null file", objective: "y", files: [null] },
+      { id: "DM-002", title: "Unknown dependency", objective: "y", depends_on: ["DM-404"] },
+    ];
+    for (const bad of badRows) {
+      const imported = run(root, "import", "--root", root, writeRows(dir, [good, bad]));
+      assert.equal(imported.code, 1, bad.title);
+      assert.deepEqual(fs.readdirSync(projectFile(root, "tasks")), ["index.json"], bad.title);
+    }
+  });
+});
+
+test("init in a linked worktree keeps the main repo's local mode", () => {
+  withTempDir((dir) => {
+    const main = makeGitRepo(path.join(dir, "main"));
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    assert.equal(run(main, "init", "--root", main, "--git", "local").code, 0);
+    const sharedExclude = path.join(main, ".git", "info", "exclude");
+    const worktree = path.join(dir, "linked");
+    git(main, "worktree", "add", "-q", worktree, "-b", "side");
+
+    const initialised = run(worktree, "init", "--root", worktree);
+    assert.equal(initialised.code, 0, initialised.out);
+    assert.equal(readJsonFile(projectFile(worktree, "config.json")).git, "local");
+    assert.ok(fs.readFileSync(sharedExclude, "utf8").includes(IGNORE_PATTERN));
+    assert.ok(isIgnored(main));
+    assert.equal(run(main, "check", "--root", main).code, 0);
+    assert.equal(run(worktree, "check", "--root", worktree).code, 0);
+
+    // Switching this worktree away from local is the only thing that removes the shared line, and it says so.
+    const switched = run(worktree, "git-mode", "--root", worktree, "tracked");
+    assert.equal(switched.code, 0, switched.out);
+    assert.match(switched.out, /other worktrees/);
+    assert.equal(fs.readFileSync(sharedExclude, "utf8").includes(IGNORE_PATTERN), false);
+  });
+});
+
+test("set blocked_owner needs the three human details and then passes check", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    run(root, "import", "--root", root, writeRows(dir, [{ id: "DM-001", title: "Owner step", objective: "x" }]));
+    const filePath = projectFile(root, "tasks", "DM-001.json");
+
+    const none = run(root, "set", "--root", root, "DM-001", "blocked_owner");
+    assert.equal(none.code, 1);
+    assert.match(none.out, /needs --reason, --action, --resume/);
+    assert.equal(readJsonFile(filePath).tracking.status, "todo");
+    const partial = run(root, "set", "--root", root, "DM-001", "blocked_owner", "--reason", "needs a phone");
+    assert.equal(partial.code, 1);
+    assert.match(partial.out, /needs --action, --resume/);
+
+    const full = run(root, "set", "--root", root, "DM-001", "blocked_owner", "--reason", "needs a phone", "--action", "Test on the phone", "--resume", "Owner reports");
+    assert.equal(full.code, 0, full.out);
+    const tracking = readJsonFile(filePath).tracking;
+    assert.equal(tracking.owner_required, true);
+    assert.deepEqual(tracking.human_intervention, {
+      required: true,
+      reason: "needs a phone",
+      action_required: "Test on the phone",
+      resume_condition: "Owner reports",
+    });
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    // The details stay in the file, so setting the status again needs no options.
+    assert.equal(run(root, "set", "--root", root, "DM-001", "blocked_owner").code, 0);
+  });
+});
+
+test("adopt keeps one archive folder per adopted project", () => {
+  withTempDir((dir) => {
+    const first = makeHandoffsFolder(dir, "Demo");
+    const second = makeHandoffsFolder(dir, "Other", { minimal: true });
+    // The second project has its own task id, so both fit into one project.
+    const secondTask = readJsonFile(path.join(second, "tasks", "DM-003.json"));
+    fs.rmSync(path.join(second, "tasks"), { recursive: true });
+    writeJsonFile(path.join(second, "tasks", "DM-010.json"), { ...secondTask, task_id: "DM-010" });
+    const root = makeGitRepo(path.join(dir, "repo"));
+
+    assert.equal(run(root, "adopt", "--root", root, first).code, 0);
+    const adopted = run(root, "adopt", "--root", root, second);
+    assert.equal(adopted.code, 0, adopted.out);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    for (const name of ["project.json", "HANDOFF.md"]) {
+      assert.ok(fs.existsSync(projectFile(root, "archive", "handoffs", "Demo", name)), name);
+      assert.ok(fs.existsSync(projectFile(root, "archive", "handoffs", "Other", name)), name);
+    }
+    assert.ok(fs.existsSync(projectFile(root, "archive", "handoffs", "Demo", "SPEC.md")));
+    assert.equal(fs.existsSync(projectFile(root, "archive", "handoffs", "Other", "SPEC.md")), false);
+  });
+});
+
+test("adopt rejects a duplicate task_id and sets the repository root", () => {
+  withTempDir((dir) => {
+    const folder = makeHandoffsFolder(dir);
+    const root = makeGitRepo(path.join(dir, "repo"));
+    const taskPath = path.join(folder, "tasks", "DM-003.json");
+    const task = readJsonFile(taskPath);
+    writeJsonFile(path.join(folder, "tasks", "DM-003-copy.json"), task);
+    const duplicate = run(root, "adopt", "--root", root, folder);
+    assert.equal(duplicate.code, 1);
+    assert.match(duplicate.out, /duplicate task_id DM-003/);
+    assert.equal(fs.existsSync(projectFile(root, "config.json")), false);
+
+    fs.rmSync(path.join(folder, "tasks", "DM-003-copy.json"));
+    task.context.repository_root = "C:\demo";
+    writeJsonFile(taskPath, task);
+    assert.equal(run(root, "adopt", "--root", root, folder).code, 0);
+    assert.equal(readJsonFile(projectFile(root, "tasks", "DM-003.json")).context.repository_root, ".");
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("git-mode restores a .gitignore without a final newline byte for byte", () => {
+  withTempDir((dir) => {
+    for (const original of ["node_modules/", "node_modules/\r\n*.log"]) {
+      const root = makeGitRepo(path.join(dir, "repo-" + original.length));
+      const gitignore = path.join(root, ".gitignore");
+      fs.writeFileSync(gitignore, original);
+      assert.equal(run(root, "init", "--root", root, "--git", "ignored").code, 0);
+      assert.ok(isIgnored(root));
+      assert.equal(run(root, "check", "--root", root).code, 0);
+      assert.equal(run(root, "git-mode", "--root", root, "tracked").code, 0);
+      assert.equal(fs.readFileSync(gitignore, "utf8"), original);
+    }
   });
 });
 
