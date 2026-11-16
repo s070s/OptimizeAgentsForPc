@@ -2019,8 +2019,8 @@ function joinPathText(name, args) {
 // A path PowerShell builds with + reaches the checks split at its ( and ): ([IO.Path]::GetTempPath() + 'x\y') is three
 // commands. The checked words of commands linked by ( or ) are put back together, once with the quotes of quoted
 // words restored (GetTempPath() + 'x') and once without them (GetFolderPath('UserProfile') loses its inner quotes);
-// both texts are returned once a lone + or a word ending in a comma (the arguments of [IO.Path]::Combine) is among
-// them, none before.
+// both texts are returned once a lone + is among them, or a word ending in a comma after an opening ( (the arguments
+// of [IO.Path]::Combine; a plain list such as Get-ChildItem $HOME, .x stays separate words), none before.
 function concatenatedTexts(command, isChecked, context) {
   const tokens = command.words.filter((token, index) => isChecked(index));
   const previous = GROUP_LINKS.has(command.before) ? context.concatenation : null;
@@ -2029,7 +2029,7 @@ function concatenatedTexts(command, isChecked, context) {
     quoted: (previous ? previous.quoted : '') + link
       + tokens.map(token => (token.quoted ? `'${token.value}'` : token.value)).join(' '),
     plain: (previous ? previous.plain : '') + link + tokens.map(token => token.value).join(' '),
-    plus: Boolean(previous && previous.plus) || tokens.some(token => token.value === '+' || token.value.endsWith(',')),
+    plus: Boolean(previous && previous.plus) || tokens.some(token => token.value === '+' || (previous && token.value.endsWith(','))),
   };
   const continues = GROUP_LINKS.has(command.after) && current.quoted.length <= MAX_CONCATENATION;
   context.concatenation = continues ? current : null;
