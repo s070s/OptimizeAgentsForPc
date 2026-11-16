@@ -52,6 +52,7 @@ $PlannedClients = @{ copilot = 'T10'; codex = 'T11' }
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()
+$PrintedIssueCount = 0
 $ManualSteps = [System.Collections.Generic.List[string]]::new()
 $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
 $StagingDir = Join-Path $env:TEMP "$SelectionFolderName\install-$Timestamp-$PID"
@@ -135,11 +136,16 @@ function Save-Selection($PreviousSelection) {
     Install-GeneratedFile -Path $SelectionPath -Text (($document | ConvertTo-Json -Depth 5) + "`n") -Label $SelectionPath
 }
 
+# Prints each issue collected since the last call once, as an "issue:" line.
+function Write-NewIssue {
+    for ($index = $script:PrintedIssueCount; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
+    $script:PrintedIssueCount = $Issues.Count
+}
+
 function Install-Client([string]$Client) {
     Write-Output "=== $Client -> $ConfigDir$(if ($DryRun) { ' (dry run)' })"
     foreach ($key in @($Counts.Keys)) { $Counts[$key] = 0 }
     $ManualSteps.Clear()
-    $issuesBefore = $Issues.Count
     $script:ClientTree = Get-ClientTree $Client
     if ($ClientTree) {
         Invoke-ClientStep $Client 'Install-ClientApp'
@@ -151,7 +157,7 @@ function Install-Client([string]$Client) {
         Invoke-ClientStep $Client 'Complete-ClientInstall'
         Write-Output "--- summary ($Client): $($Counts.created) created, $($Counts.replaced) replaced (backed up as *.bak-$Timestamp), $($Counts.unchanged) unchanged"
     }
-    for ($index = $issuesBefore; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
+    Write-NewIssue
     Write-Output "--- steps only you can do ($Client)"
     foreach ($step in $ManualSteps) { Write-Output "- $step" }
 }
@@ -198,6 +204,7 @@ try {
     Save-Selection $previousSelection
 
     if (-not $SkipToolkit) { Install-Toolkit -SetupScript (Join-Path $firstToolkit 'scripts\setup.ps1') -ToolIds $Selection.toolIds }
+    Write-NewIssue
     # After the toolkit, so a Git installed just now is found.
     $script:PcProfile = Get-PcProfile
     foreach ($client in $requestedClients) {
@@ -217,4 +224,5 @@ Write-Output '- `gh auth login` then `gh auth setup-git` (so git push uses that 
 foreach ($tempDir in @($tempDirs | Select-Object -Unique)) {
     Write-Output "- optional antivirus exclusion for $tempDir (holds browser-profiles) and the toolchain folders"
 }
+Write-NewIssue
 if ($Issues.Count -gt 0) { exit 1 }

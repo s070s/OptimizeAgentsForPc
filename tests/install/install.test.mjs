@@ -159,6 +159,15 @@ test('with AGENTS_INSTALL_TEST=1 install refuses a config dir in the real user\'
   assert.ok(!fs.existsSync(realClaudeDir));
 });
 
+// setup.ps1 (dry run) reads ~/.bashrc to add its profile lines; a folder of that name makes it fail.
+test('install prints an issue of the toolkit step once and exits 1', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'toolkit-issue');
+  fs.mkdirSync(path.join(layout.home, '.bashrc'));
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipPlugins', '-SkipApp', '-DryRun'], { keepSteps: true });
+  assert.equal(result.status, 1, result.output);
+  assert.equal(countMatches(result.output, /^issue: toolkit: setup\.ps1 exited with 1 /gm), 1, result.output);
+});
+
 test('with AGENTS_INSTALL_TEST=1 a real toolkit step is refused before any client is installed', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'guard-toolkit');
   const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipPlugins', '-SkipApp'], { keepSteps: true });
