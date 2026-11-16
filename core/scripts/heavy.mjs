@@ -199,42 +199,63 @@ function ownerDetails(pids, processes) {
   return details;
 }
 
-// A lock that cannot be read may be one an antivirus scan holds for a moment: it is removed only once it has stayed
-// that way longer than START_TIME_TOLERANCE_MS (its job, if any, is still counted from the process list meanwhile).
-function removeIfLongUnreadable(lockPath) {
-  const ageMs = Date.now() - (fs.statSync(lockPath, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
-  if (ageMs > START_TIME_TOLERANCE_MS) fs.rmSync(lockPath, { force: true });
+// The owner PID a lock's file name gives (<pid>.lock), or null.
+function pidFromLockName(name) {
+  const match = name.match(/^(\d+)\.lock$/);
+  return match ? Number(match[1]) : null;
 }
 
-// this run's own lock as written, for a check while the file cannot be read
+// this run's own lock as written, for a check while the file cannot be read or has gone
 let ownLock = null;
+
+// Puts this run's own lock back when another job removed it: without it the job has no place in line for the others.
+function restoreOwnLock(lockPath) {
+  try {
+    writeLock(lockPath, ownLock);
+  } catch {
+    // the next check tries again; this check still counts the lock kept in memory
+  }
+}
 
 // Live locks, oldest first; locks of jobs that died without cleaning up are removed. When the owners cannot be looked
 // up, every readable lock counts as live: a needless wait beats two jobs in one slot. This run's own lock is never
-// removed here: without it the job would have no place in line.
+// removed here, and put back when it has gone. A lock that cannot be read (an antivirus scan can hold one for a moment)
+// is removed only when the PID in its name is no live node process; meanwhile its job, if any, is still counted from
+// the process list.
 function liveLocks(processes) {
   const ownName = `${process.pid}${LOCK_SUFFIX}`;
   const locks = [];
   const others = [];
+  const unreadable = [];
+  let ownListed = false;
   for (const name of fs.readdirSync(LOCK_DIR)) {
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
     if (name === ownName) {
+      ownListed = true;
       const own = lock?.ownerPid === process.pid ? lock : ownLock;
       if (own) locks.push(own);
     } else if (lock) {
       others.push({ lockPath, lock });
     } else {
-      removeIfLongUnreadable(lockPath);
+      unreadable.push({ lockPath, ownerPid: pidFromLockName(name) });
     }
   }
+  if (!ownListed && ownLock) {
+    restoreOwnLock(path.join(LOCK_DIR, ownName));
+    locks.push(ownLock);
+  }
   // only whole PIDs go into the PowerShell command; a lock with any other owner is broken
-  const ownerPids = [...new Set(others.map(({ lock }) => lock.ownerPid).filter(pid => Number.isInteger(pid) && pid > 0))];
+  const ownerPids = [...new Set([...others.map(({ lock }) => lock.ownerPid), ...unreadable.map(({ ownerPid }) => ownerPid)]
+    .filter(pid => Number.isInteger(pid) && pid > 0))];
   const details = ownerDetails(ownerPids, processes);
   for (const { lockPath, lock } of others) {
     if (lockHolds(lock, details)) locks.push(lock);
     else fs.rmSync(lockPath, { force: true });
+  }
+  for (const { lockPath, ownerPid } of unreadable) {
+    if (!lockHolds({ ownerPid }, details)) fs.rmSync(lockPath, { force: true });
   }
   return sortedLocks(locks);
 }
@@ -245,7 +266,8 @@ function sortedLocks(locks) {
 
 // Written under a temporary name and then renamed, so another job never reads a half-written lock (and removes it
 // as broken); liveLocks skips the temporary name. An antivirus scan can hold a just-written file for a moment.
-async function writeLock(lockPath, fields) {
+// Synchronous, so liveLocks can put back this run's own lock in the middle of a check.
+function writeLock(lockPath, fields) {
   const temporaryPath = `${lockPath}${LOCK_TEMP_SUFFIX}`;
   fs.writeFileSync(temporaryPath, JSON.stringify(fields));
   for (let attempt = 1; ; attempt++) {
@@ -254,7 +276,7 @@ async function writeLock(lockPath, fields) {
       return;
     } catch (error) {
       if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.includes(error.code)) throw error;
-      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS));
+      pauseMs(RENAME_RETRY_MS);
     }
   }
 }
@@ -370,11 +392,34 @@ function runsJob(heavyEntry, processes) {
     && JOB_SHELL_NAMES.has(String(child.n || '').toLowerCase()) && !String(child.c || '').includes(HELPER_MARKER));
 }
 
+// The listed heavy.mjs processes that run a job: their own shell child, or one of a heavy.mjs inside them (a node shim
+// shows only itself to the others, while the real heavy.mjs under it runs the job).
+function runningHeavyPids(heavyPids, processesById, processes) {
+  const running = new Set();
+  for (const pid of heavyPids) {
+    const entry = processesById.get(pid);
+    if (!runsJob(entry, processes)) continue;
+    running.add(pid);
+    for (const parentPid of parentChain(entry, processesById)) if (heavyPids.has(parentPid)) running.add(parentPid);
+  }
+  return running;
+}
+
+// The outermost heavy.mjs above this run that runs no job (a node shim that started it), or null.
+function outermostShim(heavyPids, runningHeavy, processesById) {
+  const parent = processesById.get(process.ppid);
+  if (!parent) return null;
+  const chain = [parent.i, ...parentChain(parent, processesById)];
+  const shims = chain.filter(pid => heavyPids.has(pid) && !runningHeavy.has(pid));
+  return shims.length > 0 ? processesById.get(shims.at(-1)) : null;
+}
+
 // Every heavy job this run must count: this client's live locks and, from the process list, every other heavy.mjs
 // (another client's, whose locks live in its own temp folder, or one of this client's that has not written its lock
 // yet). Each job's place in line is its process start time; a lock of a PID missing from the list keeps its takenAt.
 // A heavy.mjs with another listed heavy.mjs in its parent chain (run inside that one's job, or started through a node
-// shim) is left out: the outer one already counts.
+// shim) is left out: the outer one already counts, ranked by its own start time and running while it or a heavy.mjs
+// inside it runs a job. So this run, when a shim started it, takes the shim's place in line, the one the others see.
 function heavyJobs(locks, processes) {
   const processesById = new Map((processes || []).map(entry => [entry.i, entry]));
   const heavyParent = heavyParentPid();
@@ -384,16 +429,18 @@ function heavyJobs(locks, processes) {
     const entry = processesById.get(pid);
     return Boolean(entry) && parentChain(entry, processesById).some(parentPid => heavyPids.has(parentPid));
   };
+  const runningHeavy = runningHeavyPids(heavyPids, processesById, processes || []);
+  const shim = outermostShim(heavyPids, runningHeavy, processesById);
   const lockedPids = new Set(locks.map(lock => lock.ownerPid));
   const jobs = locks.map(lock => ({
     ownerPid: lock.ownerPid,
-    order: processesById.get(lock.ownerPid)?.t || lock.takenAt,
-    running: lock.running === true,
+    order: (lock.ownerPid === process.pid && shim?.t) || processesById.get(lock.ownerPid)?.t || lock.takenAt,
+    running: lock.running === true || runningHeavy.has(lock.ownerPid),
     unlocked: false,
   }));
   for (const entry of processes || []) {
     if (!heavyPids.has(entry.i) || lockedPids.has(entry.i) || entry.i === process.pid) continue;
-    jobs.push({ ownerPid: entry.i, order: entry.t, running: runsJob(entry, processes), unlocked: true });
+    jobs.push({ ownerPid: entry.i, order: entry.t, running: runningHeavy.has(entry.i), unlocked: true });
   }
   return jobs
     .filter(job => job.ownerPid === process.pid || !insideOtherHeavy(job.ownerPid))
@@ -440,7 +487,7 @@ async function waitReason(limits) {
 async function takeSlot(lockPath, limits) {
   const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false };
   ownLock = lock;
-  await writeLock(lockPath, lock);
+  writeLock(lockPath, lock);
   const deadline = Date.now() + MAX_WAIT_MS;
   let reason = await waitReason(limits);
   while (reason) {
@@ -449,7 +496,7 @@ async function takeSlot(lockPath, limits) {
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
     reason = await waitReason(limits);
   }
-  await writeLock(lockPath, { ...lock, running: true });
+  writeLock(lockPath, { ...lock, running: true });
   return null;
 }
 
@@ -663,7 +710,7 @@ async function storePass(cache, command, usePwsh, seconds, logPath, tail) {
   }
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   pruneCache();
-  await writeLock(cachePathFor(cache.key), { storedAt: Date.now(), tree: cache.tree, commandHash: commandHash(command), seconds, logPath, tail });
+  writeLock(cachePathFor(cache.key), { storedAt: Date.now(), tree: cache.tree, commandHash: commandHash(command), seconds, logPath, tail });
 }
 
 function printCachedPass(entry) {

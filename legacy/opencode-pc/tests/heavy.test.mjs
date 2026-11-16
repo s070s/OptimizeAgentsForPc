@@ -262,6 +262,28 @@ test('heavy: a heavy.mjs ancestor that runs no job (a node shim) gives no slot',
   assert.equal(result.status, NO_SLOT_EXIT_CODE, result.stdout + result.stderr);
 });
 
+test('heavy: a job started through a node shim takes the shim\'s place in line, the one the others see', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  // X started after the shim but before the real heavy.mjs: X waits for the shim, so the real one must not wait for X
+  const shim = { i: process.pid, pp: process.ppid, n: 'node.exe', c: 'node C:\\shim\\scripts\\heavy.mjs -- echo ran', t: Date.now() - 2 * HOUR_MS };
+  const list = writeProcessList('shim-rank', [shim, ...otherClientJob(HOUR_MS, false)]);
+  const result = runHeavy(['--', 'echo shim-ran'], { HEAVY_PROCESS_LIST_FILE: list, HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /shim-ran/);
+});
+
+test('heavy: a shim whose real heavy.mjs runs a job counts as running, so it lifts the CPU check', () => {
+  writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
+  const startedAt = Date.now() - HOUR_MS;
+  const shim = { i: OTHER_HEAVY_PID + 30, pp: 4, n: 'node.exe', c: 'node C:\\shim\\scripts\\heavy.mjs -- npm test', t: startedAt };
+  const real = { i: OTHER_HEAVY_PID + 31, pp: shim.i, n: 'node.exe', c: 'node C:\\other-client\\scripts\\heavy.mjs -- npm test', t: startedAt + 500 };
+  const shell = { i: OTHER_HEAVY_PID + 32, pp: real.i, n: 'bash.exe', c: '', t: startedAt + 1000 };
+  const list = writeProcessList('shim-running', [shim, real, shell]);
+  // a 0 % limit: every CPU sample counts as busy
+  const result = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: list, HEAVY_CPU_LIMIT_PERCENT: '0', HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test('heavy: a lock owner the process list shows is judged from the list, with no lookup of its own', () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
   fs.mkdirSync(lockDir(), { recursive: true });
@@ -280,22 +302,52 @@ test('heavy: a lock owner the process list shows is judged from the list, with n
   }
 });
 
-test('heavy: an unreadable lock stays while it is new and is removed once old', () => {
+test('heavy: an unreadable lock stays while the node process its name gives lives, however old, and goes once it has ended', async () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
   fs.mkdirSync(lockDir(), { recursive: true });
-  const fresh = path.join(lockDir(), `${DEAD_PID}.lock`);
-  const old = path.join(lockDir(), `${DEAD_PID + 1}.lock`);
-  fs.writeFileSync(fresh, '{half');
-  fs.writeFileSync(old, '{half');
+  const idle = startIdleNode(30);
+  const ownerAlive = path.join(lockDir(), `${idle.child.pid}.lock`);
+  const ownerGone = path.join(lockDir(), `${DEAD_PID}.lock`);
   const longAgo = new Date(Date.now() - HOUR_MS);
-  fs.utimesSync(old, longAgo, longAgo);
+  for (const lockPath of [ownerAlive, ownerGone]) {
+    fs.writeFileSync(lockPath, '{half');
+    fs.utimesSync(lockPath, longAgo, longAgo);
+  }
   try {
     const result = runHeavy(['--', 'echo ran']);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.ok(fs.existsSync(fresh), 'a lock just being scanned should stay');
-    assert.ok(!fs.existsSync(old), 'a lock unreadable for long should be removed');
+    assert.ok(fs.existsSync(ownerAlive), 'a lock of a live job, unreadable for a moment, should stay');
+    assert.ok(!fs.existsSync(ownerGone), 'an unreadable lock of an ended job should be removed');
   } finally {
-    fs.rmSync(fresh, { force: true });
+    idle.child.kill();
+    await idle.done;
+    fs.rmSync(ownerAlive, { force: true });
+  }
+});
+
+// Waits until the check returns true, polling every 100 ms; false after timeoutMs.
+async function eventually(check, timeoutMs) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
+    if (check()) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return check();
+}
+
+test('heavy: a waiting job puts back its own lock when another job removed it', async () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const busy = writeProcessList('busy-for-own-lock', otherClientJob(HOUR_MS, true));
+  const environment = testEnvironment({ HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '300', HEAVY_MAX_WAIT_MS: '6000' });
+  const waiting = spawn(process.execPath, [HEAVY, '--', 'echo never'], { env: environment, stdio: 'ignore' });
+  const done = new Promise(resolve => waiting.on('close', resolve));
+  try {
+    const ownLockPath = path.join(lockDir(), `${waiting.pid}.lock`);
+    assert.ok(await eventually(() => fs.existsSync(ownLockPath), 4000), 'the waiting job should write its lock');
+    fs.rmSync(ownLockPath, { force: true });
+    assert.ok(await eventually(() => fs.existsSync(ownLockPath), 4000), 'the waiting job should put its lock back');
+    assert.equal(JSON.parse(fs.readFileSync(ownLockPath, 'utf8')).ownerPid, waiting.pid);
+  } finally {
+    assert.equal(await done, NO_SLOT_EXIT_CODE);
   }
 });
 
