@@ -140,10 +140,10 @@ test('exportManagedBlock returns the template with the live block tables, secret
   const template = '# repo template\n[agents.searcher]\ndescription = "old"\n\n[mcp_servers.playwright]\ncommand = "npx"\n';
   const liveBlock = '[agents.searcher]\ndescription = "new"\nconfig_file = "C:/Users/me/.codex/agents/searcher.toml"\n\n[mcp_servers.playwright]\ncommand = "npx"\nenv = { TOKEN = "x" }\napi_key = "sk-abcdefabcdefabcdefabcdef"\n';
   const live = mergeManagedBlock('model = "x"\n', liveBlock).text;
-  const spec = { replacements: [['C:/Users/me/.codex', '<CFG>']], secrets: { namePattern: '[Kk]ey|[Tt]oken|[Ss]ecret|[Pp]assword', valuePatterns: ['sk-[A-Za-z0-9]{20,}'] } };
+  const spec = { replacements: [['C:/Users/me/.codex', '<CFG>']], secrets: { namePattern: { source: 'key|token|secret|password', flags: 'i' }, valuePatterns: ['sk-[A-Za-z0-9]{20,}'] } };
   const result = exportManagedBlock(live, template, spec);
-  assert.equal(result.text, '# repo template\n[agents.searcher]\ndescription = "new"\nconfig_file = "<CFG>/agents/searcher.toml"\n\n[mcp_servers.playwright]\ncommand = "npx"\nenv = { TOKEN = "x" }\n');
-  assert.deepEqual(result.secretPaths, ['mcp_servers.playwright.api_key']);
+  assert.equal(result.text, '# repo template\n[agents.searcher]\ndescription = "new"\nconfig_file = "<CFG>/agents/searcher.toml"\n\n[mcp_servers.playwright]\ncommand = "npx"\n');
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.playwright.api_key', 'mcp_servers.playwright.env']);
   assert.equal(exportManagedBlock('model = "x"\n', template, spec).text, null);
 });
 

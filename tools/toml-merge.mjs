@@ -652,12 +652,18 @@ export function mergeManagedBlock(rawLive, blockTemplate, { omit = [] } = {}) {
 
 // --- export (sync.ps1): the live managed block's tables back into the repo template
 
-// A pair line whose key or value looks secret ({ namePattern, valuePatterns } are regular expression texts).
+// A pattern of the export spec: a regular expression text, or { source, flags }.
+const toRegExp = pattern => (typeof pattern === 'string' ? new RegExp(pattern) : new RegExp(pattern.source, pattern.flags || ''));
+const INNER_KEY = /([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=/g;
+
+// A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }) or its value looks secret
+// (secrets: { namePattern, valuePatterns[] }).
 function isSecretPair(statementText, key, secrets) {
-  const name = key[key.length - 1];
+  const namePattern = toRegExp(secrets.namePattern);
   const value = statementText.slice(statementText.indexOf('=') + 1);
-  if (new RegExp(secrets.namePattern).test(name)) return true;
-  return secrets.valuePatterns.some(pattern => new RegExp(pattern).test(value));
+  const innerNames = [...value.matchAll(INNER_KEY)].map(match => match[1].replace(/^["']|["']$/g, ''));
+  if ([...key, ...innerNames].some(name => namePattern.test(name))) return true;
+  return secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value));
 }
 
 // A live section with secret pairs removed and this PC's paths turned back into tokens; secret paths are collected.
