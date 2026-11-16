@@ -1,0 +1,165 @@
+// Static checks of every client's scratch render (tests/support/rendered-clients.mjs): JSON files parse, skills have
+// frontmatter within the description budget, the tech guides are complete and well formed, the toolkit inventory is
+// consistent, and every hook and plugin script compiles. Client-only checks of the native config live in
+// tests/<client>/config.test.mjs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ALL_CLIENTS, REPO_DIR, describeEachClient } from './support/rendered-clients.mjs';
+import { filesUnder, readFrontmatter, readJson, skillFiles } from './support/tree-files.mjs';
+
+// Every client lists every skill description in its context; the sum stays within this budget.
+const DESCRIPTION_BUDGET_CHARS = 8000;
+const CHECK_TIMEOUT_MS = 30000;
+const GUIDE_HEADINGS = ['## Correctness', '## Performance', '## Security', '## Errors and causes', '## Bad practices', '## Edge cases', '## Verify'];
+const MAX_GUIDE_LINES = 250;
+const RULE_SECTIONS = ['## Correctness', '## Performance', '## Security', '## Edge cases'];
+
+test('every JSON file in the repo root parses', () => {
+  for (const name of fs.readdirSync(REPO_DIR).filter(entry => entry.endsWith('.json'))) {
+    assert.doesNotThrow(() => readJson(path.join(REPO_DIR, name)), `${name} does not parse`);
+  }
+});
+
+function relativeLinks(filePath) {
+  const text = fs.readFileSync(filePath, 'utf8');
+  return [...text.matchAll(/\]\(([^)\s]+)\)/g)].map(match => match[1]).filter(target => !/^[a-z]+:/i.test(target) && !target.startsWith('#'));
+}
+
+function readLines(filePath) {
+  return fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').split('\n');
+}
+
+describeEachClient(ALL_CLIENTS, target => {
+  const SKILLS_DIR = path.join(target.treeDir, 'skills');
+  const TECH_GUIDES_DIR = path.join(SKILLS_DIR, 'tech-guides');
+  const label = filePath => path.relative(target.treeDir, filePath);
+  const guideFiles = () => filesUnder(TECH_GUIDES_DIR, '.md').filter(filePath => path.dirname(filePath) !== TECH_GUIDES_DIR);
+
+  test('every JSON file of the render parses', () => {
+    const files = filesUnder(target.treeDir, '.json');
+    assert.ok(files.length > 0);
+    for (const filePath of files) {
+      assert.doesNotThrow(() => readJson(filePath), `${label(filePath)} does not parse`);
+    }
+  });
+
+  test('every skill has frontmatter with a name and a description', () => {
+    const files = skillFiles(SKILLS_DIR);
+    assert.ok(files.length > 0);
+    for (const filePath of files) {
+      const fields = readFrontmatter(filePath);
+      assert.ok(fields, `${label(filePath)} has no frontmatter`);
+      assert.ok(fields.name, `${label(filePath)} has no name`);
+      assert.ok(fields.description, `${label(filePath)} has no description`);
+    }
+  });
+
+  test(`skill descriptions together stay within ${DESCRIPTION_BUDGET_CHARS} characters`, () => {
+    const total = skillFiles(SKILLS_DIR).reduce((sum, filePath) => sum + ((readFrontmatter(filePath) || {}).description || '').length, 0);
+    assert.ok(total <= DESCRIPTION_BUDGET_CHARS, `descriptions total ${total} characters`);
+  });
+
+  // Collects every problem before failing, so one run lists them all.
+  test('tech-guides: every relative link resolves, every guide is indexed and has the required headings', () => {
+    const problems = [];
+    for (const filePath of filesUnder(TECH_GUIDES_DIR, '.md')) {
+      for (const linkTarget of relativeLinks(filePath)) {
+        const resolved = path.resolve(path.dirname(filePath), linkTarget.split('#')[0]);
+        if (!fs.existsSync(resolved)) problems.push(`${label(filePath)} links to missing ${linkTarget}`);
+      }
+    }
+    const indexed = new Set(relativeLinks(path.join(TECH_GUIDES_DIR, 'SKILL.md')).map(linkTarget => path.resolve(TECH_GUIDES_DIR, linkTarget)));
+    const guides = guideFiles();
+    assert.ok(guides.length > 0);
+    for (const filePath of guides) {
+      if (!indexed.has(filePath)) problems.push(`${label(filePath)} is not linked from SKILL.md`);
+      const headings = readLines(filePath).filter(line => line.startsWith('## '));
+      if (headings.join('|') !== GUIDE_HEADINGS.join('|')) problems.push(`${label(filePath)}: ## headings are ${headings.join(', ')}; need exactly ${GUIDE_HEADINGS.join(', ')}`);
+    }
+    assert.deepEqual(problems, []);
+  });
+
+  test(`tech-guides: every guide has at most ${MAX_GUIDE_LINES} lines`, () => {
+    const tooLong = guideFiles().filter(filePath => readLines(filePath).length > MAX_GUIDE_LINES)
+      .map(filePath => `${label(filePath)}: ${readLines(filePath).length} lines`);
+    assert.deepEqual(tooLong, []);
+  });
+
+  // A | inside a table cell, even inside backticks, starts a new column unless it is written \|.
+  test('tech-guides: every row of a table has as many columns as the table before it, so no | is left unescaped in a cell', () => {
+    const problems = [];
+    for (const filePath of guideFiles()) {
+      let expectedColumns = 0;
+      readLines(filePath).forEach((line, index) => {
+        if (!line.startsWith('|')) {
+          expectedColumns = 0;
+          return;
+        }
+        const columns = line.split(/(?<!\\)\|/).length;
+        if (expectedColumns === 0) expectedColumns = columns;
+        if (columns !== expectedColumns) problems.push(`${label(filePath)}:${index + 1} has ${columns - 1} pipes, the table header has ${expectedColumns - 1}`);
+      });
+    }
+    assert.deepEqual(problems, []);
+  });
+
+  // A bullet may continue on indented lines; its source link can sit on the last one.
+  test('tech-guides: every rule bullet in the rule sections has a markdown link', () => {
+    const problems = [];
+    for (const filePath of guideFiles()) {
+      let inRuleSection = false;
+      let bullet = null;
+      const closeBullet = () => {
+        if (bullet && !/\]\([^)\s]+\)/.test(bullet.text)) problems.push(`${label(filePath)}:${bullet.lineNumber} has no link`);
+        bullet = null;
+      };
+      readLines(filePath).forEach((line, index) => {
+        if (line.startsWith('## ')) {
+          closeBullet();
+          inRuleSection = RULE_SECTIONS.includes(line.trim());
+        } else if (inRuleSection && line.startsWith('- ')) {
+          closeBullet();
+          bullet = { lineNumber: index + 1, text: line };
+        } else if (bullet && /^\s+\S/.test(line)) {
+          bullet.text += ` ${line.trim()}`;
+        } else {
+          closeBullet();
+        }
+      });
+      closeBullet();
+    }
+    assert.deepEqual(problems, []);
+  });
+
+  test('inventory.json: unique ids, and every needs, with and group reference exists', () => {
+    const inventory = readJson(path.join(SKILLS_DIR, 'fresh-pc-setup', 'inventory.json'));
+    // Claude's inventory lists plugins, the other clients' list MCP servers
+    const items = [...inventory.tools, ...(inventory.plugins ?? []), ...(inventory.mcp ?? [])];
+    const ids = items.map(item => item.id);
+    assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), [], 'duplicate item ids');
+    const groupIds = inventory.groups.map(group => group.id);
+    assert.deepEqual(groupIds.filter((id, index) => groupIds.indexOf(id) !== index), [], 'duplicate group ids');
+    // items are referenced by id, plugins by their short name (the part before @), as inventory.ps1 does;
+    // needs is one name or a list of names
+    const names = new Set(items.map(item => item.id.split('@')[0]));
+    for (const item of items) {
+      for (const needed of [].concat(item.needs || [], item.with || [])) {
+        assert.ok(names.has(needed), `${item.id} needs unknown item ${needed}`);
+      }
+      for (const group of item.groups || []) assert.ok(groupIds.includes(group), `${item.id} names unknown group ${group}`);
+    }
+  });
+
+  test('every hook and plugin script passes node --check', () => {
+    const folders = ['hooks', 'plugins'].map(name => path.join(target.treeDir, name)).filter(folder => fs.existsSync(folder));
+    const files = folders.flatMap(folder => [...filesUnder(folder, '.js'), ...filesUnder(folder, '.mjs')]);
+    assert.ok(files.length > 0);
+    for (const filePath of files) {
+      const result = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
+      assert.equal(result.status, 0, `${label(filePath)}: ${result.stderr}`);
+    }
+  });
+});
