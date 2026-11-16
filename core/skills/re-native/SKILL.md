@@ -8,7 +8,7 @@ description: "RE: native PE/ELF/Mach-O code via headless Ghidra."
 Scope, guardrails and evidence rules: skill `re-start`.
 
 ## Export, then read slices
-1. Ghidra headless export (setup and commands: `references/ghidra-headless.md`): `analyzeHeadless <temp>/re/<target>/ghidra proj -import <target> -scriptPath {{agents:skills-dir}}/re-native/scripts -postScript DecompileExport.java <temp>/re/<target>/decompiled.c` writes all decompiled functions plus a program map (entry points, imports, exports, strings) to one text file.
+1. Ghidra headless export (setup and commands: `references/ghidra-headless.md`): `"<ghidra>/support/analyzeHeadless.bat" "<temp>/re/<target>/ghidra" proj -import "<target>" -scriptPath "{{agents:skills-dir}}/re-native/scripts" -postScript DecompileExport.java "<temp>/re/<target>/decompiled.c"` writes all decompiled functions plus a program map (entry points, imports, exports, strings) to one text file.
 2. Read the map first, then search the export with `rg` and read single functions; never load the whole file.
 3. Start from what the requirements need: entry points, imports that name the behaviour (file, network, registry, UI), strings tied to features, exported functions of libraries.
 4. Keep a rename table in `FINDINGS.md` (address, Ghidra name, meaning, evidence) so later reads use the meaning.

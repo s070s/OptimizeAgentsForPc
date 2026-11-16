@@ -3,7 +3,9 @@
 # (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
 # License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
 # Modified for OptimizeAgentsForPc, 2026-11-16: next steps name this repo's re-* skills, the
-# usage line runs under uv, stdout is written as UTF-8 on Windows consoles.
+# usage line runs under uv, stdout is written as UTF-8 on Windows consoles, secret-shaped strings
+# are masked and left out of the longest-strings list unless --show-secrets is given; the
+# firmware route points to extraction (binwalk or 7z) then re-native.
 """Triage an unknown artifact (file or directory) before choosing RE tools.
 
 One pass that answers "what is this and where do I start?":
@@ -102,7 +104,7 @@ ROUTES = {
     "wasm": "skill re-managed (WebAssembly) — `wasm2wat`, `wasm-objdump -x`, `wasm-decompile`",
     "compressed": "Decompress a copy into a fresh dir (7z x / gzip -d / xz -d / zstd -d), then re-triage the output",
     "archive": "Extract into a fresh empty dir (7z x / tar -xf / ar x), then triage the directory",
-    "firmware": "skill re-game (ROMs and firmware) — `binwalk` scan, then extract into a fresh dir",
+    "firmware": "firmware image — extract into a fresh dir (binwalk or 7z), then skill re-native on the extracted binaries",
     "ole": "OLE2: an .msi installer (extract with `7z x` or lessmsi) or a legacy Office doc (`olevba` for macros)",
     "frameworks": "skill re-game (engines) or re-managed (app frameworks) — find the framework's code container (hint below) and use its decompiler",
     "installer": "Installer — extract a copy WITHOUT running it into a fresh dir (`7z x`, innoextract), then triage that dir",
@@ -723,7 +725,14 @@ def valid_ipv4(s: bytes) -> bool:
     return all(p.isdigit() and int(p) <= 255 for p in parts) and parts[0] not in (b"0",)
 
 
-def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int) -> None:
+def mask_secret(secret: str) -> str:
+    """First 4 and last 4 characters plus the length, so a report never holds the full value."""
+    if len(secret) <= 12:
+        return secret[:2] + "…" + " (len %d)" % len(secret)
+    return "%s…%s (len %d)" % (secret[:4], secret[-4:], len(secret))
+
+
+def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show_secrets: bool = False) -> None:
     strings = extract_strings(data, min_len)
     joined_all = b"\n".join(strings)
     interesting = {}
@@ -736,13 +745,19 @@ def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int) -> N
                 continue
             if s not in seen:
                 seen.add(s)
-                found.append(s.decode("latin-1", "replace"))
+                text = s.decode("latin-1", "replace")
+                found.append(text if show_secrets or name != "secret-ish" else mask_secret(text))
             if len(found) >= 15:
                 break
         if found:
             interesting[name] = found
     r.interesting = interesting
-    r.sample_strings = [s.decode("latin-1", "replace")[:160] for s in heapq.nlargest(top_n, strings, key=len)]
+    sample_pool = strings
+    if not show_secrets:
+        # A secret inside one of the longest strings would print in full there.
+        secret_pattern = next(pat for pat, name, _ in INTERESTING_PATTERNS if name == "secret-ish")
+        sample_pool = [s for s in strings if not secret_pattern.search(s)]
+    r.sample_strings = [s.decode("latin-1", "replace")[:160] for s in heapq.nlargest(top_n, sample_pool, key=len)]
 
 
 # ---------------------------------------------------------------------------
@@ -913,7 +928,7 @@ def triage_file(path: str, r: TriageResult, args) -> None:
         find_crypto(data, r)
 
     if not args.no_strings:
-        surface_strings(data, r, args.min_len, args.strings)
+        surface_strings(data, r, args.min_len, args.strings, args.show_secrets)
 
     r.next_steps = [ROUTES.get(r.route_key, ROUTES["unknown"])]
     if r.route_key == "macho-fat":
@@ -951,6 +966,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-read", type=int, default=64 * 1024 * 1024,
                     help="max bytes analyzed for strings/entropy/fingerprints (default 64 MiB; hashes always cover the whole file)")
     ap.add_argument("--max-files", type=int, default=20000, help="directory mode: max files to scan (default 20000)")
+    ap.add_argument("--show-secrets", action="store_true", help="print secret-shaped strings in full (masked by default)")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of a report")
     args = ap.parse_args(argv)
 

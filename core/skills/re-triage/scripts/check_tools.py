@@ -79,8 +79,8 @@ TOOLS = {
     "xxd":       ("triage: hex dump", "part of vim-common / busybox"),
     "strings":   ("triage: extract strings", "binutils (apt install binutils)"),
     # native disassembly / decompilation
-    "ghidra":    ("native: decompiler+disassembler (GUI)", "manual download from github.com/NationalSecurityAgency/ghidra releases (needs JDK 21: winget EclipseAdoptium.Temurin.21.JDK)"),
-    "analyzeHeadless": ("native: Ghidra headless (scripting/batch)", "ships in Ghidra support/ ; add it to PATH"),
+    "ghidra":    ("native: decompiler+disassembler (GUI)", "manual download from github.com/NationalSecurityAgency/ghidra releases (needs JDK 21: winget Microsoft.OpenJDK.21)"),
+    "analyzeHeadless": ("native: Ghidra headless (scripting/batch)", "ships in Ghidra support/ ; run it by full path (--ghidra-dir)"),
     "pyghidraRun": ("native: Ghidra with CPython 3 (PyGhidra)", "ships in Ghidra 12+ ; run once to install the Python module"),
     "rizin":     ("native: CLI disasm engine (scriptable)", "toolkit group reverse-engineering (winget Rizin.Rizin) / apt install rizin"),
     "r2":        ("native: radare2 CLI", "github.com/radareorg/radare2 (sys/install.sh)"),
@@ -123,8 +123,8 @@ TOOLS = {
     "wasm-objdump": ("wasm: sections/imports/exports", "apt install wabt"),
     "wasm-decompile": ("wasm: higher-level pseudocode", "apt install wabt"),
     # dynamic instrumentation
-    "frida":     ("dynamic: hook native/Android/iOS (CLI)", "toolkit group reverse-engineering (uv tool install frida-tools)"),
-    "frida-trace": ("dynamic: auto-hook matching functions", "toolkit group reverse-engineering (uv tool install frida-tools)"),
+    "frida":     ("dynamic: hook native/Android/iOS (CLI)", "toolkit group reverse-engineering (mise use -g pipx:frida-tools)"),
+    "frida-trace": ("dynamic: auto-hook matching functions", "toolkit group reverse-engineering (mise use -g pipx:frida-tools)"),
     "objection": ("dynamic: Frida recipes for mobile", "pip install objection"),
     "strace":    ("dynamic: trace syscalls (Linux)", "apt install strace"),
     "ltrace":    ("dynamic: trace library calls (Linux)", "apt install ltrace"),

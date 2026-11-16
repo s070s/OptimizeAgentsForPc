@@ -1,6 +1,6 @@
 ---
 name: re-start
-description: Reverse engineer an app, binary, game, format or protocol into requirements. Start: scope, guardrails, routing.
+description: "Reverse engineer software or formats into requirements. Start: scope, guardrails, routing."
 ---
 
 # Reverse engineering: start
@@ -21,6 +21,7 @@ The goal is understanding a target well enough to write requirements and tasks f
 Every claim in FINDINGS.md and every requirement carries one label and its source (tool, command, file, offset or function):
 - `read`: seen in a file or tool output; `observed`: seen while the target ran; `measured`: a number from a tool; `inferred`: concluded from other evidence (name it); `unknown`.
 Never compute offsets, sizes, hashes or hex by hand: use a tool or a short script. Quote only tool output.
+Secret values never go into notes, findings or requirements: mask them; never pass `--show-secrets`.
 
 ## 4. Routing
 | Target | Skill | First step |

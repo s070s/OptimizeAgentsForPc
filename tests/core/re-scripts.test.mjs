@@ -1,6 +1,12 @@
+// Copyright 2026 reverse-engineering skill contributors
+// (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
+// License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
+// Test cases and fixtures ported from EncidXVII/claude-reverse-engineering-skill tests/test_scripts.py,
+// Copyright the original authors, Licensed under the Apache License, Version 2.0; modified for
+// OptimizeAgentsForPc, 2026-11-16: rewritten in node:test.
+//
 // Tests of the reverse-engineering skills: their frontmatter stays within budget, and the bundled
 // standard-library Python scripts detect synthetic targets correctly without crashing or writing files.
-// Cases are ported from EncidXVII/claude-reverse-engineering-skill tests/test_scripts.py (Apache-2.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -42,7 +48,7 @@ function runJson(scriptPath, args) {
   } catch {
     data = { raw: result.output.slice(0, 300) };
   }
-  return { code: result.code, data };
+  return { code: result.code, data, stdout: result.stdout };
 }
 
 function writeFile(directory, name, bytes) {
@@ -110,7 +116,11 @@ function readFrontmatter(filePath) {
   const fields = {};
   for (const line of match[1].split(/\r?\n/)) {
     const pair = line.match(/^(\w[\w-]*):\s*(.*)$/);
-    if (pair) fields[pair[1]] = pair[2].replace(/^"(.*)"$/, '$1');
+    if (!pair) continue;
+    const value = pair[2];
+    const isQuoted = /^".*"$/.test(value);
+    if (!isQuoted && (value.includes(': ') || value.includes(' #'))) fields.unquotedKeys = [...(fields.unquotedKeys || []), pair[1]];
+    fields[pair[1]] = value.replace(/^"(.*)"$/, '$1');
   }
   return fields;
 }
@@ -121,6 +131,7 @@ test('every re-* skill has a name matching its folder and a description', () => 
     assert.ok(fields, `${skill} has no frontmatter`);
     assert.equal(fields.name, skill);
     assert.ok(fields.description, `${skill} has no description`);
+    assert.ok(!(fields.unquotedKeys || []).includes('description'), `${skill}: unquoted description is not valid YAML`);
   }
 });
 
@@ -161,6 +172,8 @@ test('triage.py routes native, managed and archive targets and survives malforme
     assert.equal(result.data.route_key, 'dotnet');
 
     result = run(writeFile(directory, 'node.exe', makePe({ extra: Buffer.from('node_modules electron chrome-devtools') })));
+    assert.equal(result.code, 0);
+    assert.equal(result.data.route_key, 'native-pe');
     assert.ok(!fingerprintNames(result.data).includes('Electron app'), 'no false Electron on a plain PE');
 
     result = run(writeFile(directory, 'Main.class', Buffer.concat([Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0x41]), Buffer.alloc(32)])));
@@ -169,6 +182,23 @@ test('triage.py routes native, managed and archive targets and survives malforme
     for (const [name, bytes] of [['trunc_pe', Buffer.from('MZ\0\0', 'latin1')], ['trunc_elf', Buffer.from('\x7fELF', 'latin1')], ['empty', Buffer.alloc(0)]]) {
       assert.equal(run(writeFile(directory, name, bytes)).code, 0, `no crash on ${name}`);
     }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py masks secret-shaped strings unless --show-secrets is given', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const fakeKey = `AKIA${'ABCDEFGHIJKLMNOP'}`;
+    const target = writeFile(directory, 'secret.bin', Buffer.from(`padding\0${fakeKey}\0more padding text here\0`));
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const masked = runPython(triage, [target]);
+    assert.equal(masked.code, 0);
+    assert.ok(!masked.stdout.includes(fakeKey), 'the full key is not in the default report');
+    assert.ok(masked.stdout.includes('AKIA…MNOP'), 'the masked form is shown');
+    const revealed = runPython(triage, [target, '--show-secrets']);
+    assert.ok(revealed.stdout.includes(fakeKey), '--show-secrets prints the key');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -191,6 +221,7 @@ test('extract_endpoints.py finds URLs, API calls and crypto, and masks secrets',
     assert.ok((findings.crypto || []).includes('AES'));
     assert.ok(!(findings.host || []).includes('com.example.app'), 'package names are not hosts');
     assert.ok((findings.secret_ish || []).length > 0 && !JSON.stringify(findings.secret_ish).includes(fakeKey), 'secret masked');
+    assert.ok(!result.stdout.includes(fakeKey), 'the full key is nowhere in stdout');
     assert.deepEqual(listFiles(directory), before, 'the script writes no files');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

@@ -4,7 +4,7 @@ The reverse-engineering skills (`core/skills/re-*`) were written for this repo. 
 
 | Project | Licence | Use |
 |---|---|---|
-| [EncidXVII/claude-reverse-engineering-skill](https://github.com/EncidXVII/claude-reverse-engineering-skill) | Apache-2.0 | **Copied and modified:** `core/skills/re-triage/scripts/{triage,app_inspect,check_tools,extract_endpoints}.py`, `core/skills/re-native/scripts/{DecompileExport.java,decompile_export.py}` (each file states its changes). Method read: triage-first workflow, tool routing, untrusted-target rules. |
+| [EncidXVII/claude-reverse-engineering-skill](https://github.com/EncidXVII/claude-reverse-engineering-skill) | Apache-2.0 | **Copied and modified:** `core/skills/re-triage/scripts/{triage,app_inspect,check_tools,extract_endpoints}.py`, `core/skills/re-native/scripts/{DecompileExport.java,decompile_export.py}`, `tests/core/re-scripts.test.mjs` (cases and fixtures) (each file states its changes). Method read: triage-first workflow, tool routing, untrusted-target rules. |
 | [tanepiper/game-frame](https://github.com/tanepiper/game-frame) | CC0-1.0 (skills, docs), Apache-2.0 (code) | Read only: evidence labels, clean-room contract, emulator as ground truth. No code copied. |
 | [Jakeschincariol/console-skill](https://github.com/Jakeschincariol/console-skill) | MIT, Copyright (c) 2026 Jake Schincariol | Read only: state file with dead ends and a three-strike rule, game-data guard. No code copied. |
 | [Dryxio/reagent](https://github.com/Dryxio/reagent) | MIT, Copyright (c) 2026 Dryxio | Read only: reverser and checker roles. No code copied. |

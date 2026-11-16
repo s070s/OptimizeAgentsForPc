@@ -16,6 +16,7 @@ All free. "toolkit" = the optional inventory group `reverse-engineering` of skil
 | WABT (`wasm2wat`) | WebAssembly to text | CLI | manual: github.com/WebAssembly/wabt |
 | ImHex | hex editor, format patterns | GUI | toolkit: `WerWolv.ImHex` |
 | 7-Zip | archives and installers | CLI | toolkit: `7zip.7zip` |
+| binwalk | firmware image scan and extraction | CLI | manual: release build from github.com/ReFirmLabs/binwalk (see its README) |
 | Process Monitor | file, registry, process activity | GUI | toolkit: `Microsoft.Sysinternals.ProcessMonitor` |
 | frida-tools | runtime function tracing | CLI | toolkit: `pipx:frida-tools` (mise) |
 | mitmproxy | HTTP(S) traffic | CLI, web UI | toolkit: `mitmproxy.mitmproxy` |

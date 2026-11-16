@@ -376,7 +376,7 @@ def apple_summary(plist_bytes, exe_bytes, frameworks, kind):
     field("slices", lambda: macho_slices(exe_bytes) if exe_bytes else [], [])
     if any(s.get("encrypted") for s in r["slices"]):
         r["note"] = ("App Store encrypted: the code is not readable statically; the metadata here still is. "
-                     "Analyze a decrypted build you are authorized to use (see skill re-managed, iOS).")
+                     "Analyze the developer's own unencrypted build; do not decrypt App Store builds.")
     return r
 
 

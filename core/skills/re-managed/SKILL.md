@@ -1,6 +1,6 @@
 ---
 name: re-managed
-description: "RE: .NET, Java/Android, JS/Electron/WASM, web APIs."
+description: "RE: .NET, Java/Android, iOS, JS/Electron/WASM, web APIs, protocols."
 ---
 
 # Reverse engineering: managed code, web and protocols
@@ -13,9 +13,11 @@ Scope, guardrails and evidence rules: skill `re-start`. Decompiled output goes t
 | Java JAR, Android APK | jadx | `jadx -d <out> <file>` |
 | Android resources and manifest | apktool | `apktool d <apk> -o <out>` |
 | Electron app | asar unpack | `npx --yes @electron/asar extract <app.asar> <out>` (ask before the first `npx` download) |
-| JavaScript bundle | source maps first (`*.map` next to the bundle), then a formatter (`npx --yes prettier <file>`) |
+| JavaScript bundle | source maps, prettier | read `*.map` first, then `npx --yes prettier <file> > <out>` (ask before the first `npx` download) |
 | WASM | WABT | `wasm2wat <file> -o <out>.wat` |
+| iOS app | `app_inspect.py`, `re-native` | unzip the IPA, run `app_inspect.py`, read the Mach-O with `re-native`; only the developer's own unencrypted build |
 | Web API, own app's traffic | mitmproxy, browser dev tools HAR | capture in `re-dynamic` |
+| Network protocol | Wireshark, mitmproxy | capture in `re-dynamic`; one message table with framing, fields and sequence, using the `re-game` format method |
 
 Steps:
 1. Decompile, then run `extract_endpoints.py <out>` (skill `re-triage`) for URLs, API paths and crypto use.
