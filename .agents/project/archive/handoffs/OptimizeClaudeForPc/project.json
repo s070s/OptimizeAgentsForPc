@@ -1,0 +1,30 @@
+{
+  "project_id": "OptimizeClaudeForPc",
+  "prefix": "OC",
+  "title": "OptimizeClaudeForPc (global Claude Code set-up)",
+  "repository_root": "C:\\Users\\GS\\Desktop\\Dev\\OptimizeClaudeForPc",
+  "target_projects": ["claude", "bootstrap.ps1", "sync.ps1", "tests"],
+  "target_frameworks": ["Node.js 24 (hooks and tests, node:test)", "PowerShell 7 (bootstrap.ps1, sync.ps1)"],
+  "sdk_version": null,
+  "background": "This repo is the single source of truth for the global Claude Code setup on Windows: rules, skills, agents, hooks, settings and plugin lists under claude/. bootstrap.ps1 applies them to a PC and sync.ps1 pulls the live ~/.claude config back. Hooks and tests are Node; installers are PowerShell. CI runs the suite in .github/workflows/test.yml. Remote: https://github.com/s070s/OptimizeClaudeForPC.git, branch main.",
+  "technical": [
+    "Hooks are Node under claude/hooks/cc/; PowerShell scripts use Set-StrictMode -Version 3.0.",
+    "claude/ is the source of truth: edit under claude/ then run bootstrap.ps1, or edit ~/.claude then run sync.ps1.",
+    "Every hook bug gets a case in tests/pre-bash.cases.json (or the matching tests/*.test.mjs) in the same change.",
+    "After changes under claude/hooks/, claude/scripts/, bootstrap.ps1, sync.ps1 or claude/skills/fresh-pc-setup/ run the full suite; after pre-bash.js changes also the replay.",
+    "Keep LF line endings in the config tree.",
+    "The pre-bash hook guards against mistakes, not deliberate bypass; it asks outside Bypass mode instead of using permissions.ask rules."
+  ],
+  "additional": [
+    "No rule or instruction may tell sessions to keep a list file of locked folders; prevent locks instead (browser-profiles folder, close in finally, stop by exact PID).",
+    "Heavy plugins (playwright, superpowers, unity, microsoft-docs, modern-web-guidance, github) install switched off.",
+    "No AI attribution in commits; ask before push."
+  ],
+  "allowed_packages": [],
+  "forbidden_packages": [],
+  "restricted_paths": [".env*", "claude/rules/machine.md", "pc-profile.json", ".claude.json", "projects/", "*.bak-*"],
+  "validation_commands": [
+    {"command": "node --test \"tests/*.test.mjs\"", "purpose": "Full suite, about 35 s, same as CI (a folder argument fails on Node 24)", "required": true},
+    {"command": "node ~/.claude/scripts/heavy.mjs -- node tests/replay-pre-bash.mjs", "purpose": "Replay this PC's real transcript commands through HEAD and working-tree pre-bash; run only after a pre-bash.js change; exit 1 = new blocks to check", "required": false}
+  ]
+}

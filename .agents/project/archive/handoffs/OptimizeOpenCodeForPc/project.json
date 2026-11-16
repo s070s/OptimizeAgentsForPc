@@ -1,0 +1,28 @@
+{
+  "project_id": "OptimizeOpenCodeForPc",
+  "prefix": "OO",
+  "title": "OptimizeOpenCodeForPc (global OpenCode set-up, port of OptimizeClaudeForPc)",
+  "repository_root": "C:\\Users\\GS\\Desktop\\Dev\\OptimizeOpenCodeForPc",
+  "target_projects": ["opencode", "bootstrap.ps1", "sync.ps1", "tests"],
+  "target_frameworks": ["Node.js 24 (guard plugin, hook scripts and tests, node:test)", "PowerShell 7.3+ (bootstrap.ps1, sync.ps1)", "OpenCode CLI 1.19.5 (pinned, npm opencode-ai@1.19.5)"],
+  "sdk_version": null,
+  "background": "The OpenCode equivalent of OptimizeClaudeForPc: rules (AGENTS.md), opencode.json permissions, agents, commands, 42 skills, and a guard plugin (opencode/plugins/guards.js + hooks/guard-core.mjs) that runs the Claude hook scripts ported under opencode/hooks/cc/. bootstrap.ps1 applies it to ~\\.config\\opencode, sync.ps1 pulls the live config back. Remote: https://github.com/s070s/OptimizeOpenCodeForPC.git (private), branch main. No CI (ci=off).",
+  "technical": [
+    "OpenCode 1.19.5 is pinned: the docs site and winget (2.x) describe a newer permission format that 1.19.5 rejects; facts used are in docs/OPENCODE-FACTS.md.",
+    "OpenCode checks bash permission patterns per command node, last match wins; the guard leaves an ask to OpenCode's dialog only when commandSegments finds a plain command that matches an ask pattern, and fails closed (refuses) on any shell syntax it does not model.",
+    "No top-level permission.edit rule: it would override the plan agent's edit deny (user config is merged last).",
+    "Every guard bug gets a case in tests/ in the same change; run the full suite after changes under opencode/hooks, opencode/plugins, bootstrap.ps1 or sync.ps1.",
+    "Keep LF line endings in the config tree."
+  ],
+  "additional": [
+    "The guard protects against mistakes, not against commands built to slip past it.",
+    "No AI attribution in commits."
+  ],
+  "allowed_packages": [],
+  "forbidden_packages": [],
+  "restricted_paths": [".env*", "auth.json", "*.bak-*"],
+  "validation_commands": [
+    {"command": "node ~/.claude/scripts/heavy.mjs --cache -- node --test \"tests/*.test.mjs\"", "purpose": "Full suite, about 3 min (1012 tests, 1 symlink test skipped on Windows without the privilege)", "required": true},
+    {"command": "pwsh -NoProfile -ExecutionPolicy Bypass -File .\\bootstrap.ps1 -DryRun", "purpose": "Dry run: lists what would be installed and written, changes nothing", "required": false}
+  ]
+}

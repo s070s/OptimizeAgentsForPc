@@ -1,0 +1,302 @@
+{
+  "schema_version": "2.1",
+  "task_id": "OC-FIX-01",
+  "tracking": {
+    "project_id": "OptimizeAgentsForPc",
+    "execution_order": 210,
+    "status": "done",
+    "owner_required": false,
+    "depends_on": [
+      "OC-OWN-NEXT"
+    ],
+    "blocked_by": [],
+    "human_intervention": {
+      "required": false,
+      "reason": null,
+      "action_required": null,
+      "resume_condition": null
+    },
+    "execution_history": {
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "last_attempt_at": null,
+      "last_error": null,
+      "resume_note": "Link already gone on 2026-11-06 (rg -F project-setup-files finds nothing in the memory folder); no repo change"
+    },
+    "git": {
+      "base_commit": null,
+      "completion_commit": null,
+      "branch": null
+    },
+    "timestamps": {
+      "created_at": "2026-11-05T18:30:50Z",
+      "updated_at": "2026-11-06T09:53:13Z",
+      "completed_at": "2026-11-06T09:53:13Z"
+    },
+    "done_date": "2026-11-06",
+    "done_commit": null
+  },
+  "task": {
+    "title": "Fix the dead memory link [[project-setup-files]]",
+    "objective": "The memory file feedback-locked-folders-prevention.md links [[project-setup-files]], which does not exist. Remove the link text or create the target note so no dangling link remains. This is outside the repo, in the project memory folder.",
+    "source": {
+      "type": "repository_issue",
+      "reference": "HANDOFF.md Stale or conflicting; memory/feedback-locked-folders-prevention.md body"
+    }
+  },
+  "context": {
+    "repository_root": ".",
+    "target_projects": [
+      "claude",
+      "bootstrap.ps1",
+      "sync.ps1",
+      "tests"
+    ],
+    "stack": [
+      {
+        "name": "Node.js 24 (hooks and tests, node:test)",
+        "version": null
+      },
+      {
+        "name": "PowerShell 7 (bootstrap.ps1, sync.ps1)",
+        "version": null
+      }
+    ],
+    "runtime_versions": {},
+    "background": "This repo is the single source of truth for the global Claude Code setup on Windows: rules, skills, agents, hooks, settings and plugin lists under claude/. bootstrap.ps1 applies them to a PC and sync.ps1 pulls the live ~/.claude config back. Hooks and tests are Node; installers are PowerShell. CI runs the suite in .github/workflows/test.yml. Remote: https://github.com/s070s/OptimizeClaudeForPC.git, branch main.",
+    "relevant_files": [
+      {
+        "path": "C:\\Users\\GS\\.claude\\projects\\C--Users-GS-Desktop-Dev-OptimizeClaudeForPc\\memory\\feedback-locked-folders-prevention.md",
+        "purpose": "Absolute path outside the repo; remove the dangling [[project-setup-files]] link"
+      }
+    ],
+    "existing_components": []
+  },
+  "requirements": {
+    "functional": [
+      {
+        "id": "FR-001",
+        "description": "feedback-locked-folders-prevention.md contains no link to a missing note"
+      }
+    ],
+    "non_functional": [],
+    "business_rules": []
+  },
+  "constraints": {
+    "scope": {
+      "in_scope": [
+        "That one memory file"
+      ],
+      "out_of_scope": [
+        "Any repo file"
+      ]
+    },
+    "technical": [
+      "Hooks are Node under claude/hooks/cc/; PowerShell scripts use Set-StrictMode -Version 3.0.",
+      "claude/ is the source of truth: edit under claude/ then run bootstrap.ps1, or edit ~/.claude then run sync.ps1.",
+      "Every hook bug gets a case in tests/pre-bash.cases.json (or the matching tests/*.test.mjs) in the same change.",
+      "After changes under claude/hooks/, claude/scripts/, bootstrap.ps1, sync.ps1 or claude/skills/fresh-pc-setup/ run the full suite; after pre-bash.js changes also the replay.",
+      "Keep LF line endings in the config tree.",
+      "The pre-bash hook guards against mistakes, not deliberate bypass; it asks outside Bypass mode instead of using permissions.ask rules."
+    ],
+    "dependencies": {
+      "allow_new_dependencies": false,
+      "allowed_packages": [],
+      "forbidden_packages": []
+    },
+    "file_operations": {
+      "allow_creation": true,
+      "allow_modification": true,
+      "allow_deletion": false,
+      "restricted_paths": [
+        ".env*",
+        "claude/rules/machine.md",
+        "pc-profile.json",
+        ".claude.json",
+        "projects/",
+        "*.bak-*"
+      ]
+    },
+    "repository_rules": [
+      "Preserve existing functionality and public contracts unless explicitly instructed otherwise.",
+      "Preserve all pre-existing uncommitted changes.",
+      "Do not overwrite unrelated user changes.",
+      "Follow existing architecture and coding conventions.",
+      "Avoid unrelated refactoring and modifications.",
+      "Do not weaken, remove, or modify tests merely to make validation pass."
+    ],
+    "additional": [
+      "No rule or instruction may tell sessions to keep a list file of locked folders; prevent locks instead (browser-profiles folder, close in finally, stop by exact PID).",
+      "Heavy plugins (playwright, superpowers, unity, microsoft-docs, modern-web-guidance, github) install switched off.",
+      "No AI attribution in commits; ask before push."
+    ]
+  },
+  "implementation": {
+    "guidance": [
+      "The text reads 'In the set-up prompt and template ([[project-setup-files]] if written)'. Dropping the parenthesis is enough."
+    ],
+    "rules": [
+      "Inspect the existing implementation before modifying files.",
+      "Prefer existing abstractions, components, and dependencies.",
+      "Implement the smallest complete change satisfying all requirements.",
+      "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
+      "Avoid speculative functionality and unsupported assumptions.",
+      "Avoid unnecessary abstractions and complexity.",
+      "Keep changes directly related to the task objective."
+    ]
+  },
+  "acceptance_criteria": [
+    {
+      "id": "AC-001",
+      "requirement_ids": [
+        "FR-001"
+      ],
+      "description": "rg -F project-setup-files in the memory folder finds nothing",
+      "verification_method": "source_inspection"
+    }
+  ],
+  "validation": {
+    "commands": [
+      {
+        "command": "rg -F project-setup-files \"C:/Users/GS/.claude/projects/C--Users-GS-Desktop-Dev-OptimizeClaudeForPc/memory\"",
+        "purpose": "must print nothing",
+        "required": true
+      },
+      {
+        "command": "node --test \"tests/*.test.mjs\"",
+        "purpose": "Full suite, about 35 s, same as CI (a folder argument fails on Node 24)",
+        "required": true
+      },
+      {
+        "command": "node ~/.claude/scripts/heavy.mjs -- node tests/replay-pre-bash.mjs",
+        "purpose": "Replay this PC's real transcript commands through HEAD and working-tree pre-bash; run only after a pre-bash.js change; exit 1 = new blocks to check",
+        "required": false
+      }
+    ],
+    "checks": [
+      "Verify every functional requirement.",
+      "Verify every applicable non-functional requirement.",
+      "Verify all applicable business rules.",
+      "Verify every acceptance criterion.",
+      "Run relevant existing and newly added tests.",
+      "Verify that existing behavior has not regressed.",
+      "Inspect the final Git diff for unrelated modifications."
+    ],
+    "existing_test_failures": "Identify pre-existing failures separately from failures introduced by the implementation. Never conceal, ignore, or weaken failing tests.",
+    "unavailable_checks": "Report every required check that cannot be executed and explain why.",
+    "expected_result": "all_required_checks_pass"
+  },
+  "execution": {
+    "workflow": [
+      {
+        "step": "inspect",
+        "action": "Inspect repository structure, Git status, relevant files, project configuration, existing implementation, and tests."
+      },
+      {
+        "step": "analyze",
+        "action": "Identify requirements, business rules, dependencies, constraints, and potential edge cases."
+      },
+      {
+        "step": "plan",
+        "action": "Determine the smallest implementation satisfying the objective and acceptance criteria."
+      },
+      {
+        "step": "implement",
+        "action": "Implement the required changes while respecting repository conventions and scope boundaries."
+      },
+      {
+        "step": "test",
+        "action": "Add or update relevant tests and execute required validation commands."
+      },
+      {
+        "step": "verify",
+        "action": "Verify acceptance criteria, inspect the final diff, and distinguish new failures from pre-existing failures."
+      },
+      {
+        "step": "report",
+        "action": "Produce the required structured execution report with verification evidence."
+      }
+    ],
+    "failure_handling": {
+      "ambiguity_policy": "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.",
+      "preserve_existing_changes": true,
+      "inspect_errors_before_retrying": true,
+      "do_not_silently_skip_failed_checks": true,
+      "stop_on_unrecoverable_errors": true,
+      "stop_on_unavoidable_scope_violations": true,
+      "report_blockers": true,
+      "retry_policy": {
+        "max_attempts": 3,
+        "require_error_analysis_before_retry": true,
+        "prevent_identical_retries": true,
+        "preserve_attempt_history": true
+      }
+    }
+  },
+  "output": {
+    "format": "json",
+    "required_fields": {
+      "status": "completed",
+      "summary": "{{implementation_summary}}",
+      "modified_files": [
+        {
+          "path": "{{modified_file_path}}",
+          "change": "{{file_change_description}}"
+        }
+      ],
+      "acceptance_criteria_results": [
+        {
+          "criterion_id": "AC-001",
+          "status": "not_verified",
+          "evidence": "{{verification_evidence}}"
+        }
+      ],
+      "validation_results": [
+        {
+          "command": "{{executed_command}}",
+          "status": "not_executed",
+          "exit_code": null,
+          "details": "{{execution_details}}"
+        }
+      ],
+      "unresolved_issues": [
+        "{{unresolved_issue}}"
+      ],
+      "human_intervention": {
+        "required": false,
+        "reason": null,
+        "action_required": null,
+        "resume_condition": null
+      },
+      "execution_metadata": {
+        "attempt_count": 0,
+        "started_at": null,
+        "completed_at": null,
+        "base_commit": null,
+        "completion_commit": null,
+        "branch": null
+      }
+    },
+    "reporting_rules": [
+      "Return valid JSON without additional Markdown formatting.",
+      "Report only changes and results supported by actual execution evidence.",
+      "Never claim that a command, build, or test succeeded unless it was executed successfully.",
+      "Distinguish completed, blocked, and failed execution.",
+      "Report every failed or unexecuted required validation.",
+      "Identify pre-existing failures separately from implementation failures.",
+      "Include evidence for every acceptance criterion.",
+      "Do not omit unresolved issues.",
+      "Do not claim completion when mandatory acceptance criteria remain unsatisfied.",
+      "Update execution tracking using actual execution events.",
+      "Preserve execution evidence across retries and resumptions.",
+      "Never fabricate Git commits, timestamps, test results, or modified files.",
+      "Identify human intervention requirements explicitly.",
+      "Return null for unavailable metadata rather than inventing values."
+    ],
+    "status_definitions": {
+      "completed": "All mandatory requirements and acceptance criteria are satisfied, and all required validation checks pass.",
+      "blocked": "Execution cannot be completed because of an unresolved essential ambiguity, unavailable dependency, external blocker, or required human intervention.",
+      "failed": "Implementation or required validation failed and the task cannot be considered complete."
+    }
+  }
+}

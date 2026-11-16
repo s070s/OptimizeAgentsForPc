@@ -1,0 +1,59 @@
+{
+  "schema": "2.1",
+  "project_id": "OptimizeAgentsForPc",
+  "title": "OptimizeAgentsForPc (global set-up of Claude Code, OpenCode 2, Copilot CLI and Codex CLI)",
+  "prefix": "OA",
+  "git": "tracked",
+  "repository_root": ".",
+  "target_projects": [
+    "core",
+    "clients",
+    "tools",
+    "installer",
+    "install.ps1",
+    "sync.ps1",
+    "tests"
+  ],
+  "stack": [
+    {
+      "name": "Node.js 24 (hooks, render, tests with node:test)",
+      "version": null
+    },
+    {
+      "name": "PowerShell 7.3 (install.ps1, sync.ps1, installer/)",
+      "version": null
+    }
+  ],
+  "runtime_versions": {},
+  "background": "One source for the global agent set-up of Claude Code, OpenCode 2, GitHub Copilot CLI and OpenAI Codex CLI on Windows: rules, skills, subagents, guard hooks, scripts and the toolkit. core/ holds what every client shares, clients/<client>/ what differs; install.ps1 renders each chosen client with tools/render.mjs and installs it into that client's own folders only. No CI: the test suite is the only check. Merged from OptimizeClaudeForPc and OptimizeOpenCodeForPc (histories kept; their handoffs projects are in archive/handoffs/). Remote: https://github.com/s070s/OptimizeAgentsForPc.git, branch main.",
+  "technical": [
+    "See AGENTS.md (conventions) and .agents/project/DESIGN.md (design); README.md is the owner's guide."
+  ],
+  "additional": [
+    "No rule or instruction may tell sessions to keep a list file of locked folders; prevent locks instead (browser-profiles folder, close in finally, stop by exact PID).",
+    "No AI attribution in commits.",
+    "Full isolation per client: no installed tree names another client's folders."
+  ],
+  "allowed_packages": [],
+  "forbidden_packages": [],
+  "restricted_paths": [
+    ".env*",
+    "rules/machine.md",
+    "pc-profile.json",
+    ".claude.json",
+    "auth.json",
+    "*.bak-*"
+  ],
+  "validation_commands": [
+    {
+      "command": "node ~/.claude/scripts/heavy.mjs --cache -- node --test \"tests/**/*.test.mjs\"",
+      "purpose": "Full suite, about 23 min on this PC (plain node --test where no heavy.mjs is installed)",
+      "required": true
+    },
+    {
+      "command": "node ~/.claude/scripts/heavy.mjs -- node tools/replay-pre-bash.mjs",
+      "purpose": "Replay this PC's transcript commands through HEAD and the working-tree pre-bash; only after a pre-bash.js change",
+      "required": false
+    }
+  ]
+}

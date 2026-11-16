@@ -1,0 +1,294 @@
+{
+  "schema_version": "2.1",
+  "task_id": "OO-VERIFY-LIVE",
+  "tracking": {
+    "project_id": "OptimizeAgentsForPc",
+    "execution_order": 20,
+    "status": "blocked_owner",
+    "owner_required": true,
+    "depends_on": [
+      "OO-PORT-01"
+    ],
+    "blocked_by": [],
+    "human_intervention": {
+      "required": true,
+      "reason": "Live checks of OpenCode Desktop, Copilot CLI and Codex CLI need the owner: sign-ins, the Codex /hooks trust, and each client's guards refuse driving another client (isolation).",
+      "action_required": "Restart each client and do README.md 'Steps only the owner can do'. In each client ask it to read a file in another client's config dir; it must be refused with 'belongs to another agent client'. Also check that the session-start note arrives and that the stop check continues a turn.",
+      "resume_condition": "Record each result with client version and date in README.md's Verified section, then set this task done."
+    },
+    "execution_history": {
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "last_attempt_at": null,
+      "last_error": null,
+      "resume_note": "Claude Code 2.1.302 verified live 2026-11-16 (README Verified)."
+    },
+    "git": {
+      "base_commit": null,
+      "completion_commit": null,
+      "branch": null
+    },
+    "timestamps": {
+      "created_at": "2026-11-15T15:25:44Z",
+      "updated_at": "2026-11-16T21:19:12Z",
+      "completed_at": null
+    },
+    "done_date": null,
+    "done_commit": null
+  },
+  "task": {
+    "title": "Check the guard plugin in a live OpenCode session",
+    "objective": "When the free OpenCode models have quota again, run one short session with the installed config (bootstrap.ps1 to a scratch home or this PC) and confirm the three behaviours only tests cover: a guard refusal reaches the model as a tool error, the per-prompt time note added by experimental.chat.messages.transform reaches the model, and the Stop continuation (promptAsync) starts a turn in the same agent and model. Fix what fails, update the README 'Not verified' list.",
+    "source": {
+      "type": "other",
+      "reference": "OO-PORT-01 builder report 2026-11-15"
+    }
+  },
+  "context": {
+    "repository_root": ".",
+    "target_projects": [
+      "opencode",
+      "bootstrap.ps1",
+      "sync.ps1",
+      "tests"
+    ],
+    "stack": [
+      {
+        "name": "Node.js 24 (guard plugin, hook scripts and tests, node:test)",
+        "version": null
+      },
+      {
+        "name": "PowerShell 7.3+ (bootstrap.ps1, sync.ps1)",
+        "version": null
+      },
+      {
+        "name": "OpenCode CLI 1.19.5 (pinned, npm opencode-ai@1.19.5)",
+        "version": null
+      }
+    ],
+    "runtime_versions": {},
+    "background": "The OpenCode equivalent of OptimizeClaudeForPc: rules (AGENTS.md), opencode.json permissions, agents, commands, 42 skills, and a guard plugin (opencode/plugins/guards.js + hooks/guard-core.mjs) that runs the Claude hook scripts ported under opencode/hooks/cc/. bootstrap.ps1 applies it to ~\\.config\\opencode, sync.ps1 pulls the live config back. Remote: https://github.com/s070s/OptimizeOpenCodeForPC.git (private), branch main. No CI (ci=off).",
+    "relevant_files": [],
+    "existing_components": []
+  },
+  "requirements": {
+    "functional": [
+      {
+        "id": "FR-001",
+        "description": "When the free OpenCode models have quota again, run one short session with the installed config (bootstrap.ps1 to a scratch home or this PC) and confirm the three behaviours only tests cover: a guard refusal reaches the model as a tool error, the per-prompt time note added by experimental.chat.messages.transform reaches the model, and the Stop continuation (promptAsync) starts a turn in the same agent and model. Fix what fails, update the README 'Not verified' list."
+      }
+    ],
+    "non_functional": [],
+    "business_rules": []
+  },
+  "constraints": {
+    "scope": {
+      "in_scope": [
+        "When the free OpenCode models have quota again, run one short session with the installed config (bootstrap.ps1 to a scratch home or this PC) and confirm the three behaviours only tests cover: a guard refusal reaches the model as a tool error, the per-prompt time note added by experimental.chat.messages.transform reaches the model, and the Stop continuation (promptAsync) starts a turn in the same agent and model. Fix what fails, update the README 'Not verified' list."
+      ],
+      "out_of_scope": []
+    },
+    "technical": [
+      "OpenCode 1.19.5 is pinned: the docs site and winget (2.x) describe a newer permission format that 1.19.5 rejects; facts used are in docs/OPENCODE-FACTS.md.",
+      "OpenCode checks bash permission patterns per command node, last match wins; the guard leaves an ask to OpenCode's dialog only when commandSegments finds a plain command that matches an ask pattern, and fails closed (refuses) on any shell syntax it does not model.",
+      "No top-level permission.edit rule: it would override the plan agent's edit deny (user config is merged last).",
+      "Every guard bug gets a case in tests/ in the same change; run the full suite after changes under opencode/hooks, opencode/plugins, bootstrap.ps1 or sync.ps1.",
+      "Keep LF line endings in the config tree."
+    ],
+    "dependencies": {
+      "allow_new_dependencies": false,
+      "allowed_packages": [],
+      "forbidden_packages": []
+    },
+    "file_operations": {
+      "allow_creation": true,
+      "allow_modification": true,
+      "allow_deletion": false,
+      "restricted_paths": [
+        ".env*",
+        "auth.json",
+        "*.bak-*"
+      ]
+    },
+    "repository_rules": [
+      "Preserve existing functionality and public contracts unless explicitly instructed otherwise.",
+      "Preserve all pre-existing uncommitted changes.",
+      "Do not overwrite unrelated user changes.",
+      "Follow existing architecture and coding conventions.",
+      "Avoid unrelated refactoring and modifications.",
+      "Do not weaken, remove, or modify tests merely to make validation pass."
+    ],
+    "additional": [
+      "The guard protects against mistakes, not against commands built to slip past it.",
+      "No AI attribution in commits."
+    ]
+  },
+  "implementation": {
+    "guidance": [],
+    "rules": [
+      "Inspect the existing implementation before modifying files.",
+      "Prefer existing abstractions, components, and dependencies.",
+      "Implement the smallest complete change satisfying all requirements.",
+      "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
+      "Avoid speculative functionality and unsupported assumptions.",
+      "Avoid unnecessary abstractions and complexity.",
+      "Keep changes directly related to the task objective."
+    ]
+  },
+  "acceptance_criteria": [
+    {
+      "id": "AC-001",
+      "requirement_ids": [
+        "FR-001"
+      ],
+      "description": [
+        "The three behaviours are seen in a live session or fixed until they are",
+        "README 'Not verified' list updated",
+        "Full suite passes",
+        "Pushed"
+      ],
+      "verification_method": [
+        "node --test \"tests/*.test.mjs\""
+      ]
+    }
+  ],
+  "validation": {
+    "commands": [
+      {
+        "command": "node ~/.claude/scripts/heavy.mjs --cache -- node --test \"tests/*.test.mjs\"",
+        "purpose": "Full suite, about 3 min (1012 tests, 1 symlink test skipped on Windows without the privilege)",
+        "required": true
+      },
+      {
+        "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File .\\bootstrap.ps1 -DryRun",
+        "purpose": "Dry run: lists what would be installed and written, changes nothing",
+        "required": false
+      }
+    ],
+    "checks": [
+      "Verify every functional requirement.",
+      "Verify every applicable non-functional requirement.",
+      "Verify all applicable business rules.",
+      "Verify every acceptance criterion.",
+      "Run relevant existing and newly added tests.",
+      "Verify that existing behavior has not regressed.",
+      "Inspect the final Git diff for unrelated modifications."
+    ],
+    "existing_test_failures": "Identify pre-existing failures separately from failures introduced by the implementation. Never conceal, ignore, or weaken failing tests.",
+    "unavailable_checks": "Report every required check that cannot be executed and explain why.",
+    "expected_result": "all_required_checks_pass"
+  },
+  "execution": {
+    "workflow": [
+      {
+        "step": "inspect",
+        "action": "Inspect repository structure, Git status, relevant files, project configuration, existing implementation, and tests."
+      },
+      {
+        "step": "analyze",
+        "action": "Identify requirements, business rules, dependencies, constraints, and potential edge cases."
+      },
+      {
+        "step": "plan",
+        "action": "Determine the smallest implementation satisfying the objective and acceptance criteria."
+      },
+      {
+        "step": "implement",
+        "action": "Implement the required changes while respecting repository conventions and scope boundaries."
+      },
+      {
+        "step": "test",
+        "action": "Add or update relevant tests and execute required validation commands."
+      },
+      {
+        "step": "verify",
+        "action": "Verify acceptance criteria, inspect the final diff, and distinguish new failures from pre-existing failures."
+      },
+      {
+        "step": "report",
+        "action": "Produce the required structured execution report with verification evidence."
+      }
+    ],
+    "failure_handling": {
+      "ambiguity_policy": "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.",
+      "preserve_existing_changes": true,
+      "inspect_errors_before_retrying": true,
+      "do_not_silently_skip_failed_checks": true,
+      "stop_on_unrecoverable_errors": true,
+      "stop_on_unavoidable_scope_violations": true,
+      "report_blockers": true,
+      "retry_policy": {
+        "max_attempts": 3,
+        "require_error_analysis_before_retry": true,
+        "prevent_identical_retries": true,
+        "preserve_attempt_history": true
+      }
+    }
+  },
+  "output": {
+    "format": "json",
+    "required_fields": {
+      "status": "completed",
+      "summary": "{{implementation_summary}}",
+      "modified_files": [
+        {
+          "path": "{{modified_file_path}}",
+          "change": "{{file_change_description}}"
+        }
+      ],
+      "acceptance_criteria_results": [
+        {
+          "criterion_id": "AC-001",
+          "status": "not_verified",
+          "evidence": "{{verification_evidence}}"
+        }
+      ],
+      "validation_results": [
+        {
+          "command": "{{executed_command}}",
+          "status": "not_executed",
+          "exit_code": null,
+          "details": "{{execution_details}}"
+        }
+      ],
+      "unresolved_issues": [
+        "{{unresolved_issue}}"
+      ],
+      "human_intervention": {
+        "required": false,
+        "reason": null,
+        "action_required": null,
+        "resume_condition": null
+      },
+      "execution_metadata": {
+        "attempt_count": 0,
+        "started_at": null,
+        "completed_at": null,
+        "base_commit": null,
+        "completion_commit": null,
+        "branch": null
+      }
+    },
+    "reporting_rules": [
+      "Return valid JSON without additional Markdown formatting.",
+      "Report only changes and results supported by actual execution evidence.",
+      "Never claim that a command, build, or test succeeded unless it was executed successfully.",
+      "Distinguish completed, blocked, and failed execution.",
+      "Report every failed or unexecuted required validation.",
+      "Identify pre-existing failures separately from implementation failures.",
+      "Include evidence for every acceptance criterion.",
+      "Do not omit unresolved issues.",
+      "Do not claim completion when mandatory acceptance criteria remain unsatisfied.",
+      "Update execution tracking using actual execution events.",
+      "Preserve execution evidence across retries and resumptions.",
+      "Never fabricate Git commits, timestamps, test results, or modified files.",
+      "Identify human intervention requirements explicitly.",
+      "Return null for unavailable metadata rather than inventing values."
+    ],
+    "status_definitions": {
+      "completed": "All mandatory requirements and acceptance criteria are satisfied, and all required validation checks pass.",
+      "blocked": "Execution cannot be completed because of an unresolved essential ambiguity, unavailable dependency, external blocker, or required human intervention.",
+      "failed": "Implementation or required validation failed and the task cannot be considered complete."
+    }
+  }
+}

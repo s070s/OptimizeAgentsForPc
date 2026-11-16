@@ -1,0 +1,318 @@
+{
+  "schema_version": "2.1",
+  "task_id": "OC-IMP-01",
+  "tracking": {
+    "project_id": "OptimizeAgentsForPc",
+    "execution_order": 300,
+    "status": "done",
+    "owner_required": false,
+    "depends_on": [],
+    "blocked_by": [],
+    "human_intervention": {
+      "required": false,
+      "reason": null,
+      "action_required": null,
+      "resume_condition": null
+    },
+    "execution_history": {
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "last_attempt_at": null,
+      "last_error": null,
+      "resume_note": "Applied to ~/.claude with bootstrap; suite 903/904 (1 environment skip)"
+    },
+    "git": {
+      "base_commit": null,
+      "completion_commit": "b4bd671",
+      "branch": null
+    },
+    "timestamps": {
+      "created_at": "2026-11-10T20:58:08Z",
+      "updated_at": "2026-11-10T21:09:56Z",
+      "completed_at": "2026-11-10T21:09:56Z"
+    },
+    "done_date": "2026-11-10",
+    "done_commit": "b4bd671"
+  },
+  "task": {
+    "title": "Acceptance-evidence table before every review",
+    "objective": "Cut review rounds: an implementer maps every requirement and acceptance criterion of its task to evidence before it reports, and the reviewer starts from that table.",
+    "source": {
+      "type": "user_request",
+      "reference": "Owner 2026-11-10 22:55: \"work could be done faster while being more correct\"; evidence from the 2026-11-10 Breakpoint run"
+    }
+  },
+  "context": {
+    "repository_root": ".",
+    "target_projects": [
+      "claude",
+      "bootstrap.ps1",
+      "sync.ps1",
+      "tests"
+    ],
+    "stack": [
+      {
+        "name": "Node.js 24 (hooks and tests, node:test)",
+        "version": null
+      },
+      {
+        "name": "PowerShell 7 (bootstrap.ps1, sync.ps1)",
+        "version": null
+      }
+    ],
+    "runtime_versions": {},
+    "background": "Evidence 2026-11-10: BP-P18-61 (a DECIDE, 71 min, 752k agent tokens) failed its Opus review because its central claim (held Sway) was never probed; BP-P12-08 needed 3 rounds (5 findings, then 1 Low + 1 Info); BP-P18-70 needed 2 rounds. Each round costs an implementer resume, an Opus pass and another 8-minute browser gate. An evidence table makes an unproven claim visible to the implementer before the reviewer finds it.",
+    "relevant_files": [
+      {
+        "path": "claude/agents/implementer.md",
+        "purpose": "implementer agent definition: report format"
+      },
+      {
+        "path": "claude/agents/reviewer.md",
+        "purpose": "reviewer agent definition: review order"
+      },
+      {
+        "path": "claude/skills/worktree-item-pipeline/SKILL.md",
+        "purpose": "per-item pipeline brief and report format"
+      },
+      {
+        "path": "claude/skills/parallel-helpers/SKILL.md",
+        "purpose": "helper briefs"
+      }
+    ],
+    "existing_components": []
+  },
+  "requirements": {
+    "functional": [
+      {
+        "id": "FR-001",
+        "description": "The implementer's final report includes a table with one row per FR/AC of the task: the claim, the evidence (test name, command plus result, or file:line), and measured or predicted; plus a 'Not verified' list."
+      },
+      {
+        "id": "FR-002",
+        "description": "A claim with no evidence is either verified before reporting or listed under 'Not verified'; a DECIDE task's numbers say which build or patch they were measured on."
+      },
+      {
+        "id": "FR-003",
+        "description": "The reviewer checks the table first (every row has real evidence; every acceptance criterion has a row) and then reviews the diff; a missing or false row is a finding."
+      },
+      {
+        "id": "FR-004",
+        "description": "The skills that brief implementers ask for the table in their report format."
+      }
+    ],
+    "non_functional": [],
+    "business_rules": []
+  },
+  "constraints": {
+    "scope": {
+      "in_scope": [
+        "Cut review rounds: an implementer maps every requirement and acceptance criterion of its task to evidence before it reports, and the reviewer starts from that table."
+      ],
+      "out_of_scope": []
+    },
+    "technical": [
+      "Hooks are Node under claude/hooks/cc/; PowerShell scripts use Set-StrictMode -Version 3.0.",
+      "claude/ is the source of truth: edit under claude/ then run bootstrap.ps1, or edit ~/.claude then run sync.ps1.",
+      "Every hook bug gets a case in tests/pre-bash.cases.json (or the matching tests/*.test.mjs) in the same change.",
+      "After changes under claude/hooks/, claude/scripts/, bootstrap.ps1, sync.ps1 or claude/skills/fresh-pc-setup/ run the full suite; after pre-bash.js changes also the replay.",
+      "Keep LF line endings in the config tree.",
+      "The pre-bash hook guards against mistakes, not deliberate bypass; it asks outside Bypass mode instead of using permissions.ask rules."
+    ],
+    "dependencies": {
+      "allow_new_dependencies": false,
+      "allowed_packages": [],
+      "forbidden_packages": []
+    },
+    "file_operations": {
+      "allow_creation": true,
+      "allow_modification": true,
+      "allow_deletion": false,
+      "restricted_paths": [
+        ".env*",
+        "claude/rules/machine.md",
+        "pc-profile.json",
+        ".claude.json",
+        "projects/",
+        "*.bak-*"
+      ]
+    },
+    "repository_rules": [
+      "Preserve existing functionality and public contracts unless explicitly instructed otherwise.",
+      "Preserve all pre-existing uncommitted changes.",
+      "Do not overwrite unrelated user changes.",
+      "Follow existing architecture and coding conventions.",
+      "Avoid unrelated refactoring and modifications.",
+      "Do not weaken, remove, or modify tests merely to make validation pass."
+    ],
+    "additional": [
+      "No rule or instruction may tell sessions to keep a list file of locked folders; prevent locks instead (browser-profiles folder, close in finally, stop by exact PID).",
+      "Heavy plugins (playwright, superpowers, unity, microsoft-docs, modern-web-guidance, github) install switched off.",
+      "No AI attribution in commits; ask before push."
+    ]
+  },
+  "implementation": {
+    "guidance": [],
+    "rules": [
+      "Inspect the existing implementation before modifying files.",
+      "Prefer existing abstractions, components, and dependencies.",
+      "Implement the smallest complete change satisfying all requirements.",
+      "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
+      "Avoid speculative functionality and unsupported assumptions.",
+      "Avoid unnecessary abstractions and complexity.",
+      "Keep changes directly related to the task objective."
+    ]
+  },
+  "acceptance_criteria": [
+    {
+      "id": "AC-001",
+      "requirement_ids": [
+        "FR-001",
+        "FR-002",
+        "FR-003",
+        "FR-004"
+      ],
+      "description": "Agent definitions and the pipeline skills require the evidence table; the suite passes; a dry brief built from worktree-item-pipeline shows the table in its report format.",
+      "verification_method": "unit_test"
+    }
+  ],
+  "validation": {
+    "commands": [
+      {
+        "command": "node --test \"tests/*.test.mjs\"",
+        "purpose": "full suite",
+        "required": true
+      },
+      {
+        "command": "node ~/.claude/scripts/heavy.mjs -- node tests/replay-pre-bash.mjs",
+        "purpose": "Replay this PC's real transcript commands through HEAD and working-tree pre-bash; run only after a pre-bash.js change; exit 1 = new blocks to check",
+        "required": false
+      }
+    ],
+    "checks": [
+      "Verify every functional requirement.",
+      "Verify every applicable non-functional requirement.",
+      "Verify all applicable business rules.",
+      "Verify every acceptance criterion.",
+      "Run relevant existing and newly added tests.",
+      "Verify that existing behavior has not regressed.",
+      "Inspect the final Git diff for unrelated modifications."
+    ],
+    "existing_test_failures": "Identify pre-existing failures separately from failures introduced by the implementation. Never conceal, ignore, or weaken failing tests.",
+    "unavailable_checks": "Report every required check that cannot be executed and explain why.",
+    "expected_result": "all_required_checks_pass"
+  },
+  "execution": {
+    "workflow": [
+      {
+        "step": "inspect",
+        "action": "Inspect repository structure, Git status, relevant files, project configuration, existing implementation, and tests."
+      },
+      {
+        "step": "analyze",
+        "action": "Identify requirements, business rules, dependencies, constraints, and potential edge cases."
+      },
+      {
+        "step": "plan",
+        "action": "Determine the smallest implementation satisfying the objective and acceptance criteria."
+      },
+      {
+        "step": "implement",
+        "action": "Implement the required changes while respecting repository conventions and scope boundaries."
+      },
+      {
+        "step": "test",
+        "action": "Add or update relevant tests and execute required validation commands."
+      },
+      {
+        "step": "verify",
+        "action": "Verify acceptance criteria, inspect the final diff, and distinguish new failures from pre-existing failures."
+      },
+      {
+        "step": "report",
+        "action": "Produce the required structured execution report with verification evidence."
+      }
+    ],
+    "failure_handling": {
+      "ambiguity_policy": "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.",
+      "preserve_existing_changes": true,
+      "inspect_errors_before_retrying": true,
+      "do_not_silently_skip_failed_checks": true,
+      "stop_on_unrecoverable_errors": true,
+      "stop_on_unavoidable_scope_violations": true,
+      "report_blockers": true,
+      "retry_policy": {
+        "max_attempts": 3,
+        "require_error_analysis_before_retry": true,
+        "prevent_identical_retries": true,
+        "preserve_attempt_history": true
+      }
+    }
+  },
+  "output": {
+    "format": "json",
+    "required_fields": {
+      "status": "completed",
+      "summary": "{{implementation_summary}}",
+      "modified_files": [
+        {
+          "path": "{{modified_file_path}}",
+          "change": "{{file_change_description}}"
+        }
+      ],
+      "acceptance_criteria_results": [
+        {
+          "criterion_id": "AC-001",
+          "status": "not_verified",
+          "evidence": "{{verification_evidence}}"
+        }
+      ],
+      "validation_results": [
+        {
+          "command": "{{executed_command}}",
+          "status": "not_executed",
+          "exit_code": null,
+          "details": "{{execution_details}}"
+        }
+      ],
+      "unresolved_issues": [
+        "{{unresolved_issue}}"
+      ],
+      "human_intervention": {
+        "required": false,
+        "reason": null,
+        "action_required": null,
+        "resume_condition": null
+      },
+      "execution_metadata": {
+        "attempt_count": 0,
+        "started_at": null,
+        "completed_at": null,
+        "base_commit": null,
+        "completion_commit": null,
+        "branch": null
+      }
+    },
+    "reporting_rules": [
+      "Return valid JSON without additional Markdown formatting.",
+      "Report only changes and results supported by actual execution evidence.",
+      "Never claim that a command, build, or test succeeded unless it was executed successfully.",
+      "Distinguish completed, blocked, and failed execution.",
+      "Report every failed or unexecuted required validation.",
+      "Identify pre-existing failures separately from implementation failures.",
+      "Include evidence for every acceptance criterion.",
+      "Do not omit unresolved issues.",
+      "Do not claim completion when mandatory acceptance criteria remain unsatisfied.",
+      "Update execution tracking using actual execution events.",
+      "Preserve execution evidence across retries and resumptions.",
+      "Never fabricate Git commits, timestamps, test results, or modified files.",
+      "Identify human intervention requirements explicitly.",
+      "Return null for unavailable metadata rather than inventing values."
+    ],
+    "status_definitions": {
+      "completed": "All mandatory requirements and acceptance criteria are satisfied, and all required validation checks pass.",
+      "blocked": "Execution cannot be completed because of an unresolved essential ambiguity, unavailable dependency, external blocker, or required human intervention.",
+      "failed": "Implementation or required validation failed and the task cannot be considered complete."
+    }
+  }
+}
