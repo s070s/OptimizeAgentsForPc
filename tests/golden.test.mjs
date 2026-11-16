@@ -67,7 +67,8 @@ function readBlobs(blobIds) {
 function filesUnder(directory) {
   const files = new Map();
   for (const entry of fs.readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || entry.name === RENDERED_MARKER) continue;
+    // The renderer writes its marker only at the top level; a nested file of that name is compared like any other.
+    if (!entry.isFile() || (entry.name === RENDERED_MARKER && entry.parentPath === directory)) continue;
     const filePath = path.join(entry.parentPath, entry.name);
     files.set(path.relative(directory, filePath).split(path.sep).join('/'), fs.readFileSync(filePath));
   }

@@ -112,7 +112,8 @@ export function collectFiles(manifest, rootDir = REPO_DIR) {
       if (claimed.has(installedPath)) {
         throw new RenderError(`${layer}: ${claimed.get(installedPath)} and ${relativePath} both install as ${installedPath}`);
       }
-      if (installedPath === RENDERED_MARKER) throw new RenderError(`${layer}: ${relativePath} would install as ${RENDERED_MARKER}, the render marker`);
+      // Case-insensitive: on Windows a ".Rendered" target would be overwritten by the marker.
+      if (installedPath.toLowerCase() === RENDERED_MARKER) throw new RenderError(`${layer}: ${relativePath} would install as ${RENDERED_MARKER}, the render marker`);
       claimed.set(installedPath, relativePath);
       sources.set(installedPath, path.join(layerDir, relativePath));
     }
@@ -189,7 +190,7 @@ function prepareOutput(outputDir) {
   if (!fs.statSync(outputDir).isDirectory()) throw new RenderError(`${outputDir} exists and is not a folder`);
   if (fs.readdirSync(outputDir).length === 0) return;
   if (!fs.existsSync(path.join(outputDir, RENDERED_MARKER))) {
-    throw new RenderError(`${outputDir} is not empty and has no ${RENDERED_MARKER} marker from a previous render: not replacing it`);
+    throw new RenderError(`${outputDir} is not empty and has no ${RENDERED_MARKER} marker from a previous render: not replacing it (a render made before the marker existed: delete that folder once)`);
   }
   if (!isIgnoredInRepo(outputDir)) {
     throw new RenderError(`${outputDir} is not empty and not a git-ignored folder of this repo: not replacing it`);
