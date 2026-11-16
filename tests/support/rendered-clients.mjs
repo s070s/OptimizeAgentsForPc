@@ -24,6 +24,24 @@ function readClientJson(treeDir) {
   return JSON.parse(fs.readFileSync(path.join(treeDir, 'hooks', 'cc', 'client.json'), 'utf8'));
 }
 
+// A new scratch folder to use as the hooks' TEMP, so their logs and state never reach the real %TEMP%\<client>;
+// removed when the test file's tests are done.
+export function makeScratchTemp(prefix) {
+  const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, `${prefix}-`));
+  after(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }));
+  return folder;
+}
+
+// The test's environment with TEMP and TMP pointed at tempRoot and `changes` applied (a null value unsets the variable).
+export function hookEnvironment(tempRoot, changes = {}) {
+  const environment = { ...process.env };
+  for (const [name, value] of Object.entries({ TEMP: tempRoot, TMP: tempRoot, ...changes })) {
+    for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
+    if (value !== null) environment[name] = value;
+  }
+  return environment;
+}
+
 // Renders the given clients into one new scratch folder, removed when the test file's tests are done.
 export function renderClients(ids) {
   const root = path.join(SCRATCH_BASE, `test-render-${crypto.randomBytes(6).toString('hex')}`);

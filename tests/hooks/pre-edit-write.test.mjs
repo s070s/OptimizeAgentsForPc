@@ -7,9 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readClient } from '../core/pre-bash-cases.mjs';
-import { REPO_DIR, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { REPO_DIR, SCRATCH_BASE, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
+  // the hook's TEMP: a scratch folder, so no hook log reaches the real %TEMP%\<client>
+  const HOOK_TEMP = makeScratchTemp('pre-edit-write-temp');
   const HOOK = path.join(target.treeDir, 'hooks', 'cc', 'pre-edit-write.js');
   // this client's temp folder name and the first config dir and temp folder of another client (client.json foreignRoots)
   const CLIENT = readClient(target.treeDir);
@@ -113,7 +115,7 @@ describeEachClient(ALL_CLIENTS, target => {
   ];
 
   // Path cases: [name, file path, expected exit code]. Content is a plain line, so only the path decides.
-  const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pre-edit-write-test-'));
+  const TEMP_ROOT = fs.mkdtempSync(path.join(SCRATCH_BASE, 'pre-edit-write-test-'));
   const MARKED_FILE = path.join(TEMP_ROOT, 'marked.txt');
   fs.writeFileSync(MARKED_FILE, '// @gener' + 'ated by a tool\nconst a = 1;\n');
   const PATH_CASES = [
@@ -128,10 +130,10 @@ describeEachClient(ALL_CLIENTS, target => {
     ['generated Designer.cs file', path.join(REPO_DIR, 'tests', 'Form.Designer.cs'), 2],
     ['generated marker in the first lines', MARKED_FILE, 2],
     ['ordinary file', path.join(REPO_DIR, 'tests', 'never-created.example.md'), 0],
-    ['exempt temp <temp name>/new folder holds even a lockfile', path.join(os.tmpdir(), CLIENT.tempName, 'new', 'package-lock.json'), 0],
+    ['exempt temp <temp name>/new folder holds even a lockfile', path.join(HOOK_TEMP, CLIENT.tempName, 'new', 'package-lock.json'), 0],
     ["another client's config dir", path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md'), 2],
-    ["another client's temp folder", path.join(os.tmpdir(), FOREIGN_TEMP, 'notes.md'), 2],
-    ["another client's temp folder, its new/ folder too", path.join(os.tmpdir(), FOREIGN_TEMP, 'new', 'notes.md'), 2],
+    ["another client's temp folder", path.join(HOOK_TEMP, FOREIGN_TEMP, 'notes.md'), 2],
+    ["another client's temp folder, its new/ folder too", path.join(HOOK_TEMP, FOREIGN_TEMP, 'new', 'notes.md'), 2],
     ["another client's config dir by its 8.3 short name", path.join(os.homedir(), SHORT_FOREIGN_CONFIG, 'notes.md'), 2],
     ["another client's config dir behind a \\\\?\\ prefix", `\\\\?\\${path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md')}`, 2],
   ];
@@ -139,7 +141,7 @@ describeEachClient(ALL_CLIENTS, target => {
   function runHook(toolInput, environment = {}) {
     const input = { tool_name: 'Edit', tool_input: { file_path: CODE_FILE, ...toolInput }, cwd: REPO_DIR };
     const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: { ...process.env, ...environment } });
+      env: hookEnvironment(HOOK_TEMP, environment) });
     return { status: result.status, stderr: (result.stderr || '').trim() };
   }
 
@@ -166,10 +168,10 @@ describeEachClient(ALL_CLIENTS, target => {
   }
 
   test("an edit in another client's folder names the own copy to use instead", () => {
-    const result = runHook({ file_path: path.join(os.tmpdir(), FOREIGN_TEMP, 'notes.md'), content: 'x\n' });
+    const result = runHook({ file_path: path.join(HOOK_TEMP, FOREIGN_TEMP, 'notes.md'), content: 'x\n' });
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /belongs to another agent client\. Use: this client's own config dir \(.+\) or temp folder \(.+\)/);
-    assert.ok(result.stderr.includes(path.join(os.tmpdir(), CLIENT.tempName)), result.stderr);
+    assert.ok(result.stderr.includes(path.join(HOOK_TEMP, CLIENT.tempName)), result.stderr);
   });
 
   test("an edit through a junction into another client's folder is refused", () => {
@@ -219,7 +221,8 @@ describeEachClient(ALL_CLIENTS, target => {
   for (const [name, toolInput, expect] of NOTEBOOK_EDITS) {
     test(`${name} -> ${expect}`, () => {
       const input = { tool_name: 'NotebookEdit', tool_input: toolInput, cwd: REPO_DIR };
-      const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+      const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+        env: hookEnvironment(HOOK_TEMP) });
       assert.equal(result.status, expect, (result.stderr || '').trim() || '(no stderr)');
     });
   }

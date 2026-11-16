@@ -1,16 +1,29 @@
 // Render check: every client's tree is built fresh from core/ and clients/<client>/ by tools/render.mjs, never kept
 // in the repo, so each test run checks the render the installer would copy. For each client, two renders into
 // <scratch>/test-render-<random>/ are equal byte for byte (the render is deterministic), and a render holds exactly
-// the installed paths its manifest's layers, targets and excludes name, with every {{agents:<slot>}} marker filled.
+// the installed paths of tests/render-fresh/<client>.paths.txt (a committed list, changed on purpose), copies only
+// git-tracked sources and has every {{agents:<slot>}} marker filled.
 // The behaviour suites (tests/hooks, tests/scripts, tests/skills, tests/<client>) run against these renders.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { RENDERED_MARKER, collectFiles, readManifest } from '../tools/render.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { REPO_DIR, RENDERED_MARKER, collectFiles, readManifest } from '../tools/render.mjs';
 import { ALL_CLIENTS, renderClients } from './support/rendered-clients.mjs';
 
 const UNFILLED_MARKER = '{{agents:';
+const PATH_LISTS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'render-fresh');
+const GIT_TIMEOUT_MS = 30000;
+
+// Repo-relative paths (forward slashes) git tracks, read once.
+function trackedFiles() {
+  const listing = spawnSync('git', ['-C', REPO_DIR, 'ls-files', '-z'], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  assert.equal(listing.status, 0, `git ls-files failed: ${listing.stderr}`);
+  return new Set(listing.stdout.split('\0').filter(line => line !== ''));
+}
+const TRACKED_FILES = trackedFiles();
 
 // Installed path (forward slashes) -> bytes of every file of a render, its marker left out.
 function filesUnder(directory) {
@@ -48,10 +61,26 @@ for (const [index, first] of FIRST_RENDERS.entries()) {
     assert.deepEqual(problems, [], `${problems.length} differing paths:\n${problems.join('\n')}`);
   });
 
-  test(`render: the ${client} render holds exactly the paths of its manifest, every slot filled`, () => {
+  test(`render: the ${client} render holds exactly the paths of tests/render-fresh/${client}.paths.txt`, () => {
+    const listFile = path.join(PATH_LISTS_DIR, `${client}.paths.txt`);
+    const expected = fs.readFileSync(listFile, 'utf8').split('\n').filter(line => line !== '').sort();
+    const actual = [...filesUnder(first.treeDir).keys()].sort();
+    const added = actual.filter(filePath => !expected.includes(filePath));
+    const missing = expected.filter(filePath => !actual.includes(filePath));
+    assert.deepEqual({ added, missing }, { added: [], missing: [] },
+      `added to the render: ${added.join(', ') || '(none)'}; missing from the render: ${missing.join(', ') || '(none)'}; `
+      + `update tests/render-fresh/${client}.paths.txt on purpose if this change is intended`);
+  });
+
+  test(`render: every source file the ${client} render copies is tracked by git`, () => {
+    const untracked = [...collectFiles(readManifest(client)).values()]
+      .map(sourcePath => path.relative(REPO_DIR, sourcePath).split(path.sep).join('/'))
+      .filter(relativePath => !TRACKED_FILES.has(relativePath));
+    assert.deepEqual(untracked, [], `untracked sources: ${untracked.join(', ')}`);
+  });
+
+  test(`render: the ${client} render has every slot filled`, () => {
     const rendered = filesUnder(first.treeDir);
-    const planned = [...collectFiles(readManifest(client)).keys()].sort();
-    assert.deepEqual([...rendered.keys()].sort(), planned);
     const unfilled = [...rendered].filter(([, bytes]) => bytes.includes(UNFILLED_MARKER)).map(([filePath]) => filePath);
     assert.deepEqual(unfilled, [], `files with an unfilled ${UNFILLED_MARKER} marker`);
   });

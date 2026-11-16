@@ -1,6 +1,8 @@
 // Runs every case in tests/core/pre-bash.cases.json through hooks/cc/pre-bash.js and checks its exit code and output.
-// It runs against the scratch render of each client whose guards read Bash as POSIX shell (claude, opencode);
-// the copilot and codex adapter tests run the PowerShell cases.
+// The cases run against the scratch render of each client whose guards read Bash as POSIX shell (claude, opencode);
+// the copilot and codex adapter tests run the PowerShell cases. The hook-body tests (size cap, hang inputs, bracket
+// depth, broken shell-policy.json) run against every client, their shell commands in that client's dialect.
+// The hooks run with TEMP and TMP pointed at a scratch folder, never the real %TEMP%\<client>.
 // expect: 0 = allowed, 2 = blocked, "ask" = allowed with a confirmation request, "deny" = refused by a permission
 // decision (plan mode), "silent" = allowed with no output.
 // Optional: reason = text the block message (or the confirmation reason) must contain, so the case proves which rule
@@ -10,24 +12,20 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
-import { REPO_DIR, BASH_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
-describeEachClient(BASH_CLIENTS, target => {
+const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
+const HOOK_TIMEOUT_MS = 10000;
+// the hooks' TEMP: a scratch folder, so no hook log reaches the real %TEMP%\<client>
+const TEMP_ROOT = makeScratchTemp('pre-bash-temp');
+
+// The helpers that run one rendered client's pre-bash hook and check what it did.
+function createHarness(target) {
   const TREE_DIR = target.treeDir;
   const HOOK = path.join(TREE_DIR, 'hooks', 'cc', 'pre-bash.js');
-  // one cases file for every client, its placeholders filled in for this client's tree
-  const CASES = loadCases();
-  const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
-  const HOOK_TIMEOUT_MS = 10000;
-  const TIMING_RUNS = 5;
-  // whole node start-up is timed
-  const TIMING_LIMIT_MS = 200;
-  const TIMING_COMMAND_BYTES = 5000;
-
-  const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR);
+  const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR, TEMP_ROOT);
   const TEMP_NAME = PLACEHOLDERS['@@TEMP_NAME@@'];
 
   // The command with its @@NAME@@ placeholders filled in; null when one has no value on this machine.
@@ -43,19 +41,8 @@ describeEachClient(BASH_CLIENTS, target => {
       permission_mode: options.mode || 'default',
     };
     const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: hookEnvironment(options.env) });
+      env: hookEnvironment(TEMP_ROOT, options.env) });
     return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
-  }
-
-  // The test's environment with `changes` applied (a null value unsets the variable).
-  function hookEnvironment(changes) {
-    if (!changes) return process.env;
-    const environment = { ...process.env };
-    for (const [name, value] of Object.entries(changes)) {
-      for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
-      if (value !== null) environment[name] = value;
-    }
-    return environment;
   }
 
   function hookOutput(stdout) {
@@ -86,6 +73,19 @@ describeEachClient(BASH_CLIENTS, target => {
       if (expect === 0) assert.notEqual(permissionDecision(result.stdout), 'ask', details);
     }
   }
+
+  return { HOOK, TEMP_NAME, resolveCommand, runHook, checkResult };
+}
+
+describeEachClient(BASH_CLIENTS, target => {
+  const TREE_DIR = target.treeDir;
+  const { TEMP_NAME, resolveCommand, runHook, checkResult } = createHarness(target);
+  // one cases file for every client, its placeholders filled in for this client's tree
+  const CASES = loadCases();
+  const TIMING_RUNS = 5;
+  // whole node start-up is timed
+  const TIMING_LIMIT_MS = 200;
+  const TIMING_COMMAND_BYTES = 5000;
 
   // Every foreignRoots entry of this client, generated from its client.json (tests/core/pre-bash-cases.mjs).
   for (const testCase of foreignRootCases(TREE_DIR)) {
@@ -170,6 +170,15 @@ describeEachClient(BASH_CLIENTS, target => {
     });
   }
 
+});
+
+describeEachClient(ALL_CLIENTS, target => {
+  const { HOOK, TEMP_NAME, runHook, checkResult } = createHarness(target);
+  // the command form per shell dialect: 'tool-name' (claude, opencode) reads a Bash tool call as POSIX shell
+  const POWERSHELL = target.client.shellDialect === 'powershell';
+  const FIND_COMMAND = POWERSHELL ? 'cd x; Get-ChildItem -Recurse' : 'cd x && find .';
+  const FIND_REASON = POWERSHELL ? 'Get-ChildItem -Recurse is blocked' : 'find is blocked';
+
   test('a command over the size cap is blocked rather than risk a timeout', () => {
     // harmless commands only, so the block can come from the cap alone
     const command = 'echo x; '.repeat(9000);
@@ -204,9 +213,9 @@ describeEachClient(BASH_CLIENTS, target => {
     assert.match(result.stderr, /too deep to check/);
   });
 
-  // A copy of the hooks folder in <tmp>/<temp name>/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).
+  // A copy of the hooks folder in <scratch temp>/<temp name>/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).
   function hooksWithPolicy(edit) {
-    const folder = path.join(os.tmpdir(), TEMP_NAME, `test-${crypto.randomBytes(6).toString('hex')}`);
+    const folder = path.join(TEMP_ROOT, TEMP_NAME, `test-${crypto.randomBytes(6).toString('hex')}`);
     fs.cpSync(path.dirname(HOOK), folder, { recursive: true });
     const policyFile = path.join(folder, 'shell-policy.json');
     const content = edit(fs.readFileSync(policyFile, 'utf8'));
@@ -238,7 +247,7 @@ describeEachClient(BASH_CLIENTS, target => {
   for (const [label, edit] of BROKEN_POLICIES) {
     test(`a ${label} shell-policy.json: every block still runs and every command needs confirmation`, () => {
       withPolicy(edit, hook => {
-        checkResult(runHook('cd x && find .', { hook }), 2, 'find is blocked');
+        checkResult(runHook(FIND_COMMAND, { hook }), 2, FIND_REASON);
         checkResult(runHook('ls; git reset --hard', { hook }), 2, 'never discard changes');
         checkResult(runHook('echo x', { hook }), 'ask', POLICY_UNREADABLE);
         checkResult(runHook('echo x', { hook, mode: 'plan' }), 'deny', POLICY_UNREADABLE);
@@ -249,7 +258,7 @@ describeEachClient(BASH_CLIENTS, target => {
 
   test('a shell-policy.json with a BOM is read as usual', () => {
     withPolicy(text => `\uFEFF${text}`, hook => {
-      checkResult(runHook('cd x && find .', { hook }), 2, 'find is blocked');
+      checkResult(runHook(FIND_COMMAND, { hook }), 2, FIND_REASON);
       checkResult(runHook('echo x', { hook }), 'silent');
       checkResult(runHook('git push', { hook }), 'ask', 'git push');
     });

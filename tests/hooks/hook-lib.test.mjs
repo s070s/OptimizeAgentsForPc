@@ -7,7 +7,6 @@ import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
 
@@ -18,7 +17,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const RUN_TIMEOUT_MS = 30000;
 
   test('run() hands a .cmd tool its arguments unchanged, % and spaces included', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-lib-test-'));
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-test-'));
     try {
       const tool = path.join(folder, 'echo-args.cmd');
       fs.writeFileSync(tool, `@"${process.execPath}" -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n`);

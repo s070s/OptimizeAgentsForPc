@@ -12,7 +12,7 @@ Approved plan: `~/.claude/plans/i-want-to-make-dreamy-pearl.md` on the owner's P
 - tests: `pre-bash.cases.json` identical in both (698 cases: 520 Bash, 178 PowerShell, 48 `ask`); 12 test files differ only in path constants and env names; bootstrap/sync/repo tests really differ; B only `guard-core`, `modes`; A only `permission-modes`, `replay-pre-bash.mjs`.
 
 ## Render model
-- Documents (skills, rules, agents, scripts, native configs): one body in `core/`, client wording via named slots filled from `clients/<c>/phrases.json`; the render was byte-identical to the legacy trees until T16 (golden test against the T0 merge-commit blobs); since T16 `tests/render-fresh.test.mjs` checks that two renders are equal and that a render holds exactly the paths of its manifest, every slot filled.
+- Documents (skills, rules, agents, scripts, native configs): one body in `core/`, client wording via named slots filled from `clients/<c>/phrases.json`; the render was byte-identical to the legacy trees until T16 (golden test against the T0 merge-commit blobs); since T16 `tests/render-fresh.test.mjs` checks that two renders are equal, that a render copies only git-tracked sources and holds exactly the paths of the committed list `tests/render-fresh/<client>.paths.txt`, every slot filled.
 - Hooks: no tokens inside JS (core must run and be testable). Hooks read `<cfg>/hooks/cc/client.json` at runtime. Equivalence is proved by running the behaviour tests (698 cases + hook tests) against every rendered client.
 - Sequence: golden test first while the 8 hooks and the 5 logic files are still per-client overlay copies; convert them in later commits under the behaviour tests.
 

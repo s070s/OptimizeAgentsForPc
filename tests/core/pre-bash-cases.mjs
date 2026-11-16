@@ -64,9 +64,10 @@ function foreignConfigValues(relative) {
 }
 
 // Placeholder -> value for the client rendered in treeDir; a placeholder without a value on this machine is left out.
-export function placeholderValues(treeDir, repoDir) {
+// tempRoot = the TEMP folder the hook runs with (default: this process's).
+export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
   const client = readClient(treeDir);
-  const tempDir = path.join(os.tmpdir(), client.tempName);
+  const tempDir = path.join(tempRoot, client.tempName);
   const foreignConfig = homeRelative(client.foreignRoots);
   const values = {
     '@@TEMP_NAME@@': client.tempName,

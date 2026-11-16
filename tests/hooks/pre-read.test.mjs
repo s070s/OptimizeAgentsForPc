@@ -7,17 +7,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readClient } from '../core/pre-bash-cases.mjs';
-import { REPO_DIR, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { REPO_DIR, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
   const TREE_DIR = target.treeDir;
+  // the hook's TEMP: a scratch folder, so no hook log reaches the real %TEMP%\<client>
+  const TEMP_ROOT = makeScratchTemp('pre-read-temp');
   const HOOK = path.join(TREE_DIR, 'hooks', 'cc', 'pre-read.js');
   const CLIENT = readClient(TREE_DIR);
   const HOOK_TIMEOUT_MS = 10000;
   const REFUSAL = /^hook pre-read: .* belongs to another agent client\. Use: this client's own config dir/;
   // another client's config dir below the home folder and its temp folder (the first such foreignRoots entries)
   const FOREIGN_CONFIG = path.join(os.homedir(), ...CLIENT.foreignRoots.find(root => root.startsWith('~/')).slice(2).split('/'));
-  const FOREIGN_TEMP = path.join(os.tmpdir(), CLIENT.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length));
+  const FOREIGN_TEMP = path.join(TEMP_ROOT, CLIENT.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length));
   const forward = text => text.replace(/\\/g, '/');
   // that config dir with its first name as * (.claude -> *, .config/opencode -> */opencode): the file tools' globs match
   // dot-names
@@ -27,7 +29,8 @@ describeEachClient(ALL_CLIENTS, target => {
 
   function runHook(toolName, toolInput, cwd = REPO_DIR) {
     const input = { tool_name: toolName, tool_input: toolInput, cwd };
-    const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+    const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+      env: hookEnvironment(TEMP_ROOT) });
     return { status: result.status, stderr: (result.stderr || '').trim() };
   }
 
@@ -43,7 +46,7 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep in another client\'s folder', 'Grep', { pattern: 'x', path: FOREIGN_TEMP }, null, 2],
     ['Read of a project file', 'Read', { file_path: path.join(REPO_DIR, 'README.md') }, null, 0],
     ['Read of a relative project file', 'Read', { file_path: 'README.md' }, null, 0],
-    ['Read of the own temp folder', 'Read', { file_path: path.join(os.tmpdir(), CLIENT.tempName, 'x.txt') }, null, 0],
+    ['Read of the own temp folder', 'Read', { file_path: path.join(TEMP_ROOT, CLIENT.tempName, 'x.txt') }, null, 0],
     ['Read of a folder named like the root plus a suffix', 'Read', { file_path: `${FOREIGN_CONFIG}-old${path.sep}x` }, null, 0],
     ['Grep whose pattern is the folder\'s path (a pattern is text)', 'Grep', { pattern: forward(FOREIGN_CONFIG), path: REPO_DIR }, null, 0],
     ['Glob of project files', 'Glob', { pattern: '**/*.md' }, null, 0],
@@ -54,7 +57,7 @@ describeEachClient(ALL_CLIENTS, target => {
       FOREIGN_CONFIG_PARENT === os.homedir() ? 0 : 2],
     ['Glob whose * matches a dot-name folder', 'Glob', { pattern: `${FOREIGN_CONFIG_FIRST_GLOB}/settings.json`, path: os.homedir() }, null, 2],
     ['Grep in the home folder (a home-wide search is allowed)', 'Grep', { pattern: 'x', path: os.homedir() }, null, 0],
-    ['Grep in the own temp folder', 'Grep', { pattern: 'x', path: path.join(os.tmpdir(), CLIENT.tempName) }, null, 0],
+    ['Grep in the own temp folder', 'Grep', { pattern: 'x', path: path.join(TEMP_ROOT, CLIENT.tempName) }, null, 0],
     ['Glob of project files one folder down', 'Glob', { pattern: '*/*.md', path: REPO_DIR }, null, 0],
   ];
 

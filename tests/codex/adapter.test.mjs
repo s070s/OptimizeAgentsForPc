@@ -378,7 +378,7 @@ for (const [id, commands] of Object.entries(POWERSHELL_ASKS)) {
   });
 }
 
-const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR);
+const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR, TEMP_DIR);
 const CASES = loadCases();
 
 test('every ask case of pre-bash.cases.json reaches Codex\'s prompt or is refused with the ask hint in the codex render', () => {
