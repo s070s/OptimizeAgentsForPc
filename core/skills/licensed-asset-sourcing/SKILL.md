@@ -1,6 +1,6 @@
 ---
 name: licensed-asset-sourcing
-description: Use when replacing placeholder art, audio, fonts, icons, models or photos with third-party assets, choosing CC0 or open-licensed ones, or building an asset manifest or credits list. Not for original art or npm/pip licenses.
+description: Use when replacing placeholder art, audio, fonts, icons, models or photos with third-party assets (CC0 or open-licensed), or building a credits list. Not for original art or npm/pip licenses.
 ---
 
 # Licensed asset sourcing

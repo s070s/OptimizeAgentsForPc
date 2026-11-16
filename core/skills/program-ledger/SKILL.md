@@ -1,6 +1,6 @@
 ---
 name: program-ledger
-description: Use when work spans several sessions, compactions or days (multi-batch program, audit-driven fix campaign), on resume, progress?, hand off, or at session start when a ledger may exist. Not for one sitting's plan.
+description: Use when work spans several sessions, compactions or days (multi-batch program, fix campaign), on resume, progress?, hand off, or at session start when a ledger may exist. Not for one sitting's plan.
 ---
 
 # Program ledger

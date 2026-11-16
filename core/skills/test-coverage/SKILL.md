@@ -1,6 +1,6 @@
 ---
 name: test-coverage
-description: "Measure a project's test coverage, add tests for uncovered behavior-critical code and check test quality with mutation testing. Use when asked to improve coverage, add missing tests or find weak tests."
+description: "Measure test coverage, add tests for uncovered critical code and check test quality with mutation testing. Use to improve coverage, add missing tests or find weak tests."
 ---
 
 Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Output goes to

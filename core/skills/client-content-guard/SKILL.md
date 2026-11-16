@@ -1,6 +1,6 @@
 ---
 name: client-content-guard
-description: Use when a task would change what a paying client's live site says or shows (texts, photos, settings, colours, fonts), or test its contact form. Not for deploys (visual-safe-deploy) or reports (owner-report).
+description: Use when a task would change what a paying client's live site says or shows (texts, photos, settings, fonts), or test its contact form. Not for deploys (visual-safe-deploy) or reports (owner-report).
 ---
 
 # Client content guard

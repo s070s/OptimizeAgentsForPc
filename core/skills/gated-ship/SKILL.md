@@ -1,6 +1,6 @@
 ---
 name: gated-ship
-description: Use when finished work should land on a remote branch (merge and push, ship it, land the helpers' branches) or CI failed after a push with a known flaky error. Not for live client site deploys (visual-safe-deploy).
+description: Use when finished work should land on a remote branch (merge and push, ship it) or CI failed after a push with a known flaky error. Not for live site deploys (visual-safe-deploy).
 ---
 
 # Gated ship

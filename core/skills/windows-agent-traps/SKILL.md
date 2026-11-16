@@ -1,6 +1,6 @@
 ---
 name: windows-agent-traps
-description: Use when running shell commands, scripted edits, git or process management on Windows (Git Bash, PowerShell, cmd) - heredocs, encoding, line endings, paths, killing processes. Not for Node/npm env problems (windows-dev-env).
+description: Use when running shell commands, scripted edits, git or processes on Windows (Git Bash, PowerShell, cmd) - heredocs, encoding, line endings, paths. Not for Node/npm (windows-dev-env).
 ---
 
 # Windows agent traps

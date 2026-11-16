@@ -1,6 +1,6 @@
 ---
 name: worktree-item-pipeline
-description: Use when several independent items (bugs, plan items, fix batches) should be built in parallel, each in its own git worktree, reviewed adversarially and merged as approved. Not for one change on one branch (git-gh) or parallel-helpers.
+description: Use when several independent items (bugs, plan items) are built in parallel, each in its own git worktree, reviewed and merged as approved. Not for one branch (git-gh) or parallel-helpers.
 ---
 
 # Worktree item pipeline

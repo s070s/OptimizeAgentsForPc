@@ -16,6 +16,94 @@
     "skills/fresh-pc-setup/inventory.json": {
       "sha256": "eae8080f7e7bcc9292f5ce58e22863d36621e12416728989642683a81f1da387",
       "reason": "optional group reverse-engineering (tools of the re-* skills); mitmproxy, wireshark and 7zip join it"
+    },
+    "skills/audit-swarm-to-fix-batches/SKILL.md": {
+      "sha256": "49a85234941b660436dc091522f59a87f2a64176d9ec76d7f7a886020989bb1d",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/automation-pacing/SKILL.md": {
+      "sha256": "a6f91d0c3bbca1f424a5c05b67566f088ca7688acf4f696a54236d2c1fa4a129",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/client-content-guard/SKILL.md": {
+      "sha256": "d14f72adf6181a0164787f5424e7eba00d7aa7cfae16d74d0cd309e5dbc6448f",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/flake-triage/SKILL.md": {
+      "sha256": "38a2519ee6934ff9be7c47804d8469334a304a33f201d9075fcb8661ac792c0e",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/fresh-pc-setup/SKILL.md": {
+      "sha256": "b5fc3f83f5b5c2876243dc36838f4e2287e3f8cc6b97f056bc7ad180793756dc",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/gate-and-ci-verdict/SKILL.md": {
+      "sha256": "d8b7a82b11d5795118921a52b48b5d75320308885c052e16c16295709543fd76",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/gated-ship/SKILL.md": {
+      "sha256": "c3bc8b0b262ca150646892756aace15dd30b46664b83709fd6fd8745f3d0e466",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/licensed-asset-sourcing/SKILL.md": {
+      "sha256": "ab561995b069274be9936cc6ed574d2d61586501895727955034dd2833a89609",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/optimize-performance/SKILL.md": {
+      "sha256": "b9e6f77ab4ad25c0bc81aa210378d4c10355d22b0177999a0488f7f0c95fe392",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/owner-report/SKILL.md": {
+      "sha256": "1f63c5c1f414df6a40a84f75ffd4f4e18ed9296c403de19ff6f6271ad4d49fd8",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/parallel-helpers/SKILL.md": {
+      "sha256": "7c51331a5ed6f44ed22516d83423fafd75b45223eec4ca83e22ed07191fca85c",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/program-ledger/SKILL.md": {
+      "sha256": "97f41bef6ec68e146a790a0aff71bdece367bad7cc2bac361523831fc772bed9",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/session-closeout/SKILL.md": {
+      "sha256": "93742dc2cbd820a25cb1b2de5ce319b9b917c9761f1e2df0049737d3f013dd4b",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/tech-guides/SKILL.md": {
+      "sha256": "6bbb307b5dc8afbbce4bb6ee5a2e4f62f02b59c03d294e448e7e2744887da513",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/test-coverage/SKILL.md": {
+      "sha256": "e46e0feac974ca4cce330e62d454982466878a6de1b2059f4b615eaa5ed127b7",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/usage-pacing-and-stable-stop/SKILL.md": {
+      "sha256": "2adf321823e00138f4159db92a495442a1dc5e027a60d8dcd404cdd25b472ccc",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/visual-safe-deploy/SKILL.md": {
+      "sha256": "7a036ab8cc88af9a2ae6ffc485e106859a608067f23526b31e94cea253f3e298",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/web-quality-audit/SKILL.md": {
+      "sha256": "8b45b0e6cc09f9c8a7297ac6d64fdef3257d3d325ffb58323f3d00f46dab6a33",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/windows-agent-traps/SKILL.md": {
+      "sha256": "ec3dd73f0b1d638881543fa48d2538006ccc3ffbdcdc97f534db484fb70609e3",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/windows-dev-env/SKILL.md": {
+      "sha256": "154aa195330b5e1e6f9f5880f04a5f585c3db1ca7da5a34f7529adae5ed73fb3",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/wired-one-end-hunter/SKILL.md": {
+      "sha256": "69578f9468d70d62cf92471efe02cd7ce2635b64ba38522da981d5f589be3b39",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "skills/worktree-item-pipeline/SKILL.md": {
+      "sha256": "aaa6eab342de1846b3c313210c33b36f460321e836adeadb4ea50d43d06d161e",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
     }
   },
   "addedPaths": [

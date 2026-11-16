@@ -1,6 +1,6 @@
 ---
 name: parallel-helpers
-description: Use when one big job (fix all 31 audit findings, a plan naming several helpers) should be split among Agent helpers working at once in one repo. Load before opening the findings list. Not for worktree-item-pipeline.
+description: Use when one big job (all audit findings, a plan naming several helpers) is split among Agent helpers working at once in one repo. Load before opening the findings. Not for worktree-item-pipeline.
 ---
 
 # Parallel helpers

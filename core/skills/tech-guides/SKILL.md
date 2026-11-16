@@ -1,6 +1,6 @@
 ---
 name: tech-guides
-description: "Objective rules per tech: correctness, performance, security, errors by severity, bad practices, edge cases (databases, data science, .NET, Python, web, low level, shell, games). Use before writing, reviewing or debugging code in a listed tech."
+description: "Rules per tech: correctness, performance, security, errors, bad practices, edge cases (databases, data science, .NET, Python, web, low level, shell, games). Use before writing or reviewing code in a listed tech."
 ---
 
 Read only the guides for the techs the task touches, plus the cross-cutting guides they link. Each rule is objective

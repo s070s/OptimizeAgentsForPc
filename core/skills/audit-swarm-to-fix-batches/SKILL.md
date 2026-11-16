@@ -1,6 +1,6 @@
 ---
 name: audit-swarm-to-fix-batches
-description: Use to audit a whole codebase or release candidate, verify a 'no known bugs' claim, triage many findings, or turn an issue list into ordered fix work. Not for one diff (code-review) or one bug (debug-protocol).
+description: Use to audit a whole codebase or release candidate, verify a 'no known bugs' claim, or triage many findings into ordered fixes. Not for one diff (code-review) or bug (debug-protocol).
 ---
 
 # Audit swarm to fix batches
