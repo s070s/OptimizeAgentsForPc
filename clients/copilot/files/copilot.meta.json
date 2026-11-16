@@ -1,4 +1,5 @@
 {
+  "secretSettingKeys": [],
   "secretConfigKeys": [],
   "tokens": {
     "<CFG>": "config dir with forward slashes",

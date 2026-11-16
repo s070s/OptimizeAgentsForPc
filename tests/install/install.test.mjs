@@ -34,7 +34,7 @@ test('install dry run on an empty home: every step runs, lists what it would cre
   assert.match(result.output, /would create: /);
   assert.match(result.output, /dry-run: claude plugin install /);
   assert.match(result.output, /dry-run: winget install -e --id /);
-  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, selection: {} }, 'a dry run writes nothing');
+  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, selection: {} }, 'a dry run writes nothing');
   assert.ok(!fs.existsSync(path.join(layout.temp, 'OptimizeAgentsForPc')), 'the staging folder is removed');
 });
 
@@ -122,7 +122,7 @@ test('each client manifest\'s install.tempName is the last part of its phrases.j
     assert.equal(tempName, tempText.split(/[\\/]/).at(-1), `clients/${client}`);
     checked.push(client);
   }
-  assert.ok(checked.includes('claude') && checked.includes('opencode'), `checked: ${checked.join(', ')}`);
+  assert.ok(['claude', 'opencode', 'copilot'].every(client => checked.includes(client)), `checked: ${checked.join(', ')}`);
 });
 
 // Both old bootstraps ran on this PC: each client's pc-profile.json holds its own choice (a Claude plugin, an OpenCode
@@ -183,18 +183,18 @@ test('install -Clients all installs every client that has an installer', { skip:
   const layout = newHome(scratchRoot, 'all');
   const result = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials', '-DryRun']);
   assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /^install claude, opencode \(dry run\)/m);
+  assert.match(result.output, /^install claude, opencode, copilot \(dry run\)/m);
+  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, selection: {} }, 'a dry run writes nothing');
 });
 
-test('install refuses Copilot and Codex until their installers exist, and an unknown client, before writing anything', { skip: noPwsh }, () => {
+test('install refuses Codex until its installer exists, and an unknown client, before writing anything', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'refused');
-  for (const [clients, message] of [['copilot', /no installer yet for: copilot \(planned in T10\)/], ['claude,codex', /no installer yet for: codex \(planned in T11\)/],
-    ['cursor', /unknown client\(s\): cursor/]]) {
+  for (const [clients, message] of [['claude,codex', /no installer yet for: codex \(planned in T11\)/], ['cursor', /unknown client\(s\): cursor/]]) {
     const result = runInstall(layout, ['-Clients', clients, '-Set', 'Essentials']);
     assert.notEqual(result.status, 0, result.output);
     assert.match(result.output, message);
   }
-  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, selection: {} });
+  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, selection: {} });
 });
 
 test('install needs -Clients in a non-interactive run', { skip: noPwsh }, () => {

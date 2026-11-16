@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 <#
 .SYNOPSIS
-Installs this repo's agent set-up for one or more clients (Claude Code, OpenCode 2; Copilot and Codex follow).
+Installs this repo's agent set-up for one or more clients (Claude Code, OpenCode 2, GitHub Copilot CLI; Codex follows).
 .DESCRIPTION
 Order: toolkit selection (PC-level) -> toolkit (setup.ps1, once for the PC) -> for each client: render its tree from
 core/ and clients/<client>/files (node tools/render.mjs), copy it into the client's own config dir, merge the
@@ -30,7 +30,8 @@ param(
     [switch]$DryRun,
     # Claude Code: no `claude plugin` calls.
     [switch]$SkipPlugins,
-    # OpenCode: no OpenCode Desktop check or install (-SkipCli and -SkipOpenCode are the old bootstrap names).
+    # OpenCode and Copilot: no check or install of OpenCode Desktop or the Copilot CLI (-SkipCli and -SkipOpenCode
+    # are the old bootstrap names).
     [Alias('SkipOpenCode', 'SkipCli')]
     [switch]$SkipApp,
     # OpenCode: the model (provider/model-id, optionally #variant) and per-agent models (searcher=provider/model,...).
@@ -48,7 +49,7 @@ $RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
 . (Join-Path $RepoDir 'installer\common.ps1')
 
 $KnownClients = @('claude', 'opencode', 'copilot', 'codex')
-$PlannedClients = @{ copilot = 'T10'; codex = 'T11' }
+$PlannedClients = @{ codex = 'T11' }
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()

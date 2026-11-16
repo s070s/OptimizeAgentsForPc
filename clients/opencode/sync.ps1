@@ -1,7 +1,7 @@
 # OpenCode part of sync.ps1 (dot-sourced by it): opencode.json, env.json and opencode.meta.json rebuilt from the live
 # config. Left out: the per-PC keys (model, small_model, provider, providers, enabled_providers, disabled_providers,
 # username, shell and each agent's model and variant) and secret-looking values. Uses sync.ps1's helpers and state:
-# $ConfigDir, ConvertTo-PortableNode, Test-SecretValue, Get-SecretName, Read-RepoLayout, Format-LayoutJson,
+# $ConfigDir, ConvertTo-PortableNode, Clear-TokenValue, Get-SecretName, Read-RepoLayout, Format-LayoutJson,
 # $SlotSentinelPrefix, Read-SyncInventory, ConvertTo-ExportRecord. opencode.json keeps the repo copy's layout and its
 # {{agents:opencode-shell-asks}} line, so a sync that changes nothing leaves the repo file byte for byte as it was.
 
@@ -30,21 +30,6 @@ const readPolicy = () => JSON.parse(withoutBom(fs.readFileSync(policyPath, 'utf8
 const text = JSON.stringify(policyPath ? generators.openCodeShellAsks(readPolicy()) : generators.GENERATORS[process.argv[2]]());
 process.stdout.write(text.replace(/[^ -~]/g, character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
 '@
-
-# Walks a parsed config and removes string values that carry a token, whatever their key; returns the dotted paths.
-function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List[string]]$Removed) {
-    if ($Node -is [System.Collections.IDictionary]) {
-        foreach ($key in @($Node.Keys)) {
-            if ($Node[$key] -is [string]) {
-                if (Test-SecretValue $Node[$key] $false) { $Node.Remove($key); $Removed.Add("$Path.$key".TrimStart('.')) }
-            }
-            else { Clear-TokenValue -Node $Node[$key] -Path "$Path.$key" -Removed $Removed }
-        }
-    }
-    elseif ($Node -is [System.Collections.IList]) {
-        for ($index = 0; $index -lt $Node.Count; $index++) { Clear-TokenValue -Node $Node[$index] -Path "$Path.$index" -Removed $Removed }
-    }
-}
 
 # The server map of an opencode.json: mcp.servers in OpenCode 2, the mcp map itself in OpenCode 1; $null without one.
 function Get-McpServerMap($Config) {
