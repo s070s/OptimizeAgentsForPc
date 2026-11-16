@@ -39,7 +39,7 @@ A part that must change such a repo is not merged or pushed here; finish the res
    there: extend it. Every plan or launch message you write restates the table and pastes this Drift line word for
    word — never "as in scenario N" or "as above" (a helper without its own named worktree and branch ends up in a
    shared checkout; one without the line rebases or waits):
-   `Drift: when main moves or a merge conflicts, the lead aborts the merge and {{agents:parallel-helpers-1}} to run`
+   `Drift: when main moves or a merge conflicts, the lead aborts the merge and {{agents:helper-follow-up}} to run`
    `` `git merge main` in its own branch, keep both sides, rerun its checks and report the new head (never a rebase). ``
 3. Split by **file ownership**, not by topic: two helpers editing the same file = conflicts. Shared files go to one
    owner (default: the UI helper owns text catalogues, the last helper in merge order owns shared docs); others keep
@@ -77,9 +77,9 @@ check it has each line before launching — these are the ones that went missing
 - Create worktrees yourself or let each helper do it:
   `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" add --repo <repo> --name <wt-folder> --branch <branch> --node-modules copy|junction|none`.
   Use `copy` when the helper must build or run a server, `junction` for typecheck/lint/test only.
-- Launch all independent helpers **in one message** ({{agents:parallel-helpers-2}}). Prompt template:
-  `reference.md` → "Helper prompt". {{agents:parallel-helpers-3}} a second,
-  auto-named worktree and the helper {{agents:parallel-helpers-4}}.
+- Launch all independent helpers **in one message** ({{agents:parallel-helpers-1}}). Prompt template:
+  `reference.md` → "Helper prompt". {{agents:parallel-helpers-2}} a second,
+  auto-named worktree and the helper {{agents:parallel-helpers-3}}.
 - Work with no contract that needs other parts' code (e.g. a refactor of files they change) starts after they merge.
 
 ## 4. Review and merge (lead only)
@@ -95,7 +95,7 @@ For each finished helper, in the plan's merge order (none given: producers befor
      later, when the main checkout is idle, `git -C <repo> merge --ff-only origin/main`.
 3. **Conflicts and drift** (the plan's Drift line): hand-resolve only a handful of lines (about 10) in files you
    understand where both sides clearly add. More than that, or a branch that fell behind main: `git merge --abort`
-   and ask the helper ({{agents:parallel-helpers-5}}a fresh helper in the same worktree) to run `git merge main` **in its own
+   and ask the helper ({{agents:parallel-helpers-4}}a fresh helper in the same worktree) to run `git merge main` **in its own
    branch**, resolve keeping both sides and rerun its checks; then merge again `--no-ff`. Never rebase a helper's
    branch or merge it into main with conflicts resolved blind.
 4. **Push only through gated-ship**, after the full check chain + e2e pass on the merged commit. "Merge and push when

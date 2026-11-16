@@ -55,10 +55,10 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    server running in the same checkout or give false e2e failures. Start it from a second, detached checkout of the
    tested commit: `git -C <repo> worktree add --detach "<workspace>\<Repo>-wt-e2e" HEAD`, dependencies per the profile
    (e.g. a real node_modules copy with robocopy, not a junction), then start the profile's server command with that worktree
-   as its working directory {{agents:gated-ship-1}}), never a background
+   as its working directory {{agents:owner-started-server}}), never a background
    shell (a Playwright `webServer` stays allowed); note the server's PID. The gate still runs (chain + e2e) in `--repo`, with `BASE_URL` pointing at
    that server. A `--dry-run` that includes `--e2e` needs the server too; one without `--e2e` does not.
-4. **Run the gate** (long — run it {{agents:gated-ship-2}}):
+4. **Run the gate** (long — run it {{agents:gated-ship-1}}):
    ```
    node "{{agents:skills-dir}}/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" \
      --e2e "<profile e2e command>" --runs <N> --remote origin --branch <branch> --log <scratch>/gate.log
@@ -85,7 +85,7 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    node "{{agents:skills-dir}}/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"] [--timeout <minutes>]
    ```
    (`--repo` here is the GitHub `owner/name`, not the local path.) It watches every workflow of the commit once and
-   reruns a known-flake failure once (never a run already on attempt 2+). Run it {{agents:gated-ship-3}} polling loop,
+   reruns a known-flake failure once (never a run already on attempt 2+). Run it {{agents:gated-ship-2}} polling loop,
    cron or wake-up around it. Judge the result by gate-and-ci-verdict's rule (summary line, duration vs usual).
    `--timeout` is the overall deadline in minutes (default 30); on timeout it prints `CI unchecked: timed out` and
    exits 3, which is not a pass.

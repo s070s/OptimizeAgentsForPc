@@ -4,7 +4,7 @@
     Installs or repairs the standard Windows toolkit. Idempotent: every step skips what is already present.
 .DESCRIPTION
     The tools, their tiers and groups come from ../inventory.json. Always installs the essentials. -Only adds the named
-{{agents:fresh-pc-setup-setup-ps1-1}}
+    groups or tools; without it, the optional tools this PC chose (pc-profile.json in the {{agents:fresh-pc-setup-setup-ps1-1}} config dir, written by
     bootstrap.ps1). A chosen tool brings the runtime it needs. Reference items are listed, never installed.
 .EXAMPLE
     pwsh -NoProfile -NonInteractive -File .\setup.ps1 -DryRun -Only python,hyperfine
@@ -203,7 +203,7 @@ Invoke-Step 'browser-profiles folder' {
     New-Item -ItemType Directory -Force "{{agents:temp}}\browser-profiles" | Out-Null
 }
 
-{{agents:fresh-pc-setup-setup-ps1-4}}
+{{agents:fresh-pc-setup-setup-ps1-3}}
 if ($Failures.Count -gt 0) {
     Write-Output "FAILED STEPS ($($Failures.Count)):"
     $Failures | ForEach-Object { Write-Output "  $_" }

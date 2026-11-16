@@ -36,7 +36,7 @@
 {{agents:fresh-pc-setup-inventory-json-1}}
   ],
   "tools": [
-{{agents:fresh-pc-setup-inventory-json-2}}
+    { "id": "git", "tier": "essential", "kind": "winget", "package": "Git.Git", "groups": ["git-repo"], "why": "version control and Git Bash, which runs the {{agents:fresh-pc-setup-inventory-json-2}} tool" },
     { "id": "pwsh", "tier": "essential", "kind": "winget", "package": "Microsoft.PowerShell", "groups": ["shell-automation"], "why": "PowerShell 7, the default shell and the scripts' runtime" },
     { "id": "gh", "tier": "essential", "kind": "winget", "package": "GitHub.cli", "groups": ["devops"], "why": "GitHub PRs, CI logs and checks" },
     { "id": "ripgrep", "tier": "essential", "kind": "winget", "package": "BurntSushi.ripgrep.MSVC", "groups": ["git-repo"], "why": "content search; the hooks send grep/findstr here" },
@@ -457,7 +457,7 @@
     { "id": "gcov-aflpp", "tier": "optional", "kind": "reference", "groups": ["cpp", "security"], "reason": "gcov (GCC) and AFL++: Linux; use llvm-cov and libFuzzer" },
     { "id": "stryker-js", "tier": "optional", "kind": "reference", "groups": ["javascript", "typescript"], "reason": "StrykerJS is a project dev dependency" },
 
-{{agents:fresh-pc-setup-inventory-json-3}}
+    { "id": "fzf", "tier": "optional", "kind": "winget", "package": "junegunn.fzf", "groups": ["terminal-for-you"], "why": "fuzzy finder, for you {{agents:fresh-pc-setup-inventory-json-3}} may use it only as a filter)" },
     { "id": "bat", "tier": "optional", "kind": "winget", "package": "sharkdp.bat", "groups": ["terminal-for-you"], "why": "file viewer with colours, for you" },
     { "id": "delta", "tier": "optional", "kind": "winget", "package": "dandavison.delta", "groups": ["terminal-for-you"], "why": "readable git diffs, for you (also set as git's pager)" }
   ],

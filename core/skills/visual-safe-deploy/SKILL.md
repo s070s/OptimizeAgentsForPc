@@ -23,7 +23,7 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
 1. **Prepare in a worktree**, never in the production checkout (the profile's worktree command, or
    `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" add … --node-modules copy`). Apply the change
    (or the engine upgrade by the profile's method). Run the project's checks.
-2. **Build** (profile command), then serve the output {{agents:visual-safe-deploy-1}}), never a background shell; the command is:
+2. **Build** (profile command), then serve the output {{agents:owner-started-server}}), never a background shell; the command is:
    `node "{{agents:skills-dir}}/visual-safe-deploy/scripts/serve-static.mjs" --root <out> --port <free port> [--root-redirect /el]`
 3. **Compare** every sitemap page at the profile widths (default 1280 and 390):
    ```
@@ -69,7 +69,7 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
    different, baseline), and any message reports numbers only from runs already done — never "N/N identical" typed
    before the run.
 8. **Wait for live:** `node "{{agents:skills-dir}}/visual-safe-deploy/scripts/wait-live.mjs" --url <live>/build-info.json --expect <sha> [--field commitSha]`
-   ({{agents:visual-safe-deploy-2}}; adds `?x=<time>` to skip edge caches; a short SHA matches the full one; exit 1 on timeout).
+   ({{agents:visual-safe-deploy-1}}; adds `?x=<time>` to skip edge caches; a short SHA matches the full one; exit 1 on timeout).
 9. **Verify live:** rerun page-compare with `--refresh-live` against the same local build, in every mode compared
    before → expect N/N identical (live now equals what you tested). Look at the `--shots` of the changed pages (taken
    GET-only): they must show the approved "after". Do not click on the live site, never submit forms or press

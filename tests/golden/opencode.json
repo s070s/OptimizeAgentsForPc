@@ -1,0 +1,19 @@
+{
+  "commit": "50166dd1cdb1b34504f45a4f89d31825a2735179",
+  "accepted": {
+    "skills/fresh-pc-setup/scripts/inventory.ps1": {
+      "sha256": "1d6b70350452ff22471f74cfcc24b0012c79ba240aa2781ad3dc89ba9ef2d415",
+      "reason": "one body for both clients: names go through Claude's Get-PluginName, which returns an id without \"@\" unchanged"
+    },
+    "skills/fresh-pc-setup/scripts/setup.ps1": {
+      "sha256": "c2bda01422e347439393493cd4edb7c40ff8a41f6d7c24464bc3750a2a541785",
+      "reason": "one body for both clients: the known names go through Get-PluginName, as in the Claude copy"
+    },
+    "skills/optimize-performance/scripts/plan.mjs": {
+      "sha256": "e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c",
+      "reason": "one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has"
+    }
+  },
+  "addedPaths": [],
+  "behaviourTested": []
+}

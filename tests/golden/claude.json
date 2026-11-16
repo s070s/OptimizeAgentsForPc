@@ -1,0 +1,15 @@
+{
+  "commit": "50166dd1cdb1b34504f45a4f89d31825a2735179",
+  "accepted": {
+    "skills/fresh-pc-setup/scripts/inventory.ps1": {
+      "sha256": "7a789ab614bba784bab6130608206c5bff1473489b997c138317da0df6973be2",
+      "reason": "one body for both clients: Get-InventoryItem returns tools, plugins and mcp items, whichever the inventory has"
+    },
+    "skills/optimize-performance/scripts/plan.mjs": {
+      "sha256": "e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c",
+      "reason": "one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has"
+    }
+  },
+  "addedPaths": [],
+  "behaviourTested": []
+}

@@ -251,7 +251,7 @@ async function takeSlot(lockPath, limits) {
 function shellFor(usePwsh, command, gitBash) {
   if (usePwsh) return { program: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', command] };
   // a bare `bash` can resolve to WSL's bash.exe in System32, so prefer a known Git Bash path
-  const candidates = [gitBash, process.env.OPENCODE_GIT_BASH_PATH, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  const candidates = [gitBash, {{agents:git-bash-env}}, DEFAULT_GIT_BASH];
   const bash = candidates.find(candidate => candidate && fs.existsSync(candidate)) || 'bash';
   return { program: bash, args: ['-c', command] };
 }

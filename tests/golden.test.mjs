@@ -1,8 +1,11 @@
 // Golden check: each client rendered by tools/render.mjs into <tmp>/claude/test-<random> must equal, file list and
-// bytes, the installed tree of the T0 merge commit (legacy/<client>-pc/<tree>/ at GOLDEN_COMMIT). The only allowed
-// differences are listed in ACCEPTED_DIFFERENCES: each names the exact new content (SHA-256 of the rendered file) and
-// why it changed, so any other change, or a further change to a listed file, still fails. Every differing path is
-// reported at once.
+// bytes, the installed tree of the T0 merge commit (legacy/<client>-pc/<tree>/ at the commit named in
+// tests/golden/<client>.json). That file also lists the only allowed differences:
+//   accepted        installed path -> { sha256, reason }: the exact new content (SHA-256 of the rendered file) and why
+//                   it changed, so any other change, or a further change to a listed file, still fails;
+//   addedPaths      installed-path prefixes of new files the golden tree lacks (their own tests cover them);
+//   behaviourTested installed-path prefixes left out of the byte comparison because behaviour suites cover them.
+// Every differing path is reported at once.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -10,44 +13,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { REPO_DIR, readManifest, renderTo } from '../tools/render.mjs';
+import { REPO_DIR, RENDERED_MARKER, readManifest, renderTo } from '../tools/render.mjs';
 
-const GOLDEN_COMMIT = '50166dd';
+const FULL_SHA = /^[0-9a-f]{40}$/;
 const CLIENTS = ['claude', 'opencode'];
 const GIT_TIMEOUT_MS = 60000;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
-
-// Rendered files that intentionally differ from the golden tree: installed path -> { sha256, reason }.
-const ACCEPTED_DIFFERENCES = {
-  claude: {
-    'scripts/heavy.mjs': {
-      sha256: '5547faa94b9738dda8e2cb4157a107423cdd70a9a4fa3f58b93c9ded5563cdd2',
-      reason: 'one body for both clients: Git Bash is also looked up in OPENCODE_GIT_BASH_PATH (the OpenCode list)',
-    },
-    'skills/fresh-pc-setup/scripts/inventory.ps1': {
-      sha256: '7a789ab614bba784bab6130608206c5bff1473489b997c138317da0df6973be2',
-      reason: 'one body for both clients: Get-InventoryItem returns tools, plugins and mcp items, whichever the inventory has',
-    },
-    'skills/optimize-performance/scripts/plan.mjs': {
-      sha256: 'e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c',
-      reason: 'one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has',
-    },
-  },
-  opencode: {
-    'skills/fresh-pc-setup/scripts/inventory.ps1': {
-      sha256: '1d6b70350452ff22471f74cfcc24b0012c79ba240aa2781ad3dc89ba9ef2d415',
-      reason: 'one body for both clients: names go through Claude\'s Get-PluginName, which returns an id without "@" unchanged',
-    },
-    'skills/fresh-pc-setup/scripts/setup.ps1': {
-      sha256: 'c2bda01422e347439393493cd4edb7c40ff8a41f6d7c24464bc3750a2a541785',
-      reason: 'one body for both clients: the known names go through Get-PluginName, as in the Claude copy',
-    },
-    'skills/optimize-performance/scripts/plan.mjs': {
-      sha256: 'e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c',
-      reason: 'one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has',
-    },
-  },
-};
 
 let scratchDir;
 
@@ -67,8 +38,8 @@ function git(args, input) {
 }
 
 // Installed path -> blob id of the golden tree.
-function goldenBlobIds(prefix) {
-  const listing = git(['ls-tree', '-r', '-z', GOLDEN_COMMIT, '--', prefix]).toString('utf8');
+function goldenBlobIds(commit, prefix) {
+  const listing = git(['ls-tree', '-r', '-z', commit, '--', prefix]).toString('utf8');
   const blobIds = new Map();
   for (const entry of listing.split('\0').filter(Boolean)) {
     const [meta, filePath] = entry.split('\t');
@@ -96,7 +67,7 @@ function readBlobs(blobIds) {
 function filesUnder(directory) {
   const files = new Map();
   for (const entry of fs.readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || entry.name === RENDERED_MARKER) continue;
     const filePath = path.join(entry.parentPath, entry.name);
     files.set(path.relative(directory, filePath).split(path.sep).join('/'), fs.readFileSync(filePath));
   }
@@ -107,23 +78,34 @@ function sha256(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
 }
 
+function readGoldenData(client) {
+  const data = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'golden', `${client}.json`), 'utf8'));
+  assert.match(data.commit, FULL_SHA, `tests/golden/${client}.json: commit must be a full 40-character SHA`);
+  return data;
+}
+
+const startsWithAny = (filePath, prefixes) => prefixes.some(prefix => filePath.startsWith(prefix));
+
 // One line per path whose rendered bytes are not what the golden tree (or an accepted difference) expects.
-function compareTree(client, rendered, golden, accepted) {
+// data = { accepted, addedPaths, behaviourTested } as in tests/golden/<client>.json.
+function compareTree(client, rendered, golden, data) {
+  const { accepted, addedPaths, behaviourTested } = data;
   const problems = [];
   for (const [filePath, bytes] of rendered) {
+    if (startsWithAny(filePath, behaviourTested)) continue;
     const expected = golden.get(filePath);
     const acceptance = accepted[filePath];
     if (acceptance) {
       if (expected && expected.equals(bytes)) problems.push(`${filePath}: listed as accepted but equals the golden file`);
       else if (sha256(bytes) !== acceptance.sha256) problems.push(`${filePath}: accepted difference changed (sha256 ${sha256(bytes)})`);
     } else if (!expected) {
-      problems.push(`${filePath}: not in the golden tree`);
+      if (!startsWithAny(filePath, addedPaths)) problems.push(`${filePath}: not in the golden tree`);
     } else if (!expected.equals(bytes)) {
       problems.push(`${filePath}: bytes differ`);
     }
   }
   for (const filePath of golden.keys()) {
-    if (!rendered.has(filePath)) problems.push(`${filePath}: missing from the render`);
+    if (!rendered.has(filePath) && !startsWithAny(filePath, behaviourTested)) problems.push(`${filePath}: missing from the render`);
   }
   for (const filePath of Object.keys(accepted)) {
     if (!rendered.has(filePath)) problems.push(`${filePath}: listed as accepted but not rendered`);
@@ -137,11 +119,46 @@ for (const client of CLIENTS) {
     const outputDir = path.join(scratchDir, client);
     renderTo(client, outputDir);
     const rendered = filesUnder(outputDir);
-    const blobIds = goldenBlobIds(`legacy/${client}-pc/${tree}/`);
-    assert.ok(blobIds.size > 0, `no golden tree for ${client} at ${GOLDEN_COMMIT}`);
+    const data = readGoldenData(client);
+    const blobIds = goldenBlobIds(data.commit, `legacy/${client}-pc/${tree}/`);
+    assert.ok(blobIds.size > 0, `no golden tree for ${client} at ${data.commit}`);
     const blobs = readBlobs([...blobIds.values()]);
     const golden = new Map([...blobIds].map(([filePath, blobId]) => [filePath, blobs.get(blobId)]));
-    const problems = compareTree(client, rendered, golden, ACCEPTED_DIFFERENCES[client]);
+    const problems = compareTree(client, rendered, golden, data);
     assert.deepEqual(problems, [], `${problems.length} differing paths:\n${problems.join('\n')}`);
   });
 }
+
+// The comparison mechanism itself, on small in-memory trees.
+const bytesOf = text => Buffer.from(text);
+const NO_ALLOWANCES = { accepted: {}, addedPaths: [], behaviourTested: [] };
+
+test('golden mechanism: an added path passes only under an addedPaths prefix', () => {
+  const golden = new Map([['a.txt', bytesOf('a')]]);
+  const rendered = new Map([['a.txt', bytesOf('a')], ['new/b.txt', bytesOf('b')]]);
+  assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, addedPaths: ['new/'] }), []);
+  assert.deepEqual(compareTree('x', rendered, golden, NO_ALLOWANCES), ['x: new/b.txt: not in the golden tree']);
+  assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, addedPaths: ['other/'] }), ['x: new/b.txt: not in the golden tree']);
+});
+
+test('golden mechanism: an addedPaths prefix does not excuse a changed golden file', () => {
+  const golden = new Map([['new/a.txt', bytesOf('a')]]);
+  const rendered = new Map([['new/a.txt', bytesOf('changed')]]);
+  assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, addedPaths: ['new/'] }), ['x: new/a.txt: bytes differ']);
+});
+
+test('golden mechanism: behaviourTested prefixes are left out of the comparison on both sides', () => {
+  const golden = new Map([['hooks/cc/old.js', bytesOf('old')], ['a.txt', bytesOf('a')]]);
+  const rendered = new Map([['hooks/cc/new.js', bytesOf('new')], ['a.txt', bytesOf('a')]]);
+  assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, behaviourTested: ['hooks/cc/'] }), []);
+  assert.equal(compareTree('x', rendered, golden, NO_ALLOWANCES).length, 2);
+});
+
+test('golden mechanism: an accepted difference needs its exact SHA-256', () => {
+  const golden = new Map([['a.txt', bytesOf('a')]]);
+  const rendered = new Map([['a.txt', bytesOf('b')]]);
+  const accepted = { 'a.txt': { sha256: sha256(bytesOf('b')), reason: 'test' } };
+  assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, accepted }), []);
+  const stale = { 'a.txt': { sha256: sha256(bytesOf('c')), reason: 'test' } };
+  assert.equal(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, accepted: stale }).length, 1);
+});

@@ -17,7 +17,7 @@ Goal: <one line>. Repo `<repo>`, base `main` <sha>. Rules: `plans/<n>/HELPER-RUL
 
 Merge order: <id> → <id> → <id> (producers before consumers).
 Contract: <the "Contract" section below, every value fixed — or "none: the parts share nothing">.
-Drift: when main moves or a merge conflicts, the lead aborts the merge and {{agents:parallel-helpers-reference-1}} to run
+Drift: when main moves or a merge conflicts, the lead aborts the merge and {{agents:helper-follow-up}} to run
 `git merge main` in its own branch, keep both sides, rerun its checks and report the new head (never a rebase).
 Lead checks: <per helper: what to spot-read, which chain runs on the merged commit>.
 Result: <filled at the end: commits, what is left>.
@@ -72,7 +72,7 @@ Worktree: <path> on branch <branch> (create it as the rules say if it does not e
 Your part: <2–6 lines: what to change, which files you own, what not to touch>.
 Done when: <acceptance checks>. Keep your final report short (≤ 40 lines) in the rules-file format.
 ```
-{{agents:parallel-helpers-reference-2}}
+{{agents:parallel-helpers-reference-1}}
 
 ## Merge order heuristics
 - Producers before consumers (back end → editor/UI → provisioning/docs).
@@ -80,7 +80,7 @@ Done when: <acceptance checks>. Keep your final report short (≤ 40 lines) in t
 - Text/label catalogues: merge sweeps, then reconcile duplicates once (one wording per source text).
 
 ## Asking a helper to take main
-{{agents:parallel-helpers-reference-3}}: "main moved to <sha> (merged <branches>). In your worktree run `git merge main`, resolve conflicts
+{{agents:parallel-helpers-reference-2}}: "main moved to <sha> (merged <branches>). In your worktree run `git merge main`, resolve conflicts
 keeping both sides, rerun the check chain, commit, and report the new head." Then merge again `--no-ff`.
 
 ## worktree.mjs output and exit codes

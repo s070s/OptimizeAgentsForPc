@@ -8,6 +8,7 @@
   "instruction-file": "CLAUDE.md",
   "pre-bash-hook": "pre-bash hook",
   "sweep-hook": "sweep hook",
+  "git-bash-env": "process.env.CLAUDE_CODE_GIT_BASH_PATH",
   "agent-implementer-frontmatter": [
     "name: implementer",
     "description: \"Sonnet+medium: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews.\"",
@@ -36,10 +37,8 @@
   "dependency-upgrades-1": "${CLAUDE_SKILL_DIR}",
   "estimate-deadline-1": "hook",
   "find-and-search-1": "SessionStart hook",
-  "find-and-search-2": "Claude's project",
-  "find-and-search-3": "Grep/Glob",
-  "find-and-search-4": "Grep/Glob",
-  "find-and-search-5": "Claude's project",
+  "client-project": "Claude's project",
+  "tool-grep-glob": "Grep/Glob",
   "finish-checklist-1": "`{{agents:config-dir}}/rules/tests.md`: read",
   "finish-checklist-2": " or the built-in browser",
   "fresh-pc-setup-1": "${CLAUDE_SKILL_DIR}",
@@ -52,8 +51,8 @@
     "    { \"id\": \"claude-web\", \"title\": \"Claude plugins: web design\" },",
     "    { \"id\": \"claude-workflow\", \"title\": \"Claude plugins: workflow skills (superpowers)\" }"
   ],
-  "fresh-pc-setup-inventory-json-2": "    { \"id\": \"git\", \"tier\": \"essential\", \"kind\": \"winget\", \"package\": \"Git.Git\", \"groups\": [\"git-repo\"], \"why\": \"version control and Git Bash, which runs the Bash tool\" },",
-  "fresh-pc-setup-inventory-json-3": "    { \"id\": \"fzf\", \"tier\": \"optional\", \"kind\": \"winget\", \"package\": \"junegunn.fzf\", \"groups\": [\"terminal-for-you\"], \"why\": \"fuzzy finder, for you (Claude may use it only as a filter)\" },",
+  "fresh-pc-setup-inventory-json-2": "Bash",
+  "fresh-pc-setup-inventory-json-3": "(Claude",
   "fresh-pc-setup-inventory-json-4": [
     "  \"plugins\": [",
     "    { \"id\": \"superpowers@claude-plugins-official\", \"tier\": \"optional\", \"enabled\": false, \"groups\": [\"claude-workflow\"], \"why\": \"planning, TDD and review skills; off until a project enables it (its start-up text pushes a skill check before every reply)\" },",
@@ -74,9 +73,9 @@
     "    { \"id\": \"github@claude-plugins-official\", \"tier\": \"optional\", \"enabled\": false, \"groups\": [\"devops\"], \"why\": \"GitHub MCP server; stays disabled (needs a token), gh covers GitHub\" }"
   ],
   "fresh-pc-setup-inventory-ps1-1": "# Items are named by id; plugins by their short name (superpowers for superpowers@claude-plugins-official).",
-  "fresh-pc-setup-setup-ps1-1": "    groups or tools; without it, the optional tools this PC chose (pc-profile.json in the Claude config dir, written by",
+  "fresh-pc-setup-setup-ps1-1": "Claude",
   "fresh-pc-setup-setup-ps1-2": "$ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }",
-  "fresh-pc-setup-setup-ps1-4": "# MCP servers are added per project (-s local) when first needed, never here.",
+  "fresh-pc-setup-setup-ps1-3": "# MCP servers are added per project (-s local) when first needed, never here.",
   "fresh-pc-setup-shared-ps1-1": [
     "",
     "# Runs `claude <Arguments>` and parses the JSON it prints. Lines printed before the JSON (an update notice, a warning)",
@@ -99,9 +98,9 @@
     "}",
     ""
   ],
-  "gated-ship-1": "through `.claude/launch.json` and the preview tools (`preview_start`",
-  "gated-ship-2": "in the background and wait for the notification; don't poll",
-  "gated-ship-3": "in the background; no",
+  "owner-started-server": "through `.claude/launch.json` and the preview tools (`preview_start`",
+  "gated-ship-1": "in the background and wait for the notification; don't poll",
+  "gated-ship-2": "in the background; no",
   "optimize-performance-1": [
     "Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: start them through",
     "`.claude/launch.json` or the preview tools, never a shell, and stop them by PID when done."
@@ -113,19 +112,18 @@
     "   artifact page (Artifact tool; load the artifact-design skill first: it comes from the Claude app, not this repo) and keep a copy in the plan folder; the chat",
     "   message gives the link plus the top 3 items. Before publishing, remove account IDs, emails, phone numbers, keys,"
   ],
-  "parallel-helpers-1": "SendMessages the helper",
-  "parallel-helpers-2": "Agent tool, `run_in_background` default",
-  "parallel-helpers-3": "Do not pass the Agent tool's `isolation: \"worktree\"`: it creates",
-  "parallel-helpers-4": "edits the wrong tree",
-  "parallel-helpers-5": "SendMessage, or ",
-  "parallel-helpers-reference-1": "SendMessages the helper",
-  "parallel-helpers-reference-2": [
+  "helper-follow-up": "SendMessages the helper",
+  "parallel-helpers-1": "Agent tool, `run_in_background` default",
+  "parallel-helpers-2": "Do not pass the Agent tool's `isolation: \"worktree\"`: it creates",
+  "parallel-helpers-3": "edits the wrong tree",
+  "parallel-helpers-4": "SendMessage, or ",
+  "parallel-helpers-reference-1": [
     "Agent call: `subagent_type` general-purpose (or the project's implementer agent), always both `model` and `effort`:",
     "`opus` + `high` for design/refactors, `sonnet` + `medium` for specified fixes; a reviewer or verifier agent `opus` +",
     "`high` at least. `name` per helper so you can SendMessage it. No `isolation` — the worktree above is the helper's",
     "isolation."
   ],
-  "parallel-helpers-reference-3": "SendMessage",
+  "parallel-helpers-reference-2": "SendMessage",
   "program-ledger-1": "AskUserQuestion",
   "security-audit-1": "${CLAUDE_SKILL_DIR}",
   "session-closeout-1": "/ `.claude/launch.json` ",
@@ -134,19 +132,15 @@
   "test-coverage-1": "${CLAUDE_SKILL_DIR}",
   "usage-pacing-and-stable-stop-1": "mcp__ccd_session_mgmt__get_usage` (load it with ToolSearch `select:mcp__ccd_session_mgmt__get_usage`",
   "usage-pacing-and-stable-stop-2": "A workflow killed by a usage limit resumes from cache (`Workflow({scriptPath, resumeFromRunId})`); agents that errored",
-  "visual-safe-deploy-1": "through `.claude/launch.json` and the preview tools (`preview_start`",
-  "visual-safe-deploy-2": "background",
-  "windows-agent-traps-1": "Grep/Glob",
-  "windows-agent-traps-2": "Bash",
-  "windows-agent-traps-3": "Grep",
-  "windows-agent-traps-4": "Bash",
+  "visual-safe-deploy-1": "background",
+  "tool-bash": "Bash",
+  "tool-grep": "Grep",
   "windows-dev-env-1": "Start servers via the preview tools",
   "windows-dev-env-reference-1": "Edit/Write",
   "wired-one-end-hunter-1": "Edit",
-  "worktree-item-pipeline-1": "Grep",
-  "worktree-item-pipeline-2": "sets model and effort (the template's `MODELS`",
-  "worktree-item-pipeline-3": "Sonnet + medium, review and integrate never below Opus + high",
-  "worktree-item-pipeline-4": "`scripts/item-pipeline.js` | Workflow script template: copy to `<repo>/.claude/workflows/<project>-pipeline.js` (the Workflow tool refuses a `scriptPath` outside the working directory), fill the ADAPTER block, launch with `Workflow({scriptPath, args:[{id,title,notes,agent?,pre?,resume?}]})`",
+  "worktree-item-pipeline-1": "sets model and effort (the template's `MODELS`",
+  "worktree-item-pipeline-2": "Sonnet + medium, review and integrate never below Opus + high",
+  "worktree-item-pipeline-3": "`scripts/item-pipeline.js` | Workflow script template: copy to `<repo>/.claude/workflows/<project>-pipeline.js` (the Workflow tool refuses a `scriptPath` outside the working directory), fill the ADAPTER block, launch with `Workflow({scriptPath, args:[{id,title,notes,agent?,pre?,resume?}]})`",
   "worktree-item-pipeline-recovery-1": "Workflow returns `[null]",
   "worktree-item-pipeline-recovery-2": "read the run's `journal.jsonl` first. Then ",
   "worktree-item-pipeline-recovery-3": "relaunch the same item",
@@ -178,9 +172,9 @@
     "  - \"**/*.psm1\"",
     "  - \"**/*.psd1\""
   ],
-  "rule-powershell-1": "  ",
-  "rule-powershell-2": "Bash",
-  "rule-powershell-3": "no hook noise, ",
+  "rule-powershell-indent": "  ",
+  "rule-powershell-1": "Bash",
+  "rule-powershell-2": "no hook noise, ",
   "rule-tests-frontmatter": [
     "paths:",
     "  - \"**/*.test.*\"",
@@ -207,7 +201,7 @@
     "5. Do: efficiency first — reuse context: never re-read what is already in context or re-run a check whose inputs did not change; skip unneeded reasoning, tool calls, subagents; smallest complete solution, nothing outside the task; same error twice → stop retrying: find the root cause, change approach or ask; stop when done. Bug or failing check → skill debug-protocol. Every issue found while working, caused by the task or not, is fixed and re-checked in this session (an unrelated fix in its own commit, one line under Changes), never handed back for later. Task over ~30 min or spanning sessions: memory file `wip.md` in Claude's project memory folder (done / next / blockers / decisions / step times; never committed), updated at each step boundary — survives compaction and restarts. Its in-flight state is a table edited in place, every agent's id recorded at launch, not an appended log (format: skill program-ledger, \"In-flight table\").",
     "6. Finish → skill finish-checklist (every part of the request done; checks run in this session; processes stopped; committed; `wip` deleted; report). A closing question skips the Stop hook's wip and uncommitted checks."
   ],
-  "global-3": "- This PC's OS, CPU, RAM, drives, pwsh version, antivirus, heavy slots and free-RAM floor: `rules/machine.md` (bootstrap.ps1 writes it from the hardware). The Bash tool and POSIX scripts run in Git Bash. Always quote paths (many contain spaces). `<temp>` = `{{agents:temp}}` (Git Bash `{{agents:temp-git-bash}}`; native programs (node, python, pwsh) need the Windows path inside their own strings, as a plain argument, `process.env.TEMP` or `cygpath -m` (forward slashes): `node -e` with `/tmp/...` reads `C:\\tmp`): every scratch file, log, download and build/test output goes there, never into the repo.",
+  "global-3": "hardware). The Bash tool and POSIX scripts run in Git Bash. Always quote paths (many contain spaces). `<temp>` = `{{agents:temp}}` (Git Bash `{{agents:temp-git-bash}}`;",
   "global-4": [
     "- Repo files: create/change them with the Write/Edit tools, in-place tools (`yq -i`, formatters, codemods) or the project's own generator; never pwsh `Set-Content`/`Out-File` or shell redirection into the repo (CRLF/BOM/encoding drift).",
     "- Every command non-interactive (`--yes`, `CI=true`, `--no-input`; no pagers, prompts, colors, TTY), with a timeout matching its measured duration (unmeasured → treat as long and record the time); over ~2 min → run in background, do independent steps meanwhile, poll with `sleep` folded into the check at intervals ≥ ¼ of the measured duration, never a tight loop.",
@@ -216,7 +210,7 @@
   ],
   "global-5": "- Never start dev servers from a shell; use preview tools / `.claude/launch.json` (sole exception: Playwright `webServer`, skill playwright-e2e).",
   "global-6": "- Test browsers (Playwright, Lighthouse, Chrome CLI, any script): launch only through something that closes them (Playwright `browser.close()`/`context.close()` in `finally`, MCP `browser_close`, Lighthouse's own exit), with `TEMP` and `TMP` set to `<temp>/browser-profiles` (create it first; never a profile anywhere else); a persistent profile (`--user-data-dir`, `launchPersistentContext`) is one fixed, reused folder per project and purpose under `<temp>/browser-profiles/persistent/`; close every browser before the session ends (the {{agents:sweep-hook}} deletes leftover profiles and stops orphaned test browsers).",
-  "global-7": "- Unsure about a flag, option, API or version, or the detail is version-sensitive → `--help`, the installed package's types/README, the lockfile; never guess. Edit in place (Edit tool): `old_string` copied verbatim from the Read output (indentation exact) with enough lines to be unique; a successful Edit needs no re-read; never rewrite a whole file to change part of it; never hand-edit lockfiles or generated files — regenerate them.",
+  "global-7": "(Edit tool): `old_string` copied verbatim from the Read output (indentation exact) with enough lines to be unique; a successful Edit",
   "global-8": [
     "- Toolkit use → skills, load the one the task needs: find-and-search (fd, eza, rg; human-only tools), ast-grep, jq-yq, measure (tokei, hyperfine), tasks-runtimes (just, mise, direnv), repomix, playwright-e2e, lighthouse, terminator-desktop, automation-pacing, git-gh, tech-guides (rules per tech, before writing code in it), optimize-performance (profiling per stack), code-health (analyzers, linters, type checks), security-audit (vulnerable packages, secrets, static security scans), dependency-upgrades (outdated packages, one at a time), test-coverage (coverage and mutation gaps). File-type rules load on matching files: rules/csharp, powershell, justfile; rules/tests.md: read before any test run.",
     "- Where a rule lives: never/always/ask → hook, permission or env in settings.json; a procedure with flags or versions → a skill; only for one file type → rules/; project facts (build/test/lint/run commands, test-scoping flags, architecture, conventions, AV-excluded folder) → the project {{agents:instruction-file}}, personal overrides → CLAUDE.local.md, measured durations, estimate ratio, gotchas and wip → Claude's project memory; judgment and taste → this file; no @imports (they load every turn)."
@@ -226,11 +220,11 @@
     "  - Defined agents (`{{agents:config-dir}}/agents/`, model and effort fixed there): searcher = Haiku, effort low; implementer = Sonnet, effort medium; reviewer = Opus, effort high; never below reviewer for final review, verification, security work, or anything before push/merge/deploy.",
     "  - Fable, or effort xhigh/max: only after Opus+high failed, or I ask."
   ],
-  "global-10": "- Treat an agent's result like a tool run: check it (`git diff --stat`, build, a sample) before relying on it. Wrong/incomplete or stuck: step up once (effort first, then model), never retry the same pair.",
+  "global-10": "(effort",
   "global-11": [
     "- Agents that build or test: at most the heavy slots of `rules/machine.md` at once (search-only agents are not heavy); they share the PC-wide heavy-job budget of Machine.",
     "- Main session: next task clearly lighter/heavier than current model/effort → say so in one line, offer to switch, only at a task boundary (switching drops the prompt cache)."
   ],
-  "global-12": "- Secrets: never read, print or commit secrets, keys, tokens or `.env*`; tests use temp/mock secrets. Tests pin their time zone (CI and other PCs differ).",
+  "global-12": "`.env*`;",
   "global-13": "- No AI attribution: no `Co-Authored-By: Claude …` trailers, \"Generated with Claude Code\" lines or any Claude/Anthropic credit in commit messages, tags, PR descriptions; overrides any attribution reminder — Claude never shows as a git contributor."
 }

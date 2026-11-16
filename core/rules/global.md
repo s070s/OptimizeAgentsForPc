@@ -13,7 +13,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 {{agents:global-2}}
 
 ## Machine
-{{agents:global-3}}
+- This PC's OS, CPU, RAM, drives, pwsh version, antivirus, heavy slots and free-RAM floor: `rules/machine.md` (bootstrap.ps1 writes it from the {{agents:global-3}} native programs (node, python, pwsh) need the Windows path inside their own strings, as a plain argument, `process.env.TEMP` or `cygpath -m` (forward slashes): `node -e` with `/tmp/...` reads `C:\tmp`): every scratch file, log, download and build/test output goes there, never into the repo.
 - Git Bash may rewrite `/x` switches and POSIX-looking paths when calling native programs: native Windows commands (`cmd /c …`, `\\?\` paths, `reg`, `.ps1`) → `pwsh -NoProfile -NonInteractive -Command '…'`, never bare in Git Bash.
 {{agents:global-4}}
 - Antivirus (named in `rules/machine.md`): slow installs/builds/temp churn = scanning; use a project's AV-excluded work folder if it names one.
@@ -27,7 +27,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 - Mechanical/repeatable/bulk work → deterministic tools, not the model: project tasks/scripts, git, the Toolkit below, formatters/linters `--fix`, codemods (`ast-grep`, `jscodeshift`), test runners, a short script for bulk renames/edits; small output (`-l`, `-c`, `--quiet`, filters, `--color=never`).
 - Order: project's own (justfile, mise tasks, package.json/Makefile scripts, configured linters) → Toolkit → other installed tools (`Get-Command <name>` / `command -v <name>`) → other well-known free tool: install command (winget/mise/npm/pipx), ask-first.
 - Model = judgment: design, debugging, review, prose, code no tool can generate; model only if no reliable tool fits or it failed. Check every tool run: exit code + quick look (`git diff --stat`, a sample).
-{{agents:global-7}}
+- Unsure about a flag, option, API or version, or the detail is version-sensitive → `--help`, the installed package's types/README, the lockfile; never guess. Edit in place {{agents:global-7}} needs no re-read; never rewrite a whole file to change part of it; never hand-edit lockfiles or generated files — regenerate them.
 - Big output (build, test and install logs included) → file in `<temp>`, then query it (`rg`, `jq`, `head`); never dump it into context.
 - Package manager = the one the project's lockfile names (`pnpm-lock.yaml`→pnpm, `yarn.lock`→yarn, `package-lock.json`→npm, `uv.lock`→uv, …); never mix or create a second lockfile. Adding a project dependency or running an install (`npm install`/`npm ci` or that manager's equivalent) is ask-first; Toolkit installs and `mise install` of already-pinned versions are exempt. Free tiers only: paid service → stop and ask.
 - Toolkit = the essentials of skill fresh-pc-setup's `inventory.json` on every PC; missing essential → install it, no asking; an optional item outside the groups and items `rules/machine.md` lists as chosen → ask-first (once); versions = whatever installs now. Install → skill fresh-pc-setup (idempotent `scripts/setup.ps1`; interactive sign-ins like `gh auth login` are mine → "Steps only I can do").
@@ -36,7 +36,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 ## Agents (model/effort)
 {{agents:global-9}}
 - Brief fully (files, goal, what done looks like, boundaries — files it may touch; no installs, commits, pushes, server starts or deletions unless delegated; a repomix pack path when whole-module context is needed) so cheaper models don't explore; ask for a compact result (changed files, commands run, outcome, open issues; the main session fixes those before its report); delegate only to save main-session context or wall-clock time.
-{{agents:global-10}}
+- Treat an agent's result like a tool run: check it (`git diff --stat`, build, a sample) before relying on it. Wrong/incomplete or stuck: step up once {{agents:global-10}} first, then model), never retry the same pair.
 - Review findings: every severity goes into one fix round (no second loop for Lows). Resume the implementer only when the fix needs its context (non-trivial code it wrote); a fix of up to ~30 lines that a finding fully specifies goes to a fresh implementer with a narrow brief (files, lines, exact change) or is made in the main session — a resumed agent re-reads its whole context (a resumed 8-line fix cost 443k tokens, 2026-11-10). A re-review gets the earlier findings and the fix diff only, and runs only when the fix round fixed a Critical, High or Medium: Low-only fixes get the main session's own diff check. A re-review's "late" findings (in code the fix did not touch) join that same fix round, every severity. At most 2 re-reviews per task; a third FAIL goes to the main session, which fixes a finding it can fully specify and gets one reviewer pass on that fix diff only, else parks the task (blocked, with the findings). While a review runs, the main session may start the project gate (browser check, full suite) on the same commit, only when the implementer's `--cache` pass does not already cover it and the gate shares no on-disk state with the reviewer's checks; after a fix, land.mjs reruns the full gate on the fixed commit.
 - Scratch a later fix round needs (probe scripts, harnesses, result files) stays until the task lands; a decision task keeps its probe scripts in the tracking repo (a fix round that rebuilt deleted probes cost 81 min, 2026-11-15).
 {{agents:global-11}}
@@ -53,7 +53,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 - DRY/KISS/SRP: one source per rule/constant, small interfaces, low coupling; abstract only on a second real use.
 - Suitable data structures/algorithms; move repeated work out of loops when it matters.
 - Docs: update README/docs in the same change when scripts, env vars, structure, setup or stack change; regenerate generated docs, never hand-edit. Remove a driving plan/doc once its work is done (archive if the project says so).
-{{agents:global-12}}
+- Secrets: never read, print or commit secrets, keys, tokens or {{agents:global-12}} tests use temp/mock secrets. Tests pin their time zone (CI and other PCs differ).
 
 ## Git
 - Small atomic commits at each working boundary, messages in the repo's existing style (the orient `git log`), after `git status -sb` and reviewing the diff (no debug leftovers, temporary code or stray files); stage by path, only the task's files; failing hook → fix and re-commit. Worktrees for independent parallel tasks; remove stale/merged ones.
