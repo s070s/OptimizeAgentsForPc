@@ -20,11 +20,11 @@ function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List
             if ($Node[$key] -is [string]) {
                 if (Test-SecretValue $Node[$key] $false) { $Node.Remove($key); $Removed.Add("$Path.$key".TrimStart('.')) }
             }
-            else { Clear-TokenValue $Node[$key] "$Path.$key" $Removed }
+            else { Clear-TokenValue -Node $Node[$key] -Path "$Path.$key" -Removed $Removed }
         }
     }
     elseif ($Node -is [System.Collections.IList]) {
-        for ($index = 0; $index -lt $Node.Count; $index++) { Clear-TokenValue $Node[$index] "$Path.$index" $Removed }
+        for ($index = 0; $index -lt $Node.Count; $index++) { Clear-TokenValue -Node $Node[$index] -Path "$Path.$index" -Removed $Removed }
     }
 }
 
@@ -103,7 +103,7 @@ function Get-PortableConfig {
             }
         }
     }
-    Clear-TokenValue $config '' $secretPaths
+    Clear-TokenValue -Node $config -Path '' -Removed $secretPaths
     $portable = ConvertTo-PortableNode $config
     Merge-RepoConfig $portable
     $text = (($portable | ConvertTo-Json -Depth 50) + "`n") -replace "`r`n", "`n"

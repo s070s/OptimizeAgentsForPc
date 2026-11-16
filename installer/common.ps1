@@ -183,7 +183,7 @@ function Expand-PhraseSlot([string]$Text, $Phrases, [string]$Where, [int]$Depth 
         $value = $Phrases[$name]
         $valueText = if ($value -is [string]) { $value } else { @($value) -join "`n" }
         [void]$builder.Append($Text.Substring($position, $match.Index - $position))
-        [void]$builder.Append((Expand-PhraseSlot $valueText $Phrases "$Where (slot $name)" ($Depth + 1)))
+        [void]$builder.Append((Expand-PhraseSlot -Text $valueText -Phrases $Phrases -Where "$Where (slot $name)" -Depth ($Depth + 1)))
         $position = $match.Index + $match.Length
     }
     [void]$builder.Append($Text.Substring($position))
@@ -207,7 +207,7 @@ function Expand-ToolkitTree([string]$Client, [string]$Destination) {
             $text = $utf8.GetString($bytes)
             if (-not $text.Contains($PhraseMarkerStart)) { [IO.File]::WriteAllBytes($targetPath, $bytes); continue }
             $installedPath = "$ToolkitFolder\$relativePath".Replace('\', '/')
-            [IO.File]::WriteAllBytes($targetPath, $utf8.GetBytes((Expand-PhraseSlot $text $phrases $installedPath)))
+            [IO.File]::WriteAllBytes($targetPath, $utf8.GetBytes((Expand-PhraseSlot -Text $text -Phrases $phrases -Where $installedPath)))
         }
     }
     return Join-Path $Destination $ToolkitFolder
@@ -434,7 +434,7 @@ function Install-PcFile {
     $machineRule = $ClientManifest['install']['machineRule']
     if ($machineRule) {
         $machineRulePath = Join-Path $ConfigDir $machineRule.Replace('/', '\')
-        Install-GeneratedFile -Path $machineRulePath -Text (Get-MachineRuleText $PcProfile $Inventory $Selection.chosen) -Label $machineRule
+        Install-GeneratedFile -Path $machineRulePath -Text (Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames $Selection.chosen) -Label $machineRule
     }
     $document = [ordered]@{}
     foreach ($key in @($PcProfile.Keys)) { $document[$key] = $PcProfile[$key] }

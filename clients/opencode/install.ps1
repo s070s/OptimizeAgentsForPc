@@ -118,15 +118,15 @@ function Get-RuleKey($Rule) {
 # pattern map one rule per pattern; bash, task, write and patch become shell, subagent and edit.
 function ConvertFrom-V1Permission($Permission) {
     $rules = [System.Collections.Generic.List[object]]::new()
-    if ($Permission -is [string]) { $rules.Add((ConvertTo-PermissionRule '*' '*' $Permission)); return , $rules }
+    if ($Permission -is [string]) { $rules.Add((ConvertTo-PermissionRule -Action '*' -Resource '*' -Effect $Permission)); return , $rules }
     if ($Permission -isnot [System.Collections.IDictionary]) { return , $rules }
     foreach ($tool in @($Permission.Keys)) {
         $action = if ($V1PermissionActions.ContainsKey($tool)) { $V1PermissionActions[$tool] } else { $tool }
         $value = $Permission[$tool]
         if ($value -is [System.Collections.IDictionary]) {
-            foreach ($pattern in @($value.Keys)) { $rules.Add((ConvertTo-PermissionRule $action $pattern "$($value[$pattern])")) }
+            foreach ($pattern in @($value.Keys)) { $rules.Add((ConvertTo-PermissionRule -Action $action -Resource $pattern -Effect "$($value[$pattern])")) }
         }
-        else { $rules.Add((ConvertTo-PermissionRule $action '*' "$value")) }
+        else { $rules.Add((ConvertTo-PermissionRule -Action $action -Resource '*' -Effect "$value")) }
     }
     return , $rules
 }
