@@ -34,7 +34,7 @@ test('install dry run on an empty home: every step runs, lists what it would cre
   assert.match(result.output, /would create: /);
   assert.match(result.output, /dry-run: claude plugin install /);
   assert.match(result.output, /dry-run: winget install -e --id /);
-  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, selection: {} }, 'a dry run writes nothing');
+  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, codex: {}, agentsSkills: {}, selection: {} }, 'a dry run writes nothing');
   assert.ok(!fs.existsSync(path.join(layout.temp, 'OptimizeAgentsForPc')), 'the staging folder is removed');
 });
 
