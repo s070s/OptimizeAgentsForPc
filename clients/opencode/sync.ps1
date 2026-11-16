@@ -1,8 +1,9 @@
 # OpenCode part of sync.ps1 (dot-sourced by it): opencode.json, env.json and opencode.meta.json rebuilt from the live
 # config. Left out: the per-PC keys (model, small_model, provider, providers, enabled_providers, disabled_providers,
 # username, shell and each agent's model and variant) and secret-looking values. Uses sync.ps1's helpers and state:
-# $ConfigDir, ConvertTo-PortableNode, Test-SecretValue, Get-SecretName, Read-RepoJson, Read-SyncInventory,
-# ConvertTo-ExportRecord.
+# $ConfigDir, ConvertTo-PortableNode, Test-SecretValue, Get-SecretName, Read-RepoLayout, Format-LayoutJson,
+# $SlotSentinelPrefix, Read-SyncInventory, ConvertTo-ExportRecord. opencode.json keeps the repo copy's layout and its
+# {{agents:opencode-shell-asks}} line, so a sync that changes nothing leaves the repo file byte for byte as it was.
 
 # Per-PC keys of opencode.json: providers and models differ on every PC (credentials are in OpenCode's data folder),
 # username is the person, and shell is this PC's Git Bash path (install.ps1 writes it). OpenCode 2 names agents
@@ -12,6 +13,16 @@ $NonPortableAgentKeys = @('model', 'variant')
 $AgentMapKeys = @('agents', 'agent')
 $LiveConfigPath = Join-Path $ConfigDir 'opencode.json'
 $LiveEnvPath = Join-Path $ConfigDir 'env.json'
+# The repo's opencode.json is a template: this marker line in "permissions" becomes the shell "ask" rules that
+# tools/generators.mjs builds from core/policy/shell-policy.json. The export takes those rules out of the live list
+# and puts the marker back in their place.
+$ShellAskSlot = 'opencode-shell-asks'
+# node prints the slot text as one JSON string, non-ASCII characters escaped, so no console code page can alter it.
+$GeneratedSlotScript = @'
+const { GENERATORS } = await import(process.argv[1]);
+const text = JSON.stringify(GENERATORS[process.argv[2]]());
+process.stdout.write(text.replace(/[^ -~]/g, character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
+'@
 
 # Walks a parsed config and removes string values that carry a token, whatever their key; returns the dotted paths.
 function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List[string]]$Removed) {
@@ -58,10 +69,9 @@ function Merge-RepoMcp($Live, $Repo) {
 }
 
 # The parts of the portable config whose lean-PC gaps would otherwise churn the repo copy.
-function Merge-RepoConfig($Portable) {
-    $repo = Read-RepoJson 'opencode.json'
-    if ($repo -isnot [System.Collections.IDictionary]) { return }
-    $repoServers = Get-McpServerMap $repo
+function Merge-RepoConfig($Portable, $Repo) {
+    if ($Repo -isnot [System.Collections.IDictionary]) { return }
+    $repoServers = Get-McpServerMap $Repo
     if (-not $repoServers) { return }
     $liveServers = Get-McpServerMap $Portable
     if (-not $liveServers) { $liveServers = [ordered]@{} }
@@ -105,9 +115,52 @@ function Get-PortableConfig {
     }
     Clear-TokenValue -Node $config -Path '' -Removed $secretPaths
     $portable = ConvertTo-PortableNode $config
-    Merge-RepoConfig $portable
-    $text = (($portable | ConvertTo-Json -Depth 50) + "`n") -replace "`r`n", "`n"
-    return [ordered]@{ text = $text; secretPaths = @($secretPaths | Sort-Object -Unique) }
+    $repoLayout = Read-RepoLayout 'opencode.json'
+    $repoDocument = if ($repoLayout) { $repoLayout.document } else { $null }
+    Merge-RepoConfig -Portable $portable -Repo $repoDocument
+    Restore-ShellAskSlot -Portable $portable -Repo $repoDocument
+    return [ordered]@{ text = Format-LayoutJson -Document $portable -Template $repoLayout; secretPaths = @($secretPaths | Sort-Object -Unique) }
+}
+
+# The rules a slot stands for, as tools/generators.mjs builds them (node runs it; install.ps1 renders with node too).
+function Get-GeneratedSlotRule([string]$Slot) {
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        throw "sync.ps1 -Client opencode needs node on PATH: the {{agents:$Slot}} rules of opencode.json come from tools/generators.mjs"
+    }
+    $generatorsUrl = [Uri]::new((Join-Path $RepoDir 'tools\generators.mjs')).AbsoluteUri
+    $slotText = (& node --input-type=module -e $GeneratedSlotScript $generatorsUrl $Slot) -join '' | ConvertFrom-Json
+    return @(ConvertFrom-Json -InputObject "[$slotText]" -AsHashtable)
+}
+
+function Get-RuleText($Rule) {
+    if ($Rule -isnot [System.Collections.IDictionary] -or $Rule.Count -ne 3) { return '' }
+    return "$($Rule['action'])|$($Rule['resource'])|$($Rule['effect'])"
+}
+
+# Takes the generated shell "ask" rules out of the live permissions list and puts the slot marker where the first of
+# them stood, so a render of the exported file gives the live list again. With none of them on this PC the marker
+# keeps its place from the repo copy (render.mjs needs it); without either the list stays as it is.
+function Restore-ShellAskSlot($Portable, $Repo) {
+    $sentinel = "$SlotSentinelPrefix$ShellAskSlot"
+    $repoRules = @(if ($Repo -is [System.Collections.IDictionary] -and $Repo['permissions'] -is [System.Collections.IList]) { $Repo['permissions'] })
+    $repoSlotIndex = [array]::IndexOf($repoRules, $sentinel)
+    $liveRules = @()
+    if ($Portable.Contains('permissions')) { $liveRules = $Portable['permissions'] }
+    if ($liveRules -isnot [System.Collections.IList]) { return }
+    $generated = [System.Collections.Generic.HashSet[string]]::new([string[]]@(Get-GeneratedSlotRule $ShellAskSlot | ForEach-Object { Get-RuleText $_ }))
+    $kept = [System.Collections.Generic.List[object]]::new()
+    $slotIndex = -1
+    foreach ($rule in @($liveRules)) {
+        if ($null -ne $rule -and $generated.Contains((Get-RuleText $rule))) {
+            if ($slotIndex -lt 0) { $slotIndex = $kept.Count }
+            continue
+        }
+        $kept.Add($rule)
+    }
+    if ($slotIndex -lt 0 -and $repoSlotIndex -ge 0) { $slotIndex = [Math]::Min($repoSlotIndex, $kept.Count) }
+    if ($slotIndex -lt 0) { return }
+    $kept.Insert($slotIndex, $sentinel)
+    $Portable['permissions'] = $kept
 }
 
 # The env.json text sync writes and the names it left out; $null without a live env.json.

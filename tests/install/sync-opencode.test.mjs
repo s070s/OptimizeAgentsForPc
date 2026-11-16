@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO_DIR, SCRIPT_TIMEOUT_MS, SYNC, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
+import { openCodeShellAsks } from '../../tools/generators.mjs';
+import { REPO_DIR, SCRIPT_TIMEOUT_MS, SYNC, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -237,14 +238,70 @@ test('sync opencode: keeps the repo\'s mcp entries for inventory servers this PC
     [['tool-b', true], ['tool-a', false], ['new-one', true]]);
 });
 
+// (git push * would be one of the generated shell asks, which go back into the template marker instead.)
 test('sync opencode: keeps a PC\'s own rule order in the permissions list', { skip: noPwsh }, () => {
   const scratch = newCase();
   const rule = (resource, effect) => ({ action: 'shell', resource, effect });
-  writeLive(scratch, 'opencode.json', { permissions: [rule('*', 'allow'), rule('git push *', 'ask'), rule('mine *', 'deny')] });
+  writeLive(scratch, 'opencode.json', { permissions: [rule('*', 'allow'), rule('my-deploy *', 'ask'), rule('mine *', 'deny')] });
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(scratch.repoFiles, 'opencode.json'));
-  assert.deepEqual(config.permissions.map(entry => entry.resource), ['*', 'git push *', 'mine *']);
+  assert.deepEqual(config.permissions.map(entry => entry.resource), ['*', 'my-deploy *', 'mine *']);
+});
+
+const TEMPLATE_DIR = path.join(REPO_DIR, 'clients', 'opencode', 'files');
+const SHELL_ASK_MARKER = '{{agents:opencode-shell-asks}}';
+
+// A scratch home with this repo's OpenCode tree installed, and a scratch repo holding a copy of clients/opencode/files.
+function newInstalledCase() {
+  const scratch = newCase();
+  const install = runInstall(scratch.layout, ['-Clients', 'opencode', '-Set', 'Essentials']);
+  assert.equal(install.status, 0, install.output);
+  fs.cpSync(TEMPLATE_DIR, scratch.repoFiles, { recursive: true });
+  return scratch;
+}
+
+// The template as render.mjs fills it: the marker line becomes the generated shell ask rules.
+function renderShellAsks(text) {
+  return text.replace(SHELL_ASK_MARKER, openCodeShellAsks());
+}
+
+test('sync opencode right after an install of this repo gives back opencode.json and env.json byte for byte, marker line included', { skip: noPwsh }, () => {
+  const scratch = newInstalledCase();
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  for (const name of ['opencode.json', 'env.json']) {
+    assert.equal(fs.readFileSync(path.join(scratch.repoFiles, name), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, name), 'utf8'), name);
+  }
+  assert.match(fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8'), /^\{\{agents:opencode-shell-asks\}\}$/m);
+});
+
+test('sync opencode puts the marker back where the generated asks stood, keeps a PC\'s own rule after it, and the render gives the live rules', { skip: noPwsh }, () => {
+  const scratch = newInstalledCase();
+  const livePath = path.join(scratch.configDir, 'opencode.json');
+  const live = readJson(livePath);
+  const ownRule = { action: 'shell', resource: 'my-deploy *', effect: 'ask' };
+  live.permissions.push(ownRule);
+  writeJson(livePath, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const exported = fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8');
+  const template = fs.readFileSync(path.join(TEMPLATE_DIR, 'opencode.json'), 'utf8');
+  const ownRuleLine = '    { "action": "shell", "resource": "my-deploy *", "effect": "ask" }';
+  assert.equal(exported, template.replace(SHELL_ASK_MARKER, `${SHELL_ASK_MARKER},\n${ownRuleLine}`));
+  assert.deepEqual(JSON.parse(renderShellAsks(exported)).permissions, live.permissions);
+});
+
+test('sync opencode keeps the marker in its repo place when this PC has none of the generated asks', { skip: noPwsh }, () => {
+  const scratch = newInstalledCase();
+  const livePath = path.join(scratch.configDir, 'opencode.json');
+  const live = readJson(livePath);
+  const generated = new Set(JSON.parse(`[${openCodeShellAsks()}]`).map(rule => rule.resource));
+  live.permissions = live.permissions.filter(rule => !(rule.effect === 'ask' && generated.has(rule.resource)));
+  writeJson(livePath, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, 'opencode.json'), 'utf8'));
 });
 
 test('sync opencode: -DryRun lists what it would write and writes nothing', { skip: noPwsh }, () => {

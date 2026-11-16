@@ -120,6 +120,139 @@ function Read-RepoJson([string]$Name) {
     return Read-JsonFile (Join-Path $Target $Name)
 }
 
+# --- layout-keeping JSON: a repo copy that is a template keeps its line breaks and its {{agents:<slot>}} lines
+
+# A marker line standing as an array item ({{agents:<slot>}}, render.mjs fills it with rules) reads as this string.
+$SlotSentinelPrefix = "`0slot:"
+$JsonIndent = '  '
+# A new object or array of plain values goes on one line when that line stays this short.
+$InlineLineLimit = 120
+# One token of a JSON text with marker lines: a marker, a punctuation mark, a string, or a bare value.
+$LayoutTokenPattern = [regex]('\G\s*(?:(?<marker>' + $PhraseMarkerPattern + ')|(?<punct>[{}\[\]:,])|(?<string>"(?:[^"\\]|\\.)*")|(?<scalar>[^\s{}\[\]:,"]+))')
+
+function Read-LayoutToken($Scan) {
+    $match = $LayoutTokenPattern.Match($Scan.text, $Scan.at)
+    if (-not $match.Success) { throw "$($Scan.label): not JSON at offset $($Scan.at)" }
+    $Scan.at = $match.Index + $match.Length
+    $kind = @('marker', 'punct', 'string', 'scalar') | Where-Object { $match.Groups[$_].Success } | Select-Object -First 1
+    return [ordered]@{ kind = $kind; text = $match.Groups[$kind].Value; start = $match.Groups[$kind].Index }
+}
+
+function Join-LayoutPath([string]$Path, [string]$Segment) {
+    return "$Path/$($Segment.Replace('~', '~0').Replace('/', '~1'))"
+}
+
+function Assert-LayoutToken($Scan, $Token, [string]$Expected) {
+    if ($Token.text -ne $Expected) { throw "$($Scan.label): expected $Expected at offset $($Token.start)" }
+}
+
+# Records the text span (start, end) of the value starting with $First and of every value inside it, by path.
+function Read-LayoutSpan($Scan, [string]$Path, $First) {
+    $isContainer = $First.kind -eq 'punct' -and $First.text -in @('{', '[')
+    if ($isContainer) {
+        $closing = if ($First.text -eq '{') { '}' } else { ']' }
+        $token = Read-LayoutToken $Scan
+        $index = 0
+        while ($token.text -ne $closing) {
+            if ($First.text -eq '{') {
+                if ($token.kind -ne 'string') { throw "$($Scan.label): expected a key at offset $($token.start)" }
+                $key = [System.Text.Json.JsonDocument]::Parse($token.text).RootElement.GetString()
+                Assert-LayoutToken -Scan $Scan -Token (Read-LayoutToken $Scan) -Expected ':'
+                Read-LayoutSpan -Scan $Scan -Path (Join-LayoutPath $Path $key) -First (Read-LayoutToken $Scan)
+            }
+            else { Read-LayoutSpan -Scan $Scan -Path (Join-LayoutPath $Path "$index") -First $token }
+            $index++
+            $token = Read-LayoutToken $Scan
+            if ($token.text -eq ',') { $token = Read-LayoutToken $Scan }
+            elseif ($token.text -ne $closing) { throw "$($Scan.label): expected , or $closing at offset $($token.start)" }
+        }
+    }
+    $Scan.spans[$Path] = @($First.start, $Scan.at)
+}
+
+# A JSON text whose arrays may hold marker lines: the parsed document (a marker as a sentinel string), the text and
+# the span of every value, so Format-LayoutJson can write unchanged parts back as they were.
+function Read-LayoutJson([string]$Text, [string]$Label) {
+    $Text = $Text -replace "`r`n", "`n"
+    $markerLine = "(?m)^[ \t]*$PhraseMarkerPattern(?=[ \t]*,?[ \t]*$)"
+    $plainJson = $Text -replace $markerLine, { ConvertTo-Json -InputObject "$SlotSentinelPrefix$($_.Groups[1].Value)" -Compress }
+    $document = $plainJson | ConvertFrom-Json -AsHashtable -Depth 50
+    # Paths are compared case-sensitively, like JSON keys.
+    $scan = [ordered]@{ text = $Text; at = 0; spans = [System.Collections.Generic.Dictionary[string, object]]::new(); label = $Label }
+    Read-LayoutSpan -Scan $scan -Path '' -First (Read-LayoutToken $scan)
+    return [ordered]@{ document = $document; text = $Text; spans = $scan.spans }
+}
+
+# The layout of a repo copy sync rebuilds; $null when there is none.
+function Read-RepoLayout([string]$Name) {
+    $repoPath = Join-Path $Target $Name
+    if (-not (Test-Path -LiteralPath $repoPath)) { return $null }
+    return Read-LayoutJson -Text ([IO.File]::ReadAllText($repoPath)) -Label "clients\$Client\files\$Name"
+}
+
+function Test-SameJson($First, $Second) {
+    return (ConvertTo-Json -InputObject $First -Depth 50 -Compress) -ceq (ConvertTo-Json -InputObject $Second -Depth 50 -Compress)
+}
+
+function Test-ContainerNode($Node) {
+    return $Node -is [System.Collections.IDictionary] -or $Node -is [System.Collections.IList]
+}
+
+function Test-SlotSentinel($Node) {
+    return $Node -is [string] -and $Node.StartsWith($SlotSentinelPrefix)
+}
+
+# A child of a template node: its key in an object, its position in a list; found = $false when the template lacks it.
+function Get-LayoutChild($TemplateNode, $Key) {
+    if ($TemplateNode -is [System.Collections.IDictionary] -and $Key -is [string] -and $TemplateNode.Contains($Key)) { return @{ found = $true; node = $TemplateNode[$Key] } }
+    if ($TemplateNode -is [System.Collections.IList] -and $Key -is [int] -and $Key -lt $TemplateNode.Count) { return @{ found = $true; node = $TemplateNode[$Key] } }
+    return @{ found = $false; node = $null }
+}
+
+# A value as JSON text: a value equal to the template's at the same path is the template's own text; a changed object
+# or list keeps the template's choice of one line or one item per line; a new one goes on one line when it holds only
+# plain values and fits $InlineLineLimit. A marker sentinel in a list is written as its marker line, at column 0.
+function Format-LayoutNode($Node, $Template, [string]$Path, [bool]$HasTemplate, $TemplateNode, [int]$Depth) {
+    if ($HasTemplate -and $Template.spans.ContainsKey($Path) -and (Test-SameJson $TemplateNode $Node)) {
+        $span = $Template.spans[$Path]
+        return $Template.text.Substring($span[0], $span[1] - $span[0])
+    }
+    if (-not (Test-ContainerNode $Node)) { return ConvertTo-Json -InputObject $Node -Compress -Depth 50 }
+    $isObject = $Node -is [System.Collections.IDictionary]
+    $keys = if ($isObject) { @($Node.Keys) } elseif ($Node.Count -gt 0) { @(0..($Node.Count - 1)) } else { @() }
+    $children = [System.Collections.Generic.List[string]]::new()
+    $plainOnly = $true
+    foreach ($key in $keys) {
+        $child = $Node[$key]
+        if ((Test-ContainerNode $child) -or (Test-SlotSentinel $child)) { $plainOnly = $false }
+        if (Test-SlotSentinel $child) { $children.Add("{{agents:$($child.Substring($SlotSentinelPrefix.Length))}}"); continue }
+        $templateChild = Get-LayoutChild $TemplateNode $key
+        $childPath = Join-LayoutPath $Path "$key"
+        $text = Format-LayoutNode -Node $child -Template $Template -Path $childPath -HasTemplate ($HasTemplate -and $templateChild.found) -TemplateNode $templateChild.node -Depth ($Depth + 1)
+        $children.Add($(if ($isObject) { "$(ConvertTo-Json -InputObject $key -Compress): $text" } else { $text }))
+    }
+    $open, $close = if ($isObject) { '{', '}' } else { '[', ']' }
+    if ($children.Count -eq 0) { return "$open$close" }
+    $oneLine = if ($isObject) { "{ $($children -join ', ') }" } else { "[$($children -join ', ')]" }
+    $sameKindInTemplate = $HasTemplate -and $Template.spans.ContainsKey($Path) -and ($TemplateNode -is [System.Collections.IDictionary]) -eq $isObject -and (Test-ContainerNode $TemplateNode)
+    $inline = if ($sameKindInTemplate) {
+        $span = $Template.spans[$Path]
+        -not $Template.text.Substring($span[0], $span[1] - $span[0]).Contains("`n")
+    }
+    else { ($JsonIndent * $Depth).Length + $oneLine.Length -le $InlineLineLimit }
+    if ($plainOnly -and $inline) { return $oneLine }
+    $childIndent = $JsonIndent * ($Depth + 1)
+    $lines = foreach ($text in $children) { if ($text.StartsWith($PhraseMarkerStart)) { $text } else { "$childIndent$text" } }
+    return "$open`n$($lines -join ",`n")`n$($JsonIndent * $Depth)$close"
+}
+
+# The text sync writes for a document, laid out like the repo copy ($Template from Read-RepoLayout, or $null).
+function Format-LayoutJson($Document, $Template) {
+    $hasTemplate = $null -ne $Template
+    $templateDocument = if ($hasTemplate) { $Template.document } else { $null }
+    return (Format-LayoutNode -Node $Document -Template $Template -Path '' -HasTemplate $hasTemplate -TemplateNode $templateDocument -Depth 0) + "`n"
+}
+
 # The inventory: the live installed copy, else this repo's, rendered for the client.
 function Read-SyncInventory {
     $livePath = Join-Path $ConfigDir 'skills\fresh-pc-setup\inventory.json'
