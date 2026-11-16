@@ -1,0 +1,6 @@
+# Codex role layer of the implementer agent (config.toml [agents.implementer] names this file); install.ps1 rewrites it.
+# The model is per PC: agents.default_subagent_model in config.toml, outside the managed block.
+model_reasoning_effort = "medium"
+developer_instructions = '''
+{{agents:codex-agent-implementer-instructions}}
+'''

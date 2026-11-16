@@ -1,0 +1,342 @@
+// OpenAI Codex CLI hook adapter: hooks.json runs `node '<config dir>/hooks/codex-adapter.mjs' <event>` (Codex starts
+// each hook command with `pwsh -NoProfile -Command`) and this file hands the payload to the guard scripts in hooks/cc/
+// (the decision code every client shares, unchanged), then turns their answer into what Codex understands
+// (docs/CLIENT-FACTS.md, Codex):
+//   pre-tool       PreToolUse. The shell tool (tool_name "Bash", tool_input.command = the PowerShell script) goes to
+//                  pre-bash.js as a PowerShell command (then sweep.js --quick); apply_patch (tool_input.command = the
+//                  patch text) goes to pre-edit-write.js once per patched file; view_image to pre-read.js. A refusal
+//                  becomes stdout {"hookSpecificOutput":{"permissionDecision":"deny",...}} with exit 0 (Codex's pwsh
+//                  wrapper turns exit 2 into 1). Codex has no "ask" answer for hooks (it would run the command), so an
+//                  ask is left to Codex only when one of the prompt rules in rules/optimize-agents.rules covers the
+//                  command (codex-asks.mjs); any other form is refused with a hint. An adapter failure refuses too.
+//   post-tool      PostToolUse of apply_patch: post-edit-write.js; its report goes back as additionalContext.
+//   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
+//                  workflow line; a startup also starts sweep.js --report in a process of its own.
+//   prompt         UserPromptSubmit: user-prompt-submit.js's note as additionalContext.
+//   stop           Stop: stop.js on a transcript made of last_assistant_message; a refusal becomes
+//                  {"decision":"block","reason":...}, which makes Codex continue the turn.
+//   session-end    SessionEnd (Codex waits at most 3 s): sweep.js in a process of its own.
+// Every other internal failure fails open (exit 0, no output, a line in the hooks.log of the client's temp folder), as
+// the guard scripts do; a missing or invalid hooks/cc/client.json makes the guard scripts themselves refuse.
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { caseOnlyMatch, installedPrefixes, isCovered, RULES_FILE } from './codex-asks.mjs';
+
+const require = createRequire(import.meta.url);
+const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const GUARDS_DIR = path.join(HOOKS_DIR, 'cc');
+export const CONFIG_DIR = path.dirname(HOOKS_DIR);
+const OWN_CONFIG_DIR_ENV = 'CODEX_HOME';
+const patch = require('./cc/patch.js');
+
+let client = null;
+let paths = null;
+try {
+  client = require('./cc/client.js');
+  paths = require('./cc/paths.js');
+} catch {
+  // the guard scripts report a missing or invalid client.json themselves (they refuse every guarded call)
+}
+
+const EXIT_BLOCK = 2;
+const KILL_MARGIN_MS = 1000;
+const DEFAULT_BUDGET_MS = 10000;
+const DEFAULT_MODE = 'default';
+// Codex sends Claude's permission mode names; anything else is read as the default mode.
+const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions']);
+const CONFIRMATION_SUFFIX = / \(skipped in Bypass permissions mode\)$/;
+export const ACTIVE_LINE = 'guards: active (OptimizeAgentsForPc hooks for Codex)';
+export const ASK_HINT = 'Codex asks before an ask-first command only when it runs as a plain top-level command spelled as '
+  + `in ${RULES_FILE.replace(/\\/g, '/')} (words of letters, digits and _ . / - : = only; no variables, quotes, wildcards, `
+  + 'redirects, backslashes, wrappers or line breaks), so this form was not run. Use: that plain form on its own, so '
+  + 'Codex asks the user; or ask the user in chat and let them run it';
+const SHELL_TOOLS = new Set(['bash', 'shell', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell', 'pwsh']);
+const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
+const READ_TOOLS = new Set(['view_image']);
+// a turn without its prompt: stop.js only needs the closing text of the last answer
+const TURN_PLACEHOLDER = '(this turn)';
+
+function log(message) {
+  if (!paths) return;
+  try {
+    paths.ensureTempDir();
+    fs.appendFileSync(paths.LOG_FILE, `${new Date().toISOString()} codex-adapter: ${message}\n`);
+  } catch {
+    // logging must never break a hook
+  }
+}
+
+function describeError(error) {
+  return error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ') : String(error);
+}
+
+const isText = value => typeof value === 'string' && value !== '';
+const firstText = (...values) => values.find(isText);
+
+// The fields this adapter reads, with defaults.
+export function normalizePayload(raw) {
+  const input = raw && typeof raw === 'object' ? raw : {};
+  return {
+    session_id: firstText(input.session_id) || '',
+    cwd: firstText(input.cwd) || process.cwd(),
+    tool_name: firstText(input.tool_name) || '',
+    tool_input: input.tool_input,
+    permission_mode: PERMISSION_MODES.has(input.permission_mode) ? input.permission_mode : DEFAULT_MODE,
+    source: firstText(input.source) || 'startup',
+    prompt: firstText(input.prompt) || '',
+    last_assistant_message: typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '',
+    stop_hook_active: input.stop_hook_active === true,
+  };
+}
+
+// The kind of guard a tool needs: 'shell', 'edit', 'read' or null.
+export function toolKind(toolName) {
+  const name = String(toolName || '').toLowerCase();
+  if (SHELL_TOOLS.has(name)) return 'shell';
+  if (EDIT_TOOLS.has(name)) return 'edit';
+  if (READ_TOOLS.has(name)) return 'read';
+  return null;
+}
+
+// The script of a shell call: tool_input.command as a text, or an argument list joined with spaces.
+export function shellCommandOf(toolInput) {
+  if (typeof toolInput === 'string') return toolInput;
+  if (!toolInput || typeof toolInput !== 'object') return '';
+  const command = toolInput.command ?? toolInput.cmd;
+  if (Array.isArray(command)) return command.map(String).join(' ');
+  return isText(command) ? command : '';
+}
+
+// Claude-hook edit payloads for an edit-type call: one per patched file, or the call's own file_path.
+export function editPayloads(toolInput, directory, options = {}) {
+  const patchText = patch.patchTextOf(toolInput);
+  if (patchText !== null) return patch.editPayloads(patchText, directory, options);
+  if (!toolInput || typeof toolInput !== 'object' || !isText(toolInput.file_path)) return [];
+  return [{ tool_name: 'Edit', tool_input: { ...toolInput, file_path: path.resolve(directory, toolInput.file_path) } }];
+}
+
+function budgetMs(key) {
+  return (client && client.hookBudgetsMs[key]) || DEFAULT_BUDGET_MS;
+}
+
+function childEnvironment() {
+  return { ...process.env, [(client && client.configDirEnv) || OWN_CONFIG_DIR_ENV]: CONFIG_DIR };
+}
+
+const workingDirectory = cwd => (cwd && fs.existsSync(cwd) ? cwd : undefined);
+
+// Runs one guard script and waits for it: { status, stdout, stderr }. A script that cannot start or outlasts its
+// budget counts as status -1 (fail open), as the guard scripts' own time budget does.
+export function runGuard(scriptName, args, payload, cwd) {
+  const key = [scriptName, ...args].join(' ');
+  const result = spawnSync(process.execPath, [path.join(GUARDS_DIR, scriptName), ...args], {
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    cwd: workingDirectory(cwd),
+    env: childEnvironment(),
+    timeout: budgetMs(key) + KILL_MARGIN_MS,
+    windowsHide: true,
+  });
+  if (result.error) log(`${key}: ${result.error.message}`);
+  return { status: result.status === null ? -1 : result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
+}
+
+function hookDecision(result) {
+  if (result.status !== 0 || result.stdout.trim() === '') return null;
+  try {
+    const output = JSON.parse(result.stdout).hookSpecificOutput;
+    return output && typeof output === 'object' ? output : null;
+  } catch {
+    return null;
+  }
+}
+
+// A guard's answer as { kind: 'allow' | 'deny' | 'ask', reason }: exit 2 with its stderr or a deny decision refuses.
+export function verdictOf(result) {
+  if (result.status === EXIT_BLOCK) return { kind: 'deny', reason: result.stderr.trim() || 'refused by a guard script' };
+  const decision = hookDecision(result);
+  if (decision && decision.permissionDecision === 'deny') return { kind: 'deny', reason: decision.permissionDecisionReason || 'refused by a guard script' };
+  if (decision && decision.permissionDecision === 'ask') {
+    const reason = String(decision.permissionDecisionReason || 'this command needs the user\'s confirmation').replace(CONFIRMATION_SUFFIX, '');
+    return { kind: 'ask', reason };
+  }
+  return { kind: 'allow', reason: '' };
+}
+
+function contextOf(result) {
+  const decision = hookDecision(result);
+  return decision && isText(decision.additionalContext) ? decision.additionalContext : '';
+}
+
+const deny = reason => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+
+// An ask of pre-bash: nothing when Codex's own prompt rules cover the script (Codex then asks), else a refusal.
+export function askAnswer(command, reason, prefixes) {
+  if (isCovered(command, prefixes)) return null;
+  const spelling = caseOnlyMatch(command, prefixes);
+  const caseHint = spelling ? ` (Codex compares the exact letters: write \`${spelling}\`)` : '';
+  return deny(`hook pre-bash: ${reason}${caseHint}. ${ASK_HINT}.`);
+}
+
+function checkEdits(edits, base, cwd) {
+  for (const edit of edits) {
+    const verdict = verdictOf(runGuard('pre-edit-write.js', [], { ...base, ...edit }, cwd));
+    if (verdict.kind !== 'allow') return deny(verdict.reason);
+  }
+  return null;
+}
+
+function preShell(payload, base) {
+  const command = shellCommandOf(payload.tool_input);
+  if (command.trim() === '') return null;
+  // a patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool
+  if (patch.hasPatch(command)) {
+    const refusal = checkEdits(patch.editPayloads(patch.patchTextOf(command), payload.cwd), base, payload.cwd);
+    if (refusal) return refusal;
+  }
+  const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
+  const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd));
+  if (verdict.kind === 'deny') return deny(verdict.reason);
+  if (verdict.kind === 'ask') {
+    const answer = askAnswer(command, verdict.reason, installedPrefixes(CONFIG_DIR));
+    if (answer) return answer;
+  }
+  runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
+  return null;
+}
+
+function preTool(payload) {
+  const kind = toolKind(payload.tool_name);
+  const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: payload.permission_mode };
+  if (kind === 'shell') return preShell(payload, base);
+  if (kind === 'edit') return checkEdits(editPayloads(payload.tool_input, payload.cwd), base, payload.cwd);
+  if (kind === 'read' && payload.tool_input && isText(payload.tool_input.path)) {
+    const readPayload = { ...base, tool_name: 'Read', tool_input: { file_path: path.resolve(payload.cwd, payload.tool_input.path) } };
+    const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd));
+    if (verdict.kind !== 'allow') return deny(verdict.reason);
+  }
+  return null;
+}
+
+function postTool(payload) {
+  if (toolKind(payload.tool_name) !== 'edit') return null;
+  const notes = [];
+  for (const edit of editPayloads(payload.tool_input, payload.cwd, { includeDeleted: false })) {
+    const result = runGuard('post-edit-write.js', [], { cwd: payload.cwd, session_id: payload.session_id, ...edit }, payload.cwd);
+    const text = result.status === EXIT_BLOCK ? result.stderr.trim() : contextOf(result);
+    if (text) notes.push(text);
+  }
+  if (notes.length === 0) return null;
+  return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } };
+}
+
+// A guard script in a process of its own that Codex does not wait for.
+function startDetached(scriptName, args) {
+  try {
+    const child = spawn(process.execPath, [path.join(GUARDS_DIR, scriptName), ...args], {
+      stdio: 'ignore', detached: true, windowsHide: true, env: childEnvironment(),
+    });
+    child.on('error', error => log(`${scriptName} ${args.join(' ')}: ${error.message}`));
+    child.unref();
+  } catch (error) {
+    log(`${scriptName} ${args.join(' ')}: ${describeError(error)}`);
+  }
+}
+
+// The active workflow settings as one line (scripts/workflow.mjs line), '' when it has none.
+function workflowLine(cwd) {
+  const script = path.join(CONFIG_DIR, 'scripts', 'workflow.mjs');
+  if (!fs.existsSync(script)) return '';
+  const result = spawnSync(process.execPath, [script, 'line', '--config-dir', CONFIG_DIR], {
+    encoding: 'utf8', cwd: workingDirectory(cwd), timeout: DEFAULT_BUDGET_MS, windowsHide: true,
+  });
+  return result.status === 0 ? String(result.stdout || '').trim() : '';
+}
+
+// Plain text: Codex adds a SessionStart hook's stdout to the context.
+function sessionStart(payload) {
+  const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source: payload.source }, payload.cwd).stdout.trim();
+  if (payload.source === 'startup') startDetached('sweep.js', ['--report']);
+  return [ACTIVE_LINE, startText, workflowLine(payload.cwd)].filter(Boolean).join('\n');
+}
+
+function prompt(payload) {
+  const note = runGuard('user-prompt-submit.js', [], {
+    session_id: payload.session_id, cwd: payload.cwd, permission_mode: payload.permission_mode, prompt: payload.prompt,
+  }, payload.cwd).stdout.trim();
+  return note ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: note } } : null;
+}
+
+// The transcript lines stop.js reads (Claude's shape) for a turn that ended with this answer. Without the answer
+// stop.js cannot tell whether the turn ended with a question: a turn that ends with one makes it skip the wip and
+// uncommitted checks, so only the attribution check runs (the safe side: no false block while the user is asked).
+export function transcriptFor(lastAssistantMessage) {
+  const text = isText(lastAssistantMessage) && lastAssistantMessage.trim() !== '' ? lastAssistantMessage : 'answer unknown: attribution check only?';
+  return [
+    { type: 'user', message: { content: [{ type: 'text', text: TURN_PLACEHOLDER }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text }] } },
+  ];
+}
+
+function stop(payload) {
+  if (!paths) return null;
+  paths.ensureTempDir();
+  const safeId = String(payload.session_id).replace(/[^A-Za-z0-9_-]/g, '') || 'unknown';
+  const transcriptPath = path.join(paths.TEMP_DIR, `codex-transcript-${safeId}-${process.pid}.jsonl`);
+  try {
+    fs.writeFileSync(transcriptPath, `${transcriptFor(payload.last_assistant_message).map(line => JSON.stringify(line)).join('\n')}\n`);
+    const result = runGuard('stop.js', [], {
+      session_id: payload.session_id, cwd: payload.cwd, stop_hook_active: payload.stop_hook_active, transcript_path: transcriptPath,
+    }, payload.cwd);
+    const refusal = result.status === EXIT_BLOCK ? result.stderr.trim() : '';
+    return refusal ? { decision: 'block', reason: refusal } : null;
+  } finally {
+    fs.rmSync(transcriptPath, { force: true });
+  }
+}
+
+function sessionEnd() {
+  startDetached('sweep.js', []);
+  return null;
+}
+
+const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
+
+// The answer for one event: a text or an object to print on stdout, or null. Throws for an unknown event.
+export function handleEvent(eventName, rawPayload) {
+  const handler = HANDLERS[eventName];
+  if (!handler) throw new Error(`unknown event ${eventName}; known: ${Object.keys(HANDLERS).join(', ')}`);
+  return handler(normalizePayload(rawPayload));
+}
+
+// The stdout text for an event: a failing pre-tool refuses the call (a guard that cannot run must not let it through),
+// any other failing event prints nothing.
+export function answerText(eventName, stdinText) {
+  try {
+    const text = String(stdinText || '').replace(/^﻿/, '');
+    const answer = handleEvent(eventName, text.trim() === '' ? {} : JSON.parse(text));
+    if (answer === null || answer === '') return '';
+    return typeof answer === 'string' ? answer : JSON.stringify(answer);
+  } catch (error) {
+    log(`${eventName}: ${describeError(error)}`);
+    if (eventName !== 'pre-tool') return '';
+    return JSON.stringify(deny(`the Codex guard adapter failed (${error.message}), so the call was not run; the details are in hooks.log in the client's temp folder: tell the user`));
+  }
+}
+
+function main() {
+  let stdinText = '';
+  try {
+    stdinText = fs.readFileSync(0, 'utf8');
+  } catch (error) {
+    log(`stdin: ${describeError(error)}`);
+  }
+  const output = answerText(process.argv[2], stdinText);
+  if (output) fs.writeSync(1, output);
+  process.exitCode = 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

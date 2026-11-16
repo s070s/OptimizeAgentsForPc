@@ -44,6 +44,56 @@ export function openCodeShellAsks(policy = readShellPolicy()) {
     .join(',\n');
 }
 
+// The argv prefixes Codex prompts for, one word list each, in policy order: every word list of every argv item (a
+// glob has no argv form). Codex's prefix rule matches the prefix alone and with more words, so a one-word item that
+// asks only bare (`withArgs: false`, such as `yarn`) is left out: its rule would prompt for every `yarn <script>`;
+// pre-bash still asks for it and the Codex adapter refuses it with a hint, since no rule covers it.
+export function codexPromptPrefixes(policy = readShellPolicy()) {
+  const prefixes = [];
+  const seen = new Set();
+  for (const entry of policy.ask) {
+    for (const item of entry.native) {
+      if (!Array.isArray(item.argv)) continue;
+      for (const words of expandArgv(item.argv)) {
+        if (item.withArgs === false && words.length === 1) continue;
+        const id = JSON.stringify(words);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        prefixes.push(words);
+      }
+    }
+  }
+  return prefixes;
+}
+
+// Codex's rules file lines (Starlark): one prefix_rule with decision "prompt" per prefix. Each rule stays on one line
+// in this exact form, because the Codex adapter reads the installed file back to tell which commands Codex asks about.
+export function codexShellRules(policy = readShellPolicy()) {
+  return codexPromptPrefixes(policy)
+    .map(words => {
+      const justification = `${words.join(' ')} is an ask-first command: it runs only after you confirm it.`;
+      return `prefix_rule(pattern = ${JSON.stringify(words)}, decision = "prompt", justification = ${JSON.stringify(justification)})`;
+    })
+    .join('\n');
+}
+
+const AGENTS_DIR = path.join(REPO_DIR, 'core', 'agents');
+const FRONT_MATTER = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
+const TOML_LITERAL_END = "'''";
+
+// The body of core/agents/<name>.md without its front matter, for a Codex role file's developer_instructions
+// ('''...''', a TOML literal string: the body may hold any text but three single quotes).
+export function codexAgentInstructions(name) {
+  const text = fs.readFileSync(path.join(AGENTS_DIR, `${name}.md`), 'utf8');
+  const body = text.replace(FRONT_MATTER, '').trim();
+  if (body.includes(TOML_LITERAL_END)) throw new Error(`core/agents/${name}.md holds ${TOML_LITERAL_END}, which ends a TOML literal string`);
+  return body;
+}
+
 export const GENERATORS = {
   'opencode-shell-asks': () => openCodeShellAsks(),
+  'codex-shell-rules': () => codexShellRules(),
+  'codex-agent-implementer-instructions': () => codexAgentInstructions('implementer'),
+  'codex-agent-reviewer-instructions': () => codexAgentInstructions('reviewer'),
+  'codex-agent-searcher-instructions': () => codexAgentInstructions('searcher'),
 };

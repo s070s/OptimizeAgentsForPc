@@ -1,0 +1,27 @@
+# The tables install.ps1 keeps in the managed block of Codex's config.toml (between "# >>> optimize-agents" and
+# "# <<< optimize-agents"); every key outside the block is the PC's own. <TEMP> is this client's temp folder.
+# An inventory MCP server this PC did not choose is left out; a table the PC defines itself wins over the repo's.
+
+[agents.searcher]
+description = "Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, mechanical edits fully spelled out in the brief."
+config_file = "agents/searcher.toml"
+
+[agents.implementer]
+description = "Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews."
+config_file = "agents/implementer.toml"
+
+[agents.reviewer]
+description = "Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work; never below this for final review, verification, security work, or anything before push/merge/deploy."
+config_file = "agents/reviewer.toml"
+
+[mcp_servers.playwright]
+command = "npx"
+args = ["-y", "@playwright/mcp@latest", "--headless", "--isolated"]
+enabled = false
+
+[mcp_servers.microsoft-docs]
+url = "https://learn.microsoft.com/api/mcp"
+enabled = false
+
+[sandbox_workspace_write]
+writable_roots = ["<TEMP>"]
