@@ -1,0 +1,92 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "update": "notify",
+  "share": "disabled",
+  "experimental": { "todo": true },
+  "instructions": [
+    "<CFG>/rules/machine.md"
+  ],
+  "permissions": [
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "read", "resource": "*.envrc", "effect": "deny" },
+    { "action": "read", "resource": "*mise.local.toml", "effect": "deny" },
+    { "action": "webfetch", "resource": "*", "effect": "allow" },
+    { "action": "external_directory", "resource": "*/Temp/claude/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "*/.config/opencode/*", "effect": "allow" },
+    { "action": "shell", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "git checkout -- *", "effect": "deny" },
+    { "action": "shell", "resource": "git clean", "effect": "deny" },
+    { "action": "shell", "resource": "git clean *", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard*", "effect": "deny" },
+    { "action": "shell", "resource": "git push", "effect": "ask" },
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "git -C * push*", "effect": "ask" },
+    { "action": "shell", "resource": "git -c * push*", "effect": "ask" },
+    { "action": "shell", "resource": "git branch -D *", "effect": "ask" },
+    { "action": "shell", "resource": "git branch -d *", "effect": "ask" },
+    { "action": "shell", "resource": "git branch --delete *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr merge *", "effect": "ask" },
+    { "action": "shell", "resource": "mise use *", "effect": "ask" },
+    { "action": "shell", "resource": "npm install", "effect": "ask" },
+    { "action": "shell", "resource": "npm install *", "effect": "ask" },
+    { "action": "shell", "resource": "npm -* install*", "effect": "ask" },
+    { "action": "shell", "resource": "npm -* i *", "effect": "ask" },
+    { "action": "shell", "resource": "npm i *", "effect": "ask" },
+    { "action": "shell", "resource": "npm ci", "effect": "ask" },
+    { "action": "shell", "resource": "npm ci *", "effect": "ask" },
+    { "action": "shell", "resource": "npm add *", "effect": "ask" },
+    { "action": "shell", "resource": "pnpm install", "effect": "ask" },
+    { "action": "shell", "resource": "pnpm install *", "effect": "ask" },
+    { "action": "shell", "resource": "pnpm add *", "effect": "ask" },
+    { "action": "shell", "resource": "yarn", "effect": "ask" },
+    { "action": "shell", "resource": "yarn install", "effect": "ask" },
+    { "action": "shell", "resource": "yarn add *", "effect": "ask" },
+    { "action": "shell", "resource": "bun install", "effect": "ask" },
+    { "action": "shell", "resource": "bun install *", "effect": "ask" },
+    { "action": "shell", "resource": "bun add *", "effect": "ask" },
+    { "action": "shell", "resource": "pip install *", "effect": "ask" },
+    { "action": "shell", "resource": "pip3 install *", "effect": "ask" },
+    { "action": "shell", "resource": "python -m pip install *", "effect": "ask" },
+    { "action": "shell", "resource": "* -m pip install*", "effect": "ask" },
+    { "action": "shell", "resource": "uv add *", "effect": "ask" },
+    { "action": "shell", "resource": "uv pip install *", "effect": "ask" },
+    { "action": "shell", "resource": "rm *", "effect": "ask" },
+    { "action": "shell", "resource": "del *", "effect": "ask" },
+    { "action": "shell", "resource": "erase *", "effect": "ask" },
+    { "action": "shell", "resource": "rd *", "effect": "ask" },
+    { "action": "shell", "resource": "ri *", "effect": "ask" },
+    { "action": "shell", "resource": "rmdir *", "effect": "ask" },
+    { "action": "shell", "resource": "Remove-Item *", "effect": "ask" },
+    { "action": "shell", "resource": "fd *-x*", "effect": "ask" },
+    { "action": "shell", "resource": "fd *-X*", "effect": "ask" },
+    { "action": "shell", "resource": "fd *--exec*", "effect": "ask" },
+    { "action": "shell", "resource": "rg *--pre*", "effect": "ask" },
+    { "action": "shell", "resource": "git diff *--output*", "effect": "ask" },
+    { "action": "shell", "resource": "git log *--output*", "effect": "ask" },
+    { "action": "shell", "resource": "git show *--output*", "effect": "ask" },
+    { "action": "shell", "resource": "git format-patch *--output*", "effect": "ask" }
+  ],
+  "mcp": {
+    "servers": {
+      "playwright": {
+        "type": "local",
+        "command": ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"],
+        "disabled": true
+      },
+      "microsoft-docs": {
+        "type": "remote",
+        "url": "https://learn.microsoft.com/api/mcp",
+        "disabled": true
+      },
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "headers": { "Authorization": "Bearer {env:GITHUB_MCP_TOKEN}" },
+        "disabled": true
+      }
+    }
+  }
+}

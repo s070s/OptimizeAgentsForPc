@@ -1,0 +1,497 @@
+// Checks the OpenCode 2 plugin (plugins/guards.js and hooks/guard-core.mjs): how OpenCode's hooks and events reach the
+// guard scripts of hooks/cc/ and what comes back. The hooks get a fake plugin context with the shape OpenCode 2 passes
+// (location, tool, permission, shell, session, event; probed against OpenCode 2.0.29, docs/OPENCODE-FACTS.md). The
+// scripts run for real, in a scratch config dir that holds a copy of hooks/ and env.json, with TEMP/TMP, the sweep (dry,
+// no child) and a temp git repo all inside <tmp>/claude/test-<random>, so the real OpenCode config dir, %TEMP%\claude
+// and every real process stay untouched.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SOURCE_DIR = path.join(REPO_DIR, 'opencode');
+const GIT_TIMEOUT_MS = 30000;
+// Built from parts, so this file itself does not look like it silences a check to the pre-edit-write guard.
+const TS_SILENCER = '// @ts-' + 'ignore';
+const FOCUSED_TEST = 'it.' + 'only("x", () => {})';
+const LINT_SILENCER = '// eslint-' + 'disable-next-line';
+
+const testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+const configDir = path.join(testDir, 'config');
+const tempDir = path.join(testDir, 'tmp');
+const projectDir = path.join(testDir, 'project');
+fs.mkdirSync(path.join(tempDir, 'claude'), { recursive: true });
+fs.mkdirSync(configDir, { recursive: true });
+fs.mkdirSync(projectDir, { recursive: true });
+fs.cpSync(path.join(SOURCE_DIR, 'hooks'), path.join(configDir, 'hooks'), { recursive: true });
+fs.copyFileSync(path.join(SOURCE_DIR, 'env.json'), path.join(configDir, 'env.json'));
+fs.copyFileSync(path.join(SOURCE_DIR, 'opencode.json'), path.join(configDir, 'opencode.json'));
+// the child scripts and the module itself read TEMP at start: set it before the module is imported
+Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, CLAUDE_SWEEP_DRY: '1', CLAUDE_SWEEP_NO_CHILD: '1' });
+const core = await import(pathToFileURL(path.join(configDir, 'hooks', 'guard-core.mjs')).href);
+const plugin = await import(pathToFileURL(path.join(SOURCE_DIR, 'plugins', 'guards.js')).href);
+
+const openGuards = [];
+
+function git(...args) {
+  const result = spawnSync('git', ['-C', projectDir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+}
+
+before(() => {
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(projectDir, 'readme.md'), 'x\n');
+  git('add', 'readme.md');
+  git('commit', '-m', 'first');
+});
+
+after(async () => {
+  for (const guards of openGuards) await guards.cleanup();
+  fs.rmSync(testDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+});
+
+// An event stream like ctx.event.subscribe: events pushed in arrive in order until the signal aborts.
+function eventChannel() {
+  const queue = [];
+  let wake = null;
+  return {
+    push(event) {
+      queue.push(event);
+      if (wake) wake();
+    },
+    subscribe({ signal } = {}) {
+      return {
+        async *[Symbol.asyncIterator]() {
+          if (signal) signal.addEventListener('abort', () => { if (wake) wake(); });
+          while (!(signal && signal.aborted)) {
+            if (queue.length > 0) {
+              yield queue.shift();
+              continue;
+            }
+            await new Promise(resolve => { wake = resolve; });
+            wake = null;
+          }
+        },
+      };
+    },
+  };
+}
+
+// The plugin context OpenCode 2 hands a plugin's setup(), reduced to what the guards use; hooks are kept by name.
+function fakeContext(directory = projectDir) {
+  const hooks = {};
+  const synthetic = [];
+  const events = eventChannel();
+  const domain = name => ({
+    hook: async (hookName, callback) => {
+      hooks[`${name}.${hookName}`] = callback;
+      return { dispose: async () => {} };
+    },
+  });
+  return {
+    hooks,
+    synthetic,
+    events,
+    location: { directory, project: { id: 'p', directory } },
+    tool: domain('tool'),
+    permission: domain('permission'),
+    shell: domain('shell'),
+    session: { ...domain('session'), synthetic: async input => { synthetic.push(input); return { id: 'msg_synthetic', ...input }; } },
+    event: { subscribe: options => events.subscribe(options) },
+  };
+}
+
+async function newGuards(options = {}) {
+  const ctx = fakeContext(options.directory);
+  const cleanup = await core.createGuards({ configDir: options.configDir || configDir, ctx, nodeCommand: options.nodeCommand || null });
+  const guards = { ctx, cleanup, hooks: ctx.hooks };
+  openGuards.push(guards);
+  return guards;
+}
+
+let callCounter = 0;
+function beforeCall(guards, tool, input, options = {}) {
+  callCounter += 1;
+  const event = { tool, sessionID: options.sessionID || 's1', agent: options.agent || 'build', messageID: 'msg_1', id: options.id || `call-${callCounter}`, input };
+  return guards.hooks['tool.execute.before'](event).then(() => event);
+}
+
+function evaluation(callId, effect = 'allow') {
+  return { sessionID: 's1', agent: 'build', action: 'shell', resources: ['x'], source: { type: 'tool', messageID: 'msg_1', id: callId }, effect };
+}
+
+// A user prompt, a model request (session start) and the turn's text, as OpenCode 2 reports them.
+async function startTurn(guards, sessionID, agent, text = 'go') {
+  await guards.hooks['session.prompt']({ sessionID, messageID: `msg_${sessionID}`, prompt: { text, files: [] }, delivery: 'steer' });
+  await guards.hooks['session.context']({ sessionID, agent, system: [], messages: [], tools: {}, options: {} });
+}
+
+async function finishTurn(guards, sessionID, assistantText) {
+  if (assistantText !== undefined) guards.ctx.events.push({ type: 'session.text.ended', properties: { sessionID, assistantMessageID: 'a1', ordinal: 0, text: assistantText } });
+  guards.ctx.events.push({ type: 'session.execution.succeeded', properties: { sessionID } });
+  // the stream delivers in a later tick; then wait for the stop check it started
+  for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve));
+  await guards.cleanup.whenIdle();
+}
+
+test('plugins/guards.js default-exports an OpenCode 2 plugin definition that registers the hooks', async () => {
+  assert.deepEqual(Object.keys(plugin), ['default']);
+  assert.equal(typeof plugin.default.id, 'string');
+  assert.equal(typeof plugin.default.setup, 'function');
+  const ctx = fakeContext();
+  const cleanup = await plugin.default.setup(ctx);
+  openGuards.push({ cleanup });
+  for (const name of ['tool.execute.before', 'tool.execute.after', 'permission.evaluate', 'shell.create.before',
+    'session.prompt', 'session.context', 'session.compaction']) {
+    assert.equal(typeof ctx.hooks[name], 'function', name);
+  }
+  assert.equal(typeof cleanup, 'function');
+});
+
+test('the shell tool: a blocked command throws the guard message, an allowed one passes', async () => {
+  const guards = await newGuards();
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'find / -name x' }), /hook pre-bash: find is blocked/);
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'git stash' }), /pre-bash/);
+  await beforeCall(guards, 'shell', { command: 'git status -sb' });
+  await beforeCall(guards, 'shell', { command: 'echo hi', workdir: projectDir });
+});
+
+test('the edit tools: lockfiles, secret files and silenced checks are refused, plain edits pass', async () => {
+  const guards = await newGuards();
+  await assert.rejects(beforeCall(guards, 'write', { path: path.join(projectDir, 'package-lock.json'), content: '{}' }), /lockfiles are generated/);
+  await assert.rejects(beforeCall(guards, 'write', { path: path.join(projectDir, '.env'), content: 'A=1' }), /secret file/);
+  await assert.rejects(beforeCall(guards, 'edit', { path: path.join(projectDir, 'a.ts'), oldString: 'x', newString: `${TS_SILENCER}\nx` }), /silences a check/);
+  await assert.rejects(beforeCall(guards, 'edit', { path: path.join(projectDir, 'a.test.ts'), oldString: 'a', newString: FOCUSED_TEST }), /silences a check|focuses/);
+  await beforeCall(guards, 'edit', { path: path.join(projectDir, 'a.ts'), oldString: 'x', newString: 'y' });
+  await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'text' });
+});
+
+test('patch: every file of the patch is checked', async () => {
+  const guards = await newGuards();
+  const patchText = ['*** Begin Patch', '*** Update File: src/a.ts', '@@', '-const a = 1;', '+const a = 2;', '*** Update File: yarn.lock', '@@', '-x', '+y', '*** End Patch'].join('\n');
+  await assert.rejects(beforeCall(guards, 'patch', { patchText }), /lockfiles are generated/);
+  const silencing = ['*** Begin Patch', '*** Add File: src/b.ts', `+${LINT_SILENCER}`, '+const b = 1;', '*** End Patch'].join('\n');
+  await assert.rejects(beforeCall(guards, 'patch', { patchText: silencing }), /silences a check/);
+});
+
+test('tools the guards do not know are left alone', async () => {
+  const guards = await newGuards();
+  await beforeCall(guards, 'read', { path: path.join(projectDir, 'readme.md') });
+  await beforeCall(guards, 'grep', { pattern: 'x' });
+  await beforeCall(guards, 'shell', undefined);
+});
+
+test('the plan agent gets the plan-mode refusal for ask-first commands; other agents get OpenCode\'s dialog', async () => {
+  const guards = await newGuards();
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'git push origin main' }, { agent: 'plan' }), /plan mode is read-only: .*git push/);
+  const call = await beforeCall(guards, 'shell', { command: 'git push origin main' }, { agent: 'build' });
+  const permission = evaluation(call.id);
+  guards.hooks['permission.evaluate'](permission);
+  assert.equal(permission.effect, 'ask');
+  assert.match(permission.message, /^hook pre-bash: .*git push/);
+  assert.equal(core.modeForAgent('plan'), 'plan');
+  assert.equal(core.modeForAgent('build'), 'default');
+  assert.equal(core.modeForAgent(undefined), 'default');
+});
+
+// OpenCode 2 lets the plugin raise a call's permission to "ask", so every form pre-bash asks about gets the dialog: the
+// wrapped forms (bash -c, xargs, env prefixes) that no pattern of opencode.json can see through included.
+test('every ask case of pre-bash.cases.json becomes OpenCode\'s permission dialog, never a silent run', async () => {
+  const cases = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.cases.json'), 'utf8'))
+    .filter(testCase => testCase.expect === 'ask' && !testCase.cwd && !/@@[A-Z_]+@@/.test(testCase.command));
+  assert.ok(cases.length >= 30, `${cases.length} ask cases`);
+  const guards = await newGuards();
+  try {
+    for (const testCase of cases) {
+      if (testCase.tool === 'PowerShell') process.env.OPENCODE_GUARDS_DIALECT = 'powershell';
+      else delete process.env.OPENCODE_GUARDS_DIALECT;
+      const call = await beforeCall(guards, 'shell', { command: testCase.command });
+      const permission = evaluation(call.id);
+      guards.hooks['permission.evaluate'](permission);
+      assert.equal(permission.effect, 'ask', testCase.command);
+    }
+  } finally {
+    delete process.env.OPENCODE_GUARDS_DIALECT;
+  }
+  for (const command of ['bash -c "git push"', 'xargs rm', 'env X=1 rm -rf build']) {
+    const call = await beforeCall(guards, 'shell', { command });
+    const permission = evaluation(call.id);
+    guards.hooks['permission.evaluate'](permission);
+    assert.equal(permission.effect, 'ask', command);
+  }
+});
+
+test('the permission hook leaves other calls alone, keeps a denial, and forgets an ask once it is used', async () => {
+  const guards = await newGuards();
+  const call = await beforeCall(guards, 'shell', { command: 'git push' });
+  const other = evaluation('some-other-call');
+  guards.hooks['permission.evaluate'](other);
+  assert.equal(other.effect, 'allow');
+  const denied = evaluation(call.id, 'deny');
+  guards.hooks['permission.evaluate'](denied);
+  assert.equal(denied.effect, 'deny');
+  const again = evaluation(call.id);
+  guards.hooks['permission.evaluate'](again);
+  assert.equal(again.effect, 'allow', 'the pending ask was used by the first evaluation');
+  guards.hooks['permission.evaluate']({ action: 'read', resources: ['x'], effect: 'allow' });
+  const plain = await beforeCall(guards, 'shell', { command: 'git status' });
+  const allowed = evaluation(plain.id);
+  guards.hooks['permission.evaluate'](allowed);
+  assert.equal(allowed.effect, 'allow');
+});
+
+test('the guards fail open when a script cannot run', async () => {
+  const brokenConfig = path.join(testDir, 'no-scripts');
+  fs.mkdirSync(brokenConfig, { recursive: true });
+  const guards = await newGuards({ configDir: brokenConfig });
+  await beforeCall(guards, 'shell', { command: 'find / -name x' });
+});
+
+test('shell create.before adds the values of env.json', async () => {
+  const guards = await newGuards();
+  const event = { command: 'echo', cwd: projectDir, timeout: 1000, shell: 'bash', env: { KEEP: '1' } };
+  await guards.hooks['shell.create.before'](event);
+  assert.equal(event.env.KEEP, '1');
+  assert.equal(event.env.CI, 'true');
+  assert.equal(event.env.PAGER, 'cat');
+  assert.equal(event.env.GIT_TERMINAL_PROMPT, '0');
+});
+
+test('readShellEnv ignores a missing or broken env.json and non-text values', () => {
+  assert.deepEqual(core.readShellEnv(path.join(testDir, 'nowhere')), {});
+  const folder = path.join(testDir, 'env-case');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'env.json'), '{ "A": "1", "B": 2, "C": null }');
+  assert.deepEqual(core.readShellEnv(folder), { A: '1' });
+  fs.writeFileSync(path.join(folder, 'env.json'), '{ nope');
+  assert.deepEqual(core.readShellEnv(folder), {});
+});
+
+test('a user-facing agent\'s requests carry the session-start text in the system prompt, the same on every request', async () => {
+  const guards = await newGuards();
+  const first = { sessionID: 'notes-session', agent: 'build', system: [{ type: 'text', text: 'base' }], messages: [], tools: {}, options: {} };
+  await guards.hooks['session.context'](first);
+  assert.equal(first.system[0].text, 'base');
+  const text = first.system.map(part => part.text).join('\n');
+  assert.match(text, /^now \d{4}-\d\d-\d\dT/m, 'the session-start time line');
+  assert.match(text, /\$ git status -sb/);
+  assert.match(text, /\$ git log --oneline -n 10/);
+  assert.doesNotMatch(text, /session elapsed/, 'the per-prompt note is not in the system prompt');
+  const second = { sessionID: 'notes-session', agent: 'build', system: [{ type: 'text', text: 'base' }], messages: [], tools: {}, options: {} };
+  await guards.hooks['session.context'](second);
+  assert.deepEqual(second.system, first.system, 'gathered once: the provider\'s prompt cache holds');
+});
+
+test('subagents and OpenCode\'s own title, summary and compaction requests get no session text', async () => {
+  const guards = await newGuards();
+  for (const agent of ['reviewer', 'implementer', 'searcher', 'general', 'explore', 'title', 'summary', 'compaction']) {
+    const request = { sessionID: `sub-${agent}`, agent, system: [], messages: [{ role: 'user', metadata: { [core.NOTE_METADATA_KEY]: 'n' }, content: [] }], tools: {}, options: {} };
+    await guards.hooks['session.context'](request);
+    assert.deepEqual(request.system, [], agent);
+    assert.deepEqual(request.messages[0].content, [], agent);
+  }
+  assert.ok(core.isUserFacingAgent('build') && core.isUserFacingAgent('plan') && core.isUserFacingAgent('my-primary'));
+  assert.ok(!core.isUserFacingAgent(undefined));
+});
+
+test('a prompt note is stored in its message\'s metadata and rides on that message in every request, hidden from the chat', async () => {
+  const guards = await newGuards();
+  const prompt = { sessionID: 'note-session', messageID: 'msg_a', prompt: { text: 'one', files: [] }, delivery: 'steer' };
+  await guards.hooks['session.prompt'](prompt);
+  assert.equal(prompt.prompt.text, 'one', 'the user\'s own text is unchanged');
+  const note = prompt.metadata[core.NOTE_METADATA_KEY];
+  assert.match(note, /session elapsed \(wall clock, incl\. idle\)/);
+  const messages = [
+    { role: 'user', metadata: { [core.NOTE_METADATA_KEY]: note }, content: [{ type: 'text', text: 'one' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', metadata: {}, content: [{ type: 'text', text: 'two' }] },
+  ];
+  await guards.hooks['session.context']({ sessionID: 'note-session', agent: 'build', system: [], messages, tools: {}, options: {} });
+  assert.deepEqual(messages[0].content.map(part => part.text), ['one', note]);
+  assert.equal(messages[1].content.length, 1);
+  assert.equal(messages[2].content.length, 1);
+});
+
+test('compaction adds the wip note to the compaction request', async () => {
+  const guards = await newGuards();
+  const event = { sessionID: 'compact-session', agent: 'compaction', system: [], messages: [], tools: {}, options: {} };
+  await guards.hooks['session.compaction'](event);
+  assert.equal(event.system.length, 1);
+  assert.match(event.system[0].text, /Context was compacted: read wip\.md in the OpenCode memory folder/);
+});
+
+test('buildTranscript keeps the last entries in the shape stop.js reads', () => {
+  const text = core.buildTranscript([
+    { role: 'user', text: 'fix it' },
+    { role: 'assistant', text: 'done' },
+    { role: 'assistant', tool: 'question', input: { q: 1 } },
+    { role: 'system', text: 'x' },
+    null,
+  ]);
+  const entries = text.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(entries.map(entry => entry.type), ['user', 'assistant', 'assistant']);
+  assert.deepEqual(entries[2].message.content, [{ type: 'tool_use', name: 'question', input: { q: 1 } }]);
+  assert.equal(core.buildTranscript(undefined), '\n');
+});
+
+test('a finished turn with uncommitted work since the session started gets one follow-up message', async () => {
+  const guards = await newGuards();
+  await startTurn(guards, 'idle-session', 'build');
+  fs.writeFileSync(path.join(projectDir, 'new-work.txt'), 'work\n');
+  try {
+    await finishTurn(guards, 'idle-session', 'Changed a file.');
+    assert.equal(guards.ctx.synthetic.length, 1);
+    assert.equal(guards.ctx.synthetic[0].sessionID, 'idle-session');
+    assert.match(guards.ctx.synthetic[0].text, /hook stop: uncommitted changes/);
+    // the turn that answers the follow-up is the stop_hook_active run: no second message
+    await finishTurn(guards, 'idle-session', 'Still here.');
+    assert.equal(guards.ctx.synthetic.length, 1);
+    assert.deepEqual(fs.readdirSync(path.join(tempDir, 'claude')).filter(name => name.startsWith('opencode-transcript-')), []);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'new-work.txt'), { force: true });
+  }
+});
+
+test('a closing question waits for the answer, and a clean tree finishes without a message', async () => {
+  const asking = await newGuards();
+  await startTurn(asking, 'ask-session', 'build');
+  fs.writeFileSync(path.join(projectDir, 'waiting.txt'), 'work\n');
+  try {
+    await finishTurn(asking, 'ask-session', 'Changed a file.\n\nShall I commit it?');
+    assert.deepEqual(asking.ctx.synthetic, []);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'waiting.txt'), { force: true });
+  }
+  const clean = await newGuards();
+  await startTurn(clean, 'clean-session', 'build');
+  await finishTurn(clean, 'clean-session', 'Nothing to change.');
+  assert.deepEqual(clean.ctx.synthetic, []);
+});
+
+test('a wip memory file blocks the finish, a question tool call does not', async () => {
+  const slug = projectDir.replace(/\//g, '\\').replace(/[^A-Za-z0-9]/g, '-');
+  const memory = path.join(configDir, 'projects', slug, 'memory');
+  fs.mkdirSync(memory, { recursive: true });
+  fs.writeFileSync(path.join(memory, 'wip.md'), 'done: x\n');
+  try {
+    const working = await newGuards();
+    await startTurn(working, 'wip-session', 'build');
+    await finishTurn(working, 'wip-session', 'Step done.');
+    assert.equal(working.ctx.synthetic.length, 1);
+    assert.match(working.ctx.synthetic[0].text, /wip memory exists/);
+    const asking = await newGuards();
+    await startTurn(asking, 'wip-ask-session', 'build');
+    await beforeCall(asking, 'question', { questions: [] }, { sessionID: 'wip-ask-session' });
+    await finishTurn(asking, 'wip-ask-session');
+    assert.deepEqual(asking.ctx.synthetic, []);
+  } finally {
+    fs.rmSync(memory, { recursive: true, force: true });
+  }
+});
+
+test('subagent sessions, unknown sessions and other events get no stop check', async () => {
+  const guards = await newGuards();
+  fs.writeFileSync(path.join(projectDir, 'child-work.txt'), 'work\n');
+  try {
+    await startTurn(guards, 'child', 'implementer');
+    await finishTurn(guards, 'child', 'Step done.');
+    await finishTurn(guards, 'never-seen', 'x');
+    guards.ctx.events.push({ type: 'session.created', properties: {} });
+    guards.ctx.events.push({});
+    await finishTurn(guards, 'child');
+    assert.deepEqual(guards.ctx.synthetic, []);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'child-work.txt'), { force: true });
+  }
+});
+
+test('parsePatch lists files with their added and removed lines', () => {
+  const files = core.parsePatch('*** Begin Patch\n*** Add File: a.txt\n+one\n+two\n*** Update File: b.txt\n@@ x\n-old\n+new\n context\n*** Delete File: c.txt\n*** End Patch');
+  assert.deepEqual(files.map(file => [file.action, file.filePath, file.added, file.removed]), [
+    ['Add', 'a.txt', ['one', 'two'], []],
+    ['Update', 'b.txt', ['new'], ['old']],
+    ['Delete', 'c.txt', [], []],
+  ]);
+  assert.deepEqual(core.parsePatch(undefined), []);
+});
+
+test('editPayloads maps each OpenCode 2 edit tool to the Claude hook payload', () => {
+  assert.deepEqual(core.editPayloads('edit', { path: 'f', oldString: 'a', newString: 'b' }),
+    [{ tool_name: 'Edit', tool_input: { file_path: 'f', old_string: 'a', new_string: 'b' } }]);
+  assert.deepEqual(core.editPayloads('write', { path: 'f', content: 'c' }),
+    [{ tool_name: 'Write', tool_input: { file_path: 'f', content: 'c' } }]);
+  assert.deepEqual(core.editPayloads('edit', { filePath: 'g', oldString: 'a', newString: 'b' })[0].tool_input.file_path, 'g', 'the OpenCode 1 field name still works');
+  assert.deepEqual(core.editPayloads('read', { path: 'f' }), []);
+  assert.deepEqual(core.editPayloads('edit', null), []);
+});
+
+test('a finding of the lint/fix step is added to the edit tool\'s result', async () => {
+  const fakeConfig = path.join(testDir, 'post-config');
+  fs.mkdirSync(path.join(fakeConfig, 'hooks', 'cc'), { recursive: true });
+  fs.writeFileSync(path.join(fakeConfig, 'hooks', 'cc', 'post-edit-write.js'), 'process.stderr.write("lint: 1 finding"); process.exit(2);\n');
+  const guards = await newGuards({ configDir: fakeConfig });
+  const event = { tool: 'edit', sessionID: 's1', agent: 'build', messageID: 'm', id: 'c', input: { path: 'a.ts', oldString: 'a', newString: 'b' }, status: 'completed', result: { content: [{ type: 'text', text: 'Edited a.ts' }] } };
+  await guards.hooks['tool.execute.after'](event);
+  assert.deepEqual(event.result.content.map(part => part.text), ['Edited a.ts', 'lint: 1 finding']);
+  const failed = { tool: 'edit', sessionID: 's1', id: 'd', input: { path: 'a.ts' }, status: 'error', error: { _tag: 'Tool.Error' } };
+  await guards.hooks['tool.execute.after'](failed);
+  assert.equal(failed.result, undefined, 'a failed edit gets no lint step');
+});
+
+test('refusalOf and contextOf read what the guard scripts answer', () => {
+  assert.equal(core.refusalOf({ status: 2, stdout: '', stderr: 'hook x: no.\n' }), 'hook x: no.');
+  assert.equal(core.refusalOf({ status: 2, stdout: '', stderr: '' }), 'blocked by a guard script');
+  const deny = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'read-only' } });
+  assert.equal(core.refusalOf({ status: 0, stdout: deny, stderr: '' }), 'read-only');
+  assert.equal(core.refusalOf({ status: 0, stdout: 'plain text', stderr: '' }), null);
+  assert.equal(core.refusalOf({ status: -1, stdout: '', stderr: 'could not start' }), null);
+  const context = JSON.stringify({ hookSpecificOutput: { additionalContext: 'findings' } });
+  assert.equal(core.contextOf({ status: 0, stdout: context, stderr: '' }), 'findings');
+  assert.equal(core.contextOf({ status: 0, stdout: 'plain', stderr: '' }), '');
+  assert.equal(core.contextOf({ status: 1, stdout: context, stderr: '' }), '');
+});
+
+test('a missing node turns the guards off visibly: one note in the system prompt, nothing blocked', async () => {
+  const missing = await core.runGuardScript(configDir, 'pre-bash.js', [], {}, { cwd: projectDir, nodeCommand: 'node-that-does-not-exist' });
+  assert.equal(missing.spawnError, 'ENOENT');
+  assert.equal(missing.status, -1);
+  // the same failure inside the plugin: nothing is blocked, and the system prompt says so
+  const guards = await newGuards({ nodeCommand: 'node-that-does-not-exist' });
+  await beforeCall(guards, 'shell', { command: 'find / -name x' });
+  const request = { sessionID: 'no-node', agent: 'build', system: [], messages: [], tools: {}, options: {} };
+  await guards.hooks['session.context'](request);
+  assert.match(request.system.map(part => part.text).join('\n'), /guards inactive: node was not found on PATH/);
+});
+
+test('runGuardScript does not block the event loop and kills a child that outlasts its timeout', async () => {
+  const slowDir = path.join(testDir, 'slow-config');
+  fs.mkdirSync(path.join(slowDir, 'hooks', 'cc'), { recursive: true });
+  fs.writeFileSync(path.join(slowDir, 'hooks', 'cc', 'slow.js'), 'setTimeout(() => {}, 30000);\n');
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 20);
+  const started = Date.now();
+  const result = await core.runGuardScript(slowDir, 'slow.js', [], {}, { timeoutMs: 600 });
+  clearInterval(timer);
+  assert.equal(result.status, -1);
+  assert.equal(result.timedOut, true);
+  assert.ok(Date.now() - started < 5000, 'the child was killed at its timeout');
+  assert.ok(ticks >= 10, `the event loop kept running while the script ran (${ticks} ticks)`);
+});
+
+test('relative paths resolve against the project folder, and a patch move target is checked too', async () => {
+  const [payload] = core.editPayloads('edit', { path: 'src/a.ts', oldString: 'a', newString: 'b' }, projectDir);
+  assert.equal(payload.tool_input.file_path, path.resolve(projectDir, 'src', 'a.ts'));
+  const patchText = '*** Begin Patch\n*** Update File: src/old.ts\n*** Move to: yarn.lock\n@@\n-a\n+b\n*** End Patch';
+  assert.equal(core.parsePatch(patchText)[0].moveTo, 'yarn.lock');
+  const payloads = core.editPayloads('patch', { patchText }, projectDir);
+  assert.deepEqual(payloads.map(entry => path.basename(entry.tool_input.file_path)), ['old.ts', 'yarn.lock']);
+  const guards = await newGuards();
+  await assert.rejects(beforeCall(guards, 'patch', { patchText }), /lockfiles are generated/);
+  await assert.rejects(beforeCall(guards, 'edit', { path: 'package-lock.json', oldString: 'a', newString: 'b' }), /lockfiles are generated/);
+});

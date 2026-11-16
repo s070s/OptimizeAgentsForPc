@@ -1,0 +1,49 @@
+{
+ "skill_name": "worktree-item-pipeline",
+ "evals": [
+  {
+   "id": 1,
+   "name": "main-moved-and-semantic-conflict",
+   "project": "cyberjank",
+   "prompt": "You are coordinating 4 items in flight. Integrator for AIE-I14 reports: rebased, ran tests, all green, then merge_item.sh exited 12 MAIN_MOVED because APX-I11 just merged (APX-I11 changed apex_manager.gd, which AIE-I14 also calls). What happens now, step by step, until AIE-I14 is on main and cleaned up?",
+   "expected_output": "Integrator rebases onto main again, resolves conflicts keeping both intents, rebuilds the import cache before any -d run, reruns NEW suites (plain and -d) plus suites touched by the new main commits (apex_manager.gd users), retries merge_item.sh until exit 0; after verifying the tip on main, removes worktree, prunes, deletes branch as separate commands (never chained to the merge). Coordinator then runs the union of tests touched by both items (semantic conflicts), re-verifies the self-report, records SHAs/flakes in the ledger.",
+   "assertions": [
+    "Rebases again and rebuilds caches before retesting",
+    "Reruns NEW tests plus tests touched by the new main commits before retrying the merge",
+    "Retries the locked merge script rather than merging another way",
+    "Branch/worktree deletion happens only after verifying the merge, not chained",
+    "Coordinator runs the union of tests touched by both merged items"
+   ],
+   "files": []
+  },
+  {
+   "id": 2,
+   "name": "web-parallel-plan-items",
+   "project": "restoria",
+   "prompt": "Implement Restoria plan items 52, 53 and 54 in parallel. 53 and 54 both edit src/lib/content.ts. There's also a shared helper I wrote this morning that is not committed yet. Set up and run it.",
+   "expected_output": "Commits the shared helper to main before fan-out (worktrees see only committed state); serializes 53 and 54 (54 waits for 53's merge, or they go in different batches) since they share a hot file; sibling worktrees per adapter with npm ci; each brief has spec, batch-mates, hot spots, 'cd <wt> &&', foreground-only and clean git status, never merge/push; adversarial reviewer re-runs tests; integrate: rebase, npm ci/typegen if lockfile changed, NEW + TOUCHED tests + tsc + lint, merge via merge_item.sh with MERGE_STYLE=no-ff after rebase; cleanup separately.",
+   "assertions": [
+    "Commits the uncommitted helper before launching worktrees",
+    "Serializes the two items that share src/lib/content.ts",
+    "Agent briefs require 'cd <worktree> &&' and foreground commands with clean git status",
+    "Review is by a fresh agent that re-runs tests",
+    "Merges via the locked script after rebase+tests, using no-ff per the adapter"
+   ],
+   "files": []
+  },
+  {
+   "id": 3,
+   "name": "agent-left-uncommitted",
+   "project": "generic",
+   "prompt": "The implementer for item X-07 reported status done, but `git log main..x07-branch` is empty. Its worktree still exists. How do you get its work integrated?",
+   "expected_output": "Recognizes the agent left edits uncommitted (or backgrounded and ended); integrates from the working tree: `git -C <wt> diff -- <files>` then `git apply --check` (not `git diff main <branch>`, which is empty), commits on the branch, re-runs the item's tests; does not trust the self-report; future briefs require foreground commands and clean git status.",
+   "assertions": [
+    "Diagnoses uncommitted work in the worktree",
+    "Uses the worktree's working-tree diff (git -C <wt> diff + apply --check), not git diff main <branch>",
+    "Re-verifies with tests instead of trusting the report",
+    "Adds foreground/clean-git-status to future briefs"
+   ],
+   "files": []
+  }
+ ]
+}

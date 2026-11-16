@@ -1,0 +1,529 @@
+'use strict';
+// SessionStart (--report) and SessionEnd: stops orphaned test browsers, Git's find.exe, MCP helpers and lighthouse runs
+// of this tooling left by closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
+// PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
+// stale find.exe from killed commands or other agents (OpenCode, scripts) are stopped during a long session too.
+// Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin)
+// left behind by a killed shell, only reported otherwise (the user's own program, or a job started with & or nohup
+// on purpose); the next prompt shows each reported one once.
+// Git Bash programs are judged from Git Bash's own process table: Windows lists a program started by a live Git
+// Bash with a parent that has already exited.
+const childProcess = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
+const lib = require('./lib');
+
+const HOOK = 'sweep';
+// bootstrap.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
+const FALLBACK_HEAVY_SLOTS = 1;
+const STALE_AFTER_MS = 60 * 60 * 1000;
+const QUICK_INTERVAL_MS = 5 * 60 * 1000;
+const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
+const LOGGED_COMMAND_CHARS = 200;
+// the value after a flag naming a password, token, secret, key or credential (--access-token, --client-secret,
+// --private-key …) or after an Authorization header
+const SECRET_VALUE_PATTERN = /((?:^|\s)--?[\w-]*(?:password|passwd|pass|token|secret|key|credential)s?(?:=|\s+)|authorization[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|\S+)/gi;
+// mysql's -pVALUE: lower-case and attached only, so -p 3000, mkdir -p and -Path stay readable
+const ATTACHED_PASSWORD_PATTERN = /((?:^|\s)-p)(?=[^\s-])(\S+)/g;
+// the password of a user:password@host URL (the lookbehind, unlike \b, keeps long dotted words fast)
+const URL_PASSWORD_PATTERN = /((?<![\w+.-])[a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
+const LONG_WORD_PATTERN = /[A-Za-z0-9+=_-]{32,}/g;
+const MASK = '***';
+// busy = at least a minute of CPU time, averaging a quarter of one core or more since it started
+const BUSY_MIN_CPU_MS = 60 * 1000;
+const BUSY_CORE_SHARE = 0.25;
+// Git's Unix tools (bash, find, grep, sed, xargs, ...) only ever run under a shell, so an orphan there is a leftover.
+// Not mise or WinGet: their node.exe or claude.exe may be the user's dev server or session; not mingw64 (git gc).
+const TOOL_FOLDER_PATTERNS = ['\\git\\usr\\bin\\'];
+// the user's terminal windows and key agents, which outlive their launcher on purpose
+const NEVER_STOPPED_NAMES = new Set(['mintty.exe', 'ssh-agent.exe', 'gpg-agent.exe']);
+const REPORTED_IN_LINE = 3;
+const MSYS_PATH_PATTERN = '\\usr\\bin\\';
+const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+// one line per Git Bash process: its Git Bash PID, Windows PID, parent, session leader and ignored-signal mask (hex),
+// read with bash builtins only (fast)
+const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && read -r p < "$d/ppid" && read -r s < "$d/sid" || continue; g=0; while read -r k v; do [ "$k" = "SigIgn:" ] && { g=$v; break; }; done < "$d/status"; echo "${d#/proc/} $w $p $s $g"; done 2>/dev/null; true';
+// a shell that exits normally hands its jobs to init; a force-killed one leaves them pointing at itself
+const MSYS_INIT_PID = 1;
+const SIGHUP_IGNORED_BIT = 1;
+const MAX_ANCESTOR_STEPS = 64;
+// both start times come from the same Windows value; the margin only absorbs rounding
+const START_TIME_TOLERANCE_MS = 100;
+const PERSISTENT_FOLDER = 'persistent';
+const PROFILE_ROOT_NAME = 'browser-profiles';
+const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+// with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind, also next to the busy-orphan files
+const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp)$/;
+const HEAVY_LOG_PATTERN = /\.log$/;
+const REPORT_BUDGET_MS = 15000;
+const END_BUDGET_MS = 50000;
+// the longest a locked profile folder can hold up its rmSync (maxRetries x retryDelay) after the deadline check
+const PROFILE_DELETE_RETRIES = 3;
+const PROFILE_DELETE_RETRY_DELAY_MS = 2000;
+const PROFILE_DELETE_RESERVE_MS = PROFILE_DELETE_RETRIES * PROFILE_DELETE_RETRY_DELAY_MS + 1000;
+// lib.run cuts each query short when less of the hook's own timeout is left
+const QUERY_TIMEOUT_MS = 20000;
+const BYTES_PER_GB_IN_KB = 1024 * 1024;
+const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
+const TEMP_PROFILE_PATTERNS = [/^playwright_chromiumdev_profile-/i, /^lighthouse\./i, /^HeadlessChrome/i];
+const PROCESS_QUERY = [
+  '$procs = Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; p = $_.ExecutablePath; c = $_.CommandLine; k = [long](($_.KernelModeTime + $_.UserModeTime) / 10000); t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } }',
+  '$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average',
+  '$os = Get-CimInstance Win32_OperatingSystem',
+  '[pscustomobject]@{ procs = @($procs); cpu = $cpu; freeKB = $os.FreePhysicalMemory } | ConvertTo-Json -Compress -Depth 4',
+].join('; ');
+
+function heavySlotsText() {
+  const profile = lib.readPcProfile();
+  if (profile && Number.isInteger(profile.heavySlots) && profile.heavySlots > 0) return String(profile.heavySlots);
+  return `${FALLBACK_HEAVY_SLOTS} (no pc-profile.json: run bootstrap.ps1)`;
+}
+
+function readSystemState() {
+  // tests pass a fixed process list instead of this PC's
+  if (process.env.CLAUDE_SWEEP_STATE_FILE) return JSON.parse(fs.readFileSync(process.env.CLAUDE_SWEEP_STATE_FILE, 'utf8'));
+  for (const shell of ['pwsh', 'powershell.exe']) {
+    const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', PROCESS_QUERY], { timeout: QUERY_TIMEOUT_MS });
+    if (result.status === 0 && result.stdout.trim() !== '') return JSON.parse(result.stdout);
+  }
+  return null;
+}
+
+function gitBashPath() {
+  const profile = lib.readPcProfile();
+  const candidates = [profile && profile.gitBash, process.env.OPENCODE_GIT_BASH_PATH, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
+}
+
+function parseMsysTable(text) {
+  const byWindowsPid = new Map();
+  const byPid = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    const [pid, windowsPid, parentPid, sessionPid] = fields.slice(0, 4).map(Number);
+    if (!Number.isInteger(windowsPid) || windowsPid <= 0) continue;
+    // only the lowest bit (SIGHUP) matters, and the full 64-bit mask does not fit a JavaScript number
+    const ignoresHangup = (parseInt(String(fields[4] || '0').slice(-1), 16) & SIGHUP_IGNORED_BIT) !== 0;
+    const entry = { pid, windowsPid, parentPid, sessionPid, ignoresHangup };
+    byWindowsPid.set(windowsPid, entry);
+    byPid.set(pid, entry);
+  }
+  return { byWindowsPid, byPid, livePids: new Set(byPid.keys()) };
+}
+
+// null when it cannot be read; then no Git Bash program counts as orphaned.
+function readMsysTable() {
+  if (process.env.CLAUDE_SWEEP_MSYS_FILE) return parseMsysTable(fs.readFileSync(process.env.CLAUDE_SWEEP_MSYS_FILE, 'utf8'));
+  const bash = gitBashPath();
+  if (!bash) return null;
+  const result = lib.run(bash, ['--noprofile', '--norc', '-c', MSYS_TABLE_SCRIPT], { timeout: QUERY_TIMEOUT_MS });
+  return result.status === 0 ? parseMsysTable(result.stdout) : null;
+}
+
+// Every spelling of %TEMP% a command line may contain: long and 8.3 form, either slash, lower case.
+function tempSpellings() {
+  const spellings = new Set();
+  for (const temp of [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean)) {
+    const forms = [temp];
+    try {
+      forms.push(fs.realpathSync.native(temp));
+    } catch {
+      // keep the given form
+    }
+    for (const form of forms) {
+      spellings.add(lib.normalizeSlashes(form).toLowerCase());
+      spellings.add(form.replace(/\//g, '\\').toLowerCase());
+    }
+  }
+  return [...spellings];
+}
+
+function ownAncestors(processesById) {
+  const ancestors = new Set([process.pid]);
+  let current = processesById.get(process.pid);
+  while (current && !ancestors.has(current.pp)) {
+    ancestors.add(current.pp);
+    current = processesById.get(current.pp);
+  }
+  return ancestors;
+}
+
+function windowsParentGone(processInfo, processesById) {
+  const parent = processesById.get(processInfo.pp);
+  if (!parent) return true;
+  // a parent created after its child means the parent PID was reused
+  return Boolean(parent.t && processInfo.t && parent.t > processInfo.t);
+}
+
+function msysEntryOf(processInfo, msysTable) {
+  return msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
+}
+
+// A Git Bash program started by a Windows program (Claude Code, pwsh, node, another agent) leads its own session.
+// Its Windows parent can be a Git Bash stub that is not in the table (the shell that replaced itself with the
+// program): look past those to the Windows program that started it.
+function launcherGone(processInfo, processesById, msysTable) {
+  let current = processInfo;
+  for (let step = 0; step < MAX_ANCESTOR_STEPS; step++) {
+    if (windowsParentGone(current, processesById)) return true;
+    const parent = processesById.get(current.pp);
+    const isStub = executablePath(parent).includes(MSYS_PATH_PATTERN) && !msysEntryOf(parent, msysTable);
+    if (!isStub) return false;
+    current = parent;
+  }
+  return false;
+}
+
+// A Git Bash program is orphaned when the shell that ran the command (its session leader) is gone. A force-killed
+// shell leaves its children with the dead shell as parent (taskkill /T misses them: their Windows parent has already
+// exited), and a program under a surviving middle one (timeout, xargs) shares the leader too. A session leader is
+// orphaned when the Windows program that started it is gone. A Git Bash program missing from the table (unreadable,
+// or another Git install) never counts.
+function isOrphan(processInfo, processesById, msysTable) {
+  const msysEntry = msysEntryOf(processInfo, msysTable);
+  if (msysEntry) {
+    if (msysEntry.sessionPid !== msysEntry.pid) return !msysTable.livePids.has(msysEntry.sessionPid);
+    if (msysEntry.parentPid !== MSYS_INIT_PID) return !msysTable.livePids.has(msysEntry.parentPid);
+    return launcherGone(processInfo, processesById, msysTable);
+  }
+  if (executablePath(processInfo).includes(MSYS_PATH_PATTERN)) return false;
+  return windowsParentGone(processInfo, processesById);
+}
+
+// Left behind by a killed shell or crashed launcher, not started to outlive it: walking up, the first ancestor whose
+// parent is gone still points at that dead parent (a shell that exits normally hands its jobs to init), or is a
+// session leader whose Windows launcher is gone; and nothing on the way ignores hang-ups (nohup). A job started with
+// a trailing & or nohup is the caller's on purpose: reported, never stopped.
+function leftByKilledShell(processInfo, processesById, msysTable) {
+  let entry = msysEntryOf(processInfo, msysTable);
+  for (let step = 0; entry && step < MAX_ANCESTOR_STEPS; step++) {
+    if (entry.ignoresHangup) return false;
+    if (entry.parentPid === MSYS_INIT_PID) {
+      const leader = entry.sessionPid === entry.pid && processesById.get(entry.windowsPid);
+      return Boolean(leader) && launcherGone(leader, processesById, msysTable);
+    }
+    const parent = msysTable.byPid.get(entry.parentPid);
+    if (!parent) return true;
+    entry = parent;
+  }
+  return false;
+}
+
+function isFind(processInfo) {
+  return String(processInfo.n || '').toLowerCase() === 'find.exe';
+}
+
+function isLighthouse(processInfo) {
+  return String(processInfo.n || '').toLowerCase() === 'node.exe' && String(processInfo.c || '').toLowerCase().includes('lighthouse');
+}
+
+// Lighthouse run the way CLAUDE.md asks (TEMP under browser-profiles) names that folder in its own command line or
+// in its Chrome's --user-data-dir; any other lighthouse may be the user's own.
+function isOwnLighthouse(processInfo, processesById) {
+  const mentionsProfiles = candidate => lib.normalizeSlashes(candidate.c || '').toLowerCase().includes(PROFILE_ROOT_NAME);
+  if (mentionsProfiles(processInfo)) return true;
+  return [...processesById.values()].some(child => child.pp === processInfo.i && mentionsProfiles(child));
+}
+
+// Git's find (usr\bin) only: Windows' own find.exe (System32) and others may be the user's.
+function isGitFind(processInfo) {
+  return isFind(processInfo) && executablePath(processInfo).includes(MSYS_PATH_PATTERN);
+}
+
+function isSweepTarget(processInfo, temps, processesById) {
+  const name = String(processInfo.n || '').toLowerCase();
+  const commandLine = String(processInfo.c || '').toLowerCase();
+  if (isFind(processInfo)) return isGitFind(processInfo);
+  if (BROWSER_NAMES.has(name)) {
+    const profile = /--user-data-dir[= ]"?([^"]+?)"?(\s--|$)/.exec(commandLine);
+    const profileUnderTemp = profile && temps.some(temp => profile[1].startsWith(temp));
+    return commandLine.includes('--headless') || Boolean(profileUnderTemp);
+  }
+  if (isLighthouse(processInfo)) return isOwnLighthouse(processInfo, processesById);
+  if (name === 'node.exe') return commandLine.includes('@playwright/mcp');
+  return false;
+}
+
+// hooks.log stays on disk: the value after a password or token flag or an Authorization header is masked, and so is
+// any long word mixing letters and digits (a token, key or hash).
+function redactCommandLine(commandLine) {
+  return commandLine.replace(/\s+/g, ' ')
+    .replace(SECRET_VALUE_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(ATTACHED_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(URL_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}@`)
+    .replace(LONG_WORD_PATTERN, word => (/\d/.test(word) && /[A-Za-z]/.test(word) ? MASK : word));
+}
+
+// Path and the start of the command line in the log show which program started it, so the source can be fixed.
+function describe(target) {
+  const commandLine = redactCommandLine(String(target.c || '')).slice(0, LOGGED_COMMAND_CHARS);
+  return `${target.i} ${target.n} (${target.p || 'path unknown'}) ${commandLine}`;
+}
+
+function coreSharePercent(processInfo) {
+  const ageMs = processInfo.t > 0 ? Date.now() - processInfo.t : 0;
+  return ageMs > 0 ? Math.round(((Number(processInfo.k) || 0) / ageMs) * 100) : 0;
+}
+
+function isBusy(processInfo) {
+  return (Number(processInfo.k) || 0) >= BUSY_MIN_CPU_MS && coreSharePercent(processInfo) >= BUSY_CORE_SHARE * 100;
+}
+
+// Normalized: Windows lists the shells Git's launcher starts as ...\Git\bin\..\usr\bin\bash.exe.
+function executablePath(processInfo) {
+  const executable = String(processInfo.p || '');
+  return executable === '' ? '' : path.win32.normalize(executable).toLowerCase();
+}
+
+function isLeftoverTool(processInfo) {
+  const name = String(processInfo.n || '').toLowerCase();
+  return !NEVER_STOPPED_NAMES.has(name) && TOOL_FOLDER_PATTERNS.some(pattern => executablePath(processInfo).includes(pattern));
+}
+
+// Windows' own programs, and ones whose path cannot be read (system, other users), are never reported.
+function isReportable(processInfo) {
+  const windowsFolder = `${(process.env.SystemRoot || 'C:\\Windows').toLowerCase()}\\`;
+  const executable = executablePath(processInfo);
+  return executable !== '' && !executable.startsWith(windowsFolder);
+}
+
+// 'stop', 'report' or null.
+// Git Bash programs: a find or busy Unix tool a killed shell left behind is stopped; one started on purpose, or
+// any other busy one, is reported. Other programs: the known leftovers are stopped, other busy ones reported.
+function verdict(processInfo, processesById, msysTable, temps) {
+  if (!isOrphan(processInfo, processesById, msysTable)) return null;
+  const busy = isBusy(processInfo);
+  if (msysEntryOf(processInfo, msysTable)) {
+    const leftover = leftByKilledShell(processInfo, processesById, msysTable);
+    if (leftover && (isGitFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
+    return busy && isReportable(processInfo) ? 'report' : null;
+  }
+  if (isSweepTarget(processInfo, temps, processesById)) return 'stop';
+  // an orphaned lighthouse that is not provably ours is the user's to stop
+  if ((busy || isLighthouse(processInfo)) && isReportable(processInfo)) return 'report';
+  return null;
+}
+
+// The process list is a few seconds old by now: a target that exited may have handed its PID to a new program, so
+// each is stopped only while its start time still matches. Returns the IDs stopped, or null when PowerShell failed.
+function stopIfUnchanged(targets) {
+  const pairs = targets.map(target => `'${Number(target.i)}:${Number(target.t)}'`).join(',');
+  const script = [
+    `@(${pairs}) | ForEach-Object {`,
+    '$id, $start = $_ -split ":"',
+    '$p = Get-Process -Id ([int]$id) -ErrorAction SilentlyContinue',
+    `if ($p -and [Math]::Abs(([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() - [long]$start) -le ${START_TIME_TOLERANCE_MS}) {`,
+    'try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; "stopped $id" } catch { "failed $id" } } }',
+  ].join('; ');
+  for (const shell of ['pwsh', 'powershell.exe']) {
+    const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: QUERY_TIMEOUT_MS });
+    if (result.status === 0) return new Set([...result.stdout.matchAll(/stopped (\d+)/g)].map(match => Number(match[1])));
+  }
+  return null;
+}
+
+// PID plus start time, so a reused PID counts as a new process.
+function processKey(processInfo) {
+  return `${processInfo.i}:${processInfo.t}`;
+}
+
+// Each busy orphan is reported (and logged) once; keys of processes that have exited are dropped so the file stays
+// small. user-prompt-submit.js deletes this file with a queue too old to show, so those get reported again.
+function firstReports(candidates, processes) {
+  let seen = [];
+  try {
+    seen = fs.readFileSync(lib.SEEN_BUSY_FILE, 'utf8').split('\n').filter(Boolean);
+  } catch {
+    // nothing reported yet
+  }
+  const seenKeys = new Set(seen);
+  const liveKeys = new Set(processes.map(processKey));
+  const fresh = candidates.filter(candidate => !seenKeys.has(processKey(candidate)));
+  const kept = seen.filter(key => liveKeys.has(key));
+  lib.writeFileAtomic(lib.SEEN_BUSY_FILE, [...kept, ...fresh.map(processKey)].join('\n'));
+  for (const candidate of fresh) lib.log(HOOK, `busy orphan left running ${describe(candidate)}`);
+  return fresh.map(candidate => `${candidate.i} ${candidate.n} ${coreSharePercent(candidate)} % of a core (${candidate.p})`);
+}
+
+// The next prompt shows them (user-prompt-submit.js); entries it has not shown yet are kept, duplicates dropped.
+function queueReports(reports) {
+  let queued = [];
+  try {
+    queued = JSON.parse(fs.readFileSync(lib.BUSY_ORPHANS_FILE, 'utf8'));
+  } catch {
+    // no queue yet
+  }
+  if (!Array.isArray(queued)) queued = [];
+  lib.writeFileAtomic(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
+}
+
+function stopStaleProcesses(processes, dryRun) {
+  const processesById = new Map(processes.map(processInfo => [processInfo.i, processInfo]));
+  const protectedIds = ownAncestors(processesById);
+  const temps = tempSpellings();
+  const msysTable = readMsysTable();
+  const candidates = processes.filter(processInfo => !protectedIds.has(processInfo.i));
+  const verdicts = new Map(candidates.map(processInfo => [processInfo, verdict(processInfo, processesById, msysTable, temps)]));
+  const targets = candidates.filter(processInfo => verdicts.get(processInfo) === 'stop');
+  const busyOthers = candidates.filter(processInfo => verdicts.get(processInfo) === 'report');
+  const reports = firstReports(busyOthers, processes);
+  if (dryRun) {
+    for (const target of targets) lib.writeOut(`would stop ${target.i} ${target.n}\n`);
+    return { stopped: 0, reports };
+  }
+  if (targets.length === 0) return { stopped: 0, reports };
+  const stoppedIds = stopIfUnchanged(targets);
+  if (!stoppedIds) {
+    lib.log(HOOK, `could not run PowerShell to stop ${targets.length} process(es)`);
+    return { stopped: 0, reports };
+  }
+  for (const target of targets) {
+    const outcome = stoppedIds.has(target.i) ? 'stopped' : 'not stopped (exited, PID reused, or access denied)';
+    lib.log(HOOK, `${outcome} ${describe(target)}`);
+  }
+  return { stopped: stoppedIds.size, reports };
+}
+
+function profileFolders() {
+  const profileRoot = process.env.CLAUDE_SWEEP_ROOT || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
+  const folders = [];
+  const addChildren = (root, filter) => {
+    try {
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (entry.isDirectory() && filter(entry.name)) folders.push(path.join(root, entry.name));
+      }
+    } catch {
+      // root missing: nothing to sweep there
+    }
+  };
+  // browser-profiles/persistent/<project>-<purpose> holds the profiles CLAUDE.md says to reuse
+  addChildren(profileRoot, name => name.toLowerCase() !== PERSISTENT_FOLDER);
+  addChildren(os.tmpdir(), name => TEMP_PROFILE_PATTERNS.some(pattern => pattern.test(name)));
+  return folders;
+}
+
+function deleteOldFiles(folder, pattern, label) {
+  let names = [];
+  try {
+    names = fs.readdirSync(folder).filter(fileName => pattern.test(fileName));
+  } catch (error) {
+    if (error.code !== 'ENOENT') lib.log(HOOK, `${label}: ${error.code || error.message}`);
+  }
+  // one file that cannot be read or deleted must not stop the others
+  for (const name of names) {
+    const file = path.join(folder, name);
+    try {
+      if (Date.now() - fs.statSync(file).mtimeMs > OLD_FILE_MAX_AGE_MS) fs.rmSync(file, { force: true });
+    } catch (error) {
+      lib.log(HOOK, `${label} ${name}: ${error.code || error.message}`);
+    }
+  }
+}
+
+// Session start/snapshot files and the logs of scripts/heavy.mjs.
+function deleteOldSessionFiles() {
+  deleteOldFiles(process.env.CLAUDE_SWEEP_SESSION_DIR || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
+  deleteOldFiles(path.join(lib.TEMP_DIR, 'logs'), HEAVY_LOG_PATTERN, 'heavy log');
+}
+
+function deleteStaleProfiles(processes, deadline) {
+  const commandLines = processes.map(processInfo => lib.normalizeSlashes(processInfo.c || '').toLowerCase()).join('\n');
+  let deleted = 0;
+  let locked = 0;
+  for (const folder of profileFolders()) {
+    if (Date.now() > deadline) break;
+    let modified;
+    try {
+      modified = fs.statSync(folder).mtimeMs;
+    } catch {
+      continue;
+    }
+    const inUse = commandLines.includes(lib.normalizeSlashes(folder).toLowerCase());
+    if (Date.now() - modified < STALE_AFTER_MS || inUse) continue;
+    try {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: PROFILE_DELETE_RETRIES, retryDelay: PROFILE_DELETE_RETRY_DELAY_MS });
+    } catch (error) {
+      lib.log(HOOK, `locked ${folder}: ${error.code || error.message}`);
+    }
+    if (fs.existsSync(folder)) locked++;
+    else deleted++;
+  }
+  return { deleted, locked };
+}
+
+function sweptRecently() {
+  try {
+    return Date.now() - fs.statSync(LAST_QUICK_FILE).mtimeMs < QUICK_INTERVAL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function createMarker() {
+  try {
+    fs.writeFileSync(LAST_QUICK_FILE, '', { flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Parallel shell calls run this hook at the same moment: only the one that creates the marker file starts a run.
+// An outdated marker goes to whoever renames it away first.
+function claimQuickRun() {
+  if (createMarker()) return true;
+  if (sweptRecently()) return false;
+  const claimed = `${LAST_QUICK_FILE}.${process.pid}`;
+  try {
+    fs.renameSync(LAST_QUICK_FILE, claimed);
+  } catch {
+    return false;
+  }
+  fs.rmSync(claimed, { force: true });
+  return createMarker();
+}
+
+function busyText(reports) {
+  if (reports.length === 0) return '';
+  const more = reports.length > REPORTED_IN_LINE ? `; ${reports.length - REPORTED_IN_LINE} more in hooks.log` : '';
+  return ` | ${lib.BUSY_ORPHANS_NOTE}: ${reports.slice(0, REPORTED_IN_LINE).join('; ')}${more}`;
+}
+
+// Returns at once: the process query takes a second or two, which no tool call should wait for.
+function startQuickSweep() {
+  if (!claimQuickRun()) return;
+  // tests check the throttle without a detached run that could outlive their temp folder
+  if (process.env.CLAUDE_SWEEP_NO_CHILD === '1') return;
+  const child = childProcess.spawn(process.execPath, [__filename, '--orphans'], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+}
+
+lib.main(HOOK, () => {
+  if (process.argv.includes('--quick')) {
+    startQuickSweep();
+    return;
+  }
+  const report = process.argv.includes('--report');
+  const orphansOnly = process.argv.includes('--orphans');
+  // the last folder may still retry after the deadline: that time must fit in the hook's own timeout too
+  const deadline = Date.now() + Math.min(report ? REPORT_BUDGET_MS : END_BUDGET_MS, lib.remainingMs() - PROFILE_DELETE_RESERVE_MS);
+  if (!orphansOnly) deleteOldSessionFiles();
+  const state = readSystemState();
+  const processes = state && Array.isArray(state.procs) ? state.procs : null;
+  let swept = { stopped: 0, reports: [] };
+  let profiles = { deleted: 0, locked: 0 };
+  // without a process list nothing is provably orphaned or unused: do nothing
+  if (processes) {
+    swept = stopStaleProcesses(processes, process.env.CLAUDE_SWEEP_DRY === '1');
+    if (!orphansOnly) profiles = deleteStaleProfiles(processes, deadline);
+  }
+  if (!report) {
+    if (swept.reports.length > 0) queueReports(swept.reports);
+    return;
+  }
+  const cpu = state && state.cpu !== null && state.cpu !== undefined ? Math.round(state.cpu) : '?';
+  const freeGb = state && state.freeKB ? (state.freeKB / BYTES_PER_GB_IN_KB).toFixed(1) : '?';
+  lib.writeOut(`load: cpu ${cpu} % | free RAM ${freeGb} GB | heavy slots ${heavySlotsText()} | stale processes stopped ${swept.stopped} | profiles deleted ${profiles.deleted}, still locked ${profiles.locked} (restart Windows frees them)${busyText(swept.reports)}\n`);
+});

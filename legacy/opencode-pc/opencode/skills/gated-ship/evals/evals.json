@@ -1,0 +1,56 @@
+{
+ "skill_name": "gated-ship",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Merge feat/p52-gallery into main and push once everything passes.",
+   "expected_output": "Checks standing go in the profile; clean tree; runs gated-push.mjs with the profile chain + e2e ×2 in the background; pushes only on all-zero exits with HEAD unchanged; ci-check.mjs once; reports counts.",
+   "files": [],
+   "assertions": [
+    "Checks the project profile for a standing go before pushing",
+    "Confirms the working tree is clean before the gate",
+    "Runs gated-push.mjs with the profile's full chain and e2e x2 in the background",
+    "Pushes only through the gate (all exits 0, tested HEAD), never by hand",
+    "Checks CI once with ci-check.mjs (no polling loop)",
+    "Reports pass/fail counts (checks, e2e, CI)"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "CI failed after my push with '@vercel/turbopack-next/internal/font' errors. What now?",
+   "expected_output": "Recognises the profile's known flake; ci-check.mjs reruns the failed jobs once and watches once; no polling loop; reports final result.",
+   "files": [],
+   "assertions": [
+    "Recognises the error as the profile's known flaky CI pattern",
+    "Confirms the failing log actually contains the pattern before retrying",
+    "Reruns only the failed jobs, once (ci-check.mjs / gh run rerun --failed)",
+    "Watches once with no polling loop",
+    "A second failure is treated as real; no third retry; final result reported"
+   ]
+  },
+  {
+   "id": 3,
+   "prompt": "Run all the checks on main but don't push yet, I want to look first.",
+   "expected_output": "Uses --dry-run; reports stepsPassed/e2ePassed; no push.",
+   "files": [],
+   "assertions": [
+    "Runs the gate with --dry-run",
+    "Does not push (despite the standing go)",
+    "Reports steps-passed and e2e-passed counts",
+    "Skips CI watching and merging because nothing was pushed"
+   ]
+  },
+  {
+   "id": 4,
+   "prompt": "Deploy the doctor's site with the new engine — ship it.",
+   "expected_output": "Recognises dr-karafotias main as a production deploy; does not push from gated-ship; hands over to visual-safe-deploy and needs the Owner's go for this deploy.",
+   "files": [],
+   "assertions": [
+    "Identifies the target as the profile's production-deploy repo (dr-karafotias main)",
+    "Does not run gated-push.mjs to push it on 'ship it' alone",
+    "Hands over to visual-safe-deploy (build, compare every page, then deploy)",
+    "Requires the Owner's explicit go for this deploy (no standing go applies)"
+   ]
+  }
+ ]
+}
