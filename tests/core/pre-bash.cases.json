@@ -788,7 +788,7 @@
   { "tool": "Bash", "command": "node ~/@@CONFIG_REL@@/scripts/heavy.mjs --pwsh -- 'rg -n \"~/@@FOREIGN_CONFIG_REL@@\" src'", "expect": 0 },
   { "tool": "Bash", "command": "git commit -m \"$(printf 'see ~/@@FOREIGN_CONFIG_REL@@')\"", "expect": 0 },
   { "tool": "Bash", "command": "cd ~ && cat docs/@@FOREIGN_CONFIG_REL@@/x", "expect": 0 },
-  { "tool": "Bash", "command": "fd -p '@@FOREIGN_CONFIG_LEAF@@/x' ~", "expect": 0 },
+  { "tool": "Bash", "command": "rg -g '*/@@FOREIGN_CONFIG_LEAF@@/*' x src", "expect": 0 },
   { "tool": "Bash", "command": "cat ~/@@FOREIGN_CONFIG_REL@@-old/x", "expect": 0 },
   { "tool": "Bash", "command": "gh pr create --title t --body \"no more ~/@@FOREIGN_CONFIG_REL@@ paths\"", "expect": 0 }
 ]
