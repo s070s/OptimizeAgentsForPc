@@ -1,6 +1,6 @@
 ---
 name: re-start
-description: "Reverse engineer software or formats into requirements. Start: scope, guardrails, routing."
+description: "Reverse engineer apps, games or formats into requirements. Start: scope, guardrails, routing."
 ---
 
 # Reverse engineering: start
