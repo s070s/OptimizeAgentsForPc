@@ -23,6 +23,7 @@
     "pre-bash.js": 10000,
     "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
+    "pre-read.js": 10000,
     "post-edit-write.js": 60000,
     "stop.js": 20000,
     "sweep.js": 60000,
@@ -36,7 +37,12 @@
   },
   "compactNote": "Context was compacted: read wip.md in the OpenCode memory folder (<config>/projects/<project slug>/memory/) before continuing.",
   "foreignRoots": [
-    "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.copilot", "$COPILOT_HOME", "~/.codex", "$CODEX_HOME", "~/.agents/skills",
-    "<temp>/claude", "<temp>/copilot", "<temp>/codex"
+    "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.copilot", "$COPILOT_HOME", "$LOCALAPPDATA/copilot",
+    "$COPILOT_CACHE_HOME", "~/.codex", "$CODEX_HOME", "~/.agents/skills", "<temp>/claude", "<temp>/copilot",
+    "<temp>/codex"
+  ],
+  "ownedPaths": [
+    "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode", "$XDG_STATE_HOME/opencode",
+    "~/.cache/opencode", "$XDG_CACHE_HOME/opencode"
   ]
 }

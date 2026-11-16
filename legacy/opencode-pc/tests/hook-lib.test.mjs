@@ -108,6 +108,7 @@ function withHooksCopy(check) {
 const CLIENT_FAILURE_REPORTS = {
   'pre-bash.js': { status: 2, stream: 'stderr' },
   'pre-edit-write.js': { status: 2, stream: 'stderr' },
+  'pre-read.js': { status: 2, stream: 'stderr' },
   'post-edit-write.js': { status: 2, stream: 'stderr' },
   'session-start.js': { status: 0, stream: 'stdout' },
   'user-prompt-submit.js': { status: 0, stream: 'stdout' },
@@ -159,7 +160,7 @@ test('without foreign.js every guard refuses the call', () => {
 const CLIENT_FIELD_BREAKS = [
   ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
     'attributionPatterns', 'gitBashEnv', 'hookBudgetsMs', 'shellDialect', 'toolNames', 'devServerHint', 'compactNote',
-    'foreignRoots'].map(name => [name, client => { delete client[name]; }]),
+    'foreignRoots', 'ownedPaths'].map(name => [name, client => { delete client[name]; }]),
   ['questionTools[0]', client => { delete client.questionTools[0].name; }],
   ['questionTools[1]', client => { client.questionTools[1] = { name: 'question', inputField: 1 }; }],
   ['attributionPatterns[0]', client => { client.attributionPatterns[0] = 1; }],
@@ -167,6 +168,8 @@ const CLIENT_FIELD_BREAKS = [
   ['gitBashEnv[0]', client => { client.gitBashEnv[0] = null; }],
   ['foreignRoots[0]', client => { client.foreignRoots[0] = 'relative/folder'; }],
   ['foreignRoots[1]', client => { client.foreignRoots[1] = '~/'; }],
+  ['foreignRoots', client => { client.foreignRoots = []; }],
+  ['ownedPaths[0]', client => { client.ownedPaths = ['relative/folder']; }],
   ['configDirDefault[0]', client => { client.configDirDefault[0] = ''; }],
   ['configDirDefault', client => { client.configDirDefault = []; }],
   ['configDirDefault', client => { client.configDirDefault = ['$UNSET_VARIABLE/x']; }],
