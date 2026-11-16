@@ -50,8 +50,10 @@ function gitShow(ref, repoPath) {
 
 // The base hook (with every module it requires, client.json and the ask list) written to a fresh temp folder.
 function extractBaseHook(ref, folder) {
-  const listing = execFileSync('git', ['-C', REPO_DIR, 'ls-tree', '--name-only', `${ref}:${HOOK_SOURCE_DIR}`], { encoding: 'utf8' });
-  const files = listing.split('\n').filter(name => name.endsWith('.js')).map(name => [`${HOOK_SOURCE_DIR}/${name}`, name]);
+  // --full-tree: REPO_DIR is a subfolder, and ls-tree would otherwise list only the paths below it
+  const listing = execFileSync('git', ['-C', REPO_DIR, 'ls-tree', '--full-tree', '--name-only', ref, `${HOOK_SOURCE_DIR}/`], { encoding: 'utf8' });
+  const files = listing.split('\n').filter(repoPath => repoPath.endsWith('.js')).map(repoPath => [repoPath, path.basename(repoPath)]);
+  if (files.length === 0) throw new Error(`no ${HOOK_SOURCE_DIR}/*.js at ${ref}`);
   for (const [repoPath, fileName] of [...files, ...BASE_EXTRA_FILES]) {
     fs.writeFileSync(path.join(folder, fileName), gitShow(ref, repoPath));
   }
