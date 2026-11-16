@@ -127,6 +127,38 @@ test('the PC\'s edits inside a block table survive a re-install: extra keys and 
   assert.deepEqual(again.notes, []);
 });
 
+test('a key the repo wrote earlier and dropped is removed with a note; the PC\'s own key in that table stays', () => {
+  const installed = mergeManagedBlock('model = "x"\n', BLOCK).text;
+  assert.match(installed, /^# repo-keys: \{.*"command".*\}$/m);
+  const edited = installed.replace('enabled = false', 'enabled = false\nstartup_timeout_sec = 60');
+  const urlTemplate = [
+    '[agents.searcher]', 'description = "Read-only search"', 'config_file = "agents/searcher.toml"', '',
+    '[mcp_servers.playwright]', 'url = "http://x"', 'enabled = false', '',
+  ].join('\n');
+  const result = mergeManagedBlock(edited, urlTemplate);
+  const server = plain(parseToml(result.text).data).mcp_servers.playwright;
+  assert.deepEqual(server, { url: 'http://x', enabled: false, startup_timeout_sec: 60 });
+  assert.deepEqual(result.notes, [
+    'config.toml: mcp_servers.playwright.command removed (no longer in the repo)',
+    'config.toml: mcp_servers.playwright.args removed (no longer in the repo)',
+  ]);
+  const again = mergeManagedBlock(result.text, urlTemplate);
+  assert.equal(again.state, 'unchanged');
+  assert.deepEqual(again.notes, []);
+});
+
+test('a block without the repo-keys line (older install) keeps every extra key as the PC\'s', () => {
+  const installed = mergeManagedBlock('model = "x"\n', BLOCK).text.replace(/^# repo-keys: .*\n/m, '');
+  assert.doesNotMatch(installed, /repo-keys/);
+  const urlTemplate = '[mcp_servers.playwright]\nurl = "http://x"\nenabled = false\n';
+  const result = mergeManagedBlock(installed, urlTemplate);
+  const server = plain(parseToml(result.text).data).mcp_servers.playwright;
+  assert.equal(server.command, 'npx');
+  assert.equal(server.url, 'http://x');
+  assert.deepEqual(result.notes.filter(note => note.includes('removed')), []);
+  assert.equal(mergeManagedBlock(result.text, urlTemplate).state, 'unchanged');
+});
+
 test('a table the user defines is kept and the block leaves it out; omitted tables are not written', () => {
   const live = '[mcp_servers.playwright]\ncommand = "my-own"\n';
   const result = mergeManagedBlock(live, BLOCK);

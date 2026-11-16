@@ -1,6 +1,7 @@
 // Codex config.toml: the keys this repo sets live in one managed block between two comment lines,
 //   # >>> optimize-agents ...      (start marker)
 //   # owned: [["agents","searcher"], ...]   (the tables the block holds, as key paths)
+//   # repo-keys: {"[\"agents\",\"searcher\"]": ["description", ...], ...}   (the key names the repo wrote per table)
 //   ...tables...
 //   # <<< optimize-agents          (end marker)
 // and everything outside the markers is the PC's own and stays byte for byte. Zero dependencies: a TOML 1.0 parser
@@ -26,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 export const START_MARKER = '# >>> optimize-agents';
 export const END_MARKER = '# <<< optimize-agents';
 export const OWNED_PREFIX = '# owned: ';
+const REPO_KEYS_PREFIX = '# repo-keys: ';
 const START_LINE = `${START_MARKER}: written by install.ps1 (OptimizeAgentsForPc), which rewrites everything up to the end marker; keep your own keys outside it`;
 const BOM = '﻿';
 const USAGE_EXIT_CODE = 2;
@@ -501,7 +503,18 @@ function findBlock(statements) {
   } catch {
     throw new Refusal(`the "${OWNED_PREFIX.trim()}" line right after "${START_MARKER}" is missing or unreadable`);
   }
-  return { start: starts[0].start, end: ends[0].end, bodyStart: ownedLine.end, bodyEnd: ends[0].start, owned };
+  // the repo's key names per table (an older block has no such line: every extra key then counts as the PC's)
+  const repoKeysLine = comments.find(comment => comment.start === ownedLine.end && comment.text.startsWith(REPO_KEYS_PREFIX));
+  let repoKeys = null;
+  if (repoKeysLine) {
+    try {
+      repoKeys = JSON.parse(repoKeysLine.text.slice(REPO_KEYS_PREFIX.length));
+      if (!isTable(repoKeys) || !Object.values(repoKeys).every(names => Array.isArray(names) && names.every(name => typeof name === 'string'))) throw new Error('not a map of key lists');
+    } catch {
+      throw new Refusal(`the "${REPO_KEYS_PREFIX.trim()}" line after "${OWNED_PREFIX.trim()}" is unreadable`);
+    }
+  }
+  return { start: starts[0].start, end: ends[0].end, bodyStart: (repoKeysLine || ownedLine).end, bodyEnd: ends[0].start, owned, repoKeys };
 }
 
 // A value at a key path of parsed data: { found, value, blocked } (blocked: a non-table sits on the way).
@@ -531,7 +544,9 @@ const ensureNewline = text => (text === '' || text.endsWith('\n') ? text : `${te
 function blockText(blockSections) {
   const owned = blockSections.map(section => section.key);
   const body = ensureNewline(blockSections.map(section => section.text).join('')).replace(/\n+$/, '\n');
-  return `${START_LINE}\n${OWNED_PREFIX}${JSON.stringify(owned)}\n${body}${END_MARKER}\n`;
+  // the key names the repo wrote per table, so a later install can tell a key the repo dropped from one the PC added
+  const repoKeys = Object.fromEntries(blockSections.map(section => [keyId(section.key), section.repoKeys || repoKeyNames(section)]));
+  return `${START_LINE}\n${OWNED_PREFIX}${JSON.stringify(owned)}\n${REPO_KEYS_PREFIX}${JSON.stringify(repoKeys)}\n${body}${END_MARKER}\n`;
 }
 
 // Where a new block goes in a file without markers: before the first header and the comment lines right above it.
@@ -567,13 +582,14 @@ function detectLayout(rawText) {
 const restoreLayout = (text, layout) => `${layout.hasBom ? BOM : ''}${layout.crlf ? text.replace(/\n/g, '\r\n') : text}`;
 
 const pairsOf = section => section.statements.filter(statement => statement.kind === 'pair');
+const repoKeyNames = section => pairsOf(section).map(pair => pair.key.join('.'));
 const tableOf = section => lookUp(parseToml(section.text).data, section.key).value;
 // An MCP server's own `enabled` switch is the PC's (Codex's /mcp toggle writes it, and the repo ships it off).
 const keepsPcValue = (tableKey, pairKey) => tableKey[0] === 'mcp_servers' && keyId(pairKey) === keyId(['enabled']);
 
 // The template section with the PC's edits of the old block's section of the same table: keys the template does not set
 // stay, an MCP server's `enabled` stays, any other differing value goes back to the template's and is noted.
-function carryPcEdits(template, live, liveText, notes) {
+function carryPcEdits(template, live, liveText, notes, oldRepoKeys) {
   const templatePairs = pairsOf(template);
   const templateTable = tableOf(template);
   const liveTable = tableOf(live);
@@ -584,6 +600,10 @@ function carryPcEdits(template, live, liveText, notes) {
     const liveLine = ensureNewline(liveText.slice(livePair.start, livePair.end));
     const match = templatePairs.find(pair => keyId(pair.key) === keyId(livePair.key));
     if (!match) {
+      if (oldRepoKeys?.includes(livePair.key.join('.'))) {
+        notes.push(`config.toml: ${[...template.key, ...livePair.key].join('.')} removed (no longer in the repo)`);
+        continue;
+      }
       extraLines.push(liveLine);
       continue;
     }
@@ -598,7 +618,7 @@ function carryPcEdits(template, live, liveText, notes) {
   let text = template.text;
   for (const edit of edits.sort((a, b) => b.start - a.start)) text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
   const body = ensureNewline(text).replace(/\n+$/, '\n');
-  return { ...template, text: body + extraLines.join('') + ensureNewline(text).slice(body.length) };
+  return { ...template, text: body + extraLines.join('') + ensureNewline(text).slice(body.length), repoKeys: repoKeyNames(template) };
 }
 
 // The merge itself on LF text: { text, kept[], notes[] }.
@@ -652,7 +672,7 @@ function mergeText(liveText, blockTemplate, omit) {
   const keptKeys = kept.map(name => parseDottedKey(name));
   const finalSections = chosen
     .filter(section => !keptKeys.some(prefix => startsWithKey(section.key, prefix)))
-    .map(section => (oldBlockSections.has(keyId(section.key)) ? carryPcEdits(section, oldBlockSections.get(keyId(section.key)), liveText, notes) : section));
+    .map(section => (oldBlockSections.has(keyId(section.key)) ? carryPcEdits(section, oldBlockSections.get(keyId(section.key)), liveText, notes, block?.repoKeys?.[keyId(section.key)]) : section));
   const newBlock = finalSections.length > 0 ? blockText(finalSections) : '';
   const separator = before !== '' && !before.endsWith('\n\n') && newBlock !== '' ? '\n' : '';
   const text = `${ensureNewline(before)}${separator}${newBlock}${moved !== '' ? ensureNewline(moved) : ''}${after}`;
