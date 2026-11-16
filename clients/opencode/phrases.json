@@ -9,6 +9,7 @@
   "instruction-file": "AGENTS.md",
   "pre-bash-hook": "pre-bash guard",
   "sweep-hook": "sweep guard",
+  "global-frontmatter": "",
   "agent-implementer-frontmatter": [
     "description: \"Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews.\"",
     "mode: subagent",

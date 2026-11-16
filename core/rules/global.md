@@ -1,4 +1,4 @@
-# Global rules (all projects; a project {{agents:instruction-file}} wins on conflict)
+{{agents:global-frontmatter}}# Global rules (all projects; a project {{agents:instruction-file}} wins on conflict)
 
 ## Settings
 Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line such as `Settings: ci=github-actions flow=batch` wins.

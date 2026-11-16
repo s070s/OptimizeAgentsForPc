@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "hooks": {
+    "SessionStart": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "session-start"], "timeoutSec": 45 }
+    ],
+    "UserPromptSubmit": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "prompt"], "timeoutSec": 15 }
+    ],
+    "PreToolUse": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "pre-tool"], "timeoutSec": 30 }
+    ],
+    "PostToolUse": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "post-tool"], "timeoutSec": 75 }
+    ],
+    "Stop": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "stop"], "timeoutSec": 30 }
+    ],
+    "sessionEnd": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "session-end"], "timeoutSec": 75 }
+    ]
+  }
+}

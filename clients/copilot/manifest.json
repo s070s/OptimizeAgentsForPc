@@ -1,0 +1,25 @@
+{
+  "client": "copilot",
+  "tree": "copilot",
+  "layers": ["core", "clients/copilot/files"],
+  "phrases": "clients/copilot/phrases.json",
+  "exclude": [],
+  "clientOnlyNames": ["copilot-adapter", "copilot-instructions.md", "mcp-config.json", "ignoredSkillsLocations", "disabledMcpServers"],
+  "targets": {
+    "policy/shell-policy.json": "hooks/cc/shell-policy.json",
+    "rules/global.md": "instructions/optimize-agents.instructions.md",
+    "rules/csharp.md": "instructions/csharp.instructions.md",
+    "rules/justfile.md": "instructions/justfile.instructions.md",
+    "rules/powershell.md": "instructions/powershell.instructions.md",
+    "rules/tests.md": "instructions/tests.instructions.md",
+    "agents/implementer.md": "agents/implementer.agent.md",
+    "agents/reviewer.md": "agents/reviewer.agent.md",
+    "agents/searcher.md": "agents/searcher.agent.md"
+  },
+  "install": {
+    "configDir": { "env": "COPILOT_HOME", "default": "~/.copilot" },
+    "tempName": "copilot",
+    "mergedFiles": ["settings.json", "mcp-config.json", "copilot.meta.json", "optimize-agents.hooks.json"],
+    "machineRule": "rules/machine.md"
+  }
+}

@@ -1,0 +1,178 @@
+// install.ps1 -Clients copilot against scratch homes (COPILOT_HOME points into the scratch home): the tree, the
+// settings.json and mcp-config.json merges, the hook file, a pre-filled Copilot set-up whose own files stay, the
+// second-run no-op and the dry run. The real ~/.copilot is never read or written.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
+
+const ADAPTER_RELATIVE = 'hooks/copilot-adapter.mjs';
+// The PC's own Copilot files that the install must leave alone, byte for byte.
+const OWN_FILES = {
+  'config.json': '// Copilot CLI state\n{ "trustedFolders": ["C:/work"], }\n',
+  'copilot-instructions.md': 'my own instructions\n',
+  'hooks/my-hooks.json': '{"version":1,"hooks":{"PreToolUse":[{"type":"command","bash":"echo mine"}]}}\n',
+  'instructions/mine.instructions.md': '---\napplyTo: "**"\n---\nmine\n',
+  'skills/my-own/SKILL.md': 'my own skill\n',
+};
+
+let scratchRoot;
+
+before(() => { scratchRoot = newScratchRoot(); });
+after(() => removeScratchRoot(scratchRoot));
+
+function installCopilot(layout, extraArgs = []) {
+  return runInstall(layout, ['-Clients', 'copilot', '-Set', 'Essentials', ...extraArgs]);
+}
+
+const sortedEntries = directory => fs.readdirSync(directory).sort();
+const copilotFile = (layout, relative) => path.join(layout.copilot, ...relative.split('/'));
+
+test('install copilot installs the tree, the merged settings.json and mcp-config.json, the hook file and the per-PC files', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'fresh');
+  const result = installCopilot(layout);
+  assert.equal(result.status, 0, result.output);
+  for (const relative of ['instructions/optimize-agents.instructions.md', 'instructions/tests.instructions.md', 'agents/reviewer.agent.md',
+    ADAPTER_RELATIVE, 'hooks/cc/pre-bash.js', 'hooks/cc/client.json', 'hooks/cc/shell-policy.json', 'hooks/optimize-agents.json',
+    'skills/finish-checklist/SKILL.md', 'scripts/heavy.mjs', 'scripts/workflow.mjs', 'rules/machine.md', 'pc-profile.json', 'repo-files.json',
+    'settings.json', 'mcp-config.json']) {
+    assert.ok(fs.existsSync(copilotFile(layout, relative)), relative);
+  }
+  for (const absent of ['copilot.meta.json', 'optimize-agents.hooks.json', '.rendered', 'config.json', 'copilot-instructions.md']) {
+    assert.ok(!fs.existsSync(copilotFile(layout, absent)), absent);
+  }
+  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  assert.equal(hooks.version, 1);
+  const adapterPath = `${layout.copilot.replace(/\\/g, '/')}/${ADAPTER_RELATIVE}`;
+  for (const [eventName, entries] of Object.entries(hooks.hooks)) {
+    assert.deepEqual([entries[0].exec, entries[0].args[0]], ['node', adapterPath], eventName);
+  }
+  assert.deepEqual(Object.keys(hooks.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'sessionEnd']);
+  const settings = readJson(copilotFile(layout, 'settings.json'));
+  assert.equal(settings.includeCoAuthoredBy, false);
+  assert.deepEqual(settings.ignoredSkillsLocations, ['~/.agents/skills']);
+  assert.equal(settings.subagents.agents.reviewer.effortLevel, 'high');
+  assert.deepEqual(settings.disabledMcpServers, ['playwright'], 'the inventory server starts disabled');
+  assert.deepEqual(Object.keys(readJson(copilotFile(layout, 'mcp-config.json')).mcpServers), ['playwright'], 'only the essential MCP server');
+  assert.match(result.output, /sign in: `copilot`, then `\/login`/);
+  assert.match(fs.readFileSync(copilotFile(layout, 'rules/machine.md'), 'utf8'), /^# This PC$/m);
+  // isolation: only Copilot's own folders, its temp folder and selection.json
+  assert.deepEqual(sortedEntries(layout.home), ['.copilot', 'AppData', 'fake-bin', 'tmp']);
+  assert.deepEqual(sortedEntries(layout.temp), ['copilot'], 'only Copilot\'s temp folder; the staging folder is gone');
+  assert.deepEqual(sortedEntries(path.join(layout.temp, 'copilot')), ['browser-profiles']);
+});
+
+// A Copilot set-up that already has the PC's own settings, MCP servers, hooks, instructions and CLI state.
+function writePrefilledCopilot(layout) {
+  writeJson(copilotFile(layout, 'settings.json'), {
+    myOwnKey: 'kept',
+    model: 'some-model',
+    includeCoAuthoredBy: true,
+    ignoredSkillsLocations: ['C:/mine/skills'],
+    disabledMcpServers: ['my-server'],
+    subagents: { maxConcurrency: 2, agents: { reviewer: { model: 'big-model', effortLevel: 'low' } } },
+  });
+  writeJson(copilotFile(layout, 'mcp-config.json'), {
+    mcpServers: {
+      'my-server': { type: 'local', command: 'my-server', tools: ['*'] },
+      'microsoft-docs': { type: 'http', url: 'https://old.example', tools: ['*'] },
+    },
+  });
+  for (const [relative, text] of Object.entries(OWN_FILES)) {
+    fs.mkdirSync(path.dirname(copilotFile(layout, relative)), { recursive: true });
+    fs.writeFileSync(copilotFile(layout, relative), text);
+  }
+}
+
+test('install copilot over an existing set-up: the dry run changes nothing, the real run keeps the PC\'s own keys and files and backs up what it merges, a second run changes nothing',
+  { skip: noPwsh }, () => {
+    const layout = newHome(scratchRoot, 'prefilled');
+    writePrefilledCopilot(layout);
+    const original = installedHashes(layout);
+
+    const dryRun = installCopilot(layout, ['-DryRun']);
+    assert.equal(dryRun.status, 0, dryRun.output);
+    assert.match(dryRun.output, /would merge \(live file differs\): settings\.json/);
+    assert.match(dryRun.output, /would merge \(live file differs\): mcp-config\.json/);
+    assert.match(dryRun.output, /would create: hooks\/optimize-agents\.json/);
+    assert.deepEqual(installedHashes(layout), original, 'a dry run changes nothing');
+
+    const first = installCopilot(layout);
+    assert.equal(first.status, 0, first.output);
+    const settings = readJson(copilotFile(layout, 'settings.json'));
+    assert.equal(settings.myOwnKey, 'kept');
+    assert.equal(settings.model, 'some-model', 'the PC\'s model stays');
+    assert.equal(settings.includeCoAuthoredBy, false, 'the repo defines includeCoAuthoredBy');
+    assert.deepEqual(settings.ignoredSkillsLocations, ['C:/mine/skills', '~/.agents/skills']);
+    assert.deepEqual(settings.disabledMcpServers, ['my-server', 'playwright']);
+    assert.deepEqual(settings.subagents, { maxConcurrency: 2, agents: {
+      reviewer: { model: 'big-model', effortLevel: 'high' }, searcher: { effortLevel: 'low' }, implementer: { effortLevel: 'medium' },
+    } });
+    const servers = readJson(copilotFile(layout, 'mcp-config.json')).mcpServers;
+    assert.deepEqual(Object.keys(servers), ['my-server', 'playwright'], 'the unchosen inventory server goes, the PC\'s own stays');
+    assert.deepEqual(servers['my-server'], { type: 'local', command: 'my-server', tools: ['*'] });
+    for (const [relative, text] of Object.entries(OWN_FILES)) assert.equal(fs.readFileSync(copilotFile(layout, relative), 'utf8'), text, relative);
+    for (const name of ['settings.json', 'mcp-config.json']) {
+      assert.equal(fs.readdirSync(layout.copilot).filter(entry => entry.startsWith(`${name}.bak-`)).length, 1, `${name} is backed up before the merge`);
+    }
+
+    const afterFirst = installedHashes(layout);
+    const second = installCopilot(layout);
+    assert.equal(second.status, 0, second.output);
+    assert.match(second.output, /unchanged: settings\.json/);
+    assert.match(second.output, /unchanged: mcp-config\.json/);
+    assert.match(second.output, /summary \(copilot\): 0 created, 0 replaced/);
+    assert.deepEqual(installedHashes(layout), afterFirst, 'a second run must not change or add a file');
+
+    // the PC turns playwright on (copilot mcp enable): a later run leaves that choice alone
+    writeJson(copilotFile(layout, 'settings.json'), { ...readJson(copilotFile(layout, 'settings.json')), disabledMcpServers: ['my-server'] });
+    const third = installCopilot(layout);
+    assert.equal(third.status, 0, third.output);
+    assert.deepEqual(readJson(copilotFile(layout, 'settings.json')).disabledMcpServers, ['my-server']);
+  });
+
+test('install copilot with an optional MCP server chosen adds it disabled; dropping the choice removes it from both files', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'optional-mcp');
+  const chosen = runInstall(layout, ['-Clients', 'copilot', '-Set', 'Pick', '-Optional', 'microsoft-docs']);
+  assert.equal(chosen.status, 0, chosen.output);
+  assert.deepEqual(Object.keys(readJson(copilotFile(layout, 'mcp-config.json')).mcpServers), ['playwright', 'microsoft-docs']);
+  assert.deepEqual(readJson(copilotFile(layout, 'settings.json')).disabledMcpServers, ['playwright', 'microsoft-docs']);
+  const dropped = installCopilot(layout);
+  assert.equal(dropped.status, 0, dropped.output);
+  assert.deepEqual(Object.keys(readJson(copilotFile(layout, 'mcp-config.json')).mcpServers), ['playwright']);
+  assert.deepEqual(readJson(copilotFile(layout, 'settings.json')).disabledMcpServers, ['playwright']);
+});
+
+test('install copilot reports settings that keep Copilot from running the repo\'s hooks and leaves them as they are', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'hooks-disabled');
+  writeJson(copilotFile(layout, 'settings.json'), { disableAllHooks: true, disabledHooks: ['sha256:abc'] });
+  const result = installCopilot(layout);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /issue: settings\.json has "disableAllHooks": true, so Copilot runs no hook/);
+  assert.match(result.output, /note: settings\.json lists 1 hook\(s\) in "disabledHooks"/);
+  const settings = readJson(copilotFile(layout, 'settings.json'));
+  assert.equal(settings.disableAllHooks, true);
+  assert.deepEqual(settings.disabledHooks, ['sha256:abc']);
+});
+
+test('install copilot only notes a disabledHooks list (its keys may be the PC\'s own hooks) and still succeeds', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'hooks-some-disabled');
+  writeJson(copilotFile(layout, 'settings.json'), { disabledHooks: ['sha256:abc'] });
+  const result = installCopilot(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /note: settings\.json lists 1 hook\(s\) in "disabledHooks"/);
+  assert.doesNotMatch(result.output, /issue: settings\.json lists/);
+});
+
+test('install copilot reports a settings.json that is not plain JSON and leaves it alone', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'jsonc-settings');
+  const text = '{\n  // mine\n  "model": "x",\n}\n';
+  fs.mkdirSync(layout.copilot, { recursive: true });
+  fs.writeFileSync(copilotFile(layout, 'settings.json'), text);
+  const result = installCopilot(layout);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /issue: settings\.json on this PC is not plain JSON/);
+  assert.equal(fs.readFileSync(copilotFile(layout, 'settings.json'), 'utf8'), text);
+  assert.deepEqual(Object.keys(fileHashes(layout.copilot)).filter(name => name.startsWith('settings.json.bak-')), []);
+});

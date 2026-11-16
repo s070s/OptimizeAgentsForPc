@@ -1,0 +1,95 @@
+// sync.ps1 -Client copilot from a scratch live config dir (COPILOT_HOME) into a scratch repo: only settings.json,
+// mcp-config.json and copilot.meta.json come back, without per-PC keys or secrets, and a sync right after an install
+// gives the repo files back byte for byte. The real ~/.copilot and this repo's clients/ folder are never written.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { REPO_DIR, SCRIPT_TIMEOUT_MS, SYNC, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
+
+const TEMPLATE_DIR = path.join(REPO_DIR, 'clients', 'copilot', 'files');
+const EXPORTED_FILES = ['copilot.meta.json', 'mcp-config.json', 'settings.json'];
+
+let scratchRoot;
+let caseNumber = 0;
+
+before(() => { scratchRoot = newScratchRoot(); });
+after(() => removeScratchRoot(scratchRoot));
+
+// A fresh scratch home (its .copilot is the live config dir) and a fresh git repo per test.
+function newCase() {
+  caseNumber += 1;
+  const layout = newHome(scratchRoot, `case-${caseNumber}`);
+  fs.mkdirSync(layout.copilot, { recursive: true });
+  const repoDir = path.join(layout.home, 'repo');
+  const repoFiles = path.join(repoDir, 'clients', 'copilot', 'files');
+  fs.mkdirSync(repoFiles, { recursive: true });
+  spawnSync('git', ['init', '-q', repoDir], { timeout: SCRIPT_TIMEOUT_MS });
+  return { layout, configDir: layout.copilot, repoDir, repoFiles };
+}
+
+function runSync(scratch, extraArgs = []) {
+  return runPwsh(['-File', SYNC, '-Client', 'copilot', '-RepoDir', scratch.repoDir, ...extraArgs], scratchEnv(scratch.layout));
+}
+
+// A fake token, built from parts so no file holds a token-shaped literal.
+const FAKE_TOKEN = `ghp${'_'}${'a'.repeat(36)}`;
+
+test('sync copilot: leaves out the per-PC keys and secret values, keeps the rest, records the secret paths', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeJson(path.join(scratch.configDir, 'settings.json'), {
+    includeCoAuthoredBy: false,
+    model: 'some-model',
+    effortLevel: 'high',
+    disabledMcpServers: ['playwright'],
+    enabledMcpServers: ['mine'],
+    powershellFlags: ['-NoProfile'],
+    hooks: { PreToolUse: [{ type: 'command', bash: 'echo this PC only' }] },
+    disableAllHooks: false,
+    disabledHooks: ['sha256:abc'],
+    subagents: { agents: { reviewer: { model: 'big-model', effortLevel: 'high' }, searcher: { model: 'small-model' } } },
+    myToken: `Bearer ${FAKE_TOKEN}`,
+  });
+  writeJson(path.join(scratch.configDir, 'mcp-config.json'), {
+    mcpServers: {
+      remote: { type: 'http', url: 'https://example.test/mcp', headers: { Authorization: `Bearer ${FAKE_TOKEN}`, 'X-Plain': 'yes' }, tools: ['*'] },
+      local: { type: 'local', command: 'srv', env: { API_KEY: 'plain-by-name', LEVEL: 'debug' }, tools: ['*'] },
+    },
+  });
+  writeJson(path.join(scratch.configDir, 'config.json'), { trustedFolders: ['C:/secret-place'] });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(fs.readdirSync(scratch.repoFiles).sort(), EXPORTED_FILES, 'only the native config comes back, never config.json');
+  const settings = readJson(path.join(scratch.repoFiles, 'settings.json'));
+  assert.deepEqual(settings, { includeCoAuthoredBy: false, powershellFlags: ['-NoProfile'], subagents: { agents: { reviewer: { effortLevel: 'high' } } } });
+  const mcpText = fs.readFileSync(path.join(scratch.repoFiles, 'mcp-config.json'), 'utf8');
+  assert.ok(!mcpText.includes(FAKE_TOKEN) && !mcpText.includes('plain-by-name'), 'no secret reaches the repo');
+  const servers = JSON.parse(mcpText).mcpServers;
+  assert.deepEqual(servers.remote.headers, { 'X-Plain': 'yes' });
+  assert.deepEqual(servers.local.env, { LEVEL: 'debug' });
+  const meta = readJson(path.join(scratch.repoFiles, 'copilot.meta.json'));
+  assert.deepEqual(meta.secretSettingKeys, ['myToken']);
+  assert.deepEqual(meta.secretConfigKeys, ['mcpServers.local.env.API_KEY', 'mcpServers.remote.headers.Authorization']);
+});
+
+test('sync copilot right after an install of this repo gives back settings.json, mcp-config.json and copilot.meta.json byte for byte', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const install = runInstall(scratch.layout, ['-Clients', 'copilot', '-Set', 'Essentials']);
+  assert.equal(install.status, 0, install.output);
+  for (const name of EXPORTED_FILES) fs.copyFileSync(path.join(TEMPLATE_DIR, name), path.join(scratch.repoFiles, name));
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  for (const name of EXPORTED_FILES) {
+    assert.equal(fs.readFileSync(path.join(scratch.repoFiles, name), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, name), 'utf8'), name);
+  }
+});
+
+test('sync copilot: -DryRun lists what it would write and writes nothing', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeJson(path.join(scratch.configDir, 'settings.json'), { includeCoAuthoredBy: false });
+  const result = runSync(scratch, ['-DryRun']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /dry-run: write .*settings\.json/);
+  assert.deepEqual(fs.readdirSync(scratch.repoFiles), []);
+});

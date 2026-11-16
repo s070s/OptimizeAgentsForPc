@@ -9,6 +9,7 @@
   "instruction-file": "CLAUDE.md",
   "pre-bash-hook": "pre-bash hook",
   "sweep-hook": "sweep hook",
+  "global-frontmatter": "",
   "agent-implementer-frontmatter": [
     "name: implementer",
     "description: \"Sonnet+medium: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews.\"",

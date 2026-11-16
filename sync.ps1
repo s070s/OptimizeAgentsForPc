@@ -4,7 +4,8 @@
 Copies one client's live native config back into clients/<client>/files/, so git shows what changed.
 .DESCRIPTION
 Run it on the PC whose config is the source of truth, then review `git status` and commit. Only native config comes
-back (Claude Code: settings.json and plugins.json; OpenCode: opencode.json and env.json, each with its .meta.json):
+back (Claude Code: settings.json and plugins.json; OpenCode: opencode.json and env.json; Copilot: settings.json and
+mcp-config.json; each with its .meta.json):
 skills, hooks, scripts and rules are edited in the repo and installed with install.ps1 (`install.ps1 -DryRun` lists
 live files that differ).
 No secret reaches the repo: values whose name or value looks secret are left out (their names go to the client's
@@ -15,7 +16,7 @@ pwsh -NoProfile -NonInteractive -File .\sync.ps1 -Client claude -DryRun
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('claude', 'opencode')]
+    [ValidateSet('claude', 'opencode', 'copilot')]
     [string]$Client,
     # The live config dir; default: the client's own (from its manifest and environment).
     [string]$ConfigDir,
@@ -113,6 +114,21 @@ function Get-SecretName([System.Collections.IDictionary]$Map) {
         if ($name -match $SecretNamePattern -or (Test-SecretValue $value $true)) { $name }
     }
     return @($names | Sort-Object)
+}
+
+# Walks a parsed config and removes string values that carry a token, whatever their key; returns the dotted paths.
+function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List[string]]$Removed) {
+    if ($Node -is [System.Collections.IDictionary]) {
+        foreach ($key in @($Node.Keys)) {
+            if ($Node[$key] -is [string]) {
+                if (Test-SecretValue $Node[$key] $false) { $Node.Remove($key); $Removed.Add("$Path.$key".TrimStart('.')) }
+            }
+            else { Clear-TokenValue -Node $Node[$key] -Path "$Path.$key" -Removed $Removed }
+        }
+    }
+    elseif ($Node -is [System.Collections.IList]) {
+        for ($index = 0; $index -lt $Node.Count; $index++) { Clear-TokenValue -Node $Node[$index] -Path "$Path.$index" -Removed $Removed }
+    }
 }
 
 # The repo copy of a file sync rebuilds (what the last sync wrote, or a pull); $null when there is none.
