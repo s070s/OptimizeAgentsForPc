@@ -1,19 +1,24 @@
 // Reads and writes the workflow settings (how lenient the agent is: questions, plan, tests, review, commit, push). Usage:
-//   node {{agents:config-dir}}/scripts/workflow.mjs show [--json]
-//   node {{agents:config-dir}}/scripts/workflow.mjs preset <strict|balanced|fast|prototype> [--project]
-//   node {{agents:config-dir}}/scripts/workflow.mjs set key=value [key=value ...] [--project]
-//   node {{agents:config-dir}}/scripts/workflow.mjs reset [--project]
-//   node {{agents:config-dir}}/scripts/workflow.mjs line
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs show [--json]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs preset <strict|balanced|fast|prototype> [--project]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs set key=value [key=value ...] [--project]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs reset [--project]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs line
 // Common options: --config-dir <dir> (else env AGENTS_CONFIG_DIR) holds the user file workflow.json; --project selects the
 // project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>).
-// Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks.
+// Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
+// lists ci and flow only when the project file sets them, so a project instruction-file `Settings:` line can win otherwise.
 // Exit: 0 ok, 1 invalid key/value, unreadable state or no project root, 2 usage.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const FAILED_EXIT_CODE = 1;
 const USAGE_EXIT_CODE = 2;
+const RENAME_ATTEMPTS = 5;
+const RENAME_RETRY_DELAY_MS = 50;
+const RENAME_RETRY_CODES = ['EPERM', 'EBUSY'];
 const GIT_TIMEOUT_MS = 30000;
 const SETTINGS_FILE_NAME = 'workflow.json';
 const PROJECT_SETTINGS_SUBPATH = path.join('.agents', 'project', SETTINGS_FILE_NAME);
@@ -37,11 +42,13 @@ const ALLOWED_VALUES = {
 };
 const KEYS = Object.keys(ALLOWED_VALUES);
 
-const BALANCED = {
+const PROJECT_ONLY_KEYS = ['ci', 'flow'];
+const DEFAULTS = {
   clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
   review: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
-const DEFAULTS = BALANCED;
+// Every preset names all 11 ceremony keys and never ci or flow (those describe the project, not the leniency).
+const BALANCED = Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => !PROJECT_ONLY_KEYS.includes(key)));
 const PRESETS = {
   strict: {
     clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
@@ -49,14 +56,16 @@ const PRESETS = {
   },
   balanced: BALANCED,
   fast: {
-    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', tests: 'scoped', review: 'self',
-    commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
+    review: 'self', commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
   },
   prototype: {
-    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', tests: 'off', review: 'off',
-    commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
+    review: 'off', commit: 'auto', push: 'never', docs: 'off', report: 'brief',
   },
 };
+// Flags each command accepts besides --config-dir and --root.
+const COMMAND_FLAGS = { show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [] };
 
 class UsageError extends Error {}
 class FailedError extends Error {}
@@ -78,6 +87,17 @@ function parseArguments(argv) {
   return parsed;
 }
 
+// Rejects extra words and flags that the command does not use.
+function checkCommandShape(parsed, maxPositionals) {
+  const command = parsed.positionals[0];
+  if (maxPositionals !== null && parsed.positionals.length > maxPositionals) {
+    throw new UsageError(`${command} takes no extra arguments`);
+  }
+  for (const flag of ['json', 'project']) {
+    if (parsed[flag] && !COMMAND_FLAGS[command].includes(flag)) throw new UsageError(`${command} does not take --${flag}`);
+  }
+}
+
 function allowedListText() {
   return KEYS.map((key) => `${key}: ${ALLOWED_VALUES[key].join('|')}`).join('; ');
 }
@@ -92,7 +112,10 @@ function pairProblem(key, value) {
 function userFilePath(parsed) {
   const configDir = parsed.configDir ?? process.env.AGENTS_CONFIG_DIR;
   if (!configDir) throw new UsageError('no config dir: pass --config-dir <dir> or set AGENTS_CONFIG_DIR');
-  return path.join(configDir, SETTINGS_FILE_NAME);
+  // A quoted "~/..." is not expanded by the shell, so expand it here.
+  const expanded = /^~(?=$|[\\/])/.test(configDir) ? os.homedir() + configDir.slice(1) : configDir;
+  if (!path.isAbsolute(expanded)) throw new FailedError(`config dir must be an absolute path: ${configDir}`);
+  return path.join(expanded, SETTINGS_FILE_NAME);
 }
 
 function projectRoot(parsed) {
@@ -116,7 +139,7 @@ function readSettingsFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return {};
   let data;
   try {
-    data = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^﻿/, ''));
+    data = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
     process.stderr.write(`workflow: ignoring unreadable ${filePath} (${error.message})\n`);
     return {};
@@ -134,14 +157,54 @@ function readSettingsFile(filePath) {
   return valid;
 }
 
-// Temp file in the same folder, then rename, so a reader never sees half a file.
+// Reads the file a write will extend. Unlike the lenient reader it refuses a file it cannot parse, so a write never
+// destroys it. Invalid or unknown entries are returned as they are and written back unchanged.
+function readSettingsFileStrict(filePath) {
+  if (!fs.existsSync(filePath)) return {};
+  let data;
+  try {
+    data = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    throw new FailedError(`${filePath} is not valid JSON (${error.message}); fix or reset ${filePath}`);
+  }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new FailedError(`${filePath} is not a JSON object; fix or reset ${filePath}`);
+  }
+  return data;
+}
+
+function sleepMilliseconds(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+// Antivirus or an editor can hold the target for a moment on Windows, so retry the rename a few times.
+function renameWithRetry(fromPath, toPath) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(fromPath, toPath);
+      return;
+    } catch (error) {
+      if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.includes(error.code)) throw error;
+      sleepMilliseconds(RENAME_RETRY_DELAY_MS);
+    }
+  }
+}
+
+// Temp file in the same folder, then rename, so a reader never sees half a file. Known keys first in key order,
+// then any other entries unchanged.
 function writeSettingsFile(filePath, settings) {
   const ordered = {};
   for (const key of KEYS) if (Object.hasOwn(settings, key)) ordered[key] = settings[key];
+  for (const [key, value] of Object.entries(settings)) if (!Object.hasOwn(ordered, key)) ordered[key] = value;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(temporaryPath, `${JSON.stringify(ordered, null, 2)}\n`, 'utf8');
-  fs.renameSync(temporaryPath, filePath);
+  try {
+    fs.writeFileSync(temporaryPath, `${JSON.stringify(ordered, null, 2)}\n`, 'utf8');
+    renameWithRetry(temporaryPath, filePath);
+  } catch (error) {
+    fs.rmSync(temporaryPath, { force: true });
+    throw error;
+  }
 }
 
 function effectiveSettings(parsed) {
@@ -164,11 +227,12 @@ function targetFilePath(parsed) {
 
 function applyChanges(parsed, changes) {
   const filePath = targetFilePath(parsed);
-  writeSettingsFile(filePath, { ...readSettingsFile(filePath), ...changes });
+  writeSettingsFile(filePath, { ...readSettingsFileStrict(filePath), ...changes });
   return filePath;
 }
 
 function showCommand(parsed) {
+  checkCommandShape(parsed, 1);
   const { values, sources } = effectiveSettings(parsed);
   if (parsed.json) {
     const output = {};
@@ -179,14 +243,19 @@ function showCommand(parsed) {
 }
 
 function lineCommand(parsed) {
+  checkCommandShape(parsed, 1);
   const { values, sources } = effectiveSettings(parsed);
-  const pairs = KEYS.map((key) => `${key}=${values[key]}`).join(' ');
+  // ci and flow appear only when the project file sets them: a default or user value must not beat the project's own
+  // instruction-file Settings line, and a hook can tell by their absence.
+  const shownKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) || sources[key] === 'project');
+  const pairs = shownKeys.map((key) => `${key}=${values[key]}`).join(' ');
   const overridden = KEYS.filter((key) => sources[key] === 'project');
   const suffix = overridden.length > 0 ? ` (project overrides: ${overridden.join(', ')})` : '';
   return `workflow: ${pairs}${suffix}\n`;
 }
 
 function presetCommand(parsed) {
+  checkCommandShape(parsed, null);
   const name = parsed.positionals[1];
   if (!name || parsed.positionals.length > 2) throw new UsageError('preset needs exactly one name');
   if (!Object.hasOwn(PRESETS, name)) {
@@ -197,6 +266,7 @@ function presetCommand(parsed) {
 }
 
 function setCommand(parsed) {
+  checkCommandShape(parsed, null);
   const pairs = parsed.positionals.slice(1);
   if (pairs.length === 0) throw new UsageError('set needs at least one key=value');
   const changes = {};
@@ -214,6 +284,7 @@ function setCommand(parsed) {
 }
 
 function resetCommand(parsed) {
+  checkCommandShape(parsed, 1);
   const filePath = targetFilePath(parsed);
   const existed = fs.existsSync(filePath);
   fs.rmSync(filePath, { force: true });

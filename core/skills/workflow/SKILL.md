@@ -7,7 +7,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 Thirteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
-The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file.
+The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when the project file sets them; when they are absent, a `Settings:` line in the project's instruction file wins, and only then the user file or default (`ci=off`, `flow=per-task`).
 
 ## Usage
 
@@ -19,9 +19,9 @@ The `workflow:` line printed at session start is authoritative for the session. 
 | `/workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
 
-Run it with: `node "{{agents:config-dir}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line> [--project] --config-dir "{{agents:config-dir}}"`. `show --json` gives the values with their sources. A bad key or value exits 1 and writes nothing. A change applies from the next session; the current line stays as printed.
+Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. A bad key or value exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
-Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, review strict, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, tests scoped, review self, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, tests off, review off, commit auto, push never, docs off, report brief. A preset changes only the keys it names (`ci` and `flow` stay unless named; `balanced` names them).
+Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, review strict, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, review self, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, review off, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
 
 ## What each level means
 
@@ -48,21 +48,21 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 | | tdd | failing test first, then the code; plus the full suite once at the end |
 | review | off | no review |
 | | self | review your own diff |
-| | agent | one `reviewer` agent pass, then fix |
-| | strict | `reviewer` agent, fix, re-review until it finds nothing |
+| | agent | `reviewer` pass, fix every finding; re-review only after a Critical/High/Medium fix (global Agents rules) |
+| | strict | same, plus a re-review after every fix round, at most 2, then the main session |
 | commit | off | never commit; leave changes uncommitted |
 | | ask | ask before each commit |
 | | auto | commit at each working boundary |
 | push | never | never push |
 | | ask | ask before every push |
-| | auto | push after the checks pass |
+| | auto | a standing instruction: push the current branch to its upstream after the checks pass |
 | docs | off | do not touch docs unless the task names them |
 | | on | update README and docs in the same change |
 | report | brief | fewest words that carry every needed fact |
 | | full | changes, commands run, evidence per requirement, what is not verified |
 | ci | off | never add, edit or wait for CI; every check runs locally |
 | | github-actions | keep the project's workflows working; after a push, watch CI once |
-| flow | per-task | implement, scoped tests, review, fix, commit for each task; full suite once at the end |
+| flow | per-task | implement, scoped tests, review, fix, commit for each task; full suite once at the end when tests is full or tdd |
 | | batch | implement all tasks, scoped tests, full suite, one review of the whole diff, fix, commit |
 
-A level never overrides a hard rule: ask-first items, the built-in safety rules and a project's own instructions stay in force. `push=auto` does not approve a force push; `commit=auto` does not approve a commit on a shared branch.
+A level never overrides a hard rule: ask-first items, the built-in safety rules and a project's own instructions stay in force. `push=auto` covers only a normal push of the current branch to its upstream; a force push and any push or merge into main, shared or others' branches stay ask-first.

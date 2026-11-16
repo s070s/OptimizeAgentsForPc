@@ -19,20 +19,20 @@ const PRESET_VALUES = {
     clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
     review: 'strict', commit: 'ask', push: 'ask', docs: 'on', report: 'full',
   },
-  balanced: DEFAULTS,
+  balanced: Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => key !== 'ci' && key !== 'flow')),
   fast: {
-    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', tests: 'scoped', review: 'self',
-    commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
+    review: 'self', commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
   },
   prototype: {
-    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', tests: 'off', review: 'off',
-    commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
+    review: 'off', commit: 'auto', push: 'never', docs: 'off', report: 'brief',
   },
 };
 
 function withSandbox(testBody) {
   return () => {
-    const sandboxDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+    const sandboxDir = path.join(os.tmpdir(), 'claude', `test dir-${crypto.randomBytes(6).toString('hex')}`);
     const configDir = path.join(sandboxDir, 'config');
     const rootDir = path.join(sandboxDir, 'project');
     fs.mkdirSync(configDir, { recursive: true });
@@ -80,6 +80,12 @@ test('preset keeps ci and flow it does not state', withSandbox(({ run }) => {
   assert.equal(values.ci, 'github-actions');
   assert.equal(values.flow, 'batch');
   assert.equal(values.tests, 'tdd');
+}));
+
+test('preset balanced keeps ci=github-actions', withSandbox(({ run }) => {
+  assert.equal(run('set', 'ci=github-actions').status, 0);
+  assert.equal(run('preset', 'balanced').status, 0);
+  assert.equal(effective(run).ci, 'github-actions');
 }));
 
 test('unknown preset exits 1 and writes nothing', withSandbox(({ run, userFile }) => {
@@ -144,14 +150,24 @@ test('line is one compact line and names the project overrides', withSandbox(({ 
   assert.equal(
     plain,
     'workflow: clarify=normal plan=brief requirements=light tasks=list implement=on tests=scoped review=agent '
-      + 'commit=auto push=ask docs=on report=brief ci=off flow=per-task\n',
+      + 'commit=auto push=ask docs=on report=brief\n',
   );
   run('set', 'tests=tdd', 'review=strict', '--project');
   const withOverrides = run('line').stdout;
   assert.ok(withOverrides.startsWith('workflow: clarify=normal'));
   assert.ok(withOverrides.includes('tests=tdd review=strict'));
-  assert.ok(withOverrides.endsWith(' (project overrides: review, tests)\n') || withOverrides.endsWith(' (project overrides: tests, review)\n'));
+  assert.ok(withOverrides.endsWith(' (project overrides: tests, review)\n'));
   assert.equal(withOverrides.trim().split('\n').length, 1);
+}));
+
+test('line omits ci and flow unless the project file sets them', withSandbox(({ run }) => {
+  assert.equal(run('set', 'ci=github-actions', 'flow=batch').status, 0);
+  assert.equal(/ ci=| flow=/.test(run('line').stdout), false);
+  assert.equal(run('set', 'ci=github-actions', '--project').status, 0);
+  const line = run('line').stdout;
+  assert.ok(line.includes(' ci=github-actions'));
+  assert.equal(line.includes(' flow='), false);
+  assert.ok(line.endsWith(' (project overrides: ci)\n'));
 }));
 
 test('reset removes only the chosen file', withSandbox(({ run, userFile, projectFile }) => {
@@ -202,4 +218,58 @@ test('invalid entries in a hand-edited file are ignored with a warning', withSan
   const parsed = JSON.parse(result.stdout);
   assert.deepEqual(parsed.tests, { value: 'scoped', source: 'default' });
   assert.deepEqual(parsed.docs, { value: 'off', source: 'user' });
+}));
+
+const BAD_FILE_CONTENTS = { 'invalid JSON': '{"tests": ', 'a JSON array': '[1]', 'a JSON string': '"x"' };
+for (const [label, contents] of Object.entries(BAD_FILE_CONTENTS)) {
+  test(`set over ${label} exits 1 and leaves the bytes unchanged`, withSandbox(({ run, userFile, configDir }) => {
+    fs.writeFileSync(userFile, contents);
+    const result = run('set', 'tests=tdd');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /fix or reset/);
+    assert.equal(fs.readFileSync(userFile, 'utf8'), contents);
+    assert.equal(run('preset', 'fast').status, 1);
+    assert.equal(fs.readFileSync(userFile, 'utf8'), contents);
+    assert.deepEqual(fs.readdirSync(configDir), ['workflow.json']);
+  }));
+}
+
+test('a file with a BOM is read and written back', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '﻿{"docs":"off"}\n');
+  assert.equal(run('set', 'tests=tdd').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'tdd', docs: 'off' });
+}));
+
+test('set keeps invalid and unknown entries as they are', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{"mood":"x","tests":"bogus"}\n');
+  assert.equal(run('set', 'docs=off').status, 0);
+  assert.deepEqual(readJson(userFile), { docs: 'off', tests: 'bogus', mood: 'x' });
+}));
+
+test('a leading ~ in the config dir expands to the home folder', withSandbox(({ sandboxDir, rootDir }) => {
+  const homeDir = path.join(sandboxDir, 'home');
+  fs.mkdirSync(homeDir);
+  const env = { ...process.env, AGENTS_CONFIG_DIR: '', HOME: homeDir, USERPROFILE: homeDir };
+  const result = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--config-dir', '~/cfg', '--root', rootDir], { encoding: 'utf8', cwd: sandboxDir, env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readJson(path.join(homeDir, 'cfg', 'workflow.json')), { docs: 'off' });
+  assert.equal(fs.existsSync(path.join(sandboxDir, '~')), false);
+}));
+
+test('a relative config dir exits 1', withSandbox(({ sandboxDir, rootDir }) => {
+  const result = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--config-dir', 'relative/cfg', '--root', rootDir], { encoding: 'utf8', cwd: sandboxDir });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /absolute/);
+  assert.equal(fs.existsSync(path.join(sandboxDir, 'relative')), false);
+}));
+
+test('extra words and flags that do not apply are usage errors', withSandbox(({ run, userFile }) => {
+  assert.equal(run('show', 'extra').status, 2);
+  assert.equal(run('line', 'extra').status, 2);
+  assert.equal(run('reset', 'extra').status, 2);
+  assert.equal(run('set', 'docs=off', '--json').status, 2);
+  assert.equal(run('preset', 'fast', '--json').status, 2);
+  assert.equal(run('show', '--project').status, 2);
+  assert.equal(run('line', '--json').status, 2);
+  assert.equal(fs.existsSync(userFile), false);
 }));
