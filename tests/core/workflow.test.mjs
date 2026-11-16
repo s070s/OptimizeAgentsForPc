@@ -1,0 +1,205 @@
+// core/scripts/workflow.mjs: presets, validation, precedence, show/line output, reset and --root. Each test works in
+// its own <tmp>/claude/test-<random> folder, removed in finally.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'core', 'scripts', 'workflow.mjs');
+const DEFAULTS = {
+  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
+  review: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
+};
+const PRESET_VALUES = {
+  strict: {
+    clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
+    review: 'strict', commit: 'ask', push: 'ask', docs: 'on', report: 'full',
+  },
+  balanced: DEFAULTS,
+  fast: {
+    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', tests: 'scoped', review: 'self',
+    commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+  },
+  prototype: {
+    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', tests: 'off', review: 'off',
+    commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+  },
+};
+
+function withSandbox(testBody) {
+  return () => {
+    const sandboxDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+    const configDir = path.join(sandboxDir, 'config');
+    const rootDir = path.join(sandboxDir, 'project');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.mkdirSync(rootDir, { recursive: true });
+    const run = (...args) => spawnSync(process.execPath, [SCRIPT_PATH, ...args, '--config-dir', configDir, '--root', rootDir], {
+      encoding: 'utf8',
+      cwd: sandboxDir,
+      env: { ...process.env, AGENTS_CONFIG_DIR: '' },
+    });
+    try {
+      testBody({
+        run,
+        configDir,
+        rootDir,
+        sandboxDir,
+        userFile: path.join(configDir, 'workflow.json'),
+        projectFile: path.join(rootDir, '.agents', 'project', 'workflow.json'),
+      });
+    } finally {
+      fs.rmSync(sandboxDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
+  };
+}
+
+const readJson = (filePath) => JSON.parse(fs.readFileSync(filePath, 'utf8'));
+const effective = (run) => {
+  const result = run('show', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  return Object.fromEntries(Object.entries(JSON.parse(result.stdout)).map(([key, entry]) => [key, entry.value]));
+};
+
+for (const [presetName, values] of Object.entries(PRESET_VALUES)) {
+  test(`preset ${presetName} writes its values and leaves the rest at defaults`, withSandbox(({ run, userFile }) => {
+    const result = run('preset', presetName);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readJson(userFile), values);
+    assert.deepEqual(effective(run), { ...DEFAULTS, ...values });
+  }));
+}
+
+test('preset keeps ci and flow it does not state', withSandbox(({ run }) => {
+  assert.equal(run('set', 'ci=github-actions', 'flow=batch').status, 0);
+  assert.equal(run('preset', 'strict').status, 0);
+  const values = effective(run);
+  assert.equal(values.ci, 'github-actions');
+  assert.equal(values.flow, 'batch');
+  assert.equal(values.tests, 'tdd');
+}));
+
+test('unknown preset exits 1 and writes nothing', withSandbox(({ run, userFile }) => {
+  const result = run('preset', 'reckless');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /strict, balanced, fast, prototype/);
+  assert.equal(fs.existsSync(userFile), false);
+}));
+
+test('set writes valid pairs as 2-space JSON with a final LF', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'tests=tdd', 'push=never').status, 0);
+  const text = fs.readFileSync(userFile, 'utf8');
+  assert.equal(text, '{\n  "tests": "tdd",\n  "push": "never"\n}\n');
+  assert.equal(text.includes('\r'), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(userFile)), ['workflow.json']);
+}));
+
+test('set is atomic: one bad pair writes nothing and lists the allowed values', withSandbox(({ run, userFile }) => {
+  const badValue = run('set', 'tests=tdd', 'review=sometimes');
+  assert.equal(badValue.status, 1);
+  assert.match(badValue.stderr, /invalid value "sometimes" for review/);
+  assert.match(badValue.stderr, /review: off\|self\|agent\|strict/);
+  const badKey = run('set', 'tests=tdd', 'mood=happy');
+  assert.equal(badKey.status, 1);
+  assert.match(badKey.stderr, /unknown key "mood"/);
+  assert.equal(run('set', 'tests=tdd', 'nonsense').status, 1);
+  assert.equal(fs.existsSync(userFile), false);
+}));
+
+test('set without a pair is a usage error', withSandbox(({ run }) => {
+  assert.equal(run('set').status, 2);
+  assert.equal(run('frobnicate').status, 2);
+}));
+
+test('set merges into the existing file', withSandbox(({ run, userFile }) => {
+  run('set', 'tests=tdd');
+  run('set', 'docs=off');
+  assert.deepEqual(readJson(userFile), { tests: 'tdd', docs: 'off' });
+}));
+
+test('precedence: default, then user, then project', withSandbox(({ run, projectFile }) => {
+  assert.equal(effective(run).tests, 'scoped');
+  run('set', 'tests=full', 'review=self');
+  run('set', 'tests=tdd', '--project');
+  const parsed = JSON.parse(run('show', '--json').stdout);
+  assert.deepEqual(parsed.tests, { value: 'tdd', source: 'project' });
+  assert.deepEqual(parsed.review, { value: 'self', source: 'user' });
+  assert.deepEqual(parsed.push, { value: 'ask', source: 'default' });
+  assert.deepEqual(readJson(projectFile), { tests: 'tdd' });
+}));
+
+test('show prints every key with its source in plain text', withSandbox(({ run }) => {
+  run('set', 'docs=off');
+  const lines = run('show').stdout.trim().split('\n');
+  assert.equal(lines.length, 13);
+  assert.ok(lines.includes('docs=off (user)'));
+  assert.ok(lines.includes('flow=per-task (default)'));
+}));
+
+test('line is one compact line and names the project overrides', withSandbox(({ run }) => {
+  const plain = run('line').stdout;
+  assert.equal(
+    plain,
+    'workflow: clarify=normal plan=brief requirements=light tasks=list implement=on tests=scoped review=agent '
+      + 'commit=auto push=ask docs=on report=brief ci=off flow=per-task\n',
+  );
+  run('set', 'tests=tdd', 'review=strict', '--project');
+  const withOverrides = run('line').stdout;
+  assert.ok(withOverrides.startsWith('workflow: clarify=normal'));
+  assert.ok(withOverrides.includes('tests=tdd review=strict'));
+  assert.ok(withOverrides.endsWith(' (project overrides: review, tests)\n') || withOverrides.endsWith(' (project overrides: tests, review)\n'));
+  assert.equal(withOverrides.trim().split('\n').length, 1);
+}));
+
+test('reset removes only the chosen file', withSandbox(({ run, userFile, projectFile }) => {
+  run('set', 'docs=off');
+  run('set', 'tests=tdd', '--project');
+  assert.equal(run('reset', '--project').status, 0);
+  assert.equal(fs.existsSync(projectFile), false);
+  assert.equal(fs.existsSync(userFile), true);
+  assert.equal(run('reset').status, 0);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(run('reset').status, 0);
+  assert.deepEqual(effective(run), DEFAULTS);
+}));
+
+test('--root picks the project, and --project without any root fails', withSandbox(({ run, configDir, sandboxDir, projectFile }) => {
+  assert.equal(run('preset', 'fast', '--project').status, 0);
+  assert.deepEqual(readJson(projectFile), PRESET_VALUES.fast);
+  const noRoot = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--project', '--config-dir', configDir], {
+    encoding: 'utf8',
+    cwd: sandboxDir,
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(sandboxDir) },
+  });
+  assert.equal(noRoot.status, 1);
+  assert.match(noRoot.stderr, /no project root/);
+}));
+
+test('missing config dir is a usage error', withSandbox(({ sandboxDir }) => {
+  const result = spawnSync(process.execPath, [SCRIPT_PATH, 'show'], {
+    encoding: 'utf8',
+    cwd: sandboxDir,
+    env: { ...process.env, AGENTS_CONFIG_DIR: '' },
+  });
+  assert.equal(result.status, 2);
+}));
+
+test('AGENTS_CONFIG_DIR works without --config-dir', withSandbox(({ configDir, rootDir, sandboxDir }) => {
+  const env = { ...process.env, AGENTS_CONFIG_DIR: configDir };
+  const written = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--root', rootDir], { encoding: 'utf8', cwd: sandboxDir, env });
+  assert.equal(written.status, 0, written.stderr);
+  assert.deepEqual(readJson(path.join(configDir, 'workflow.json')), { docs: 'off' });
+}));
+
+test('invalid entries in a hand-edited file are ignored with a warning', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{"tests":"bogus","docs":"off","mood":"x"}\n');
+  const result = run('show', '--json');
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /ignoring tests/);
+  const parsed = JSON.parse(result.stdout);
+  assert.deepEqual(parsed.tests, { value: 'scoped', source: 'default' });
+  assert.deepEqual(parsed.docs, { value: 'off', source: 'user' });
+}));
