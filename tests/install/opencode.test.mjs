@@ -114,7 +114,7 @@ test('install opencode removes the rules an earlier version of the repo wrote an
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(layout.opencode, 'opencode.json'));
   assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'the old top-level edit allow would let the plan agent edit');
-  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/claude/*', '*/.config/opencode/*', 'D:/mine/*']);
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', 'D:/mine/*']);
   assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['allow'], 'a rule the repo still defines is the repo\'s');
   // the same retired rules written in the OpenCode 2 shape go too
   const native = newHome(scratchRoot, 'retired-rules-v2');
