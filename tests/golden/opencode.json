@@ -168,6 +168,10 @@
     "skills/parallel-helpers/evals/evals.json": {
       "sha256": "9e9d1ff321be9147bdc724d583e05a7ff9b3693b084748f45df8d86d620f5e56",
       "reason": "the follow-up to a helper names OpenCode's way (a new subagent in the same worktree), not Claude's SendMessage tool"
+    },
+    "plugins/guards.js": {
+      "sha256": "2809969ac6bd268852875c4c4b3000e63ec14c5d15663eeb104f37d93b2ff2fc",
+      "reason": "T7 review: the plugin also runs pre-read.js for OpenCode's read tools"
     }
   },
   "addedPaths": [

@@ -183,9 +183,23 @@ test('patch: every file of the patch is checked', async () => {
 
 test('tools the guards do not know are left alone', async () => {
   const guards = await newGuards();
-  await beforeCall(guards, 'read', { path: path.join(projectDir, 'readme.md') });
-  await beforeCall(guards, 'grep', { pattern: 'x' });
+  await beforeCall(guards, 'webfetch', { url: 'https://example.com/' });
   await beforeCall(guards, 'shell', undefined);
+});
+
+test('the read tools: another client\'s folders are refused, the project and the own folders pass', async () => {
+  const guards = await newGuards();
+  const client = JSON.parse(fs.readFileSync(path.join(configDir, 'hooks', 'cc', 'client.json'), 'utf8'));
+  const foreignConfig = path.join(os.homedir(), client.foreignRoots.find(root => root.startsWith('~/')).slice(2));
+  const foreignTemp = path.join(tempDir, client.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length));
+  await assert.rejects(beforeCall(guards, 'read', { path: path.join(foreignConfig, 'settings.json') }), /hook pre-read: .* belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'glob', { pattern: '**/*.md', path: foreignConfig }), /belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'grep', { pattern: 'x', path: foreignTemp }), /belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'list', { path: foreignConfig }), /belongs to another agent client/);
+  await beforeCall(guards, 'read', { path: path.join(projectDir, 'readme.md') });
+  await beforeCall(guards, 'read', { path: 'readme.md' });
+  await beforeCall(guards, 'grep', { pattern: foreignConfig.replace(/\\/g, '/'), path: projectDir });
+  await beforeCall(guards, 'read', { path: path.join(tempDir, 'opencode', 'x.txt') });
 });
 
 test('the plan agent gets the plan-mode refusal for ask-first commands; other agents get OpenCode\'s dialog', async () => {
