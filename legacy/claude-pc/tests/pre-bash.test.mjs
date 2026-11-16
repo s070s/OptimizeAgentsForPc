@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fillPlaceholders, loadCases, placeholderValues } from '../../../tests/core/pre-bash-cases.mjs';
+import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../../../tests/core/pre-bash-cases.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TREE_DIR = path.join(REPO_DIR, 'claude');
@@ -40,8 +40,20 @@ function runHook(command, options = {}) {
     cwd: options.cwd || DEFAULT_CWD,
     permission_mode: options.mode || 'default',
   };
-  const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+    env: hookEnvironment(options.env) });
   return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
+}
+
+// The test's environment with `changes` applied (a null value unsets the variable).
+function hookEnvironment(changes) {
+  if (!changes) return process.env;
+  const environment = { ...process.env };
+  for (const [name, value] of Object.entries(changes)) {
+    for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
+    if (value !== null) environment[name] = value;
+  }
+  return environment;
 }
 
 function hookOutput(stdout) {
@@ -71,6 +83,13 @@ function checkResult(result, expect, reason) {
     assert.equal(result.status, expect, details);
     if (expect === 0) assert.notEqual(permissionDecision(result.stdout), 'ask', details);
   }
+}
+
+// Every foreignRoots entry of this client, generated from its client.json (tests/core/pre-bash-cases.mjs).
+for (const testCase of foreignRootCases(TREE_DIR)) {
+  test(`foreign root: ${testCase.name} -> ${testCase.expect}`, () => {
+    checkResult(runHook(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+  });
 }
 
 for (const testCase of CASES) {

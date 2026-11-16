@@ -4,8 +4,14 @@
 //   @@CONFIG_REL@@         its config dir below the home folder (the configDirDefault entry ~/<path>)
 //   @@FOREIGN_TEMP_NAME@@  the temp folder name of another client (the first foreignRoots entry <temp>/<name>)
 //   @@FOREIGN_CONFIG_REL@@ another client's config dir below the home folder (the first foreignRoots entry ~/<path>)
+//   @@FOREIGN_CONFIG_PARENT@@, @@FOREIGN_CONFIG_LEAF@@  that path's parent below the home folder ('' for one name)
+//                          and its last name
+//   @@FOREIGN_CONFIG_GLOB@@, @@FOREIGN_CONFIG_CLASS@@   that path with its last letter as * and as [x]
+//   @@FOREIGN_CONFIG_SHORT@@  that path with its first name as an 8.3 short name (.config -> CONFIG~1)
 //   @@TEMP_WIN@@, @@TEMP_GITBASH@@, @@TEMP_HOME@@  the real temp folder of the client in each spelling the hook accepts
+//   @@HOME_WIN@@, @@HOME_USER@@  the home folder with forward slashes, and its last name (for ~user)
 //   @@REPO_GITBASH@@       the given repo folder in Git Bash form
+// foreignRootCases() adds generated cases for every foreignRoots entry of the client.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,23 +42,91 @@ function foreignTempName(foreignRoots) {
   return entry ? entry.slice('<temp>/'.length) : undefined;
 }
 
+// .config -> CONFIG~1: the 8.3 short name Windows gives a folder (dots dropped, the first six letters, ~1).
+const shortName = name => `${name.replace(/^\.+/, '').replace(/[.\s]/g, '').slice(0, 6).toUpperCase()}~1`;
+
+// The placeholders made from the first foreign config path below the home folder.
+function foreignConfigValues(relative) {
+  if (!relative) return {};
+  const names = relative.split('/');
+  const leaf = names[names.length - 1];
+  const parent = names.slice(0, -1).join('/');
+  const withLastLetter = replacement => `${relative.slice(0, -1)}${replacement}`;
+  return {
+    '@@FOREIGN_CONFIG_PARENT@@': parent,
+    '@@FOREIGN_CONFIG_LEAF@@': leaf,
+    '@@FOREIGN_CONFIG_GLOB@@': withLastLetter('*'),
+    '@@FOREIGN_CONFIG_CLASS@@': withLastLetter(`[${relative.slice(-1)}]`),
+    '@@FOREIGN_CONFIG_SHORT@@': [shortName(names[0]), ...names.slice(1)].join('/'),
+  };
+}
+
 // Placeholder -> value for the client rendered in treeDir; a placeholder without a value on this machine is left out.
 export function placeholderValues(treeDir, repoDir) {
   const client = readClient(treeDir);
   const tempDir = path.join(os.tmpdir(), client.tempName);
+  const foreignConfig = homeRelative(client.foreignRoots);
   const values = {
     '@@TEMP_NAME@@': client.tempName,
     '@@CONFIG_REL@@': homeRelative(client.configDirDefault),
     '@@FOREIGN_TEMP_NAME@@': foreignTempName(client.foreignRoots),
-    '@@FOREIGN_CONFIG_REL@@': homeRelative(client.foreignRoots),
+    '@@FOREIGN_CONFIG_REL@@': foreignConfig,
+    ...foreignConfigValues(foreignConfig),
     '@@TEMP_WIN@@': toForwardSlashes(tempDir),
     '@@TEMP_GITBASH@@': toGitBashPath(tempDir),
+    '@@HOME_WIN@@': toForwardSlashes(os.homedir()),
+    '@@HOME_USER@@': path.basename(os.homedir()),
     '@@REPO_GITBASH@@': toGitBashPath(repoDir),
   };
   // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)
   const relativeToHome = path.relative(os.homedir(), tempDir);
   if (!relativeToHome.startsWith('..') && !path.isAbsolute(relativeToHome)) values['@@TEMP_HOME@@'] = `~/${toForwardSlashes(relativeToHome)}`;
   return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
+}
+
+const REFUSAL = 'belongs to another agent client';
+// a folder the $NAME entries are pointed at: it need not exist
+const SCRATCH_VALUE_DIR = path.join(os.tmpdir(), 'agents-foreign-cases');
+
+// Cases for every foreignRoots entry of the client in treeDir: { name, tool, command, env, expect, reason }. env holds
+// the variables to set (a null value unsets one). Each entry is refused in its shell spellings; a $NAME entry also
+// while unset (its spelling) and while set (its folder); a bare $NAME pointed at the client's own config dir is no
+// foreign root (the rule that leaves out roots holding the client's own folders).
+export function foreignRootCases(treeDir) {
+  const client = readClient(treeDir);
+  const home = toForwardSlashes(os.homedir());
+  const cases = [];
+  const add = (tool, command, expect, env = {}) => cases.push({ name: `${tool} ${command} ${JSON.stringify(env)}`, tool, command, env, expect,
+    ...(expect === 2 ? { reason: REFUSAL } : {}) });
+  for (const entry of client.foreignRoots) {
+    const homeEntry = /^~\/(.+)$/.exec(entry);
+    const tempEntry = /^<temp>\/(.+)$/.exec(entry);
+    const variableEntry = /^\$([A-Za-z_][A-Za-z0-9_]*)(?:\/(.+))?$/.exec(entry);
+    if (homeEntry) {
+      const rest = homeEntry[1];
+      add('Bash', `cat ~/${rest}/x`, 2);
+      add('Bash', `cat ${toGitBashPath(home)}/${rest}/x`, 2);
+      add('PowerShell', `Get-Content $HOME\\${rest.replace(/\//g, '\\')}\\x`, 2);
+      add('Bash', `cat ~/${rest}-old/x`, 0);
+    } else if (tempEntry) {
+      const name = tempEntry[1];
+      add('Bash', `cat /tmp/${name}/x`, 2);
+      add('PowerShell', `Get-Content $env:TEMP\\${name}\\x`, 2);
+      add('Bash', `cat /tmp/${name}-old/x`, 0);
+    } else if (variableEntry) {
+      const [, name, rest] = variableEntry;
+      const suffix = rest ? `/${rest}` : '';
+      add('Bash', `cat $${name}${suffix}/x`, 2, { [name]: null });
+      const value = toForwardSlashes(path.join(SCRATCH_VALUE_DIR, name.toLowerCase()));
+      add('Bash', `cat ${value}${suffix}/x`, 2, { [name]: value });
+      if (!rest) {
+        const own = toForwardSlashes(path.join(SCRATCH_VALUE_DIR, 'own-config'));
+        add('Bash', `cat $${name}/x`, 0, { [name]: own, [client.configDirEnv]: own });
+        add('Bash', `cat ${own}/x`, 0, { [name]: own, [client.configDirEnv]: own });
+      }
+    }
+  }
+  return cases;
 }
 
 // The text with its placeholders filled in; null when one has no value.

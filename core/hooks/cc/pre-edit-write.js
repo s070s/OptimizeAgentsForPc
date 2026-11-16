@@ -182,7 +182,8 @@ lib.main(HOOK, input => {
   // NotebookEdit names its file notebook_path
   const filePath = lib.field(toolInput, 'file_path') || lib.field(toolInput, 'notebook_path');
   if (typeof filePath !== 'string' || filePath === '') return;
-  if (foreign.foreignRootOf(path.resolve(filePath))) {
+  // \\?\ prefixes, 8.3 short names and junctions are resolved first
+  if (foreign.foreignRootOfPath(filePath)) {
     stop(`${filePath} belongs to another agent client`, foreign.ownCopyHint());
   }
   const target = canonical(filePath);

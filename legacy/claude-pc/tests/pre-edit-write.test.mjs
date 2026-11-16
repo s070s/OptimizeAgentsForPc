@@ -15,6 +15,11 @@ const HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-edit-write.js');
 const CLIENT = readClient(path.join(REPO_DIR, 'claude'));
 const FOREIGN_CONFIG = CLIENT.foreignRoots.find(root => root.startsWith('~/')).slice(2);
 const FOREIGN_TEMP = CLIENT.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length);
+// the foreign config dir with its first name as Windows' 8.3 short name (.config -> CONFIG~1)
+const SHORT_FOREIGN_CONFIG = FOREIGN_CONFIG.split('/').map((name, index) => (index > 0 ? name
+  : `${name.replace(/^\.+/, '').replace(/[.\s]/g, '').slice(0, 6).toUpperCase()}~1`)).join(path.sep);
+// a foreignRoots entry that is one environment variable ($CODEX_HOME): pointed at a scratch folder below
+const FOREIGN_VARIABLE = CLIENT.foreignRoots.find(root => /^\$[A-Za-z_]\w*$/.test(root)).slice(1);
 // A code file in the repo that is never created: its current content reads as empty.
 const CODE_FILE = path.join(REPO_DIR, 'tests', 'never-created.example.js').replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
@@ -127,11 +132,14 @@ const PATH_CASES = [
   ["another client's config dir", path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md'), 2],
   ["another client's temp folder", path.join(os.tmpdir(), FOREIGN_TEMP, 'notes.md'), 2],
   ["another client's temp folder, its new/ folder too", path.join(os.tmpdir(), FOREIGN_TEMP, 'new', 'notes.md'), 2],
+  ["another client's config dir by its 8.3 short name", path.join(os.homedir(), SHORT_FOREIGN_CONFIG, 'notes.md'), 2],
+  ["another client's config dir behind a \\\\?\\ prefix", `\\\\?\\${path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md')}`, 2],
 ];
 
-function runHook(toolInput) {
+function runHook(toolInput, environment = {}) {
   const input = { tool_name: 'Edit', tool_input: { file_path: CODE_FILE, ...toolInput }, cwd: REPO_DIR };
-  const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+    env: { ...process.env, ...environment } });
   return { status: result.status, stderr: (result.stderr || '').trim() };
 }
 
@@ -162,6 +170,22 @@ test("an edit in another client's folder names the own copy to use instead", () 
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /belongs to another agent client\. Use: this client's own config dir \(.+\) or temp folder \(.+\)/);
   assert.ok(result.stderr.includes(path.join(os.tmpdir(), CLIENT.tempName)), result.stderr);
+});
+
+test("an edit through a junction into another client's folder is refused", () => {
+  const base = fs.mkdtempSync(path.join(TEMP_ROOT, 'junction-'));
+  const foreignFolder = path.join(base, 'foreign-root');
+  const link = path.join(base, 'link');
+  fs.mkdirSync(foreignFolder);
+  fs.symlinkSync(foreignFolder, link, 'junction');
+  try {
+    const result = runHook({ file_path: path.join(link, 'notes.md'), content: 'x\n' }, { [FOREIGN_VARIABLE]: foreignFolder });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /belongs to another agent client/);
+  } finally {
+    // the junction itself, never what it points at
+    fs.rmdirSync(link);
+  }
 });
 
 after(() => fs.rmSync(TEMP_ROOT, { recursive: true, force: true }));
