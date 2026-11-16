@@ -20,17 +20,25 @@ const FAILURE_MODES = {
   note: { stream: STDERR, exitCode: 0 },
 };
 
+function fail(failureMode, note) {
+  const { stream, exitCode } = FAILURE_MODES[failureMode];
+  fs.writeSync(stream, note);
+  process.exit(exitCode);
+}
+
 function loadLib(hookName, failureMode) {
   try {
     require('./client');
   } catch (error) {
-    const { stream, exitCode } = FAILURE_MODES[failureMode];
-    const note = `hook ${hookName}: client.json missing or invalid (${error.message}). Use: reinstall this client.\n`;
-    fs.writeSync(stream, note);
-    process.exit(exitCode);
+    fail(failureMode, `hook ${hookName}: client.json missing or invalid (${error.message}). Use: reinstall this client.\n`);
   }
-  require('./paths').ensureTempDir();
-  return require('./lib');
+  // A temp folder that cannot be made or a missing module would otherwise exit 1, which lets the call run.
+  try {
+    require('./paths').ensureTempDir();
+    return require('./lib');
+  } catch (error) {
+    return fail(failureMode, `hook ${hookName}: hooks folder incomplete or unusable (${error.message}). Use: reinstall this client.\n`);
+  }
 }
 
 module.exports = { loadLib };

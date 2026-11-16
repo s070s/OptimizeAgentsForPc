@@ -144,6 +144,8 @@ const CLIENT_FIELD_BREAKS = [
   ['attributionPatterns[1]', client => { client.attributionPatterns[1] = '(unclosed'; }],
   ['gitBashEnv[0]', client => { client.gitBashEnv[0] = null; }],
   ['configDirDefault[0]', client => { client.configDirDefault[0] = ''; }],
+  ['configDirDefault', client => { client.configDirDefault = []; }],
+  ['configDirDefault', client => { client.configDirDefault = ['$UNSET_VARIABLE/x']; }],
   ['toolNames.edit', client => { delete client.toolNames.edit; }],
   ['toolNames.read', client => { delete client.toolNames.read; }],
   ['devServerHint.rule', client => { delete client.devServerHint.rule; }],

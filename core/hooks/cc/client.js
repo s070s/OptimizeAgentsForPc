@@ -41,6 +41,9 @@ function isQuestionTool(tool) {
 // The names of the inner fields that are missing or of the wrong type, as field.inner (lists: field[index]).
 function invalidInnerFields(client) {
   const invalid = [];
+  // configDir() needs at least one default that is not an environment variable reference.
+  const usableDefault = entry => isText(entry) && !entry.startsWith('$');
+  if (Array.isArray(client.configDirDefault) && !client.configDirDefault.some(usableDefault)) invalid.push('configDirDefault');
   for (const name of STRING_LIST_FIELDS) {
     if (!Array.isArray(client[name])) continue;
     client[name].forEach((item, index) => { if (!isText(item)) invalid.push(`${name}[${index}]`); });

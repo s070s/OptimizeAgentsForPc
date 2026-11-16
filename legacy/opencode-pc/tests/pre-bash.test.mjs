@@ -241,7 +241,7 @@ function withPolicy(edit, check) {
   }
 }
 
-const POLICY_UNREADABLE = 'shell-policy.json unreadable: every command needs confirmation';
+const POLICY_UNREADABLE = 'every command (shell-policy.json is unreadable)';
 // A broken ask list once crashed the hook on its first ask check, which let every later block of the line through.
 const BROKEN_POLICIES = [
   ['missing', () => null],

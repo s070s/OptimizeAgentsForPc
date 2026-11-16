@@ -11,7 +11,7 @@ const lib = require('./boot').loadLib(HOOK, 'refuse');
 // command is checked; a missing, unreadable or malformed file is logged and every command then needs confirmation,
 // while the blocks below still run.
 const SHELL_POLICY_FILE = path.join(__dirname, 'shell-policy.json');
-const POLICY_UNREADABLE_REASON = 'shell-policy.json unreadable: every command needs confirmation';
+const POLICY_UNREADABLE_REASON = 'every command (shell-policy.json is unreadable)';
 // command name -> its ask entries in file order (a Map, so a command named like an Object property finds nothing);
 // undefined until read, null when the file could not be used
 let askEntriesCache;
