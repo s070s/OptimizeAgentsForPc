@@ -128,6 +128,21 @@ test('refusalOf turns exit 2, deny and ask into a refusal text, the ask with the
   assert.equal(adapter.refusalOf({ status: -1, stdout: '', stderr: '' }), null);
 });
 
+test('guardFailureOf names a guard that did not answer (any exit but 0 and 2) with its first stderr line or error', () => {
+  assert.equal(adapter.guardFailureOf('pre-bash.js', { status: 0, stdout: '', stderr: '', error: '' }), null);
+  assert.equal(adapter.guardFailureOf('pre-bash.js', { status: 2, stdout: '', stderr: 'no', error: '' }), null);
+  assert.equal(adapter.guardFailureOf('pre-bash.js', { status: 1, stdout: '', stderr: '\nError: Cannot find module x\n  at y\n', error: '' }),
+    'hook pre-bash.js failed (exit 1): Error: Cannot find module x. Use: reinstall this client (install.ps1 -Clients copilot).');
+  assert.match(adapter.guardFailureOf('pre-read.js', { status: -1, stdout: '', stderr: '', error: 'spawnSync node ETIMEDOUT' }),
+    /^hook pre-read\.js failed \(exit -1\): spawnSync node ETIMEDOUT\. /);
+});
+
+test('shellTextOf turns the keys of a write_* tool into text: {enter} a newline, other keys dropped, ${name} kept', () => {
+  assert.equal(adapter.shellTextOf('write_powershell', { shellId: '1', input: 'git push{ENTER}{up}{enter}' }), 'git push\n\n');
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'echo ${env}{tab}x' }), 'echo ${env}x');
+  assert.equal(adapter.shellTextOf('powershell', { command: 'git status{enter}' }), 'git status{enter}');
+});
+
 test('transcriptFromEvents keeps user and assistant messages and turns tool requests into tool_use blocks', () => {
   const lines = adapter.transcriptFromEvents([
     { type: 'session.start', data: {} },
@@ -155,6 +170,8 @@ test('the hooks template runs the adapter with node for each event it handles', 
     return entry.args[1];
   });
   assert.deepEqual(events.sort(), ['post-tool', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
+  const timeouts = Object.fromEntries(Object.values(template.hooks).map(([entry]) => [entry.args[1], entry.timeoutSec]));
+  assert.deepEqual(timeouts, adapter.EVENT_TIMEOUT_SEC, 'the adapter\'s deadlines follow the template\'s timeoutSec');
 });
 
 // Copilot reads every *.json below hooks/ as a hook file and logs an error for one without a "hooks" object.
@@ -193,13 +210,68 @@ test('pre-tool turns a pre-bash ask into a deny with the hint, for Claude-shaped
     adapter.ASK_HINT);
 });
 
+test('pre-tool reads the keys write_powershell types: git push{enter} is an ask, so a deny with the hint', () => {
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git push{enter}' }), adapter.ASK_HINT);
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git status{enter}git push{Enter}' }), adapter.ASK_HINT);
+  assertAllowed(preTool('write_powershell', { shellId: '1', input: 'git status{enter}' }));
+});
+
+test('pre-tool refuses a patch that deletes a file as it refuses rm: a deny with the ask hint', () => {
+  const patch = '*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y\n*** Delete File: old.txt\n*** End Patch\n';
+  const result = preTool('Edit', patch);
+  assertDenied(result, adapter.ASK_HINT);
+  assert.ok(result.answer.permissionDecisionReason.startsWith(`hook pre-edit-write: deleting ${path.join(PROJECT_DIR, 'old.txt')} needs`),
+    result.answer.permissionDecisionReason);
+  assertDenied(preTool('apply_patch', { input: patch }), adapter.ASK_HINT);
+});
+
 test('pre-tool passes a pre-bash block on as a deny with its replacement', () => {
   assertDenied(preTool('Bash', { command: 'Get-ChildItem -Recurse' }), 'Use: fd');
 });
 
-test('an unreadable payload or an unknown event fails open: exit 0, no output', () => {
-  assertAllowed(runAdapter('pre-tool', null, { rawInput: '{not json' }));
+test('pre-tool fails closed: an unreadable payload is a deny; other events and an unknown event fail open', () => {
+  assertDenied(runAdapter('pre-tool', null, { rawInput: '{not json' }), 'copilot-adapter failed: ');
+  assertAllowed(runAdapter('prompt', null, { rawInput: '{not json' }));
   assertAllowed(runAdapter('no-such-event', {}));
+});
+
+test('pre-tool denies every guarded call when a guard script is missing from the install', () => {
+  const brokenTree = path.join(SCRATCH_DIR, 'broken-tree');
+  renderTo('copilot', brokenTree);
+  fs.rmSync(path.join(brokenTree, 'hooks', 'cc', 'pre-bash.js'));
+  const run = command => {
+    const result = spawnSync(process.execPath, [path.join(brokenTree, 'hooks', 'copilot-adapter.mjs'), 'pre-tool'], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'test', cwd: PROJECT_DIR, tool_name: 'Bash', tool_input: { command } }),
+      encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+    });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, answer: result.stdout.trim() ? JSON.parse(result.stdout) : null };
+  };
+  for (const command of ['git push origin main', 'git status']) {
+    const result = run(command);
+    assertDenied(result, 'hook pre-bash.js failed (exit 1): ');
+    assert.ok(result.answer.permissionDecisionReason.endsWith('Use: reinstall this client (install.ps1 -Clients copilot).'));
+  }
+});
+
+test('post-tool hands an edited file to post-edit-write and returns its report as additionalContext', () => {
+  const project = path.join(SCRATCH_DIR, 'post-tool');
+  const binDir = path.join(project, 'node_modules', '.bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', project], { encoding: 'utf8' }).status, 0);
+  // a project formatter that always fails: post-edit-write reports it (exit 2), the adapter passes the report on
+  fs.writeFileSync(path.join(binDir, 'prettier.cmd'), '@echo prettier found a fake problem\r\n@exit /b 1\r\n');
+  fs.writeFileSync(path.join(binDir, 'prettier'), '#!/bin/sh\necho prettier found a fake problem\nexit 1\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(project, 'a.md'), '# a\n');
+  fs.writeFileSync(path.join(project, 'b.txt'), 'b\n');
+  const postTool = (toolName, toolInput) => runAdapter('post-tool', {
+    hook_event_name: 'PostToolUse', session_id: 'test', cwd: project, tool_name: toolName, tool_input: toolInput,
+  });
+  const reported = postTool('Edit', { path: 'a.md', old_str: '# a', new_str: '# a' });
+  assert.equal(reported.status, 0, reported.stderr);
+  assert.match(reported.answer.additionalContext, /prettier\S* failed on .*a\.md/);
+  assert.equal(reported.answer.hookSpecificOutput.additionalContext, reported.answer.additionalContext);
+  assertAllowed(postTool('Edit', { path: 'b.txt', old_str: 'b', new_str: 'c' }));
+  assertAllowed(postTool('Bash', { command: 'git status' }));
 });
 
 test('session-start answers with additionalContext holding the start line, the workflow line and this PC\'s machine rules', () => {
@@ -286,6 +358,7 @@ const POWERSHELL_ASKS = {
 // Ask cases of pre-bash.cases.json written for Git Bash whose PowerShell meaning is another command.
 const BASH_ONLY_ASKS = {
   'g\\it push': 'in PowerShell g\\it is the relative path g\\it, not git',
+  'g=git; $g push': 'in PowerShell g=git is a command and $g push without & runs nothing',
 };
 
 test('every shell-policy ask has PowerShell forms in this test', () => {
@@ -358,6 +431,5 @@ for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell'
   const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
   test(`copilot pre-bash: PowerShell ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`, { skip }, () => {
     checkPreBash(runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
-  'g=git; $g push': 'in PowerShell g=git is a command and $g push without & runs nothing',
   });
 }

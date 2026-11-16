@@ -2,9 +2,10 @@
 // for each hook event, and this file hands the payload to the guard scripts in hooks/cc/ (the decision code every
 // client shares, unchanged), then turns their answer into what Copilot understands (docs/CLIENT-FACTS.md, Copilot):
 //   pre-tool     PreToolUse (Claude-shaped payload: tool_name Bash/Read/Edit/Grep/Glob, tool_input). Shell commands go
-//                to pre-bash.js (then sweep.js --quick), edits to pre-edit-write.js (one payload per file; an Edit may
-//                carry a whole patch text), reads and searches to pre-read.js. A refusal (exit 2 + stderr, or a deny
-//                decision) becomes stdout {"permissionDecision":"deny","permissionDecisionReason":...} with exit 0:
+//                to pre-bash.js (then sweep.js --quick; the keys write_powershell types are turned into text first),
+//                edits to pre-edit-write.js (one payload per file; an Edit may carry a whole patch text, and a patch
+//                that deletes a file is refused as rm is), reads and searches to pre-read.js. A refusal (exit 2 +
+//                stderr, or a deny decision) becomes stdout {"permissionDecision":"deny","permissionDecisionReason":...} with exit 0:
 //                Copilot does not forward the stderr of an exit 2 to the model. An "ask" becomes a deny with a hint,
 //                since Copilot cannot show a hook's question (in -p and autopilot an ask is a deny anyway).
 //   post-tool    PostToolUse of an edit: post-edit-write.js; its report goes back as additionalContext.
@@ -14,9 +15,12 @@
 //   stop         Stop: stop.js on the session's events.jsonl turned into the transcript shape stop.js reads; a refusal
 //                becomes {"decision":"block","reason":...}, which makes Copilot continue the turn.
 //   session-end  sessionEnd: sweep.js.
-// camelCase payloads (sessionId, toolName, toolArgs) are read too. Every internal failure fails open (exit 0, no
-// output, a line in the hooks.log of the client's temp folder), as the guard scripts do; a missing or invalid
-// hooks/cc/client.json makes the guard scripts themselves refuse, and that refusal is passed on.
+// camelCase payloads (sessionId, toolName, toolArgs) are read too. pre-tool fails closed: a guard script that is
+// missing, crashes or runs out of time, and any failure of this adapter, become a deny. Every other event fails open
+// (exit 0, no output, a line in the hooks.log of the client's temp folder), as the guard scripts do; a missing or
+// invalid hooks/cc/client.json makes the guard scripts themselves refuse, and that refusal is passed on. Each event
+// has one deadline (its timeoutSec in optimize-agents.hooks.json less DEADLINE_MARGIN_MS); each guard gets the time
+// left, so Copilot never kills the adapter before it answers.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -41,14 +45,25 @@ try {
 const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
 const DEFAULT_BUDGET_MS = 10000;
+// timeoutSec of each event in optimize-agents.hooks.json (the adapter test keeps the two equal)
+export const EVENT_TIMEOUT_SEC = { 'session-start': 45, prompt: 15, 'pre-tool': 30, 'post-tool': 75, stop: 30, 'session-end': 75 };
+// time kept back from each event's timeout for node's start, the answer and Copilot's own overhead
+const DEADLINE_MARGIN_MS = 3000;
+const REINSTALL_HINT = 'Use: reinstall this client (install.ps1 -Clients copilot)';
+const OUT_OF_TIME = 'the hook event\'s time ran out';
 const DEFAULT_MODE = 'default';
 const EVENTS_TAIL_BYTES = 2 * 1024 * 1024;
 const MAX_TRANSCRIPT_ENTRIES = 200;
 const CONFIRMATION_SUFFIX = / \(skipped in Bypass permissions mode\)$/;
 export const ASK_HINT = 'Copilot cannot show this hook\'s question, so the command was not run. Use: ask the user in chat; '
-  + 'after a yes the user runs it at the Copilot prompt (a lone $ opens a shell), then go on';
+  + 'after a yes the user runs it at the Copilot prompt (a lone $ and Enter opens a shell), then go on';
 // Copilot's tool names (PascalCase events map some of them to Claude's names); compared in lower case.
 const SHELL_TOOL = /^(write_)?(bash|powershell|pwsh|shell)$/;
+// write_powershell types its input into a running shell: {enter} is the Enter key, other {key} tokens ({up}, {tab},
+// ...) are keys that add no command text. ${name} is a PowerShell variable, not a key.
+const KEYSTROKE_TOOL = /^write_/;
+const ENTER_KEY = /\{enter\}/gi;
+const OTHER_KEY = /(?<!\$)\{[A-Za-z][\w+-]*\}/g;
 const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
 const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['search', 'Grep'],
   ['rg', 'Grep'], ['ls', 'List'], ['list', 'List']]);
@@ -172,28 +187,61 @@ function shellCommandOf(toolInput) {
   return firstText(toolInput.command, toolInput.input) || '';
 }
 
+// The command text the shell sees from a tool's input: for write_* tools {enter} becomes a newline and other key
+// tokens go.
+export function shellTextOf(toolName, toolInput) {
+  const text = shellCommandOf(toolInput);
+  if (!KEYSTROKE_TOOL.test(String(toolName || '').toLowerCase())) return text;
+  return text.replace(ENTER_KEY, '\n').replace(OTHER_KEY, '');
+}
+
 function budgetMs(key) {
   return (client && client.hookBudgetsMs[key]) || DEFAULT_BUDGET_MS;
 }
+
+// The current event's deadline (Date.now() milliseconds); handleEvent sets it once per event.
+let eventDeadline = Infinity;
+
+const timeLeftMs = () => eventDeadline - Date.now();
 
 function childEnvironment() {
   return { ...process.env, [(client && client.configDirEnv) || OWN_CONFIG_DIR_ENV]: CONFIG_DIR };
 }
 
-// Runs one guard script and waits for it: { status, stdout, stderr }. A script that cannot start or outlasts its
-// budget counts as status -1 (fail open), as the guard scripts' own time budget does.
+// Runs one guard script and waits for it, at most its budget and never past the event's deadline:
+// { status, stdout, stderr, error }. A script that cannot start, outlasts its time or is not run because the event's
+// time ran out counts as status -1 with the reason in `error`.
 export function runGuard(scriptName, args, payload, cwd) {
   const key = [scriptName, ...args].join(' ');
+  const timeLeft = timeLeftMs();
+  if (timeLeft <= 0) {
+    log(`${key}: not run, ${OUT_OF_TIME}`);
+    return { status: -1, stdout: '', stderr: '', error: OUT_OF_TIME };
+  }
   const result = spawnSync(process.execPath, [path.join(GUARDS_DIR, scriptName), ...args], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
     env: childEnvironment(),
-    timeout: budgetMs(key) + KILL_MARGIN_MS,
+    timeout: Math.min(budgetMs(key) + KILL_MARGIN_MS, timeLeft),
     windowsHide: true,
   });
   if (result.error) log(`${key}: ${result.error.message}`);
-  return { status: result.status === null ? -1 : result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
+  return {
+    status: result.status === null ? -1 : result.status,
+    stdout: result.stdout || '',
+    stderr: result.stderr || '',
+    error: result.error ? result.error.message : '',
+  };
+}
+
+// The deny reason for a guard that did not answer (missing, crashed, killed, out of time): any status other than
+// 0 (allow, or a decision on stdout) and 2 (refusal); null for an answer.
+export function guardFailureOf(scriptName, result) {
+  if (result.status === 0 || result.status === EXIT_BLOCK) return null;
+  const firstStderrLine = result.stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean);
+  const detail = firstStderrLine || result.error || 'no output';
+  return `hook ${scriptName} failed (exit ${result.status}): ${detail}. ${REINSTALL_HINT}.`;
 }
 
 function hookDecision(result) {
@@ -226,28 +274,44 @@ function contextOf(result) {
 
 const deny = reason => ({ permissionDecision: 'deny', permissionDecisionReason: reason });
 
+// One guard's verdict for pre-tool: the deny reason (a failure to answer, a refusal or an ask), or null to allow.
+function guardVerdict(scriptName, payload, cwd) {
+  const result = runGuard(scriptName, [], payload, cwd);
+  return guardFailureOf(scriptName, result) ?? refusalOf(result);
+}
+
+// A patch that deletes a file: the shell's rm and Remove-Item need the user's confirmation, so this does too.
+function patchDeletion(toolInput, directory) {
+  const patchText = patchTextOf(toolInput);
+  if (patchText === null) return null;
+  const deleted = parsePatch(patchText).find(file => file.action === 'Delete');
+  if (!deleted) return null;
+  return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation. ${ASK_HINT}.`;
+}
+
 function preTool(payload) {
   const kind = toolKind(payload.tool_name);
   const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: DEFAULT_MODE };
   if (kind === 'shell') {
-    const command = shellCommandOf(payload.tool_input);
+    const command = shellTextOf(payload.tool_name, payload.tool_input);
     if (command.trim() === '') return null;
     const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
-    const refusal = refusalOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd));
+    const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
     if (refusal) return deny(refusal);
     runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
     return null;
   }
   if (kind === 'edit') {
     for (const edit of editPayloads(payload.tool_input, payload.cwd)) {
-      const refusal = refusalOf(runGuard('pre-edit-write.js', [], { ...base, ...edit }, payload.cwd));
+      const refusal = guardVerdict('pre-edit-write.js', { ...base, ...edit }, payload.cwd);
       if (refusal) return deny(refusal);
     }
-    return null;
+    const deletion = patchDeletion(payload.tool_input, payload.cwd);
+    return deletion ? deny(deletion) : null;
   }
   if (kind === 'read' && payload.tool_input && typeof payload.tool_input === 'object') {
     const readName = READ_TOOLS.get(String(payload.tool_name).toLowerCase());
-    const refusal = refusalOf(runGuard('pre-read.js', [], { ...base, tool_name: readName, tool_input: payload.tool_input }, payload.cwd));
+    const refusal = guardVerdict('pre-read.js', { ...base, tool_name: readName, tool_input: payload.tool_input }, payload.cwd);
     if (refusal) return deny(refusal);
   }
   return null;
@@ -257,6 +321,11 @@ function postTool(payload) {
   if (toolKind(payload.tool_name) !== 'edit') return null;
   const notes = [];
   for (const edit of editPayloads(payload.tool_input, payload.cwd, { includeDeleted: false })) {
+    // out of time: the rest of the files go unchecked (Copilot would kill the adapter and drop every note)
+    if (timeLeftMs() <= 0) {
+      log(`post-tool: ${edit.tool_input.file_path} not checked, ${OUT_OF_TIME}`);
+      break;
+    }
     const result = runGuard('post-edit-write.js', [], { cwd: payload.cwd, session_id: payload.session_id, ...edit }, payload.cwd);
     const text = result.status === EXIT_BLOCK ? result.stderr.trim() : contextOf(result);
     if (text) notes.push(text);
@@ -282,9 +351,10 @@ function startDetachedSweep() {
 // The active workflow settings as one line (scripts/workflow.mjs line), '' when it has none.
 function workflowLine(cwd) {
   const script = path.join(CONFIG_DIR, 'scripts', 'workflow.mjs');
-  if (!fs.existsSync(script)) return '';
+  const timeLeft = timeLeftMs();
+  if (!fs.existsSync(script) || timeLeft <= 0) return '';
   const result = spawnSync(process.execPath, [script, 'line', '--config-dir', CONFIG_DIR], {
-    encoding: 'utf8', cwd: cwd && fs.existsSync(cwd) ? cwd : undefined, timeout: DEFAULT_BUDGET_MS, windowsHide: true,
+    encoding: 'utf8', cwd: cwd && fs.existsSync(cwd) ? cwd : undefined, timeout: Math.min(DEFAULT_BUDGET_MS, timeLeft), windowsHide: true,
   });
   return result.status === 0 ? String(result.stdout || '').trim() : '';
 }
@@ -399,21 +469,26 @@ function sessionEnd(payload) {
 
 const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
 
-// The answer for one event: the object to print on stdout, or null. Throws for an unknown event.
-export function handleEvent(eventName, rawPayload) {
+// The answer for one event: the object to print on stdout, or null. Throws for an unknown event. `startedAt` is when
+// Copilot started the hook (Date.now() milliseconds): the event's deadline counts from there.
+export function handleEvent(eventName, rawPayload, startedAt = Date.now()) {
   const handler = HANDLERS[eventName];
   if (!handler) throw new Error(`unknown event ${eventName}; known: ${Object.keys(HANDLERS).join(', ')}`);
+  eventDeadline = startedAt + EVENT_TIMEOUT_SEC[eventName] * 1000 - DEADLINE_MARGIN_MS;
   return handler(normalizePayload(rawPayload));
 }
 
 function main() {
   const eventName = process.argv[2];
+  const startedAt = Date.now() - process.uptime() * 1000;
   let answer = null;
   try {
     const text = fs.readFileSync(0, 'utf8').replace(/^﻿/, '');
-    answer = handleEvent(eventName, text.trim() === '' ? {} : JSON.parse(text));
+    answer = handleEvent(eventName, text.trim() === '' ? {} : JSON.parse(text), startedAt);
   } catch (error) {
     log(`${eventName}: ${describeError(error)}`);
+    // a tool call the guards could not check does not run
+    if (eventName === 'pre-tool') answer = deny(`copilot-adapter failed: ${error && error.message ? error.message : String(error)}`);
   }
   if (answer) fs.writeSync(1, JSON.stringify(answer));
   process.exitCode = 0;

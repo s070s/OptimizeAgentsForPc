@@ -2,7 +2,7 @@
   "version": 1,
   "hooks": {
     "SessionStart": [
-      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "session-start"], "timeoutSec": 30 }
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "session-start"], "timeoutSec": 45 }
     ],
     "UserPromptSubmit": [
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "prompt"], "timeoutSec": 15 }
