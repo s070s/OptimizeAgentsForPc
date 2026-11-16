@@ -129,7 +129,7 @@ function readMsysTable() {
 }
 
 // A path as the checks compare it: resolved . and .., forward slashes, lower case, one trailing slash, so a prefix
-// check never takes %TEMP%\claude-x for %TEMP%\claude.
+// check never takes a sibling such as <own temp folder>-x for the own temp folder.
 function comparablePath(filePath) {
   return `${lib.normalizeSlashes(path.win32.normalize(filePath)).toLowerCase().replace(/\/+$/, '')}/`;
 }
