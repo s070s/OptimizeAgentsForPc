@@ -10,7 +10,10 @@
 //                  ask is left to Codex only when one of the prompt rules in rules/optimize-agents.rules covers the
 //                  command (codex-asks.mjs); any other form is refused with a hint. An adapter failure refuses too
 //                  (a module that cannot load, an edit with no file path, a shell call with no command text), and
-//                  hooks.json's pre-tool command prints a refusal itself when node fails to run this file.
+//                  hooks.json's pre-tool command prints a refusal itself when node fails to run this file. A guard that is
+//                  missing, crashes or is not run because the event's time (the hook timeout minus a margin) ran out refuses
+//                  too; so does a patch that deletes a file, and a tty shell call that starts a bare interactive shell or
+//                  REPL (its later write_stdin keystrokes would skip the guards); write_stdin text is checked like a command.
 //   post-tool      PostToolUse of apply_patch: post-edit-write.js; its report goes back as additionalContext.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
 //                  workflow line; a startup also starts sweep.js --report in a process of its own.
@@ -59,6 +62,11 @@ try {
 
 const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
+// timeout of the PreToolUse hook in codex-hooks.json (the adapter test keeps the two equal); the deadline is this minus
+// a margin for node's start and Codex's own overhead
+export const PRE_TOOL_TIMEOUT_SEC = 30;
+const DEADLINE_MARGIN_MS = 3000;
+const OUT_OF_TIME = "the hook event's time ran out";
 const DEFAULT_BUDGET_MS = 10000;
 const DEFAULT_MODE = 'default';
 // Codex sends Claude's permission mode names; anything else is read as the default mode.
@@ -69,7 +77,14 @@ export const ASK_HINT = 'Codex asks before an ask-first command only when it run
   + `in ${RULES_FILE_NAME} (words of letters, digits and _ . / - : = only, commands joined only by ;; no `
   + 'variables, quotes, wildcards, redirects, backslashes, wrappers, && || | or line breaks), so this form was not run. Use: that plain form on its own, so '
   + 'Codex asks the user; or ask the user in chat and let them run it';
-const SHELL_TOOLS = new Set(['bash', 'shell', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell', 'pwsh']);
+const SHELL_TOOLS = new Set(['bash', 'shell', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell', 'pwsh', 'write_stdin']);
+// write_stdin types its chars into a running tty session: only plain text and line breaks can be checked as a command
+const STDIN_TOOL = 'write_stdin';
+const UNCHECKABLE_INPUT = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
+// a program that opens an interactive shell or REPL when it gets no script or command
+const INTERACTIVE_PROGRAM = /^(?:.*[\\/])?(pwsh|powershell|cmd|bash|sh|node|python|python3|wsl)(?:\.exe)?$/i;
+const COMMAND_FLAG = /^[-/](c|command|commandwithargs|cwa|f|file|e|ec|encodedcommand|eval|p|print|m|r)$/i;
+const SCRIPT_FILE = /^[^-/].*\.[a-z0-9]{1,5}$/i;
 const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
 const READ_TOOLS = new Set(['view_image']);
 // a turn without its prompt: stop.js only needs the closing text of the last answer
@@ -138,6 +153,30 @@ export function editPayloads(toolInput, directory, options = {}) {
   return [{ tool_name: 'Edit', tool_input: { ...toolInput, file_path: path.resolve(directory, toolInput.file_path) } }];
 }
 
+// The text a shell tool runs: for write_stdin the chars (line breaks separate commands); null when the chars hold a
+// control key (Ctrl-C, Tab, Escape ...), which would make the shell run other text than the hook checks.
+export function shellTextOf(toolName, toolInput) {
+  if (String(toolName || '').toLowerCase() !== STDIN_TOOL) return shellCommandOf(toolInput);
+  const chars = toolInput && typeof toolInput === 'object' && typeof toolInput.chars === 'string' ? toolInput.chars : '';
+  return UNCHECKABLE_INPUT.test(chars) ? null : chars.replace(/\r\n?/g, '\n');
+}
+
+const isListCommand = toolInput => Boolean(toolInput) && typeof toolInput === 'object' && Array.isArray(toolInput.command ?? toolInput.cmd);
+
+// True when a script starts a bare interactive shell or REPL: no command flag and no script file argument. A flag's
+// value (pwsh -ExecutionPolicy Bypass) is no script, so only a word with a file extension counts as one.
+export function startsBareInteractive(script) {
+  return String(script).split(/;|&&|\|\||\||\n/).some(part => {
+    const words = part.trim().replace(/^&\s*/, '').split(/\s+/).map(word => word.replace(/^["']|["']$/g, ''));
+    if (!INTERACTIVE_PROGRAM.test(words[0])) return false;
+    return !words.slice(1).some(word => COMMAND_FLAG.test(word) || SCRIPT_FILE.test(word));
+  });
+}
+
+// The deadline of the event's guards (Date.now() milliseconds); handleEvent sets it for pre-tool.
+let eventDeadline = Infinity;
+const timeLeftMs = () => eventDeadline - Date.now();
+
 function budgetMs(key) {
   return (client && client.hookBudgetsMs[key]) || DEFAULT_BUDGET_MS;
 }
@@ -148,20 +187,31 @@ function childEnvironment() {
 
 const workingDirectory = cwd => (cwd && fs.existsSync(cwd) ? cwd : undefined);
 
-// Runs one guard script and waits for it: { status, stdout, stderr }. A script that cannot start or outlasts its
-// budget counts as status -1 (fail open), as the guard scripts' own time budget does.
+// Runs one guard script and waits for it, at most its budget and never past the event's deadline:
+// { status, stdout, stderr, error }. A script that cannot start, outlasts its time or is not run because the event's
+// time ran out counts as status -1 (pre-tool verdicts refuse it; the other events carry on without it).
 export function runGuard(scriptName, args, payload, cwd) {
   const key = [scriptName, ...args].join(' ');
+  const timeLeft = timeLeftMs();
+  if (timeLeft <= 0) {
+    log(`${key}: not run, ${OUT_OF_TIME}`);
+    return { status: -1, stdout: '', stderr: '', error: OUT_OF_TIME };
+  }
   const result = spawnSync(process.execPath, [path.join(GUARDS_DIR, scriptName), ...args], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     cwd: workingDirectory(cwd),
     env: childEnvironment(),
-    timeout: budgetMs(key) + KILL_MARGIN_MS,
+    timeout: Math.min(budgetMs(key) + KILL_MARGIN_MS, timeLeft),
     windowsHide: true,
   });
   if (result.error) log(`${key}: ${result.error.message}`);
-  return { status: result.status === null ? -1 : result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
+  return {
+    status: result.status === null ? -1 : result.status,
+    stdout: result.stdout || '',
+    stderr: result.stderr || '',
+    error: result.error ? result.error.message : '',
+  };
 }
 
 function hookDecision(result) {
@@ -174,8 +224,14 @@ function hookDecision(result) {
   }
 }
 
-// A guard's answer as { kind: 'allow' | 'deny' | 'ask', reason }: exit 2 with its stderr or a deny decision refuses.
-export function verdictOf(result) {
+// A guard's answer as { kind: 'allow' | 'deny' | 'ask', reason }: exit 2 with its stderr or a deny decision refuses, and
+// so does a guard that did not answer (any status other than 0 and 2: missing, crashed, killed, out of time).
+export function verdictOf(result, scriptName = 'guard') {
+  if (result.status !== 0 && result.status !== EXIT_BLOCK) {
+    const firstStderrLine = String(result.stderr || '').split(/\r?\n/).map(line => line.trim()).find(Boolean);
+    const why = firstStderrLine || result.error || `exit ${result.status}`;
+    return { kind: 'deny', reason: `hook ${scriptName.replace(/\.js$/, '')}: did not answer (${why}), so the call was not run` };
+  }
   if (result.status === EXIT_BLOCK) return { kind: 'deny', reason: result.stderr.trim() || 'refused by a guard script' };
   const decision = hookDecision(result);
   if (decision && decision.permissionDecision === 'deny') return { kind: 'deny', reason: decision.permissionDecisionReason || 'refused by a guard script' };
@@ -203,36 +259,56 @@ export function askAnswer(command, reason, prefixes) {
 
 const UNREADABLE_EDIT = 'the Codex guard adapter found no file path in this edit (no "*** Add/Update/Delete File:" line '
   + 'and no file_path), so it was not run: write the patch with one such header line per file';
+const TTY_SHELL_REFUSAL = 'hook codex-adapter: this tty call starts an interactive shell or REPL, whose later input (write_stdin) '
+  + 'the guards could not check, so it was not run. Use: run each command as its own call, without a bare shell';
+const UNCHECKABLE_INPUT_REFUSAL = 'hook codex-adapter: this input holds a control key (Ctrl-C, Tab, Escape ...), so the text the '
+  + 'shell would run is unknown and it was not sent. Use: plain text and line breaks only';
 const UNREADABLE_SHELL = 'the Codex guard adapter found no command text in this shell call (tool_input.command or cmd), '
   + 'so it was not run: tell the user, the Codex tool input may have changed';
 
 // An apply_patch run through the shell: the patch text after the command name.
 const SHELL_PATCH = /(^|[\s;&|(])apply_patch\b/;
 
-function checkEdits(edits, base, cwd) {
+// Codex cannot ask about a patch, so a patch that deletes a file is refused: Remove-Item as a plain command makes it ask.
+function patchDeletion(patchText, directory) {
+  const deleted = patchText === null ? null : patch.parsePatch(patchText).find(file => file.action === 'Delete');
+  if (!deleted) return null;
+  const target = path.resolve(directory, deleted.filePath);
+  return deny(`hook pre-edit-write: deleting ${target} needs the user's confirmation, and Codex cannot ask about a patch, so `
+    + `it was not run. Use: run \`Remove-Item ${target}\` as a plain command so Codex asks the user`);
+}
+
+function checkEdits(edits, base, cwd, patchText = null) {
+  const deletion = patchDeletion(patchText, cwd);
+  if (deletion) return deletion;
   if (edits.length === 0) return deny(UNREADABLE_EDIT);
   for (const edit of edits) {
-    const verdict = verdictOf(runGuard('pre-edit-write.js', [], { ...base, ...edit }, cwd));
+    const verdict = verdictOf(runGuard('pre-edit-write.js', [], { ...base, ...edit }, cwd), 'pre-edit-write.js');
     if (verdict.kind !== 'allow') return deny(verdict.reason);
   }
   return null;
 }
 
 function preShell(payload, base) {
-  const command = shellCommandOf(payload.tool_input);
-  if (command.trim() === '') return hasInput(payload.tool_input) ? deny(UNREADABLE_SHELL) : null;
+  const command = shellTextOf(payload.tool_name, payload.tool_input);
+  if (command === null) return deny(UNCHECKABLE_INPUT_REFUSAL);
+  const isStdin = String(payload.tool_name).toLowerCase() === STDIN_TOOL;
+  if (command.trim() === '') return hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null;
+  if (payload.tool_input.tty === true && startsBareInteractive(command)) return deny(TTY_SHELL_REFUSAL);
   // a patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool; a patch text that
   // only appears in another command (rg "*** Begin Patch") is left to pre-bash
   if (patch.hasPatch(command)) {
     const edits = patch.editPayloads(patch.patchTextOf(command), payload.cwd);
-    const refusal = edits.length > 0 || SHELL_PATCH.test(command) ? checkEdits(edits, base, payload.cwd) : null;
+    const refusal = edits.length > 0 || SHELL_PATCH.test(command) ? checkEdits(edits, base, payload.cwd, patch.patchTextOf(command)) : null;
     if (refusal) return refusal;
   }
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
-  const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd));
+  const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd), 'pre-bash.js');
   if (verdict.kind === 'deny') return deny(verdict.reason);
   if (verdict.kind === 'ask') {
-    const answer = askAnswer(command, verdict.reason, asks.installedPrefixes(CONFIG_DIR));
+    // Codex matches no prompt rule for an argv list, so no rule covers it
+    const prefixes = isListCommand(payload.tool_input) ? [] : asks.installedPrefixes(CONFIG_DIR);
+    const answer = askAnswer(command, verdict.reason, prefixes);
     if (answer) return answer;
   }
   runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
@@ -243,10 +319,10 @@ function preTool(payload) {
   const kind = toolKind(payload.tool_name);
   const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: payload.permission_mode };
   if (kind === 'shell') return preShell(payload, base);
-  if (kind === 'edit') return checkEdits(editPayloads(payload.tool_input, payload.cwd), base, payload.cwd);
+  if (kind === 'edit') return checkEdits(editPayloads(payload.tool_input, payload.cwd), base, payload.cwd, patch.patchTextOf(payload.tool_input));
   if (kind === 'read' && payload.tool_input && isText(payload.tool_input.path)) {
     const readPayload = { ...base, tool_name: 'Read', tool_input: { file_path: path.resolve(payload.cwd, payload.tool_input.path) } };
-    const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd));
+    const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd), 'pre-read.js');
     if (verdict.kind !== 'allow') return deny(verdict.reason);
   }
   return null;
@@ -337,19 +413,21 @@ function sessionEnd() {
 const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
 
 // The answer for one event: a text or an object to print on stdout, or null. Throws for an unknown event.
-export function handleEvent(eventName, rawPayload) {
+// `startedAt` is when Codex started the hook (Date.now() milliseconds): pre-tool's deadline counts from there.
+export function handleEvent(eventName, rawPayload, startedAt = Date.now()) {
   const handler = HANDLERS[eventName];
   if (!handler) throw new Error(`unknown event ${eventName}; known: ${Object.keys(HANDLERS).join(', ')}`);
   if (loadError) throw loadError;
+  eventDeadline = eventName === 'pre-tool' ? startedAt + PRE_TOOL_TIMEOUT_SEC * 1000 - DEADLINE_MARGIN_MS : Infinity;
   return handler(normalizePayload(rawPayload));
 }
 
 // The stdout text for an event: a failing pre-tool refuses the call (a guard that cannot run must not let it through),
 // any other failing event prints nothing.
-export function answerText(eventName, stdinText) {
+export function answerText(eventName, stdinText, startedAt = Date.now()) {
   try {
     const text = String(stdinText || '').replace(/^﻿/, '');
-    const answer = handleEvent(eventName, text.trim() === '' ? {} : JSON.parse(text));
+    const answer = handleEvent(eventName, text.trim() === '' ? {} : JSON.parse(text), startedAt);
     if (answer === null || answer === '') return '';
     return typeof answer === 'string' ? answer : JSON.stringify(answer);
   } catch (error) {
@@ -366,7 +444,7 @@ function main() {
   } catch (error) {
     log(`stdin: ${describeError(error)}`);
   }
-  const output = answerText(process.argv[2], stdinText);
+  const output = answerText(process.argv[2], stdinText, Date.now() - process.uptime() * 1000);
   if (output) fs.writeSync(1, output);
   process.exitCode = 0;
 }

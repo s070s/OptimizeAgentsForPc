@@ -82,9 +82,9 @@ const patchText = (filePath, body = ['@@', '-a', '+b']) => ['*** Begin Patch', `
 
 test('toolKind sorts Codex tool names into shell, edit and read', () => {
   const kinds = Object.fromEntries(['Bash', 'shell', 'exec_command', 'local_shell', 'apply_patch', 'Edit', 'Write', 'view_image', 'spawn_agent',
-    'mcp__x__y', 'update_plan'].map(name => [name, adapter.toolKind(name)]));
+    'mcp__x__y', 'update_plan', 'write_stdin'].map(name => [name, adapter.toolKind(name)]));
   assert.deepEqual(kinds, { Bash: 'shell', shell: 'shell', exec_command: 'shell', local_shell: 'shell', apply_patch: 'edit', Edit: 'edit',
-    Write: 'edit', view_image: 'read', spawn_agent: null, mcp__x__y: null, update_plan: null });
+    Write: 'edit', view_image: 'read', spawn_agent: null, mcp__x__y: null, update_plan: null, write_stdin: 'shell' });
 });
 
 test('normalizePayload keeps Codex\'s permission mode names and reads anything else as default', () => {
@@ -105,12 +105,34 @@ test('editPayloads gives one Edit per patched file, relative paths from the sess
   assert.deepEqual(adapter.editPayloads({}, PROJECT_DIR), []);
 });
 
-test('verdictOf reads exit 2, deny and ask, and lets the rest pass', () => {
+test('verdictOf reads exit 2, deny and ask, lets exit 0 pass and refuses a guard that did not answer', () => {
   assert.deepEqual(adapter.verdictOf({ status: 2, stdout: '', stderr: 'hook x: no.\n' }), { kind: 'deny', reason: 'hook x: no.' });
   const ask = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask', permissionDecisionReason: 'git push needs your confirmation (skipped in Bypass permissions mode)' } });
   assert.deepEqual(adapter.verdictOf({ status: 0, stdout: ask, stderr: '' }), { kind: 'ask', reason: 'git push needs your confirmation' });
   assert.equal(adapter.verdictOf({ status: 0, stdout: '', stderr: '' }).kind, 'allow');
-  assert.equal(adapter.verdictOf({ status: -1, stdout: '', stderr: '' }).kind, 'allow');
+  assert.deepEqual(adapter.verdictOf({ status: -1, stdout: '', stderr: '', error: 'spawn failed' }, 'pre-bash.js'),
+    { kind: 'deny', reason: 'hook pre-bash: did not answer (spawn failed), so the call was not run' });
+  assert.equal(adapter.verdictOf({ status: 1, stdout: '', stderr: 'boom\n' }).kind, 'deny');
+});
+
+test('shellTextOf reads write_stdin chars as command text and refuses control keys; startsBareInteractive spots bare shells', () => {
+  assert.equal(adapter.shellTextOf('write_stdin', { chars: 'git status\r\nls\n' }), 'git status\nls\n');
+  assert.equal(adapter.shellTextOf('write_stdin', { session_id: 1 }), '');
+  assert.equal(adapter.shellTextOf('write_stdin', { chars: '\u0003' }), null);
+  assert.equal(adapter.shellTextOf('write_stdin', { chars: 'ab\tc' }), null);
+  assert.equal(adapter.shellTextOf('exec_command', { cmd: 'git status' }), 'git status');
+  for (const bare of ['pwsh', 'powershell -NoLogo', 'cmd', 'bash -i', 'node', 'python3', 'wsl', 'cd x; pwsh', '& pwsh', 'C:\\Windows\\System32\\cmd.exe',
+    'pwsh -ExecutionPolicy Bypass', 'python -X utf8']) {
+    assert.equal(adapter.startsBareInteractive(bare), true, bare);
+  }
+  for (const other of ['pwsh -Command "ls"', 'node script.js', 'python -c "print(1)"', 'cmd /c dir', 'git status', 'bash -c ls', 'pwsh -File a.ps1']) {
+    assert.equal(adapter.startsBareInteractive(other), false, other);
+  }
+});
+
+test('the adapter\'s pre-tool deadline follows the hooks template\'s timeout', () => {
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'codex-hooks.json'), 'utf8'));
+  assert.equal(adapter.PRE_TOOL_TIMEOUT_SEC, template.hooks.PreToolUse[0].hooks[0].timeout);
 });
 
 test('askAnswer leaves a covered command to Codex and refuses any other form with the hint and the exact spelling', () => {
@@ -181,6 +203,43 @@ test('pre-tool refuses an edit with no file it can read and a shell call with no
   assertAllowed(preTool('Bash', {}));
   assertAllowed(preTool('Bash', { command: 'rg -n -F "*** Begin Patch" notes.txt' }));
   assert.ok(adapter.ASK_HINT.includes('rules/optimize-agents.rules') && asks.RULES_FILE.replace(/\\/g, '/') === 'rules/optimize-agents.rules');
+});
+
+test('pre-tool refuses a guard that is missing, so a broken install never lets a call through', () => {
+  const brokenTree = path.join(SCRATCH_DIR, 'no-pre-bash-tree');
+  fs.cpSync(path.join(TREE_DIR, 'hooks'), path.join(brokenTree, 'hooks'), { recursive: true });
+  fs.rmSync(path.join(brokenTree, 'hooks', 'cc', 'pre-bash.js'));
+  const result = spawnSync(process.execPath, [path.join(brokenTree, 'hooks', 'codex-adapter.mjs'), 'pre-tool'], {
+    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: PROJECT_DIR }), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+  });
+  assertDenied({ status: result.status, stdout: result.stdout, stderr: result.stderr, answer: JSON.parse(result.stdout || 'null') }, 'hook pre-bash: did not answer');
+});
+
+test('pre-tool refuses a patch that deletes a file and points to Remove-Item as a plain command', () => {
+  const deletion = '*** Begin Patch\n*** Delete File: old.txt\n*** End Patch\n';
+  assertDenied(preTool('apply_patch', { command: deletion }), 'needs the user\'s confirmation');
+  assertDenied(preTool('apply_patch', { command: deletion }), 'Remove-Item');
+  assertDenied(preTool('apply_patch', { command: '*** Begin Patch\n*** Add File: a.txt\n+x\n*** Delete File: old.txt\n*** End Patch\n' }), 'deleting');
+  assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${deletion}EOF` }), 'deleting');
+});
+
+test('pre-tool refuses a tty call that starts a bare shell, and checks or refuses write_stdin input', () => {
+  assertDenied(preTool('exec_command', { cmd: 'pwsh', tty: true }), 'run each command as its own call');
+  assertDenied(preTool('exec_command', { cmd: 'node', tty: true }), 'interactive shell or REPL');
+  assertAllowed(preTool('exec_command', { cmd: 'pwsh', tty: false }));
+  assertAllowed(preTool('exec_command', { cmd: 'node script.js', tty: true }));
+  assertDenied(preTool('write_stdin', { session_id: 1, chars: 'Get-ChildItem -Recurse\n' }), 'Use: fd');
+  assertDenied(preTool('write_stdin', { session_id: 1, chars: 'git status\nGet-ChildItem -Recurse\n' }), 'Use: fd');
+  assertDenied(preTool('write_stdin', { session_id: 1, chars: '\u0003' }), 'control key');
+  assertAllowed(preTool('write_stdin', { session_id: 1, chars: 'git status\n' }));
+  assertAllowed(preTool('write_stdin', { session_id: 1, chars: '' }));
+  assertAllowed(preTool('write_stdin', { session_id: 1 }));
+});
+
+test('pre-tool refuses every ask given as an argv list, since Codex matches no prompt rule for it', () => {
+  assertDenied(preTool('Bash', { command: ['pwsh', '-Command', 'git push; rm -r x'] }), adapter.ASK_HINT);
+  assertDenied(preTool('Bash', { command: ['git', 'push'] }), adapter.ASK_HINT);
+  assertAllowed(preTool('Bash', { command: ['git', 'status'] }));
 });
 
 test('pre-tool lets project patches, plain commands and other tools pass with no output', () => {
@@ -293,6 +352,7 @@ const POWERSHELL_ASKS = {
 // Ask cases of pre-bash.cases.json written for Git Bash whose PowerShell meaning is another command.
 const BASH_ONLY_ASKS = {
   'g\\it push': 'in PowerShell g\\it is the relative path g\\it, not git',
+  'g=git; $g push': 'PowerShell has no NAME=value assignment, so $g is empty there',
 };
 
 // An ask either reaches Codex's prompt (no answer, and a prompt rule covers it) or is refused with the hint.
