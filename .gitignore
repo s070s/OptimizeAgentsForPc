@@ -18,6 +18,10 @@ mcp-auth.json
 *.log
 *.tmp
 
+# Rendered trees: tools/test.mjs builds them from core/ and clients/ where the legacy tests and scripts expect them
+/legacy/claude-pc/claude/
+/legacy/opencode-pc/opencode/
+
 # Dependencies and environments
 node_modules/
 __pycache__/

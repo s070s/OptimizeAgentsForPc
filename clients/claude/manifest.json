@@ -1,0 +1,7 @@
+{
+  "client": "claude",
+  "tree": "claude",
+  "layers": ["core", "clients/claude/files"],
+  "phrases": "clients/claude/phrases.json",
+  "targets": {}
+}

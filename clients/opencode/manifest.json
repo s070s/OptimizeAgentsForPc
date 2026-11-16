@@ -1,0 +1,7 @@
+{
+  "client": "opencode",
+  "tree": "opencode",
+  "layers": ["core", "clients/opencode/files"],
+  "phrases": "clients/opencode/phrases.json",
+  "targets": {}
+}
