@@ -17,10 +17,17 @@ $LiveEnvPath = Join-Path $ConfigDir 'env.json'
 # tools/generators.mjs builds from core/policy/shell-policy.json. The export takes those rules out of the live list
 # and puts the marker back in their place.
 $ShellAskSlot = 'opencode-shell-asks'
+# The policy installed on this PC: the live asks were generated from it, which may be older than the repo's.
+$LivePolicyPath = Join-Path $ConfigDir 'hooks\cc\shell-policy.json'
 # node prints the slot text as one JSON string, non-ASCII characters escaped, so no console code page can alter it.
+# With a policy file as third argument, the shell asks are built from that file instead of the repo's policy.
 $GeneratedSlotScript = @'
-const { GENERATORS } = await import(process.argv[1]);
-const text = JSON.stringify(GENERATORS[process.argv[2]]());
+const fs = await import('node:fs');
+const generators = await import(process.argv[1]);
+const policyPath = process.argv[3];
+const withoutBom = text => (text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);
+const readPolicy = () => JSON.parse(withoutBom(fs.readFileSync(policyPath, 'utf8')));
+const text = JSON.stringify(policyPath ? generators.openCodeShellAsks(readPolicy()) : generators.GENERATORS[process.argv[2]]());
 process.stdout.write(text.replace(/[^ -~]/g, character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
 '@
 
@@ -123,13 +130,26 @@ function Get-PortableConfig {
 }
 
 # The rules a slot stands for, as tools/generators.mjs builds them (node runs it; install.ps1 renders with node too).
-function Get-GeneratedSlotRule([string]$Slot) {
+function Get-GeneratedSlotRule([string]$Slot, [string]$PolicyPath) {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         throw "sync.ps1 -Client opencode needs node on PATH: the {{agents:$Slot}} rules of opencode.json come from tools/generators.mjs"
     }
     $generatorsUrl = [Uri]::new((Join-Path $RepoDir 'tools\generators.mjs')).AbsoluteUri
-    $slotText = (& node --input-type=module -e $GeneratedSlotScript $generatorsUrl $Slot) -join '' | ConvertFrom-Json
+    $nodeArguments = @($generatorsUrl, $Slot)
+    if ($PolicyPath) { $nodeArguments += $PolicyPath }
+    $slotText = (& node --input-type=module -e $GeneratedSlotScript @nodeArguments) -join '' | ConvertFrom-Json
     return @(ConvertFrom-Json -InputObject "[$slotText]" -AsHashtable)
+}
+
+# The rule texts the marker stands for: the repo policy's asks, plus those of the policy installed on this PC (an ask
+# a later policy dropped is still a generated rule there, not a rule of this PC's own).
+function Get-GeneratedRuleTextSet {
+    $texts = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($rule in @(Get-GeneratedSlotRule -Slot $ShellAskSlot)) { [void]$texts.Add((Get-RuleText $rule)) }
+    if (Test-Path -LiteralPath $LivePolicyPath) {
+        foreach ($rule in @(Get-GeneratedSlotRule -Slot $ShellAskSlot -PolicyPath $LivePolicyPath)) { [void]$texts.Add((Get-RuleText $rule)) }
+    }
+    return , $texts
 }
 
 function Get-RuleText($Rule) {
@@ -147,15 +167,31 @@ function Restore-ShellAskSlot($Portable, $Repo) {
     $liveRules = @()
     if ($Portable.Contains('permissions')) { $liveRules = $Portable['permissions'] }
     if ($liveRules -isnot [System.Collections.IList]) { return }
-    $generated = [System.Collections.Generic.HashSet[string]]::new([string[]]@(Get-GeneratedSlotRule $ShellAskSlot | ForEach-Object { Get-RuleText $_ }))
+    $generated = Get-GeneratedRuleTextSet
     $kept = [System.Collections.Generic.List[object]]::new()
     $slotIndex = -1
+    $liveTexts = [System.Collections.Generic.HashSet[string]]::new()
+    # This PC's own rules that stand between generated ones: after the next render they follow all of them.
+    $movedRules = [System.Collections.Generic.List[string]]::new()
+    $betweenRules = [System.Collections.Generic.List[string]]::new()
     foreach ($rule in @($liveRules)) {
-        if ($null -ne $rule -and $generated.Contains((Get-RuleText $rule))) {
+        $ruleText = Get-RuleText $rule
+        [void]$liveTexts.Add($ruleText)
+        if ($null -ne $rule -and $generated.Contains($ruleText)) {
             if ($slotIndex -lt 0) { $slotIndex = $kept.Count }
+            $movedRules.AddRange($betweenRules)
+            $betweenRules.Clear()
             continue
         }
+        if ($slotIndex -ge 0) { $betweenRules.Add($ruleText) }
         $kept.Add($rule)
+    }
+    if ($movedRules.Count -gt 0) {
+        Write-Warning "$($movedRules.Count) rule(s) of this PC stand between generated shell asks and will follow all of them after the next install: $($movedRules -join ', ')"
+    }
+    $missingCount = @(Get-GeneratedSlotRule -Slot $ShellAskSlot | Where-Object { -not $liveTexts.Contains((Get-RuleText $_)) }).Count
+    if ($missingCount -gt 0) {
+        Write-Warning "$missingCount generated shell ask(s) are missing on this PC; they come from core/policy/shell-policy.json and return on the next install"
     }
     if ($slotIndex -lt 0 -and $repoSlotIndex -ge 0) { $slotIndex = [Math]::Min($repoSlotIndex, $kept.Count) }
     if ($slotIndex -lt 0) { return }

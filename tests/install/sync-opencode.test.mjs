@@ -305,6 +305,52 @@ test('sync opencode keeps the marker in its repo place when this PC has none of 
   assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, 'opencode.json'), 'utf8'));
 });
 
+// An install from an older policy: its asks are generated rules too, so one the repo policy dropped does not become
+// a rule of this PC's own.
+test('sync opencode treats asks of the policy installed on this PC as generated, even when the repo policy dropped them', { skip: noPwsh }, () => {
+  const scratch = newInstalledCase();
+  const policyPath = path.join(scratch.configDir, 'hooks', 'cc', 'shell-policy.json');
+  const policy = readJson(policyPath);
+  const olderEntry = { ...policy.ask[0], id: 'old-tool-publish', native: [{ argv: ['old-tool', 'publish'], bare: true }] };
+  policy.ask.push(olderEntry);
+  writeJson(policyPath, policy);
+  const livePath = path.join(scratch.configDir, 'opencode.json');
+  const live = readJson(livePath);
+  const olderAsks = JSON.parse(`[${openCodeShellAsks({ ask: [olderEntry] })}]`);
+  assert.ok(olderAsks.length > 0, 'the older policy entry yields at least one ask');
+  const lastAsk = live.permissions.findLastIndex(rule => rule.effect === 'ask');
+  live.permissions.splice(lastAsk + 1, 0, ...olderAsks);
+  writeJson(livePath, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, 'opencode.json'), 'utf8'));
+});
+
+test('sync opencode warns about a PC rule between generated asks, which moves after them on the next install', { skip: noPwsh }, () => {
+  const scratch = newInstalledCase();
+  const livePath = path.join(scratch.configDir, 'opencode.json');
+  const live = readJson(livePath);
+  const firstAsk = live.permissions.findIndex(rule => rule.effect === 'ask');
+  live.permissions.splice(firstAsk + 1, 0, { action: 'shell', resource: 'my-deploy *', effect: 'ask' });
+  writeJson(livePath, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /1 rule\(s\) of this PC stand between generated shell asks .*shell\|my-deploy \*\|ask/);
+});
+
+test('sync opencode says how many generated asks are missing on this PC and that the next install brings them back', { skip: noPwsh }, () => {
+  const scratch = newInstalledCase();
+  const livePath = path.join(scratch.configDir, 'opencode.json');
+  const live = readJson(livePath);
+  const firstAsk = live.permissions.findIndex(rule => rule.effect === 'ask');
+  live.permissions.splice(firstAsk, 2);
+  writeJson(livePath, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /2 generated shell ask\(s\) are missing on this PC; they come from core\/policy\/shell-policy\.json and return on the next install/);
+  assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, 'opencode.json'), 'utf8'));
+});
+
 test('sync opencode: -DryRun lists what it would write and writes nothing', { skip: noPwsh }, () => {
   const scratch = newCase();
   writeLive(scratch, 'opencode.json', { autoupdate: 'notify' });
