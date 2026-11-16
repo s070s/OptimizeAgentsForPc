@@ -23,7 +23,7 @@ const MARKER = /\{\{agents:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}/g;
 const MAX_NESTING = 4;
 const GIT_TIMEOUT_MS = 30000;
 
-class RenderError extends Error {}
+export class RenderError extends Error {}
 
 function readJson(filePath) {
   try {
@@ -84,11 +84,15 @@ function phraseValue(name, value, phrasesPath) {
   throw new RenderError(`${phrasesPath}: slot ${name} must be a string or an array of strings`);
 }
 
-export function readPhrases(manifest) {
-  const phrases = readJson(path.join(REPO_DIR, manifest.phrases));
+// Slot name -> text, from the parsed phrases.json object.
+export function phraseMap(phrases, phrasesLabel) {
   const values = new Map();
-  for (const [name, value] of Object.entries(phrases)) values.set(name, phraseValue(name, value, manifest.phrases));
+  for (const [name, value] of Object.entries(phrases)) values.set(name, phraseValue(name, value, phrasesLabel));
   return values;
+}
+
+export function readPhrases(manifest) {
+  return phraseMap(readJson(path.join(REPO_DIR, manifest.phrases)), manifest.phrases);
 }
 
 // The text with every marker replaced; `used` collects the slot names it met, values' own markers included.
@@ -110,18 +114,21 @@ function renderFile(sourcePath, phrases, used, installedPath) {
   return Buffer.from(fillSlots(bytes.toString('utf8'), phrases, used, installedPath), 'utf8');
 }
 
-// Installed path -> rendered bytes, for the render and for tests.
-export function renderClient(client) {
-  const manifest = readManifest(client);
-  const phrases = readPhrases(manifest);
+// Installed path -> rendered bytes for the given sources (installed path -> source file) and slot values.
+export function renderFiles(sources, phrases, phrasesLabel) {
   const used = new Set();
   const rendered = new Map();
-  for (const [installedPath, sourcePath] of collectFiles(manifest)) {
+  for (const [installedPath, sourcePath] of sources) {
     rendered.set(installedPath, renderFile(sourcePath, phrases, used, installedPath));
   }
   const unused = [...phrases.keys()].filter(name => !used.has(name));
-  if (unused.length > 0) throw new RenderError(`${manifest.phrases}: slots no file uses: ${unused.join(', ')}`);
+  if (unused.length > 0) throw new RenderError(`${phrasesLabel}: slots no file uses: ${unused.join(', ')}`);
   return rendered;
+}
+
+export function renderClient(client) {
+  const manifest = readManifest(client);
+  return renderFiles(collectFiles(manifest), readPhrases(manifest), manifest.phrases);
 }
 
 function isIgnoredInRepo(directory) {
