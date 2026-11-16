@@ -66,7 +66,7 @@ test('install codex writes the managed config.toml block, the hook group and the
   const hooks = readJson(path.join(layout.codex, 'hooks.json'));
   assert.deepEqual(Object.keys(hooks.hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   const command = hooks.hooks.PreToolUse[0].hooks[0].command;
-  assert.equal(command, `node '${forward(layout.codex)}/hooks/codex-adapter.mjs' pre-tool`);
+  assert.ok(command.startsWith(`node '${forward(layout.codex)}/hooks/codex-adapter.mjs' pre-tool; if (-not $?) {`), command);
   assert.ok(hooks.hooks.SessionEnd[0].hooks[0].timeout <= 3, 'Codex waits at most 3 s at session end');
 
   const instructions = readText(path.join(layout.codex, 'AGENTS.md'));
@@ -110,7 +110,7 @@ test('install codex over an existing set-up keeps the PC\'s keys, servers, profi
   const hooks = readJson(path.join(layout.codex, 'hooks.json'));
   assert.equal(hooks.hooks.PreToolUse.length, 2);
   assert.equal(hooks.hooks.PreToolUse[0].hooks[0].command, 'node my-hook.mjs', 'the PC\'s group keeps its place');
-  assert.match(hooks.hooks.PreToolUse[1].hooks[0].command, /codex-adapter\.mjs' pre-tool$/);
+  assert.match(hooks.hooks.PreToolUse[1].hooks[0].command, /codex-adapter\.mjs' pre-tool;/);
   assert.deepEqual(hooks.hooks.Notification, USER_HOOKS.hooks.Notification);
 
   const instructions = readText(path.join(layout.codex, 'AGENTS.md'));
@@ -142,6 +142,26 @@ test('install codex keeps the hook group in place when Codex appended its trust 
   assert.match(result.output, /moved below it/);
 });
 
+test('install codex keeps the PC\'s handlers in this repo\'s hook group and the BOM and CRLF line ends of its AGENTS.md', { skip: noPwsh }, () => {
+  const layout = newCodexHome('layout');
+  assert.equal(installCodex(layout).status, 0);
+  const hooksPath = path.join(layout.codex, 'hooks.json');
+  const hooks = readJson(hooksPath);
+  hooks.hooks.PreToolUse[0].hooks.push({ type: 'command', command: 'node my-extra.mjs' });
+  writeJson(hooksPath, hooks);
+  const instructionsPath = path.join(layout.codex, 'AGENTS.md');
+  fs.writeFileSync(instructionsPath, `﻿${readText(instructionsPath).replace(/\n/g, '\r\n')}\r\n# Mine\r\n`);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const handlers = readJson(hooksPath).hooks.PreToolUse[0].hooks;
+  assert.deepEqual(handlers.map(handler => /codex-adapter\.mjs/.test(handler.command) ? 'ours' : handler.command), ['ours', 'node my-extra.mjs']);
+  const instructions = readText(instructionsPath);
+  assert.ok(instructions.startsWith(`﻿${INSTRUCTION_START}`), 'the BOM stays');
+  assert.ok(!/[^\r]\n/.test(instructions), 'every line ends with CRLF');
+  assert.ok(instructions.endsWith(`${INSTRUCTION_END}\r\n\r\n# Mine\r\n`));
+  assert.match(result.output, /unchanged: AGENTS\.md/);
+});
+
 test('install codex -DryRun writes nothing in a fresh home or over an existing set-up', { skip: noPwsh }, () => {
   const fresh = newCodexHome('dry-fresh');
   const result = installCodex(fresh, ['-DryRun']);
@@ -167,10 +187,13 @@ test('install codex leaves an unreadable config.toml and a broken AGENTS.md bloc
   fs.writeFileSync(path.join(layout.codex, 'config.toml'), brokenConfig);
   fs.writeFileSync(path.join(layout.codex, 'AGENTS.md'), brokenInstructions);
   fs.writeFileSync(path.join(layout.codex, 'AGENTS.override.md'), 'override\n');
+  fs.writeFileSync(path.join(layout.codex, 'hooks.json'), '[]\n');
   const result = installCodex(layout);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /config\.toml was left alone: it is not valid TOML/);
   assert.match(result.output, /AGENTS\.md on this PC has a broken optimize-agents block/);
+  assert.match(result.output, /hooks\.json on this PC is not a JSON object with a "hooks" object/);
+  assert.equal(readText(path.join(layout.codex, 'hooks.json')), '[]\n');
   assert.match(result.output, /AGENTS\.override\.md in .* replaces AGENTS\.md/);
   assert.equal(readText(path.join(layout.codex, 'config.toml')), brokenConfig);
   assert.equal(readText(path.join(layout.codex, 'AGENTS.md')), brokenInstructions);

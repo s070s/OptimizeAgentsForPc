@@ -123,8 +123,17 @@ function Test-AdapterGroup($Group) {
     return @(@($Group['hooks']) | Where-Object { $_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName) }).Count -gt 0
 }
 
+# This repo's group for an event, with the handlers the PC added to the live group kept after this repo's handler.
+function Join-AdapterGroup($LiveGroup, $OurGroup) {
+    $others = @(@($LiveGroup['hooks']) | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName)) })
+    if ($others.Count -eq 0) { return $OurGroup }
+    $joined = Merge-Dictionary $OurGroup ([ordered]@{})
+    $joined['hooks'] = @(@($OurGroup['hooks']) + $others)
+    return $joined
+}
+
 # Per event: this repo's group replaces the one already there in place (Codex keys its trust by the group's position),
-# else it is added at the end; the PC's own groups and events stay.
+# else it is added at the end; the PC's own groups, handlers and events stay.
 function Merge-CodexHook($Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing ([ordered]@{})
     $events = if ($merged.Contains('hooks') -and $merged['hooks'] -is [System.Collections.IDictionary]) { Merge-Dictionary $merged['hooks'] ([ordered]@{}) } else { [ordered]@{} }
@@ -135,7 +144,7 @@ function Merge-CodexHook($Existing, $Incoming) {
         foreach ($group in @($(if ($events.Contains($eventName)) { $events[$eventName] }) | Where-Object { $null -ne $_ })) {
             if (-not (Test-AdapterGroup $group)) { $groups.Add($group); continue }
             if ($placed) { continue }
-            $groups.Add($ourGroup)
+            $groups.Add((Join-AdapterGroup $group $ourGroup))
             $placed = $true
         }
         if (-not $placed) { $groups.Add($ourGroup) }
@@ -150,11 +159,18 @@ function Install-CodexHook {
     Write-Output '--- hooks.json'
     $template = Read-TreeText $HookTemplateName
     if ($null -eq $template) { return }
-    $quotedConfigDir = (Get-ForwardPath $ConfigDir).Replace("'", "''")
+    # PowerShell reads the typographic single quotes as quote marks too, so each is doubled like '
+    $quotePattern = "['$(-join ([char[]](0x2018, 0x2019, 0x201A, 0x201B)))]"
+    $quotedConfigDir = (Get-ForwardPath $ConfigDir) -replace $quotePattern, '$0$0'
     $incoming = $template.Replace($ForwardToken, $quotedConfigDir) | ConvertFrom-Json -AsHashtable -Depth 50
     $targetPath = Join-Path $ConfigDir $HookFileName
     $live = Read-LiveJson $targetPath $HookFileName
     if (-not $live) { return }
+    $document = $live.document
+    if ($document -isnot [System.Collections.IDictionary] -or ($document.Contains('hooks') -and $document['hooks'] -isnot [System.Collections.IDictionary])) {
+        $Issues.Add("$HookFileName on this PC is not a JSON object with a `"hooks`" object, so it was left alone: fix it or delete it")
+        return
+    }
     Save-MergedJson -Path $targetPath -Live $live -Merged (Merge-CodexHook $live.document $incoming) -Label $HookFileName
 }
 
@@ -183,15 +199,22 @@ function Install-CodexInstruction {
     $block = "$InstructionStartMarker`n$($rules.TrimEnd())`n`n$($machine.TrimEnd())`n$InstructionEndMarker`n"
     $targetPath = Join-Path $ConfigDir $InstructionFileName
     $exists = Test-Path -LiteralPath $targetPath
-    $live = if ($exists) { [IO.File]::ReadAllText($targetPath) -replace "`r`n", "`n" } else { '' }
+    # the PC's file as it is (ReadAllText drops a BOM, so it is read from the bytes), merged with LF line ends and
+    # written back with its BOM and CRLF line ends when it had them
+    $original = if ($exists) { [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes($targetPath)) } else { '' }
+    $bom = if ($original.StartsWith([char]0xFEFF)) { [string][char]0xFEFF } else { '' }
+    $usesCrlf = $original.Contains("`r`n")
+    $live = $original.Substring($bom.Length) -replace "`r`n", "`n"
     $merged = Merge-CodexInstruction $live $block
     if ($null -eq $merged) {
         $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: fix the markers or delete the block")
         return
     }
+    if ($usesCrlf) { $merged = $merged.Replace("`n", "`r`n") }
+    $merged = $bom + $merged
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($merged)
     if ($byteCount -gt $InstructionByteLimit) { $Issues.Add("$InstructionFileName would be $byteCount bytes; Codex reads only the first $InstructionByteLimit (project_doc_max_bytes): shorten your own text in it") }
-    if ($exists -and $merged -ceq $live) { Write-Output "unchanged: $InstructionFileName" }
+    if ($exists -and $merged -ceq $original) { Write-Output "unchanged: $InstructionFileName" }
     else { Save-CodexText -Path $targetPath -Text $merged -State $(if ($exists) { 'merged' } else { 'created' }) -Label $InstructionFileName }
     if (Test-Path -LiteralPath (Join-Path $ConfigDir $OverrideFileName)) {
         $ManualSteps.Add("$OverrideFileName in $ConfigDir replaces $InstructionFileName, so Codex ignores this setup's rules while it exists: move its text into $InstructionFileName (outside the marked block) and delete it")
