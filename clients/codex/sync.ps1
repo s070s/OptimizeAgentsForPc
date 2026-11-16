@@ -2,8 +2,8 @@
 # Only the managed block of config.toml comes back (the tables install.ps1 owns, through tools/toml-merge.mjs export):
 # the PC's own keys outside it, auth.json (the sign-in), sessions, hooks.json (a repo template) and the trust entries
 # Codex writes are never read into the repo. Secret-looking keys and values are left out (their dotted paths go to
-# codex.meta.json), this PC's config dir and temp folder become <CFG>, <CFGW> and <TEMP>. Uses sync.ps1's state:
-# $ConfigDir, $ConfigDirForms, $Target, $ToolkitStaging, $SecretNamePattern, $SecretValuePatterns,
+# codex.meta.json), this PC's config dir and temp folder become <CFG> and <TEMP>. Uses sync.ps1's state:
+# $ConfigDir, $ConfigDirForms, $Target, $ToolkitStaging, $SecretNamePattern, $SecretValuePatterns, $LongWordPattern,
 # ConvertTo-ExportRecord.
 
 $LiveCodexConfigPath = Join-Path $ConfigDir 'config.toml'
@@ -16,15 +16,13 @@ function ConvertTo-ScriptPattern([string]$Pattern) {
     return $Pattern
 }
 
-# The [pc text, token] pairs export replaces: the config dir in both slash forms (each spelling sync.ps1 knows), then
-# this client's temp folder.
-function Get-CodexReplacement {
+# The [pc path, token] pairs export replaces: the config dir (each spelling sync.ps1 knows) and this client's temp
+# folder. toml-merge.mjs matches each as a whole path in any letter case and slash form (/, \ and a TOML string's \\)
+# and writes the token, which install.ps1 fills with the / form.
+function Get-CodexPathToken {
     $pairs = [System.Collections.Generic.List[object]]::new()
-    foreach ($form in $ConfigDirForms) {
-        $pairs.Add(@($form.Replace('\', '/'), $ForwardToken))
-        $pairs.Add(@($form.Replace('/', '\'), $BackslashToken))
-    }
-    $pairs.Add(@((Get-ClientTempDir $ClientManifest).Replace('\', '/'), $CodexTempToken))
+    foreach ($form in $ConfigDirForms) { $pairs.Add(@($form, $ForwardToken)) }
+    $pairs.Add(@((Get-ClientTempDir $ClientManifest), $CodexTempToken))
     return , $pairs
 }
 
@@ -32,10 +30,12 @@ function Get-CodexReplacement {
 function Get-PortableCodexConfig {
     if (-not (Test-Path -LiteralPath $LiveCodexConfigPath)) { return $null }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw 'sync.ps1 -Client codex needs node on PATH (config.toml is read by tools/toml-merge.mjs)' }
-    $spec = [ordered]@{
-        replacements = Get-CodexReplacement
-        secrets      = [ordered]@{ namePattern = ConvertTo-ScriptPattern $SecretNamePattern; valuePatterns = @($SecretValuePatterns | ForEach-Object { ConvertTo-ScriptPattern $_ }) }
+    $secrets = [ordered]@{
+        namePattern     = ConvertTo-ScriptPattern $SecretNamePattern
+        valuePatterns   = @($SecretValuePatterns | ForEach-Object { ConvertTo-ScriptPattern $_ })
+        longWordPattern = ConvertTo-ScriptPattern $LongWordPattern
     }
+    $spec = [ordered]@{ paths = Get-CodexPathToken; secrets = $secrets }
     $specPath = Join-Path $ToolkitStaging 'codex-export-spec.json'
     Write-Utf8LfFile $specPath ($spec | ConvertTo-Json -Depth 10)
     $PSNativeCommandUseErrorActionPreference = $false
@@ -53,7 +53,7 @@ function Get-ClientExport {
     else { ConvertTo-ExportRecord 'config.toml' $null @() $false 'absent: config.toml or its optimize-agents block' }
     $meta = [ordered]@{
         secretConfigKeys = @(if ($config) { $config.secretPaths })
-        tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $CodexTempToken = 'the client temp folder' }
+        tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $CodexTempToken = 'the client temp folder with forward slashes' }
     }
     ConvertTo-ExportRecord 'codex.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
 }

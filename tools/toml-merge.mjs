@@ -606,6 +606,9 @@ function mergeText(liveText, blockTemplate, omit) {
   const chosen = templateSections(blockTemplate, omit).filter(section => {
     const lookup = lookUp(userData, section.key);
     if (!lookup.found && !lookup.blocked) return true;
+    // a table that exists only through a deeper header of the PC ([mcp_servers.x.env] alone) is not the PC's own:
+    // the block's [mcp_servers.x] still defines it (a header may come before its sub-tables' headers)
+    if (lookup.found && isTable(lookup.value) && TABLE_KINDS.get(lookup.value) === 'implicit') return true;
     kept.push(section.key.join('.'));
     return false;
   });
@@ -655,15 +658,41 @@ export function mergeManagedBlock(rawLive, blockTemplate, { omit = [] } = {}) {
 // A pattern of the export spec: a regular expression text, or { source, flags }.
 const toRegExp = pattern => (typeof pattern === 'string' ? new RegExp(pattern) : new RegExp(pattern.source, pattern.flags || ''));
 const INNER_KEY = /([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=/g;
+const QUOTED_TEXT = /"((?:[^"\\]|\\.)*)"|'([^']*)'/g;
+// Tables whose values are a name -> value map (environment variables, HTTP headers): a long random word there is a
+// token, as sync.ps1 treats env and header maps.
+const MAP_TABLE = /^(env|http_headers|headers)$/i;
+// Characters that end a path inside TOML text (the next one is a separator, a quote, a bracket, space or the end).
+const WHOLE_PATH_END = '(?=$|[\\\\/\\s"\'`;,|()<>\\[\\]{}*?:])';
 
-// A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }) or its value looks secret
-// (secrets: { namePattern, valuePatterns[] }).
-function isSecretPair(statementText, key, secrets) {
+// The texts inside quotes of a TOML value.
+const quotedTexts = value => [...value.matchAll(QUOTED_TEXT)].map(match => match[1] ?? match[2]);
+
+// A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }) or its value looks secret; a value of
+// a map table, or of an inline table, is secret as one long random word too
+// (secrets: { namePattern, valuePatterns[], longWordPattern? }).
+function isSecretPair(statementText, key, secrets, sectionKey) {
   const namePattern = toRegExp(secrets.namePattern);
   const value = statementText.slice(statementText.indexOf('=') + 1);
   const innerNames = [...value.matchAll(INNER_KEY)].map(match => match[1].replace(/^["']|["']$/g, ''));
   if ([...key, ...innerNames].some(name => namePattern.test(name))) return true;
-  return secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value));
+  if (secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value))) return true;
+  if (!secrets.longWordPattern) return false;
+  const isMapValue = value.trim().startsWith('{') || MAP_TABLE.test(String(sectionKey[sectionKey.length - 1] || ''));
+  const longWord = toRegExp(secrets.longWordPattern);
+  return isMapValue && quotedTexts(value).some(text => longWord.test(text.trim()));
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// One pattern per [pc path, token] of spec.paths: the path as a whole path in any letter case, written with /, with \
+// or with the \\ of a TOML basic string; every form becomes the token (Codex reads / paths on Windows).
+function pathPatterns(spec) {
+  return (spec.paths || []).map(([pcPath, token]) => {
+    const forward = pcPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const forms = [forward, forward.replace(/\//g, '\\'), forward.replace(/\//g, '\\\\')];
+    return { pattern: new RegExp(`(?:${forms.map(escapeRegExp).join('|')})${WHOLE_PATH_END}`, 'gi'), token };
+  });
 }
 
 // A live section with secret pairs removed and this PC's paths turned back into tokens; secret paths are collected.
@@ -674,15 +703,16 @@ function portableSection(section, spec, secretPaths) {
   for (const pair of [...pairs].reverse()) {
     const start = pair.start - sectionStart;
     const pairText = text.slice(start, pair.end - sectionStart);
-    if (!isSecretPair(pairText, pair.key, spec.secrets)) continue;
+    if (!isSecretPair(pairText, pair.key, spec.secrets, section.key)) continue;
     secretPaths.push([...section.key, ...pair.key].join('.'));
     text = text.slice(0, start) + text.slice(pair.end - sectionStart);
   }
-  for (const [value, token] of spec.replacements) text = text.split(value).join(token);
+  for (const { pattern, token } of pathPatterns(spec)) text = text.replace(pattern, () => token);
   return text;
 }
 
-// spec: { replacements: [[pc text, token]], secrets: { namePattern, valuePatterns[] } }
+// spec: { paths: [[pc path, token]], secrets: { namePattern, valuePatterns[], longWordPattern? } }; a pattern is a
+// regular expression text or { source, flags }.
 export function exportManagedBlock(rawLive, rawTemplate, spec) {
   const live = detectLayout(rawLive).text;
   const template = rawTemplate.replace(/\r\n/g, '\n');

@@ -49,20 +49,24 @@ test('sync codex keeps the PC\'s own keys and secrets out, turns paths into toke
   const scratch = newCase();
   const configPath = path.join(scratch.codex, 'config.toml');
   const configDir = scratch.codex.replace(/\\/g, '/');
+  // the temp folder as a TOML basic string with \\ and in lower case: still this PC's path
+  const escapedTemp = path.join(scratch.layout.temp, 'codex').toLowerCase().replace(/\\/g, '\\\\');
   const live = fs.readFileSync(configPath, 'utf8')
-    .replace('"--isolated"]\nenabled = false\n', `"--isolated"]\nenabled = false\nenv = { API_TOKEN = "x" }\nbearer = "${FAKE_KEY}"\n`)
-    .replace('config_file = "agents/searcher.toml"', `config_file = "${configDir}/agents/searcher.toml"`);
+    .replace('"--isolated"]\nenabled = false\n', `"--isolated"]\nenabled = false\nenv = { API_TOKEN = "x" }\nbearer = "${FAKE_KEY}"\nhttp_headers = { X_SVC = "${'a1b2c3d4'.repeat(5)}" }\n`)
+    .replace('config_file = "agents/searcher.toml"', `config_file = "${configDir}/agents/searcher.toml"`)
+    .replace(/writable_roots = \[[^\]]*\]/, `writable_roots = ["${escapedTemp}"]`);
   fs.writeFileSync(configPath, `model = "my-own-model"\n${live}[profiles.mine]\nmodel = "x"\n`);
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const exported = fs.readFileSync(path.join(scratch.repoFiles, 'config.toml'), 'utf8');
-  assert.ok(!exported.includes(FAKE_KEY) && !exported.includes('API_TOKEN'), exported);
+  assert.ok(!exported.includes(FAKE_KEY) && !exported.includes('API_TOKEN') && !exported.includes('X_SVC'), exported);
   assert.ok(!exported.includes('my-own-model') && !exported.includes('profiles.mine'), 'keys outside the block stay on the PC');
   assert.match(exported, /config_file = "<CFG>\/agents\/searcher\.toml"/);
   assert.match(exported, /writable_roots = \["<TEMP>"\]/);
   assert.ok(!exported.includes(configDir));
-  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'codex.meta.json')).secretConfigKeys, ['mcp_servers.playwright.bearer', 'mcp_servers.playwright.env']);
-  assert.match(result.output, /config\.toml exported \(2 secret value\(s\) left out\)/);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'codex.meta.json')).secretConfigKeys,
+    ['mcp_servers.playwright.bearer', 'mcp_servers.playwright.env', 'mcp_servers.playwright.http_headers']);
+  assert.match(result.output, /config\.toml exported \(3 secret value\(s\) left out\)/);
 });
 
 test('sync codex without a managed block writes no config.toml', { skip: noPwsh }, () => {

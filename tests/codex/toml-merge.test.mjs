@@ -116,6 +116,20 @@ test('a table the user defines is kept and the block leaves it out; omitted tabl
   assert.deepEqual(blocked.kept, ['mcp_servers.playwright'], 'a value in the way keeps the block out of it');
 });
 
+test('a sub-table the user adds below a block table does not make the block table the user\'s', () => {
+  const installed = mergeManagedBlock('model = "x"\n', BLOCK).text;
+  const live = `${installed}\n[mcp_servers.playwright.env]\nFOO = "1"\n`;
+  const result = mergeManagedBlock(live, BLOCK);
+  assert.deepEqual(result.kept, []);
+  assert.equal(result.state, 'unchanged');
+  const server = plain(parseToml(result.text).data).mcp_servers.playwright;
+  assert.equal(server.command, 'npx');
+  assert.deepEqual(server.env, { FOO: '1' });
+  const withoutBlock = mergeManagedBlock('[mcp_servers.playwright.env]\nFOO = "1"\n', BLOCK);
+  assert.deepEqual(plain(parseToml(withoutBlock.text).data).mcp_servers.playwright.env, { FOO: '1' });
+  assert.equal(plain(parseToml(withoutBlock.text).data).mcp_servers.playwright.command, 'npx');
+});
+
 test('a BOM and CRLF line endings are kept', () => {
   const live = '\uFEFFmodel = "gpt-5"\r\n\r\n[profiles.fast]\r\nmodel = "y"\r\n';
   const result = mergeManagedBlock(live, BLOCK.replace(/\n/g, '\r\n'));
@@ -140,11 +154,32 @@ test('exportManagedBlock returns the template with the live block tables, secret
   const template = '# repo template\n[agents.searcher]\ndescription = "old"\n\n[mcp_servers.playwright]\ncommand = "npx"\n';
   const liveBlock = '[agents.searcher]\ndescription = "new"\nconfig_file = "C:/Users/me/.codex/agents/searcher.toml"\n\n[mcp_servers.playwright]\ncommand = "npx"\nenv = { TOKEN = "x" }\napi_key = "sk-abcdefabcdefabcdefabcdef"\n';
   const live = mergeManagedBlock('model = "x"\n', liveBlock).text;
-  const spec = { replacements: [['C:/Users/me/.codex', '<CFG>']], secrets: { namePattern: { source: 'key|token|secret|password', flags: 'i' }, valuePatterns: ['sk-[A-Za-z0-9]{20,}'] } };
+  const spec = { paths: [['C:\\Users\\me\\.codex', '<CFG>']], secrets: { namePattern: { source: 'key|token|secret|password', flags: 'i' }, valuePatterns: ['sk-[A-Za-z0-9]{20,}'] } };
   const result = exportManagedBlock(live, template, spec);
   assert.equal(result.text, '# repo template\n[agents.searcher]\ndescription = "new"\nconfig_file = "<CFG>/agents/searcher.toml"\n\n[mcp_servers.playwright]\ncommand = "npx"\n');
   assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.playwright.api_key', 'mcp_servers.playwright.env']);
   assert.equal(exportManagedBlock('model = "x"\n', template, spec).text, null);
+});
+
+test('exportManagedBlock turns every spelling of a PC path into its token, only as a whole path', () => {
+  const template = '[sandbox_workspace_write]\nwritable_roots = []\n';
+  const liveBlock = '[sandbox_workspace_write]\nwritable_roots = ["C:\\\\Users\\\\Me\\\\AppData\\\\Local\\\\Temp\\\\codex", \'c:\\users\\me\\.codex\\x\', "c:/USERS/me/.codex", "C:/Users/me/.codex-old"]\n';
+  const live = mergeManagedBlock('', liveBlock).text;
+  const spec = { paths: [['C:\\Users\\me\\.codex', '<CFG>'], ['C:\\Users\\me\\AppData\\Local\\Temp\\codex', '<TEMP>']], secrets: { namePattern: 'x^', valuePatterns: [] } };
+  const result = exportManagedBlock(live, template, spec);
+  assert.equal(result.text, '[sandbox_workspace_write]\nwritable_roots = ["<TEMP>", \'<CFG>\\x\', "<CFG>", "C:/Users/me/.codex-old"]\n');
+});
+
+test('exportManagedBlock leaves out a long random word in an inline table or an env table, not an ordinary value', () => {
+  const template = '[mcp_servers.svc]\ncommand = "x"\n';
+  const token = 'a1b2c3d4e5f6'.repeat(3);
+  const liveBlock = `[mcp_servers.svc]\ncommand = "x"\nhttp_headers = { MY_SVC = "${token}" }\nargs = ["${token}"]\n\n[mcp_servers.svc.env]\nOTHER = "${token}"\nPLAIN = "C:/tools/bin"\n`;
+  const live = mergeManagedBlock('', liveBlock).text;
+  const spec = { paths: [], secrets: { namePattern: 'x^', valuePatterns: [], longWordPattern: '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$' } };
+  const result = exportManagedBlock(live, template, spec);
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.svc.env.OTHER', 'mcp_servers.svc.http_headers']);
+  assert.ok(result.text.includes(`args = ["${token}"]`), 'an argument list is no name -> value map');
+  assert.ok(result.text.includes('PLAIN = "C:/tools/bin"'));
 });
 
 test('the command line prints merge and check results as JSON', () => {
