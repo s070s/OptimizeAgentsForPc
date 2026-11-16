@@ -1649,11 +1649,20 @@ function computedPolicyWordReason(name, args, after) {
   if (wordEntries.length === 0) return null;
   const neededWords = Math.max(...wordEntries.map(entry => entry.words.length));
   const words = policyWords(name, args).words.slice(0, neededWords);
-  const computed = words.find(isComputedWord);
-  // the lexer leaves @('push') as @(push
-  const shown = computed !== undefined && computed.startsWith('@(') ? '@(...)' : computed;
-  if (computed !== undefined) return `${name} ${shown} (a computed word; the command may need confirmation)`;
-  if (words.length < neededWords && GROUP_OPENERS.has(after)) return `${name} ${after}...) (a computed word; the command may need confirmation)`;
+  // A word at this index matters only when the literal words before it start some entry (gh api $url: no gh entry
+  // starts with api).
+  const entryContinuesAt = index => wordEntries.some(entry => entry.words.length > index
+    && entry.words.slice(0, index).every((choices, position) => choices.includes(words[position].toLowerCase())));
+  const computedIndex = words.findIndex(isComputedWord);
+  if (computedIndex >= 0) {
+    if (!entryContinuesAt(computedIndex)) return null;
+    // the lexer leaves @('push') as @(push
+    const shown = words.slice(0, computedIndex + 1).map(word => (word.startsWith('@(') ? '@(...)' : word));
+    return `${name} ${shown.join(' ')} (a computed word; the command may need confirmation)`;
+  }
+  if (words.length < neededWords && GROUP_OPENERS.has(after) && entryContinuesAt(words.length)) {
+    return `${name} ${[...words, `${after}...)`].join(' ')} (a computed word; the command may need confirmation)`;
+  }
   return null;
 }
 

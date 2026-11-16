@@ -9,7 +9,7 @@
 # Per-PC keys of settings.json: the model and effort follow this PC's subscription; which MCP servers run is this PC's
 # choice (install.ps1 writes disabledMcpServers for the inventory servers it adds). Inline hooks are this PC's own:
 # the repo's hooks are edited in clients/copilot/files/ and installed as hooks/optimize-agents.json.
-$NonPortableSettingKeys = @('model', 'effortLevel', 'disabledMcpServers', 'enabledMcpServers', 'trustedFolders', 'hooks')
+$NonPortableSettingKeys = @('model', 'effortLevel', 'disabledMcpServers', 'enabledMcpServers', 'trustedFolders', 'hooks', 'disableAllHooks', 'disabledHooks')
 $NonPortableSubagentKeys = @('model')
 # The name -> value maps of an MCP server entry that may hold a token.
 $ServerSecretMaps = @('headers', 'env')

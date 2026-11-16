@@ -46,6 +46,8 @@ test('sync copilot: leaves out the per-PC keys and secret values, keeps the rest
     enabledMcpServers: ['mine'],
     powershellFlags: ['-NoProfile'],
     hooks: { PreToolUse: [{ type: 'command', bash: 'echo this PC only' }] },
+    disableAllHooks: false,
+    disabledHooks: ['sha256:abc'],
     subagents: { agents: { reviewer: { model: 'big-model', effortLevel: 'high' }, searcher: { model: 'small-model' } } },
     myToken: `Bearer ${FAKE_TOKEN}`,
   });

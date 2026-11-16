@@ -150,10 +150,19 @@ test('install copilot reports settings that keep Copilot from running the repo\'
   const result = installCopilot(layout);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /issue: settings\.json has "disableAllHooks": true, so Copilot runs no hook/);
-  assert.match(result.output, /issue: settings\.json lists 1 hook\(s\) in "disabledHooks"/);
+  assert.match(result.output, /note: settings\.json lists 1 hook\(s\) in "disabledHooks"/);
   const settings = readJson(copilotFile(layout, 'settings.json'));
   assert.equal(settings.disableAllHooks, true);
   assert.deepEqual(settings.disabledHooks, ['sha256:abc']);
+});
+
+test('install copilot only notes a disabledHooks list (its keys may be the PC\'s own hooks) and still succeeds', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'hooks-some-disabled');
+  writeJson(copilotFile(layout, 'settings.json'), { disabledHooks: ['sha256:abc'] });
+  const result = installCopilot(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /note: settings\.json lists 1 hook\(s\) in "disabledHooks"/);
+  assert.doesNotMatch(result.output, /issue: settings\.json lists/);
 });
 
 test('install copilot reports a settings.json that is not plain JSON and leaves it alone', { skip: noPwsh }, () => {

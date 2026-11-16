@@ -137,9 +137,10 @@ test('guardFailureOf names a guard that did not answer (any exit but 0 and 2) wi
     /^hook pre-read\.js failed \(exit -1\): spawnSync node ETIMEDOUT\. /);
 });
 
-test('shellTextOf turns the keys of a write_* tool into text: {enter} a newline, other keys dropped, ${name} kept', () => {
-  assert.equal(adapter.shellTextOf('write_powershell', { shellId: '1', input: 'git push{ENTER}{up}{enter}' }), 'git push\n\n');
-  assert.equal(adapter.shellTextOf('write_powershell', { input: 'echo ${env}{tab}x' }), 'echo ${env}x');
+test('shellTextOf turns the keys of a write_* tool into text: {enter} a newline, {tab}/{escape} dropped, ${name} and other {Word} kept', () => {
+  assert.equal(adapter.shellTextOf('write_powershell', { shellId: '1', input: 'git push{ENTER}{enter}' }), 'git push\n\n');
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'echo ${env}{tab}x{Escape}' }), 'echo ${env}x');
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'Invoke-Command {Remove-Item}{enter}' }), 'Invoke-Command {Remove-Item}\n');
   assert.equal(adapter.shellTextOf('powershell', { command: 'git status{enter}' }), 'git status{enter}');
 });
 
@@ -214,6 +215,11 @@ test('pre-tool reads the keys write_powershell types: git push{enter} is an ask,
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git push{enter}' }), adapter.ASK_HINT);
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git status{enter}git push{Enter}' }), adapter.ASK_HINT);
   assertAllowed(preTool('write_powershell', { shellId: '1', input: 'git status{enter}' }));
+  // a line-editing or history key makes the shell run text the guards never saw
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'git pushh{backspace}{enter}' }), null);
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git pushh{backspace}{enter}' }), 'edits the line or recalls history');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: '{up}{enter}' }), 'edits the line or recalls history');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'x{ctrl+a}git push{enter}' }), 'edits the line or recalls history');
 });
 
 test('pre-tool refuses a patch that deletes a file as it refuses rm: a deny with the ask hint', () => {

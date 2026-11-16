@@ -161,8 +161,9 @@ function Add-DisabledHookIssue($Settings) {
     }
     $disabledHooks = @()
     if ($Settings.Contains('disabledHooks')) { $disabledHooks = @($Settings['disabledHooks'] | Where-Object { $_ }) }
+    # A note, not an issue: the keys may name the PC's own hooks, and an issue would fail every install on this PC.
     if ($disabledHooks.Count -gt 0) {
-        $Issues.Add("settings.json lists $($disabledHooks.Count) hook(s) in ""disabledHooks"": if one of them is hooks/optimize-agents.json, its guards do not run (/env in copilot lists the hooks that load); remove that entry")
+        Write-Output "note: settings.json lists $($disabledHooks.Count) hook(s) in ""disabledHooks"": if one of them is hooks/optimize-agents.json, its guards do not run (/env in copilot lists the hooks that load); remove that entry"
     }
 }
 
