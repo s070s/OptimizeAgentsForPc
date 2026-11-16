@@ -1,0 +1,600 @@
+{
+  // Schema version. Increment when making incompatible schema changes.
+  // 2.1 replaced the .NET-only fields of 2.0 (target_frameworks, sdk_version)
+  // with stack and runtime_versions; tasks.mjs still reads 2.0 files.
+  "schema_version": "2.1",
+
+  // Globally unique task identifier: the project prefix, then a number or short name.
+  // Example: "AUTH-001"
+  "task_id": "{{unique_task_id}}",
+
+  // ---------------------------------------------------------
+  // 1. TASK TRACKING AND ORCHESTRATION
+  // ---------------------------------------------------------
+  "tracking": {
+
+    // project_id from .agents/project/config.json.
+    "project_id": "{{project_id}}",
+
+    // Numeric execution order within the project.
+    // Lower values indicate earlier execution priority.
+    "execution_order": 0,
+
+    // Current lifecycle state.
+    // Allowed: todo, doing, blocked, blocked_owner, done.
+    "status": "todo",
+
+    // True when this task requires direct human ownership
+    // or cannot be independently completed by an agent.
+    "owner_required": false,
+
+    // IDs of tasks that must be completed before this task starts.
+    "depends_on": [],
+
+    // IDs or references identifying current blockers.
+    // Empty array means no known blockers.
+    "blocked_by": [],
+
+    // Information required when human intervention is necessary.
+    "human_intervention": {
+      // Whether human action is required.
+      "required": false,
+
+      // Why human intervention is necessary.
+      // Examples: authentication, approval, physical device access,
+      // external decision, manual deployment.
+      "reason": null,
+
+      // Specific action the human must perform.
+      "action_required": null,
+
+      // Condition that allows execution to resume.
+      "resume_condition": null
+    },
+
+    // Execution attempts and recovery information.
+    "execution_history": {
+      // Number of execution attempts already made.
+      "attempt_count": 0,
+
+      // Maximum permitted execution attempts.
+      "max_attempts": 3,
+
+      // ISO-8601 UTC timestamp of the most recent attempt.
+      // Null when execution has not started.
+      "last_attempt_at": null,
+
+      // Description of the most recent execution error.
+      // Null when no error has occurred.
+      "last_error": null,
+
+      // Instructions and context needed to resume execution.
+      // Null when no resumption information is necessary.
+      "resume_note": null
+    },
+
+    // Git information associated with task execution.
+    "git": {
+      // Commit identifying the repository state before implementation.
+      "base_commit": null,
+
+      // Commit containing the completed implementation.
+      // Null if no completion commit exists.
+      "completion_commit": null,
+
+      // Git branch used for implementation.
+      "branch": null
+    },
+
+    // Task lifecycle timestamps.
+    "timestamps": {
+      // Task creation timestamp.
+      "created_at": "{{ISO-8601-UTC}}",
+
+      // Last tracking update timestamp.
+      "updated_at": "{{ISO-8601-UTC}}",
+
+      // Completion timestamp.
+      // Null until successfully completed.
+      "completed_at": null
+    },
+
+    // Optional legacy or external tracking fields.
+    // Keep synchronized with git.completion_commit and timestamps.completed_at.
+    "done_date": null,
+    "done_commit": null
+  },
+
+  // ---------------------------------------------------------
+  // 2. TASK DEFINITION
+  // ---------------------------------------------------------
+  "task": {
+    // Short, actionable description.
+    "title": "{{short_actionable_title}}",
+
+    // Specific, atomic, self-contained implementation objective.
+    "objective": "{{specific_unambiguous_objective}}",
+
+    "source": {
+      // Origin of the task.
+      // Allowed: user_request, repository_issue, specification,
+      // technical_design, other.
+      "type": "{{source_type}}",
+
+      // URL, issue ID, document reference, or null.
+      "reference": null
+    }
+  },
+
+  // ---------------------------------------------------------
+  // 3. REPOSITORY AND PROJECT CONTEXT
+  // ---------------------------------------------------------
+  "context": {
+
+    // Repository root: "." (the folder that holds .agents/project)
+    // or an absolute path.
+    "repository_root": "{{repository_root_path}}",
+
+    // Repository-relative project, package, or solution paths.
+    "target_projects": [
+      "{{repository_relative_project_path}}"
+    ],
+
+    // Languages, frameworks, runtimes, and tools the task works with.
+    // Version as pinned by the repository (lockfile, manifest, toolchain file);
+    // null when the repository pins none. Never guess a version.
+    // Examples: {"name": "node", "version": "24.11.0"},
+    // {"name": "react", "version": "19.2.0"}, {"name": "net10.0", "version": null}.
+    "stack": [
+      {
+        "name": "{{stack_item_name}}",
+        "version": "{{pinned_version_or_null}}"
+      }
+    ],
+
+    // Required runtime or SDK versions, keyed by tool name.
+    // Examples: {"node": "24.11.0"}, {"dotnet-sdk": "10.0.100"}, {"python": "3.13.1"}.
+    // Empty object if no specific version is required.
+    "runtime_versions": {},
+
+    // Minimum background information necessary
+    // to understand the task.
+    "background": "{{relevant_project_context}}",
+
+    // Files relevant to implementation.
+    "relevant_files": [
+      {
+        // Repository-relative file path.
+        "path": "{{repository_relative_file_path}}",
+
+        // Why the file is relevant.
+        "purpose": "{{file_purpose}}"
+      }
+    ],
+
+    // Existing classes, interfaces, services, modules,
+    // or other components relevant to the task.
+    "existing_components": [
+      "{{existing_component_name}}"
+    ]
+  },
+
+  // ---------------------------------------------------------
+  // 4. REQUIREMENTS
+  // ---------------------------------------------------------
+  "requirements": {
+
+    // Required observable application behavior.
+    "functional": [
+      {
+        // Unique functional requirement identifier.
+        // Convention: FR-001, FR-002, etc.
+        "id": "FR-001",
+
+        // Specific behavior the implementation must provide.
+        "description": "{{required_functional_behavior}}"
+      }
+    ],
+
+    // Quality requirements.
+    "non_functional": [
+      {
+        // Unique non-functional requirement identifier.
+        // Convention: NFR-001, NFR-002, etc.
+        "id": "NFR-001",
+
+        // Allowed examples:
+        // performance, security, reliability, scalability,
+        // maintainability, compatibility, observability.
+        "category": "{{quality_category}}",
+
+        // Specific quality requirement.
+        "description": "{{quality_requirement}}",
+
+        // Measurable target, threshold, or null if not applicable.
+        // Examples: "<= 200ms", "99.9%", null.
+        "target": null,
+
+        // How the requirement will be verified.
+        // Examples: benchmark, automated_test, code_inspection,
+        // security_scan, integration_test.
+        "verification_method": "{{verification_method}}"
+      }
+    ],
+
+    // Domain-specific rules that must remain satisfied.
+    "business_rules": [
+      {
+        // Unique business rule identifier.
+        // Convention: BR-001, BR-002, etc.
+        "id": "BR-001",
+
+        // Explicit domain rule.
+        "description": "{{business_rule}}"
+      }
+    ]
+  },
+
+  // ---------------------------------------------------------
+  // 5. IMPLEMENTATION CONSTRAINTS
+  // ---------------------------------------------------------
+  "constraints": {
+
+    "scope": {
+
+      // Changes explicitly permitted or required.
+      "in_scope": [
+        "{{required_change}}"
+      ],
+
+      // Changes explicitly excluded.
+      "out_of_scope": [
+        "{{excluded_change}}"
+      ]
+    },
+
+    // Framework, architectural, compatibility,
+    // performance, or other technical restrictions.
+    "technical": [
+      "{{technical_constraint}}"
+    ],
+
+    // Dependency and package restrictions.
+    "dependencies": {
+
+      // Whether additional dependencies may be introduced.
+      "allow_new_dependencies": false,
+
+      // Explicitly permitted packages (any package manager).
+      "allowed_packages": [],
+
+      // Packages that must not be introduced.
+      "forbidden_packages": []
+    },
+
+    // File-system operation permissions.
+    "file_operations": {
+
+      // Permission to create files.
+      "allow_creation": true,
+
+      // Permission to modify existing files.
+      "allow_modification": true,
+
+      // Permission to delete files.
+      "allow_deletion": false,
+
+      // Repository-relative paths that must not be modified.
+      "restricted_paths": []
+    },
+
+    // Mandatory repository protection rules.
+    "repository_rules": [
+      "Preserve existing functionality and public contracts unless explicitly instructed otherwise.",
+      "Preserve all pre-existing uncommitted changes.",
+      "Do not overwrite unrelated user changes.",
+      "Follow existing architecture and coding conventions.",
+      "Avoid unrelated refactoring and modifications.",
+      "Do not weaken, remove, or modify tests merely to make validation pass."
+    ],
+
+    // Additional task-specific restrictions.
+    "additional": [
+      "{{additional_constraint}}"
+    ]
+  },
+
+  // ---------------------------------------------------------
+  // 6. IMPLEMENTATION GUIDANCE
+  // ---------------------------------------------------------
+  "implementation": {
+
+    // Task-specific technical implementation guidance.
+    "guidance": [
+      "{{implementation_guidance}}"
+    ],
+
+    // Mandatory implementation principles.
+    "rules": [
+      "Inspect the existing implementation before modifying files.",
+      "Prefer existing abstractions, components, and dependencies.",
+      "Implement the smallest complete change satisfying all requirements.",
+      "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
+      "Avoid speculative functionality and unsupported assumptions.",
+      "Avoid unnecessary abstractions and complexity.",
+      "Keep changes directly related to the task objective."
+    ]
+  },
+
+  // ---------------------------------------------------------
+  // 7. ACCEPTANCE CRITERIA
+  // ---------------------------------------------------------
+  "acceptance_criteria": [
+    {
+      // Unique acceptance criterion identifier.
+      // Convention: AC-001, AC-002, etc.
+      "id": "AC-001",
+
+      // Requirement IDs covered by this criterion.
+      "requirement_ids": [
+        "FR-001"
+      ],
+
+      // Observable and verifiable expected result.
+      "description": "{{expected_result}}",
+
+      // How the result must be verified.
+      // Examples: unit_test, integration_test, build,
+      // source_inspection, manual_verification.
+      "verification_method": "{{verification_method}}"
+    }
+  ],
+
+  // ---------------------------------------------------------
+  // 8. VALIDATION STRATEGY
+  // ---------------------------------------------------------
+  "validation": {
+
+    // Exact commands required to validate implementation.
+    "commands": [
+      {
+        // Actual executable command, including arguments.
+        // Examples: npm test -- tests/auth.test.ts, pytest tests/test_auth.py,
+        // dotnet test tests/App.Tests/App.Tests.csproj.
+        "command": "{{validation_command}}",
+
+        // Purpose of executing the command.
+        "purpose": "{{validation_purpose}}",
+
+        // Whether execution is mandatory.
+        "required": true
+      }
+    ],
+
+    // Mandatory verification checks.
+    "checks": [
+      "Verify every functional requirement.",
+      "Verify every applicable non-functional requirement.",
+      "Verify all applicable business rules.",
+      "Verify every acceptance criterion.",
+      "Run relevant existing and newly added tests.",
+      "Verify that existing behavior has not regressed.",
+      "Inspect the final Git diff for unrelated modifications."
+    ],
+
+    // How pre-existing test failures must be handled.
+    "existing_test_failures": "Identify pre-existing failures separately from failures introduced by the implementation. Never conceal, ignore, or weaken failing tests.",
+
+    // How unavailable validations must be handled.
+    "unavailable_checks": "Report every required check that cannot be executed and explain why.",
+
+    // Expected overall validation outcome.
+    // Allowed: all_required_checks_pass.
+    "expected_result": "all_required_checks_pass"
+  },
+
+  // ---------------------------------------------------------
+  // 9. EXECUTION WORKFLOW AND FAILURE HANDLING
+  // ---------------------------------------------------------
+  "execution": {
+
+    // Required execution sequence.
+    "workflow": [
+      {
+        "step": "inspect",
+        "action": "Inspect repository structure, Git status, relevant files, project configuration, existing implementation, and tests."
+      },
+      {
+        "step": "analyze",
+        "action": "Identify requirements, business rules, dependencies, constraints, and potential edge cases."
+      },
+      {
+        "step": "plan",
+        "action": "Determine the smallest implementation satisfying the objective and acceptance criteria."
+      },
+      {
+        "step": "implement",
+        "action": "Implement the required changes while respecting repository conventions and scope boundaries."
+      },
+      {
+        "step": "test",
+        "action": "Add or update relevant tests and execute required validation commands."
+      },
+      {
+        "step": "verify",
+        "action": "Verify acceptance criteria, inspect the final diff, and distinguish new failures from pre-existing failures."
+      },
+      {
+        "step": "report",
+        "action": "Produce the required structured execution report with verification evidence."
+      }
+    ],
+
+    "failure_handling": {
+
+      // How ambiguity must be handled.
+      "ambiguity_policy": "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.",
+
+      // Preserve all existing user changes.
+      "preserve_existing_changes": true,
+
+      // Analyze errors before attempting recovery.
+      "inspect_errors_before_retrying": true,
+
+      // Never silently skip failed checks.
+      "do_not_silently_skip_failed_checks": true,
+
+      // Stop when execution cannot safely continue.
+      "stop_on_unrecoverable_errors": true,
+
+      // Stop when required scope boundaries cannot be respected.
+      "stop_on_unavoidable_scope_violations": true,
+
+      // Explicitly report blockers.
+      "report_blockers": true,
+
+      // Retry configuration.
+      "retry_policy": {
+
+        // Maximum number of attempts, including the first attempt.
+        "max_attempts": 3,
+
+        // Analyze the failure before retrying.
+        "require_error_analysis_before_retry": true,
+
+        // Do not repeat identical unsuccessful attempts without
+        // an identifiable reason or changed conditions.
+        "prevent_identical_retries": true,
+
+        // Retain evidence from all previous attempts.
+        "preserve_attempt_history": true
+      }
+    }
+  },
+
+  // ---------------------------------------------------------
+  // 10. EXECUTION REPORT
+  // ---------------------------------------------------------
+  "output": {
+
+    // Required report serialization format.
+    // The execution report must be strict JSON without comments.
+    "format": "json",
+
+    "required_fields": {
+
+      // Final execution outcome.
+      // Allowed: completed, blocked, failed.
+      "status": "completed",
+
+      // Factual summary of implementation.
+      "summary": "{{implementation_summary}}",
+
+      // Actual files created, modified, or deleted.
+      "modified_files": [
+        {
+          // Repository-relative path.
+          "path": "{{modified_file_path}}",
+
+          // Specific verified change.
+          "change": "{{file_change_description}}"
+        }
+      ],
+
+      // Result and evidence for each acceptance criterion.
+      "acceptance_criteria_results": [
+        {
+          // Corresponding acceptance criterion ID.
+          "criterion_id": "AC-001",
+
+          // Allowed: passed, failed, not_verified.
+          "status": "not_verified",
+
+          // Actual execution or inspection evidence.
+          "evidence": "{{verification_evidence}}"
+        }
+      ],
+
+      // Results of executed validation commands.
+      "validation_results": [
+        {
+          // Exact command actually executed.
+          "command": "{{executed_command}}",
+
+          // Allowed: passed, failed, not_executed.
+          "status": "not_executed",
+
+          // Actual process exit code.
+          // Null when the command was not executed.
+          "exit_code": null,
+
+          // Actual command output or concise factual summary.
+          "details": "{{execution_details}}"
+        }
+      ],
+
+      // Outstanding problems, unresolved decisions,
+      // technical limitations, or blockers.
+      "unresolved_issues": [
+        "{{unresolved_issue}}"
+      ],
+
+      // Human intervention requirements.
+      "human_intervention": {
+        "required": false,
+        "reason": null,
+        "action_required": null,
+        "resume_condition": null
+      },
+
+      // Actual execution metadata.
+      "execution_metadata": {
+        // Actual number of attempts.
+        "attempt_count": 0,
+
+        // Actual execution start timestamp.
+        "started_at": null,
+
+        // Actual completion timestamp.
+        "completed_at": null,
+
+        // Repository commit before implementation.
+        "base_commit": null,
+
+        // Commit containing the implementation.
+        "completion_commit": null,
+
+        // Actual Git branch.
+        "branch": null
+      }
+    },
+
+    // Mandatory reporting rules.
+    "reporting_rules": [
+      "Return valid JSON without additional Markdown formatting.",
+      "Report only changes and results supported by actual execution evidence.",
+      "Never claim that a command, build, or test succeeded unless it was executed successfully.",
+      "Distinguish completed, blocked, and failed execution.",
+      "Report every failed or unexecuted required validation.",
+      "Identify pre-existing failures separately from implementation failures.",
+      "Include evidence for every acceptance criterion.",
+      "Do not omit unresolved issues.",
+      "Do not claim completion when mandatory acceptance criteria remain unsatisfied.",
+      "Update execution tracking using actual execution events.",
+      "Preserve execution evidence across retries and resumptions.",
+      "Never fabricate Git commits, timestamps, test results, or modified files.",
+      "Identify human intervention requirements explicitly.",
+      "Return null for unavailable metadata rather than inventing values."
+    ],
+
+    // Precise definitions of final execution states.
+    "status_definitions": {
+
+      "completed": "All mandatory requirements and acceptance criteria are satisfied, and all required validation checks pass.",
+
+      "blocked": "Execution cannot be completed because of an unresolved essential ambiguity, unavailable dependency, external blocker, or required human intervention.",
+
+      "failed": "Implementation or required validation failed and the task cannot be considered complete."
+    }
+  }
+}
