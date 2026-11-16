@@ -12,8 +12,38 @@
     "skills/optimize-performance/scripts/plan.mjs": {
       "sha256": "e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c",
       "reason": "one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has"
+    },
+    "AGENTS.md": {
+      "sha256": "edbb1f7fbe0b0c1d1f204000c4d61a9c28f1aa113c47a725aa1cd5fea3f89768",
+      "reason": "Settings names /workflow and the precedence of workflow files over the Settings line for ci and flow"
+    },
+    "skills/fresh-pc-setup/inventory.json": {
+      "sha256": "26885f491b663b2249961b005d659f46304a349772427eb44b358fbe2dbd6bbf",
+      "reason": "optional group reverse-engineering (tools of the re-* skills); mitmproxy, wireshark and 7zip join it"
     }
   },
-  "addedPaths": [],
+  "addedPaths": [
+    "project/",
+    "scripts/tasks.mjs",
+    "scripts/workflow.mjs",
+    "skills/workflow/",
+    "skills/project-init/",
+    "skills/project-conventions/",
+    "skills/project-requirements/",
+    "skills/project-tasks/",
+    "skills/re-start/",
+    "skills/re-triage/",
+    "skills/re-native/",
+    "skills/re-managed/",
+    "skills/re-game/",
+    "skills/re-dynamic/",
+    "skills/re-spec/",
+    "commands/workflow.md",
+    "commands/project-init.md",
+    "commands/project-conventions.md",
+    "commands/project-requirements.md",
+    "commands/project-tasks.md",
+    "commands/reverse-engineer.md"
+  ],
   "behaviourTested": []
 }

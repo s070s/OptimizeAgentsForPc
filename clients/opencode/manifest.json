@@ -3,7 +3,7 @@
   "tree": "opencode",
   "layers": ["core", "clients/opencode/files"],
   "phrases": "clients/opencode/phrases.json",
-  "exclude": ["project/"],
+  "exclude": [],
   "targets": {
     "rules/global.md": "AGENTS.md",
     "rules/csharp.md": "skills/rules-csharp/SKILL.md",

@@ -8,8 +8,32 @@
     "skills/optimize-performance/scripts/plan.mjs": {
       "sha256": "e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c",
       "reason": "one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has"
+    },
+    "CLAUDE.md": {
+      "sha256": "48f7eb42f07c21359ac8e838195cc5dd0df69110bc2855a8868f2646e8a7f0ea",
+      "reason": "Settings names /workflow and the precedence of workflow files over the Settings line for ci and flow"
+    },
+    "skills/fresh-pc-setup/inventory.json": {
+      "sha256": "eae8080f7e7bcc9292f5ce58e22863d36621e12416728989642683a81f1da387",
+      "reason": "optional group reverse-engineering (tools of the re-* skills); mitmproxy, wireshark and 7zip join it"
     }
   },
-  "addedPaths": [],
+  "addedPaths": [
+    "project/",
+    "scripts/tasks.mjs",
+    "scripts/workflow.mjs",
+    "skills/workflow/",
+    "skills/project-init/",
+    "skills/project-conventions/",
+    "skills/project-requirements/",
+    "skills/project-tasks/",
+    "skills/re-start/",
+    "skills/re-triage/",
+    "skills/re-native/",
+    "skills/re-managed/",
+    "skills/re-game/",
+    "skills/re-dynamic/",
+    "skills/re-spec/"
+  ],
   "behaviourTested": []
 }
