@@ -1,9 +1,9 @@
 'use strict';
 // PreToolUse for the read-only file tools (Read, Glob, Grep; a client with other read tools has its plugin pass their
 // input as it is): refuses a read of another agent client's folders and files (client.json foreignRoots), so their
-// settings, sign-ins and sessions stay unread, as pre-bash refuses cat and Get-Content of them. Every text field of the
-// input is checked as a path (relative ones against the tool's path field and the working directory); a search's
-// pattern is text.
+// settings, sign-ins and sessions stay unread, as pre-bash refuses cat and Get-Content of them. Every text of the
+// input, in arrays and nested objects too, is checked as a path (relative ones against the tool's path field and the
+// working directory) and as a folder the tool may search recursively; a search's pattern is text.
 const path = require('path');
 
 const HOOK = 'pre-read';
@@ -13,6 +13,11 @@ const foreign = lib.foreign;
 const TEXT_FIELDS = { grep: new Set(['pattern']) };
 // the input fields that name the folder a tool reads in (Glob's and Grep's path)
 const FOLDER_FIELDS = ['path', 'directory', 'cwd'];
+const GLOB_CHARACTER = /[*?[]/;
+// the file tools' globs match names that start with a dot too (*/settings.json finds .client/settings.json)
+const TOOL_GLOBS = { dotNamesHidden: false };
+// nested input deeper than this is not a tool's input shape; its texts are still checked up to this depth
+const MAX_INPUT_DEPTH = 8;
 
 function stop(rule, replacement) {
   lib.block(HOOK, rule, replacement);
@@ -26,6 +31,26 @@ function readDirectories(toolInput, cwd) {
     .filter(Boolean);
 }
 
+// Every non-empty text of a field's value, in arrays and nested objects too: { paths: ['a', 'b'] } gives a and b.
+function textsOf(value, depth, found) {
+  if (typeof value === 'string') {
+    if (value !== '') found.push(value);
+  } else if (value && typeof value === 'object' && depth < MAX_INPUT_DEPTH) {
+    for (const item of Object.values(value)) textsOf(item, depth + 1, found);
+  }
+  return found;
+}
+
+// The root a text names as a path or a code string, or one inside the folder it names (Grep in ~/.config).
+function foreignRootOf(value, directories) {
+  const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS);
+  if (found || GLOB_CHARACTER.test(value)) return found;
+  const resolved = path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null;
+  if (resolved) return resolved;
+  const folder = foreign.directoryOf(value, directories);
+  return folder ? foreign.foreignRootBelow(folder) : null;
+}
+
 lib.main(HOOK, input => {
   const toolInput = lib.field(input, 'tool_input');
   if (!toolInput || typeof toolInput !== 'object') return;
@@ -34,11 +59,10 @@ lib.main(HOOK, input => {
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const textFields = TEXT_FIELDS[toolName] || new Set();
   const directories = readDirectories(toolInput, cwd);
-  for (const [name, value] of Object.entries(toolInput)) {
-    if (typeof value !== 'string' || value === '' || textFields.has(name)) continue;
-    const absolute = path.isAbsolute(value) && !/[*?[]/.test(value);
-    const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories)
-      || (absolute && foreign.foreignRootOfPath(value));
-    if (found) stop(`${value} belongs to another agent client`, foreign.ownCopyHint());
+  for (const [name, fieldValue] of Object.entries(toolInput)) {
+    if (textFields.has(name)) continue;
+    for (const value of textsOf(fieldValue, 0, [])) {
+      if (foreignRootOf(value, directories)) stop(`${value} belongs to another agent client`, foreign.ownCopyHint());
+    }
   }
 });

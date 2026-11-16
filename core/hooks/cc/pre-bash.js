@@ -320,6 +320,10 @@ const DIRECTORY_FLAG_COMMANDS = new Set(['git', 'tar', 'make']);
 const POWERSHELL_PATH_PARAMETERS = new Set(['-path', '-literalpath']);
 // The links that start a command inside an unquoted $( ) or <( ) group.
 const SUBSTITUTION_OPENERS = new Set(['$(', '<(']);
+// The links between the commands of one PowerShell expression split at its parentheses, and the longest text such a
+// chain is followed for (a path expression is short; a long chain is a script).
+const GROUP_LINKS = new Set(['(', ')']);
+const MAX_CONCATENATION = 4096;
 // How much of a word naming another client's folder the refusal quotes (a code string can be long).
 const FOREIGN_WORD_SHOWN = 120;
 // git flags whose value is the next word (a message, file, author, ...): -m "-n is blocked" is no -n.
@@ -1954,11 +1958,14 @@ function sedScriptIndexes(args) {
   return scripts;
 }
 
-// The argument indexes a program reads as text, never as a path: everything echo and printf print, a search pattern,
-// a sed script, and the values of the TEXT_VALUE_FLAGS (git messages and searches, gh titles and bodies, ast-grep
-// patterns).
-function textOnlyIndexes(name, args) {
-  if (SHELL_TEXT_PRODUCERS.has(name)) return new Set(args.keys());
+// The argument indexes a program reads as text, never as a path: everything echo and printf print (but an unquoted
+// glob, which bash expands into the folder's names: echo ~/.x/*), a search pattern, a sed script, and the values of the
+// TEXT_VALUE_FLAGS (git messages and searches, gh titles and bodies, ast-grep patterns).
+function textOnlyIndexes(name, args, tokens, dialect) {
+  if (SHELL_TEXT_PRODUCERS.has(name)) {
+    const expands = index => dialect === 'posix' && !tokens[index].quoted && /[*?[]/.test(args[index]);
+    return new Set([...args.keys()].filter(index => !expands(index)));
+  }
   if (SEARCH_COMMANDS.has(name)) return searchPatternIndexes(name, args);
   if (name === 'sed') return sedScriptIndexes(args);
   const indexes = new Set();
@@ -2009,6 +2016,25 @@ function joinPathText(name, args) {
   return parts.length > 1 ? parts.join('/') : null;
 }
 
+// A path PowerShell builds with + reaches the checks split at its ( and ): ([IO.Path]::GetTempPath() + 'x\y') is three
+// commands. The checked words of commands linked by ( or ) are put back together, once with the quotes of quoted
+// words restored (GetTempPath() + 'x') and once without them (GetFolderPath('UserProfile') loses its inner quotes);
+// both texts are returned once a lone + is among them, none before.
+function concatenatedTexts(command, isChecked, context) {
+  const tokens = command.words.filter((token, index) => isChecked(index));
+  const previous = GROUP_LINKS.has(command.before) ? context.concatenation : null;
+  const link = previous ? command.before : '';
+  const current = {
+    quoted: (previous ? previous.quoted : '') + link
+      + tokens.map(token => (token.quoted ? `'${token.value}'` : token.value)).join(' '),
+    plain: (previous ? previous.plain : '') + link + tokens.map(token => token.value).join(' '),
+    plus: Boolean(previous && previous.plus) || tokens.some(token => token.value === '+'),
+  };
+  const continues = GROUP_LINKS.has(command.after) && current.quoted.length <= MAX_CONCATENATION;
+  context.concatenation = continues ? current : null;
+  return current.plus ? [current.quoted, current.plain] : [];
+}
+
 function refuseForeign(text) {
   const shown = text.length > FOREIGN_WORD_SHOWN ? `${text.slice(0, FOREIGN_WORD_SHOWN)}...` : text;
   stop(`${shown} belongs to another agent client`, foreign.ownCopyHint());
@@ -2021,16 +2047,25 @@ function refuseForeign(text) {
 function checkForeignRoots(command, words, start, wrapped, context) {
   const name = start < words.length ? commandName(words[start]) : null;
   const args = words.slice(start + 1);
-  // what echo prints into a $( ) or <( ) becomes a word of the outer command (cat $(echo ~/.x)/y): a path again
-  const feedsWord = SUBSTITUTION_OPENERS.has(command.before);
-  const textOnly = name && !(feedsWord && SHELL_TEXT_PRODUCERS.has(name)) ? textOnlyIndexes(name, args) : new Set();
+  // what echo prints into a $( ) or <( ) becomes a word of the outer command (cat $(echo ~/.x)/y), and what it prints
+  // into a pipe the next command may read as paths (echo ~/.x | xargs cat): a path again
+  const feedsWord = SUBSTITUTION_OPENERS.has(command.before) || command.after === '|' || command.after === '|&';
+  const textOnly = name && !(feedsWord && SHELL_TEXT_PRODUCERS.has(name))
+    ? textOnlyIndexes(name, args, command.words.slice(start + 1), context.dialect) : new Set();
   const nested = nestedScriptIndexes(words, start, wrapped, context.dialect);
-  const checkedWords = words.filter((word, index) => !textOnly.has(index - start - 1) && !nested.has(index));
+  const isChecked = index => !textOnly.has(index - start - 1) && !nested.has(index);
+  const checkedWords = words.filter((word, index) => isChecked(index));
   const directories = commandDirectories(name, args, context);
   const joinedPath = joinPathText(name, args);
   const candidates = [...command.redirectTargets, ...command.inputs, ...checkedWords, ...(joinedPath ? [joinedPath] : [])];
+  const options = { dotNamesHidden: context.dialect === 'posix' };
   for (const candidate of candidates) {
-    if (foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories)) refuseForeign(candidate);
+    if (foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options)) {
+      refuseForeign(candidate);
+    }
+  }
+  for (const concatenated of concatenatedTexts(command, isChecked, context)) {
+    if (foreign.foreignRootIn(concatenated)) refuseForeign(concatenated);
   }
   if (!CODE_INTERPRETERS.has(name)) return;
   for (const code of [...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings]) {
@@ -2045,7 +2080,9 @@ function recordDirectoryChange(command, context) {
   const start = commandStart(words, null, context.dialect);
   const name = start < words.length ? commandName(words[start]) : null;
   if (!DIRECTORY_COMMANDS.has(name)) return;
-  const args = words.slice(start + 1);
+  // cmd's cd /d <dir> also changes the drive: /d is a switch, not the target (a lone cd /d is Git Bash's D: drive)
+  const allArgs = words.slice(start + 1);
+  const args = allArgs.length > 1 ? allArgs.filter(arg => arg.toLowerCase() !== '/d') : allArgs;
   const parameter = args.findIndex(arg => POWERSHELL_PATH_PARAMETERS.has(arg.toLowerCase()));
   const target = parameter >= 0 ? args[parameter + 1] : args.find(arg => !arg.startsWith('-'));
   // a bare cd goes home; cd - and an unreadable target leave the folders as they are

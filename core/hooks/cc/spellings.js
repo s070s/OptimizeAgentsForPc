@@ -11,9 +11,11 @@ const TEMP_PREFIXES = ['/tmp', '$temp', '${temp}', '$tmp', '${tmp}', '$tmpdir', 
   '$env:tmp', '${env:tmp}', '%temp%', '%tmp%', '$localappdata/temp', '${localappdata}/temp', '$env:localappdata/temp',
   '${env:localappdata}/temp', '%localappdata%/temp'];
 // Code whose value is the folder, the base of a path join: join(homedir(), '.x'), `${tmpdir()}/x`, homedir() + '/.x',
-// Path.home() / '.x', [IO.Path]::GetTempPath() + 'x'.
+// Path.home() / '.x', [IO.Path]::GetTempPath() + 'x', [Environment]::GetFolderPath('UserProfile') + '\.x' (also as
+// the shell hands it on, its inner quotes removed).
 const HOME_CALLS = ['homedir()', "expanduser('~')", 'expanduser("~")', 'path.home()', 'process.env.home',
-  'process.env.userprofile'];
+  'process.env.userprofile', ...['getfolderpath', 'getenvironmentvariable']
+    .flatMap(call => [`${call}('userprofile')`, `${call}("userprofile")`, `${call}(userprofile)`])];
 const TEMP_CALLS = ['tmpdir()', 'gettempdir()', 'gettemppath()', 'process.env.temp', 'process.env.tmp'];
 
 // Between a join's base (or one folder name) and the next folder name: an optional closing quote, } of a template or

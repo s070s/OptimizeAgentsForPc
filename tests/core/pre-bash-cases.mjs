@@ -7,6 +7,7 @@
 //   @@FOREIGN_CONFIG_PARENT@@, @@FOREIGN_CONFIG_LEAF@@  that path's parent below the home folder ('' for one name)
 //                          and its last name
 //   @@FOREIGN_CONFIG_GLOB@@, @@FOREIGN_CONFIG_CLASS@@   that path with its last letter as * and as [x]
+//   @@FOREIGN_CONFIG_FIRST_GLOB@@  that path with its first name as * (bash's * skips the dot-name, PowerShell's not)
 //   @@FOREIGN_CONFIG_SHORT@@  that path with its first name as an 8.3 short name (.config -> CONFIG~1)
 //   @@TEMP_WIN@@, @@TEMP_GITBASH@@, @@TEMP_HOME@@  the real temp folder of the client in each spelling the hook accepts
 //   @@HOME_WIN@@, @@HOME_USER@@  the home folder with forward slashes, and its last name (for ~user)
@@ -57,6 +58,7 @@ function foreignConfigValues(relative) {
     '@@FOREIGN_CONFIG_LEAF@@': leaf,
     '@@FOREIGN_CONFIG_GLOB@@': withLastLetter('*'),
     '@@FOREIGN_CONFIG_CLASS@@': withLastLetter(`[${relative.slice(-1)}]`),
+    '@@FOREIGN_CONFIG_FIRST_GLOB@@': ['*', ...names.slice(1)].join('/'),
     '@@FOREIGN_CONFIG_SHORT@@': [shortName(names[0]), ...names.slice(1)].join('/'),
   };
 }
