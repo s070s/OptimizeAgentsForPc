@@ -7,7 +7,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 Thirteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
-The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when the project file sets them; when they are absent, a `Settings:` line in the project's instruction file wins, and only then the user file or default (`ci=off`, `flow=per-task`).
+The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file, then the defaults (`ci=off`, `flow=per-task`).
 
 ## Usage
 

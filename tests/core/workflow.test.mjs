@@ -160,13 +160,16 @@ test('line is one compact line and names the project overrides', withSandbox(({ 
   assert.equal(withOverrides.trim().split('\n').length, 1);
 }));
 
-test('line omits ci and flow unless the project file sets them', withSandbox(({ run }) => {
-  assert.equal(run('set', 'ci=github-actions', 'flow=batch').status, 0);
+test('line omits ci and flow while they are defaults and shows them once a file sets them', withSandbox(({ run }) => {
   assert.equal(/ ci=| flow=/.test(run('line').stdout), false);
+  assert.equal(run('set', 'flow=batch').status, 0);
+  let line = run('line').stdout;
+  assert.ok(line.includes(' flow=batch'));
+  assert.equal(line.includes(' ci='), false);
+  assert.equal(line.includes('project overrides'), false);
   assert.equal(run('set', 'ci=github-actions', '--project').status, 0);
-  const line = run('line').stdout;
+  line = run('line').stdout;
   assert.ok(line.includes(' ci=github-actions'));
-  assert.equal(line.includes(' flow='), false);
   assert.ok(line.endsWith(' (project overrides: ci)\n'));
 }));
 

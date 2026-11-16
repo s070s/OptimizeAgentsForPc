@@ -7,7 +7,7 @@
 // Common options: --config-dir <dir> (else env AGENTS_CONFIG_DIR) holds the user file workflow.json; --project selects the
 // project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>).
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
-// lists ci and flow only when the project file sets them, so a project instruction-file `Settings:` line can win otherwise.
+// lists ci and flow only when a file sets them, so a project instruction-file `Settings:` line beats a default.
 // Exit: 0 ok, 1 invalid key/value, unreadable state or no project root, 2 usage.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -245,9 +245,9 @@ function showCommand(parsed) {
 function lineCommand(parsed) {
   checkCommandShape(parsed, 1);
   const { values, sources } = effectiveSettings(parsed);
-  // ci and flow appear only when the project file sets them: a default or user value must not beat the project's own
-  // instruction-file Settings line, and a hook can tell by their absence.
-  const shownKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) || sources[key] === 'project');
+  // ci and flow appear only when a file sets them: a default must not beat the project's own instruction-file
+  // Settings line, and a hook can tell by their absence.
+  const shownKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) || sources[key] !== 'default');
   const pairs = shownKeys.map((key) => `${key}=${values[key]}`).join(' ');
   const overridden = KEYS.filter((key) => sources[key] === 'project');
   const suffix = overridden.length > 0 ? ` (project overrides: ${overridden.join(', ')})` : '';
