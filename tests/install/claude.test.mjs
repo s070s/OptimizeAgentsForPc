@@ -1,0 +1,206 @@
+// install.ps1 -Clients claude against scratch homes: the settings.json merge, the own-hook handling, retired files,
+// secrets and the plugin step (ported from legacy/claude-pc/tests/bootstrap.test.mjs).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson, writeTree } from './helpers.mjs';
+
+const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)',
+  'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)'];
+const RETIRED_ASK_RULE = 'Bash(git push *)';
+const OWN_DENY_RULE = 'Bash(my-own-tool --wipe *)';
+const HARD_RESET_RULE = 'Bash(git reset --hard*)';
+const RETIRED_ENV_KEY = 'BASH_DEFAULT_TIMEOUT_MS';
+const RETIRED_REPO_FILE = 'skills/retired-example/SKILL.md';
+
+let scratchRoot;
+
+before(() => { scratchRoot = newScratchRoot(); });
+after(() => removeScratchRoot(scratchRoot));
+
+function installClaude(layout, extraArgs = [], options = {}) {
+  return runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', ...extraArgs], options);
+}
+
+test('install claude drops retired rules and env values and keeps the PC\'s own rules', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'retired-rules');
+  writeJson(path.join(layout.claude, 'settings.json'), {
+    permissions: { deny: [...RETIRED_DENY_RULES, OWN_DENY_RULE], ask: [RETIRED_ASK_RULE] },
+    env: { [RETIRED_ENV_KEY]: '600000' },
+  });
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(layout.claude, 'settings.json'));
+  const deny = settings.permissions.deny;
+  for (const rule of RETIRED_DENY_RULES) assert.ok(!deny.includes(rule), `${rule} should be gone`);
+  assert.ok(deny.includes(OWN_DENY_RULE), 'the PC\'s own deny rule should stay');
+  assert.ok(deny.includes(HARD_RESET_RULE), `${HARD_RESET_RULE} should be present`);
+  assert.ok(!(settings.permissions.ask || []).includes(RETIRED_ASK_RULE), `${RETIRED_ASK_RULE} should be gone`);
+  assert.ok(!Object.prototype.hasOwnProperty.call(settings.env || {}, RETIRED_ENV_KEY), `${RETIRED_ENV_KEY} should be gone`);
+  const backups = fs.readdirSync(layout.claude).filter(name => name.startsWith('settings.json.bak-'));
+  assert.equal(backups.length, 1, 'the PC\'s settings.json is backed up before the merge');
+});
+
+test('install claude moves an unchanged file the repo no longer has to a .bak-* copy', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'retired-file');
+  // a first run of its own writes repo-files.json, so this test does not depend on another one
+  const first = installClaude(layout);
+  assert.equal(first.status, 0, first.output);
+  const manifestPath = path.join(layout.claude, 'repo-files.json');
+  assert.ok(fs.existsSync(manifestPath), 'the first run should have written repo-files.json');
+  const retiredPath = path.join(layout.claude, ...RETIRED_REPO_FILE.split('/'));
+  const content = '---\nname: retired-example\ndescription: "gone from the repo"\n---\n';
+  fs.mkdirSync(path.dirname(retiredPath), { recursive: true });
+  fs.writeFileSync(retiredPath, content);
+  const manifest = readJson(manifestPath);
+  // the manifest is keyed by the Windows relative path and stores Get-FileHash's upper-case SHA256
+  manifest[RETIRED_REPO_FILE.split('/').join('\\')] = crypto.createHash('sha256').update(content).digest('hex').toUpperCase();
+  writeJson(manifestPath, manifest);
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.ok(!fs.existsSync(retiredPath), 'the retired file should be moved away');
+  const backups = fs.readdirSync(path.dirname(retiredPath)).filter(name => name.startsWith('SKILL.md.bak-'));
+  assert.equal(backups.length, 1, result.output);
+});
+
+function hookCommands(entries) {
+  return (entries || []).flatMap(entry => entry.hooks.map(handler => handler.command));
+}
+
+test('install claude keeps the PC\'s own keys, env and hooks, drops its own retired hooks, and a second run changes nothing',
+  { skip: noPwsh }, () => {
+    const layout = newHome(scratchRoot, 'merge');
+    const ownHookDir = `${layout.claude.replace(/\\/g, '/')}/hooks/cc`;
+    const userHook = command => ({ hooks: [{ type: 'command', command }] });
+    writeJson(path.join(layout.claude, 'settings.json'), {
+      myOwnKey: 'kept',
+      env: { MY_OWN_ENV: 'kept' },
+      hooks: {
+        PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) },
+          // one entry holding the PC's own handler and a repo one: the PC's handler must stay
+          { matcher: 'Edit', hooks: [...userHook('node "C:/mine/mixed.js"').hooks, ...userHook(`node "${ownHookDir}/old-pre-edit.js"`).hooks] }],
+        Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`),
+          { hooks: [...userHook('node "C:/mine/notify-mixed.js"').hooks, ...userHook(`node "${ownHookDir}/retired.js"`).hooks] }],
+        PreCompact: [userHook(`node "${ownHookDir}/retired.js"`)],
+      },
+    });
+    const first = installClaude(layout);
+    assert.equal(first.status, 0, first.output);
+    const settings = readJson(path.join(layout.claude, 'settings.json'));
+    assert.equal(settings.myOwnKey, 'kept');
+    assert.equal(settings.env.MY_OWN_ENV, 'kept');
+    const preToolUse = hookCommands(settings.hooks.PreToolUse);
+    assert.ok(preToolUse.includes('node "C:/mine/my-hook.js"'), first.output);
+    assert.ok(preToolUse.some(command => command.endsWith('/hooks/cc/pre-bash.js"')), 'the repo\'s own pre-bash hook should be there');
+    assert.ok(!preToolUse.some(command => command.includes('old-pre-bash.js')), 'the earlier copy of the repo hook should be gone');
+    assert.ok(preToolUse.includes('node "C:/mine/mixed.js"'), 'the PC\'s handler in a mixed entry should stay');
+    assert.ok(!preToolUse.some(command => command.includes('old-pre-edit.js')), 'the repo handler in a mixed entry should be gone');
+    assert.deepEqual(hookCommands(settings.hooks.Notification), ['node "C:/mine/notify.js"', 'node "C:/mine/notify-mixed.js"']);
+    assert.ok(!Object.prototype.hasOwnProperty.call(settings.hooks, 'PreCompact'), 'an event left with no hooks should be gone');
+
+    const before = installedHashes(layout);
+    const second = installClaude(layout);
+    assert.equal(second.status, 0, second.output);
+    assert.match(second.output, /unchanged: settings\.json/);
+    assert.match(second.output, /summary \(claude\): 0 created, 0 replaced/);
+    assert.deepEqual(installedHashes(layout), before, 'a second run must not change or add a file');
+  });
+
+test('install claude leaves a settings.json with comments alone and reports it', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'jsonc');
+  const original = '{\n  // my notes\n  "model": "opus"\n}\n';
+  fs.mkdirSync(layout.claude, { recursive: true });
+  fs.writeFileSync(path.join(layout.claude, 'settings.json'), original);
+  const result = installClaude(layout);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /issue: settings\.json on this PC is not plain JSON/);
+  assert.equal(fs.readFileSync(path.join(layout.claude, 'settings.json'), 'utf8'), original);
+});
+
+// A rendered tree with only the files the Claude steps read (no plugins.json) and a settings.meta.json naming the
+// given secret env keys.
+function newMinimalTree(name, secretEnvKeys = []) {
+  return writeTree(path.join(scratchRoot, name), {
+    'settings.json': '{ "env": { "CI": "true" } }\n',
+    'settings.meta.json': `${JSON.stringify({ secretEnvKeys })}\n`,
+  });
+}
+
+test('install claude runs from a tree without plugins.json', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'no-plugins');
+  const result = installClaude(layout, ['-TreeDir', newMinimalTree('no-plugins-tree')]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /summary \(claude\): /);
+});
+
+test('install claude asks only for the secret env values this PC has not set, and never prints a value', { skip: noPwsh }, () => {
+  const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const setKey = `OCP_TEST_SET_${suffix}`;
+  const missingKey = `OCP_TEST_MISSING_${suffix}`;
+  const secretValue = `value-${suffix}`;
+  const tree = newMinimalTree('secret-tree', [setKey, missingKey]);
+  const layout = newHome(scratchRoot, 'secret');
+  writeJson(path.join(layout.claude, 'settings.json'), { env: { [setKey]: secretValue } });
+  // the second run leaves settings.json unchanged and must still name the missing key
+  for (const run of ['first', 'second']) {
+    const result = installClaude(layout, ['-TreeDir', tree]);
+    assert.equal(result.status, 0, `${run}: ${result.output}`);
+    assert.match(result.output, new RegExp(`set the env value "${missingKey}"`), `${run}: ${result.output}`);
+    assert.doesNotMatch(result.output, new RegExp(`set the env value "${setKey}"`), `${run}: ${result.output}`);
+    assert.ok(!result.output.includes(secretValue), `${run}: a secret value was printed`);
+  }
+});
+
+test('install claude writes the PC values into settings.json env and only the chosen plugins', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'pc-values');
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(layout.claude, 'settings.json'));
+  assert.match(settings.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS, /^\d+$/);
+  assert.match(settings.env.CLAUDE_CODE_GIT_BASH_PATH || '', /bash\.exe$/i);
+  for (const command of hookCommands(settings.hooks.PreToolUse)) assert.ok(!command.includes('<CFG>'), command);
+  const essentialOnly = Object.keys(settings.enabledPlugins || {});
+  assert.ok(!essentialOnly.includes('superpowers@claude-plugins-official'), 'an optional plugin nobody chose stays out');
+});
+
+function sortedEntries(directory) {
+  return fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
+}
+
+// Isolation the other way round: a Claude-only run touches no OpenCode folder, only Claude's config dir, its temp
+// folder, selection.json and its own staging (removed at the end). pwsh keeps its start-up cache under LOCALAPPDATA.
+test('install claude alone writes only Claude\'s folders and selection.json, nothing of OpenCode', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'claude-only');
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.ok(!fs.existsSync(layout.opencode), 'the OpenCode config dir must not exist');
+  assert.deepEqual(sortedEntries(layout.home), ['.claude', 'AppData', 'fake-bin', 'tmp']);
+  assert.deepEqual(sortedEntries(layout.localAppData).filter(name => name !== 'Microsoft'), ['OptimizeAgentsForPc']);
+  assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['selection.json']);
+  assert.deepEqual(sortedEntries(layout.temp), ['claude'], 'only Claude\'s temp folder; the staging folder is gone');
+  assert.deepEqual(sortedEntries(path.join(layout.temp, 'claude')), ['browser-profiles']);
+});
+
+// A real plugin install would change the user's real Claude Code: the test flag refuses it (the fake claude lists
+// no plugins, so the step would install the essential ones).
+test('with AGENTS_INSTALL_TEST=1 a real plugin step is refused', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'guard-plugins');
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipToolkit'], { keepSteps: true });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /AGENTS_INSTALL_TEST=1: the plugin step installs programs on this PC/);
+  assert.doesNotMatch(result.output, /done: install /);
+});
+
+// The plugin step (skipped by the other tests) must find its shared helpers. -DryRun writes nothing; the fake
+// `claude` first on PATH answers the list calls with empty JSON.
+test('install claude: the plugin step runs (dry run, fake claude)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'plugin-dry-run');
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipToolkit', '-DryRun'], { keepSteps: true });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /--- plugins/);
+  assert.match(result.output, /dry-run: claude plugin install feature-dev@claude-plugins-official/);
+  assert.doesNotMatch(result.output, /not recognized/);
+  assert.ok(!fs.existsSync(layout.claude), 'a dry run writes nothing');
+});

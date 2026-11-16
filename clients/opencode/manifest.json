@@ -12,5 +12,11 @@
     "rules/justfile.md": "skills/rules-justfile/SKILL.md",
     "rules/powershell.md": "skills/rules-powershell/SKILL.md",
     "rules/tests.md": "skills/rules-tests/SKILL.md"
+  },
+  "install": {
+    "configDir": { "env": "XDG_CONFIG_HOME", "envChild": "opencode", "default": "~/.config/opencode" },
+    "tempName": "claude",
+    "mergedFiles": ["opencode.json", "opencode.meta.json"],
+    "machineRule": "rules/machine.md"
   }
 }

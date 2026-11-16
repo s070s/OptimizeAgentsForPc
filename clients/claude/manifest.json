@@ -7,5 +7,11 @@
   "targets": {
     "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "CLAUDE.md"
+  },
+  "install": {
+    "configDir": { "env": "CLAUDE_CONFIG_DIR", "default": "~/.claude" },
+    "tempName": "claude",
+    "mergedFiles": ["settings.json", "settings.meta.json", "plugins.json"],
+    "machineRule": "rules/machine.md"
   }
 }

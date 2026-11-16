@@ -1,0 +1,317 @@
+#Requires -Version 7.3
+<#
+.SYNOPSIS
+Copies one client's live native config back into clients/<client>/files/, so git shows what changed.
+.DESCRIPTION
+Run it on the PC whose config is the source of truth, then review `git status` and commit. Only native config comes
+back (Claude Code: settings.json and plugins.json; OpenCode: opencode.json and env.json, each with its .meta.json):
+skills, hooks, scripts and rules are edited in the repo and installed with install.ps1 (`install.ps1 -DryRun` lists
+live files that differ).
+No secret reaches the repo: values whose name or value looks secret are left out (their names go to the client's
+.meta.json file), per-PC keys are left out, and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>.
+.EXAMPLE
+pwsh -NoProfile -NonInteractive -File .\sync.ps1 -Client claude -DryRun
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [ValidateSet('claude', 'opencode')]
+    [string]$Client,
+    # The live config dir; default: the client's own (from its manifest and environment).
+    [string]$ConfigDir,
+    # The repo the config is written into; default: this script's repo.
+    [string]$RepoDir = $PSScriptRoot,
+    [switch]$DryRun,
+    # Overwrite repo files that are newer than the live copy (changes install.ps1 has not applied yet).
+    [switch]$Force
+)
+# 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+# -RepoDir is only where the export goes; manifests, phrases and the client scripts come from this script's own repo
+# ($RepoDir from here on, as installer/common.ps1 expects).
+$ExportRepoDir = [IO.Path]::GetFullPath($RepoDir).TrimEnd('\', '/')
+$RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
+. (Join-Path $RepoDir 'installer\common.ps1')
+
+# A value stays on this PC (only its name goes to the .meta.json file) when its name or its value looks secret.
+# Short words count only as a whole _-separated part of the name (NODE_PATH, PYTHONPATH and AUTO_CONNECT are not secrets).
+$SecretNamePattern = '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|HEADER|COOKIE|SESSION)|(^|_)(PAT|PWD|DSN|CONN|CONNSTR|CONNECTION)(_|$)'
+# Matched case-sensitively; (?i) marks the patterns that ignore case.
+$SecretValuePatterns = @(
+    # an Authorization value, alone or inside a header list
+    '(?i)\b(Bearer|Basic)\s+\S'
+    # a URL with user:password@
+    '(?i)[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@'
+    # a known token prefix (sk- also covers sk-ant-)
+    '(?<![A-Za-z0-9])(ghp_|gho_|ghs_|github_pat_|sk-|xox[abpsr]-|AKIA|AIza|glpat-|npm_)[A-Za-z0-9_-]{8,}'
+    # a JWT
+    'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.'
+)
+# One long random-looking word: letters and digits mixed, no dot (dotted model or host ids are not secrets). Used for
+# values of a name -> value map (env values, mcp headers and environment), where such a word is a token.
+$LongWordPattern = '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$'
+# {env:NAME} and {file:path} only name where a value comes from; they hold no secret themselves.
+$ReferencePattern = '\{(env|file):[^}]*\}'
+
+$ClientManifest = Read-ClientManifest $Client
+if (-not $ConfigDir) { $ConfigDir = Get-ClientConfigDir $ClientManifest }
+$ConfigDirAsGiven = $ConfigDir.TrimEnd('\', '/')
+$ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\', '/')
+$Target = Join-Path $ExportRepoDir "clients\$Client\files"
+# The config dir only as a whole path: followed by a separator, the end, or a character that does not continue a
+# folder name (space, quote, bracket, wildcard), so a sibling such as .claude-other or .claude.json keeps its path.
+$WholePathEnd = '(?=$|[\\/\s"''`;,|()<>\[\]{}*?:])'
+# GetFullPath expands an 8.3 short name (C:\Users\RUNNER~1), while the config may hold the form the caller gave: both count.
+$ConfigDirForms = @(@($ConfigDir, $ConfigDirAsGiven) | Where-Object { [IO.Path]::IsPathRooted($_) } | Select-Object -Unique)
+
+function Get-ConfigDirPattern([string]$Separator) {
+    $alternatives = @($ConfigDirForms | ForEach-Object { [regex]::Escape($_.Replace('\', '/').Replace('/', $Separator)) })
+    return '(?i)(?:' + ($alternatives -join '|') + ')' + $WholePathEnd
+}
+$ForwardConfigDirPattern = Get-ConfigDirPattern '/'
+$BackslashConfigDirPattern = Get-ConfigDirPattern '\'
+
+function Write-ExportFile([string]$Path, [string]$Text) {
+    if ($DryRun) { Write-Output "dry-run: write $Path"; return }
+    Write-Utf8LfFile $Path $Text
+}
+
+# Replaces this PC's config-dir path by tokens in every string of a parsed JSON tree, object keys included.
+function ConvertTo-PortableNode($Node) {
+    if ($Node -is [string]) {
+        return [regex]::Replace([regex]::Replace($Node, $ForwardConfigDirPattern, $ForwardToken), $BackslashConfigDirPattern, $BackslashToken)
+    }
+    if ($Node -is [System.Collections.IDictionary]) {
+        $copy = [ordered]@{}
+        foreach ($key in @($Node.Keys)) { $copy[(ConvertTo-PortableNode $key)] = ConvertTo-PortableNode $Node[$key] }
+        return $copy
+    }
+    if ($Node -is [System.Collections.IList]) {
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($item in $Node) { $list.Add((ConvertTo-PortableNode $item)) }
+        return , $list
+    }
+    return $Node
+}
+
+function Test-SecretValue([string]$Value, [bool]$IncludeLongWord) {
+    $trimmed = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
+    if (@($SecretValuePatterns | Where-Object { $trimmed -cmatch $_ }).Count -gt 0) { return $true }
+    return $IncludeLongWord -and $trimmed -cmatch $LongWordPattern
+}
+
+# Names of the entries of a name -> string map that the repo copy leaves out, sorted. A value that is only a
+# {env:}/{file:} reference (optionally after Bearer or Basic) stays.
+function Get-SecretName([System.Collections.IDictionary]$Map) {
+    $names = foreach ($name in @($Map.Keys)) {
+        $value = "$($Map[$name])"
+        $isReference = $value -match $ReferencePattern -and ([regex]::Replace($value, $ReferencePattern, '')).Trim() -in @('', 'Bearer', 'Basic')
+        if ($isReference) { continue }
+        if ($name -match $SecretNamePattern -or (Test-SecretValue $value $true)) { $name }
+    }
+    return @($names | Sort-Object)
+}
+
+# The repo copy of a file sync rebuilds (what the last sync wrote, or a pull); $null when there is none.
+function Read-RepoJson([string]$Name) {
+    return Read-JsonFile (Join-Path $Target $Name)
+}
+
+# --- layout-keeping JSON: a repo copy that is a template keeps its line breaks and its {{agents:<slot>}} lines
+
+# A marker line standing as an array item ({{agents:<slot>}}, render.mjs fills it with rules) reads as this string.
+$SlotSentinelPrefix = "`0slot:"
+$JsonIndent = '  '
+# A new object or array of plain values goes on one line when that line stays this short.
+$InlineLineLimit = 120
+# One token of a JSON text with marker lines: a marker, a punctuation mark, a string, or a bare value.
+$LayoutTokenPattern = [regex]('\G\s*(?:(?<marker>' + $PhraseMarkerPattern + ')|(?<punct>[{}\[\]:,])|(?<string>"(?:[^"\\]|\\.)*")|(?<scalar>[^\s{}\[\]:,"]+))')
+
+function Read-LayoutToken($Scan) {
+    $match = $LayoutTokenPattern.Match($Scan.text, $Scan.at)
+    if (-not $match.Success) { throw "$($Scan.label): not JSON at offset $($Scan.at)" }
+    $Scan.at = $match.Index + $match.Length
+    $kind = @('marker', 'punct', 'string', 'scalar') | Where-Object { $match.Groups[$_].Success } | Select-Object -First 1
+    return [ordered]@{ kind = $kind; text = $match.Groups[$kind].Value; start = $match.Groups[$kind].Index }
+}
+
+function Join-LayoutPath([string]$Path, [string]$Segment) {
+    return "$Path/$($Segment.Replace('~', '~0').Replace('/', '~1'))"
+}
+
+function Assert-LayoutToken($Scan, $Token, [string]$Expected) {
+    if ($Token.text -ne $Expected) { throw "$($Scan.label): expected $Expected at offset $($Token.start)" }
+}
+
+# Records the text span (start, end) of the value starting with $First and of every value inside it, by path.
+function Read-LayoutSpan($Scan, [string]$Path, $First) {
+    $isContainer = $First.kind -eq 'punct' -and $First.text -in @('{', '[')
+    if ($isContainer) {
+        $closing = if ($First.text -eq '{') { '}' } else { ']' }
+        $token = Read-LayoutToken $Scan
+        $index = 0
+        while ($token.text -ne $closing) {
+            if ($First.text -eq '{') {
+                if ($token.kind -ne 'string') { throw "$($Scan.label): expected a key at offset $($token.start)" }
+                $key = [System.Text.Json.JsonDocument]::Parse($token.text).RootElement.GetString()
+                Assert-LayoutToken -Scan $Scan -Token (Read-LayoutToken $Scan) -Expected ':'
+                Read-LayoutSpan -Scan $Scan -Path (Join-LayoutPath $Path $key) -First (Read-LayoutToken $Scan)
+            }
+            else { Read-LayoutSpan -Scan $Scan -Path (Join-LayoutPath $Path "$index") -First $token }
+            $index++
+            $token = Read-LayoutToken $Scan
+            if ($token.text -eq ',') { $token = Read-LayoutToken $Scan }
+            elseif ($token.text -ne $closing) { throw "$($Scan.label): expected , or $closing at offset $($token.start)" }
+        }
+    }
+    $Scan.spans[$Path] = @($First.start, $Scan.at)
+}
+
+# A JSON text whose arrays may hold marker lines: the parsed document (a marker as a sentinel string), the text and
+# the span of every value, so Format-LayoutJson can write unchanged parts back as they were.
+function Read-LayoutJson([string]$Text, [string]$Label) {
+    $Text = $Text -replace "`r`n", "`n"
+    $markerLine = "(?m)^[ \t]*$PhraseMarkerPattern(?=[ \t]*,?[ \t]*$)"
+    $plainJson = $Text -replace $markerLine, { ConvertTo-Json -InputObject "$SlotSentinelPrefix$($_.Groups[1].Value)" -Compress }
+    $document = $plainJson | ConvertFrom-Json -AsHashtable -Depth 50
+    # Paths are compared case-sensitively, like JSON keys.
+    $scan = [ordered]@{ text = $Text; at = 0; spans = [System.Collections.Generic.Dictionary[string, object]]::new(); label = $Label }
+    Read-LayoutSpan -Scan $scan -Path '' -First (Read-LayoutToken $scan)
+    return [ordered]@{ document = $document; text = $Text; spans = $scan.spans }
+}
+
+# The layout of a repo copy sync rebuilds; $null when there is none.
+function Read-RepoLayout([string]$Name) {
+    $repoPath = Join-Path $Target $Name
+    if (-not (Test-Path -LiteralPath $repoPath)) { return $null }
+    return Read-LayoutJson -Text ([IO.File]::ReadAllText($repoPath)) -Label "clients\$Client\files\$Name"
+}
+
+function Test-SameJson($First, $Second) {
+    return (ConvertTo-Json -InputObject $First -Depth 50 -Compress) -ceq (ConvertTo-Json -InputObject $Second -Depth 50 -Compress)
+}
+
+function Test-ContainerNode($Node) {
+    return $Node -is [System.Collections.IDictionary] -or $Node -is [System.Collections.IList]
+}
+
+function Test-SlotSentinel($Node) {
+    return $Node -is [string] -and $Node.StartsWith($SlotSentinelPrefix)
+}
+
+# A child of a template node: its key in an object, its position in a list; found = $false when the template lacks it.
+function Get-LayoutChild($TemplateNode, $Key) {
+    if ($TemplateNode -is [System.Collections.IDictionary] -and $Key -is [string] -and $TemplateNode.Contains($Key)) { return @{ found = $true; node = $TemplateNode[$Key] } }
+    if ($TemplateNode -is [System.Collections.IList] -and $Key -is [int] -and $Key -lt $TemplateNode.Count) { return @{ found = $true; node = $TemplateNode[$Key] } }
+    return @{ found = $false; node = $null }
+}
+
+# A value as JSON text: a value equal to the template's at the same path is the template's own text; a changed object
+# or list keeps the template's choice of one line or one item per line; a new one goes on one line when it holds only
+# plain values and fits $InlineLineLimit. A marker sentinel in a list is written as its marker line, at column 0.
+function Format-LayoutNode($Node, $Template, [string]$Path, [bool]$HasTemplate, $TemplateNode, [int]$Depth) {
+    if ($HasTemplate -and $Template.spans.ContainsKey($Path) -and (Test-SameJson $TemplateNode $Node)) {
+        $span = $Template.spans[$Path]
+        return $Template.text.Substring($span[0], $span[1] - $span[0])
+    }
+    if (-not (Test-ContainerNode $Node)) { return ConvertTo-Json -InputObject $Node -Compress -Depth 50 }
+    $isObject = $Node -is [System.Collections.IDictionary]
+    $keys = if ($isObject) { @($Node.Keys) } elseif ($Node.Count -gt 0) { @(0..($Node.Count - 1)) } else { @() }
+    $children = [System.Collections.Generic.List[string]]::new()
+    $plainOnly = $true
+    foreach ($key in $keys) {
+        $child = $Node[$key]
+        if ((Test-ContainerNode $child) -or (Test-SlotSentinel $child)) { $plainOnly = $false }
+        if (Test-SlotSentinel $child) { $children.Add("{{agents:$($child.Substring($SlotSentinelPrefix.Length))}}"); continue }
+        $templateChild = Get-LayoutChild $TemplateNode $key
+        $childPath = Join-LayoutPath $Path "$key"
+        $text = Format-LayoutNode -Node $child -Template $Template -Path $childPath -HasTemplate ($HasTemplate -and $templateChild.found) -TemplateNode $templateChild.node -Depth ($Depth + 1)
+        $children.Add($(if ($isObject) { "$(ConvertTo-Json -InputObject $key -Compress): $text" } else { $text }))
+    }
+    $open, $close = if ($isObject) { '{', '}' } else { '[', ']' }
+    if ($children.Count -eq 0) { return "$open$close" }
+    $oneLine = if ($isObject) { "{ $($children -join ', ') }" } else { "[$($children -join ', ')]" }
+    $sameKindInTemplate = $HasTemplate -and $Template.spans.ContainsKey($Path) -and ($TemplateNode -is [System.Collections.IDictionary]) -eq $isObject -and (Test-ContainerNode $TemplateNode)
+    $inline = if ($sameKindInTemplate) {
+        $span = $Template.spans[$Path]
+        -not $Template.text.Substring($span[0], $span[1] - $span[0]).Contains("`n")
+    }
+    else { ($JsonIndent * $Depth).Length + $oneLine.Length -le $InlineLineLimit }
+    if ($plainOnly -and $inline) { return $oneLine }
+    $childIndent = $JsonIndent * ($Depth + 1)
+    $lines = foreach ($text in $children) { if ($text.StartsWith($PhraseMarkerStart)) { $text } else { "$childIndent$text" } }
+    return "$open`n$($lines -join ",`n")`n$($JsonIndent * $Depth)$close"
+}
+
+# The text sync writes for a document, laid out like the repo copy ($Template from Read-RepoLayout, or $null).
+function Format-LayoutJson($Document, $Template) {
+    $hasTemplate = $null -ne $Template
+    $templateDocument = if ($hasTemplate) { $Template.document } else { $null }
+    return (Format-LayoutNode -Node $Document -Template $Template -Path '' -HasTemplate $hasTemplate -TemplateNode $templateDocument -Depth 0) + "`n"
+}
+
+# The inventory: the live installed copy, else this repo's, rendered for the client.
+function Read-SyncInventory {
+    $livePath = Join-Path $ConfigDir 'skills\fresh-pc-setup\inventory.json'
+    if (Test-Path -LiteralPath $livePath) { return Read-JsonFile $livePath }
+    return Read-JsonFile (Join-Path $ToolkitDir 'inventory.json')
+}
+
+# An export is ahead in the repo when the repo copy differs from what sync would write and is newer than every live
+# file it is rebuilt from (pulled or edited in the repo, and not installed on this PC yet).
+function Test-RepoAheadExport($Export) {
+    if (-not $Export.checkAhead -or $null -eq $Export.text) { return $false }
+    $repoPath = Join-Path $Target $Export.name
+    if (-not (Test-Path -LiteralPath $repoPath)) { return $false }
+    $repoText = [IO.File]::ReadAllText($repoPath) -replace "`r`n", "`n"
+    if ($repoText -eq $Export.text) { return $false }
+    $repoTime = (Get-Item -LiteralPath $repoPath).LastWriteTimeUtc
+    $newerLive = @($Export.livePaths | Where-Object { (Test-Path -LiteralPath $_) -and (Get-Item -LiteralPath $_).LastWriteTimeUtc -ge $repoTime })
+    return $newerLive.Count -eq 0
+}
+
+# One file sync writes: its name under clients/<client>/files, the text ($null = absent on this PC, nothing written),
+# the live files it is rebuilt from, whether a newer repo copy stops the sync, and the line printed after writing it.
+function ConvertTo-ExportRecord([string]$Name, $Text, [string[]]$LivePaths, [bool]$CheckAhead, [string]$Summary) {
+    return [ordered]@{ name = $Name; text = $Text; livePaths = @($LivePaths); checkAhead = $CheckAhead; summary = $Summary }
+}
+
+# With AGENTS_INSTALL_TEST=1 (set by every test) the real config dir is never read and this repo is written only in
+# a dry run: a test that left out -ConfigDir or -RepoDir stops here.
+Assert-ScratchHome -WriteRoots @($ConfigDir) -TempDirs @()
+if ($env:AGENTS_INSTALL_TEST -eq '1' -and -not $DryRun -and (Test-PathInside $ExportRepoDir $RepoDir)) {
+    throw "AGENTS_INSTALL_TEST=1 and this run would write into this repo ($RepoDir): give -RepoDir a scratch repo, or use -DryRun"
+}
+if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw "Config dir not found: $ConfigDir" }
+Write-Output "sync $ConfigDir -> $Target$(if ($DryRun) { ' (dry run)' })"
+$ToolkitStaging = Join-Path $env:TEMP "$SelectionFolderName\sync-$Client-$PID"
+try {
+    $ToolkitDir = Expand-ToolkitTree $Client $ToolkitStaging
+    . (Join-Path $ToolkitDir 'scripts\shared.ps1')
+    . (Join-Path $RepoDir "clients\$Client\sync.ps1")
+    $exports = @(Get-ClientExport)
+}
+finally {
+    if (Test-Path -LiteralPath $ToolkitStaging) { Remove-Item -LiteralPath $ToolkitStaging -Recurse -Force -ErrorAction SilentlyContinue }
+    $stagingParent = Split-Path -Parent $ToolkitStaging
+    if ((Test-Path -LiteralPath $stagingParent) -and -not (Get-ChildItem -LiteralPath $stagingParent -Force)) { Remove-Item -LiteralPath $stagingParent -Force -ErrorAction SilentlyContinue }
+}
+$repoAhead = @($exports | Where-Object { Test-RepoAheadExport $_ } | ForEach-Object { $_.name })
+if ($repoAhead.Count -gt 0) {
+    $message = "$($repoAhead.Count) repo file(s) are newer than the live copy; run install.ps1 -Clients $Client first, or -Force to overwrite: $($repoAhead -join ', ')"
+    if (-not $Force -and -not $DryRun) { throw $message }
+    Write-Warning $message
+}
+foreach ($export in $exports) {
+    if ($null -eq $export.text) { Write-Output $export.summary; continue }
+    Write-ExportFile (Join-Path $Target $export.name) $export.text
+    if ($export.summary) { Write-Output $export.summary }
+}
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    Write-Output "--- git status (clients/$Client/files)"
+    $PSNativeCommandUseErrorActionPreference = $false
+    git -C $ExportRepoDir -c color.ui=never status --short -- "clients/$Client/files"
+}

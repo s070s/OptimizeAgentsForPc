@@ -1,0 +1,357 @@
+# OpenCode 2 steps of install.ps1 (dot-sourced per step by Invoke-ClientStep in installer/common.ps1): the OpenCode
+# Desktop check, the opencode.json merge (an OpenCode 1 config moved to the 2.x keys, permissions, MCP servers, models,
+# shell) and the secret and token reminders. Reads the shared state that common.ps1 describes: $ConfigDir,
+# $ClientTree, $ClientManifest, $Inventory, $Selection, $PcProfile, $ClientOptions.
+
+# provider/model, optionally #variant (the reasoning effort, such as low, medium, high)
+$ModelPattern = '^[^/\s#]+/[^\s#]+(#[^\s#]+)?$'
+$DesktopPackageId = 'Anomaly.OpenCode.Desktop'
+# OpenCode 1 tool permission keys and the OpenCode 2 actions that replaced them.
+$V1PermissionActions = @{ bash = 'shell'; task = 'subagent'; write = 'edit'; patch = 'edit'; multiedit = 'edit'; apply_patch = 'edit' }
+# OpenCode 1 autoupdate values and their OpenCode 2 update values.
+$V1UpdateValues = @{ 'true' = 'auto'; 'false' = 'disable'; 'notify' = 'notify' }
+# Rules an earlier version of this repo wrote that it no longer defines. An "edit" allow-all comes after the plan agent's
+# own edit deny (the last match wins) and lets the plan agent edit; an external_directory ask-all comes after
+# OpenCode's own allow rules for its folders and turns them into dialogs. Only these exact rules are removed.
+$RetiredRuleKeys = @('edit|*|allow', 'external_directory|*|ask')
+# The temp folder OpenCode shared with Claude Code before it got its own; durations.jsonl moves once from there.
+$SharedTempName = 'claude'
+$DurationsFileName = 'durations.jsonl'
+
+function Test-ClientOption {
+    $given = @(if ($ClientOptions.Model) { $ClientOptions.Model }) + @((Get-RequestedAgentModel).Values)
+    foreach ($value in $given) {
+        if ("$value" -notmatch $ModelPattern) { throw "model '$value' must look like provider/model-id or provider/model-id#variant (for example anthropic/claude-sonnet-5-5#high)" }
+    }
+}
+
+function Install-ClientApp {
+    if (-not $ClientOptions.SkipApp) { Install-OpenCodeApp }
+}
+
+function Merge-ClientConfig {
+    Install-OpenCodeConfig
+}
+
+function Complete-ClientInstall {
+    Add-MissingSecretStep
+    Add-McpTokenStep
+    Copy-SharedDuration
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        $ManualSteps.Add('install Node.js (mise use -g node@lts): the guard plugin starts its scripts with node, and without it no guard runs')
+    }
+    $ManualSteps.Add('quit OpenCode completely (the desktop app from its tray icon, and every terminal running opencode) and start it again, so the new config, plugin and skills load; OpenCode reads its config only at start')
+    $ManualSteps.Add('sign in to a model provider in OpenCode Desktop (or `opencode auth login` with the 2.x CLI), then choose the model; the sign-in is stored in OpenCode''s own data folder, never in this repo')
+}
+
+# -AgentModel searcher=provider/model,reviewer=provider/model (pwsh -File passes "a,b" as one string)
+function Get-RequestedAgentModel {
+    $requested = [ordered]@{}
+    foreach ($pair in @($ClientOptions.AgentModel | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        $name, $value = $pair -split '=', 2
+        $requested[$name.Trim()] = "$value".Trim()
+    }
+    return $requested
+}
+
+# The CLI OpenCode Desktop ships next to itself (per-user install under %LOCALAPPDATA%\Programs).
+function Get-DesktopCliPath {
+    return Join-Path $env:LOCALAPPDATA 'Programs\@opencodedesktop\resources\opencode-cli.exe'
+}
+
+# "opencode v2.0.29" or "1.19.5" -> the version number; '' when the program prints none.
+function Get-OpenCodeVersion([string]$Program) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $text = "$(& $Program --version 2>$null | Select-Object -First 1)".Trim()
+    return ($text -replace '^opencode\s+', '' -replace '^v', '')
+}
+
+# OpenCode Desktop (OpenCode 2, with its own CLI), from winget: this repo's config uses the 2.x schema. An OpenCode 1
+# CLI from npm (opencode-ai) rejects it; it is reported, never removed (that is the user's call).
+function Install-OpenCodeApp {
+    Write-Output '--- OpenCode'
+    $desktopCli = Get-DesktopCliPath
+    if (Test-Path -LiteralPath $desktopCli) {
+        Write-Output "present: OpenCode Desktop (CLI $(Get-OpenCodeVersion $desktopCli))"
+    }
+    elseif ($DryRun) {
+        Write-Output "dry-run: winget install -e --id $DesktopPackageId"
+    }
+    elseif (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        $ManualSteps.Add("install OpenCode Desktop (https://opencode.ai/download, or winget install -e --id $DesktopPackageId once winget is available)")
+    }
+    else {
+        Assert-NotTestInstall 'the OpenCode Desktop step'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $output = & winget install -e --id $DesktopPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
+        if ($LASTEXITCODE -eq 0) { Write-Output "done: winget install $DesktopPackageId" }
+        else {
+            $text = ($output -join ' ')
+            $Issues.Add("OpenCode Desktop install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+        }
+    }
+    $onPath = Get-Command opencode -ErrorAction SilentlyContinue
+    if (-not $onPath) { return }
+    $version = Get-OpenCodeVersion $onPath.Source
+    Write-Output "present: opencode $version ($($onPath.Source))"
+    if ($version -match '^1\.') {
+        $ManualSteps.Add("the opencode on PATH ($($onPath.Source)) is OpenCode $version, which rejects this repo's OpenCode 2 config: remove it (npm uninstall -g opencode-ai) and use OpenCode Desktop, or for a terminal install the 2.x CLI (winget install -e --id Anomaly.OpenCode)")
+    }
+}
+
+function ConvertTo-PermissionRule([string]$Action, [string]$Resource, [string]$Effect) {
+    return [ordered]@{ action = $Action; resource = $Resource; effect = $Effect }
+}
+
+# What a rule is about (its action and resource), and the whole rule (with its effect).
+function Get-RuleTarget($Rule) {
+    if ($Rule -isnot [System.Collections.IDictionary]) { return "$Rule" }
+    return "$($Rule['action'])|$($Rule['resource'])"
+}
+
+function Get-RuleKey($Rule) {
+    if ($Rule -isnot [System.Collections.IDictionary]) { return "$Rule" }
+    return "$(Get-RuleTarget $Rule)|$($Rule['effect'])"
+}
+
+# An OpenCode 1 "permission" object as OpenCode 2 rules, in its own order: a tool's single value becomes a "*" rule, a
+# pattern map one rule per pattern; bash, task, write and patch become shell, subagent and edit.
+function ConvertFrom-V1Permission($Permission) {
+    $rules = [System.Collections.Generic.List[object]]::new()
+    if ($Permission -is [string]) { $rules.Add((ConvertTo-PermissionRule -Action '*' -Resource '*' -Effect $Permission)); return , $rules }
+    if ($Permission -isnot [System.Collections.IDictionary]) { return , $rules }
+    foreach ($tool in @($Permission.Keys)) {
+        $action = if ($V1PermissionActions.ContainsKey($tool)) { $V1PermissionActions[$tool] } else { $tool }
+        $value = $Permission[$tool]
+        if ($value -is [System.Collections.IDictionary]) {
+            foreach ($pattern in @($value.Keys)) { $rules.Add((ConvertTo-PermissionRule -Action $action -Resource $pattern -Effect "$($value[$pattern])")) }
+        }
+        else { $rules.Add((ConvertTo-PermissionRule -Action $action -Resource '*' -Effect "$value")) }
+    }
+    return , $rules
+}
+
+# OpenCode combines rules in order and the last match wins: the repo's rules come first (its "*" defaults first of all),
+# then the PC's own rules for actions and resources the repo has no rule for, so such a rule still beats the repo's.
+# For an action and resource both have a rule for, the repo's rule is the one kept (as OpenCode 1 set-ups merged it).
+function Merge-PermissionRule($Existing, $Incoming) {
+    $merged = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($rule in @($Incoming)) { if ($seen.Add((Get-RuleTarget $rule))) { $merged.Add($rule) } }
+    foreach ($rule in @($Existing | Where-Object { $null -ne $_ })) {
+        if ((Get-RuleKey $rule) -in $RetiredRuleKeys) { continue }
+        if ($seen.Add((Get-RuleTarget $rule))) { $merged.Add($rule) }
+    }
+    return , $merged
+}
+
+# An OpenCode 1 mcp server entry as OpenCode 2 writes it: "enabled" becomes its inverse "disabled", a number "timeout"
+# applies to both the tool catalog and each call.
+function ConvertFrom-V1McpServer($Server) {
+    if ($Server -isnot [System.Collections.IDictionary]) { return $Server }
+    $entry = [ordered]@{}
+    foreach ($key in @($Server.Keys)) {
+        switch ($key) {
+            'enabled' { $entry['disabled'] = -not [bool]$Server[$key] }
+            'timeout' {
+                $entry['timeout'] = if ($Server[$key] -is [System.Collections.IDictionary]) { $Server[$key] } else { [ordered]@{ catalog = $Server[$key]; execution = $Server[$key] } }
+            }
+            default { $entry[$key] = $Server[$key] }
+        }
+    }
+    return $entry
+}
+
+# OpenCode 2 keeps servers under mcp.servers; OpenCode 1 kept them directly under mcp.
+function Get-McpServerMap($Mcp) {
+    if ($Mcp -isnot [System.Collections.IDictionary]) { return [ordered]@{} }
+    if ($Mcp.Contains('servers') -and $Mcp['servers'] -is [System.Collections.IDictionary]) { return $Mcp['servers'] }
+    $servers = [ordered]@{}
+    foreach ($name in @($Mcp.Keys | Where-Object { $_ -notin @('servers', 'timeout') })) { $servers[$name] = ConvertFrom-V1McpServer $Mcp[$name] }
+    return $servers
+}
+
+# The repo's server definitions replace this PC's; its own servers stay, and so does its disabled choice for a server it
+# already has. An inventory server left out of this PC's choice goes, even if an earlier run added it.
+function Merge-McpConfig($Existing, $Incoming) {
+    $existingServers = Get-McpServerMap $Existing
+    $incomingServers = if ($Incoming -is [System.Collections.IDictionary] -and $Incoming.Contains('servers')) { $Incoming['servers'] } else { [ordered]@{} }
+    $servers = Merge-Dictionary $existingServers ([ordered]@{})
+    foreach ($name in @($incomingServers.Keys)) {
+        $entry = Merge-Dictionary $incomingServers[$name] ([ordered]@{})
+        $existingEntry = if ($servers.Contains($name)) { $servers[$name] } else { $null }
+        if ($existingEntry -is [System.Collections.IDictionary] -and $existingEntry.Contains('disabled')) { $entry['disabled'] = $existingEntry['disabled'] }
+        $servers[$name] = $entry
+    }
+    $inventoryServerIds = @($(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) | ForEach-Object { $_['id'] })
+    foreach ($name in @($servers.Keys)) {
+        if ($name -in $inventoryServerIds -and $name -notin $Selection.mcpIds) { $servers.Remove($name) }
+    }
+    $merged = [ordered]@{}
+    if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains('timeout') -and $Existing['timeout'] -is [System.Collections.IDictionary]) { $merged['timeout'] = $Existing['timeout'] }
+    if ($Incoming -is [System.Collections.IDictionary]) { foreach ($key in @($Incoming.Keys | Where-Object { $_ -ne 'servers' })) { $merged[$key] = $Incoming[$key] } }
+    $merged['servers'] = $servers
+    return $merged
+}
+
+# Per agent: the PC's keys stay (its model), the repo wins per key it defines.
+function Merge-AgentSetting($Existing, $Incoming) {
+    $merged = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($name in @($Incoming.Keys)) {
+        $existingAgent = if ($merged.Contains($name)) { $merged[$name] } else { $null }
+        $merged[$name] = Merge-Dictionary $existingAgent $Incoming[$name]
+    }
+    return $merged
+}
+
+# The keys an OpenCode 1 set-up wrote, moved to their OpenCode 2 names: autoupdate -> update, permission -> permissions
+# (after the PC's 2.x rules), each agent's model and variant -> agents.<name>.model as provider/model#variant, a flat
+# mcp map -> mcp.servers. Other OpenCode 1 keys stay: OpenCode 2 still reads them.
+function ConvertFrom-V1Config($Config) {
+    if ($Config.Contains('autoupdate')) {
+        $value = "$($Config['autoupdate'])".ToLowerInvariant()
+        if (-not $Config.Contains('update') -and $V1UpdateValues.ContainsKey($value)) { $Config['update'] = $V1UpdateValues[$value] }
+        $Config.Remove('autoupdate')
+    }
+    if ($Config.Contains('permission')) {
+        $rules = [System.Collections.Generic.List[object]]::new()
+        foreach ($rule in @($(if ($Config.Contains('permissions')) { $Config['permissions'] }) | Where-Object { $null -ne $_ })) { $rules.Add($rule) }
+        foreach ($rule in (ConvertFrom-V1Permission $Config['permission'])) { $rules.Add($rule) }
+        $Config['permissions'] = $rules
+        $Config.Remove('permission')
+    }
+    if ($Config.Contains('agent') -and $Config['agent'] -is [System.Collections.IDictionary]) {
+        if (-not $Config.Contains('agents') -or $Config['agents'] -isnot [System.Collections.IDictionary]) { $Config['agents'] = [ordered]@{} }
+        $agents = Merge-Dictionary $Config['agent'] ([ordered]@{})
+        foreach ($name in @($agents.Keys)) {
+            $agent = $agents[$name]
+            if ($agent -isnot [System.Collections.IDictionary] -or -not $agent.Contains('model')) { continue }
+            $model = "$($agent['model'])"
+            if ($agent.Contains('variant') -and "$($agent['variant'])" -and $model -notmatch '#') { $model = "$model#$($agent['variant'])" }
+            $target = if ($Config['agents'].Contains($name)) { Merge-Dictionary $Config['agents'][$name] ([ordered]@{}) } else { [ordered]@{} }
+            if (-not $target.Contains('model')) { $target['model'] = $model }
+            $Config['agents'][$name] = $target
+            $rest = Merge-Dictionary $agent ([ordered]@{})
+            $rest.Remove('model')
+            $rest.Remove('variant')
+            if ($rest.Count -eq 0) { $agents.Remove($name) } else { $agents[$name] = $rest }
+        }
+        if ($agents.Count -eq 0) { $Config.Remove('agent') } else { $Config['agent'] = $agents }
+        if ($Config['agents'].Count -eq 0) { $Config.Remove('agents') }
+    }
+    if ($Config.Contains('mcp') -and $Config['mcp'] -is [System.Collections.IDictionary] -and -not $Config['mcp'].Contains('servers')) {
+        $Config['mcp'] = Merge-McpConfig $Config['mcp'] ([ordered]@{ servers = [ordered]@{} })
+    }
+    return $Config
+}
+
+# Existing keys stay; the repo wins per key it defines; permissions, mcp, agents and instructions merge as the functions say.
+function Merge-OpenCodeConfig($Existing, $Incoming) {
+    $merged = ConvertFrom-V1Config (Merge-Dictionary $Existing ([ordered]@{}))
+    foreach ($key in @($Incoming.Keys)) {
+        $existingValue = if ($merged.Contains($key)) { $merged[$key] } else { $null }
+        switch ($key) {
+            'permissions' { $merged[$key] = Merge-PermissionRule $existingValue $Incoming[$key] }
+            'mcp' { $merged[$key] = Merge-McpConfig $existingValue $Incoming[$key] }
+            'agents' { $merged[$key] = Merge-AgentSetting $existingValue $Incoming[$key] }
+            'instructions' { $merged[$key] = Merge-UniqueList $existingValue $Incoming[$key] }
+            default { $merged[$key] = $Incoming[$key] }
+        }
+    }
+    if ($merged.Contains('permissions') -and -not $Incoming.Contains('permissions')) { $merged['permissions'] = Merge-PermissionRule $merged['permissions'] @() }
+    if (-not $Incoming.Contains('mcp') -and $merged.Contains('mcp')) { $merged['mcp'] = Merge-McpConfig $merged['mcp'] ([ordered]@{}) }
+    return $merged
+}
+
+# The shell tool runs Git Bash, which the rules, skills and the pre-bash guard assume (OpenCode 2's own default on
+# Windows is Windows PowerShell 5.1). A shell this PC chose itself stays.
+function Add-ShellSetting($Config) {
+    if ($Config.Contains('shell') -and "$($Config['shell'])") { return }
+    if ($PcProfile.gitBash) { $Config['shell'] = $PcProfile.gitBash; return }
+    $ManualSteps.Add('Git Bash was not found, so OpenCode''s shell tool stays on Windows PowerShell 5.1: install Git for Windows and run install.ps1 -Clients opencode again (the rules and the pre-bash guard expect Git Bash)')
+}
+
+# -Model and -AgentModel are explicit requests, so they replace what the PC has.
+function Add-ModelSetting($Config) {
+    if ($ClientOptions.Model) { $Config['model'] = $ClientOptions.Model }
+    $requestedAgentModel = Get-RequestedAgentModel
+    if ($requestedAgentModel.Count -eq 0) { return }
+    if (-not $Config.Contains('agents') -or $Config['agents'] -isnot [System.Collections.IDictionary]) { $Config['agents'] = [ordered]@{} }
+    foreach ($agentName in @($requestedAgentModel.Keys)) {
+        $agent = if ($Config['agents'].Contains($agentName)) { Merge-Dictionary $Config['agents'][$agentName] ([ordered]@{}) } else { [ordered]@{} }
+        $agent['model'] = $requestedAgentModel[$agentName]
+        $Config['agents'][$agentName] = $agent
+    }
+}
+
+function Install-OpenCodeConfig {
+    Write-Output '--- opencode.json'
+    $incomingPath = Join-Path $ClientTree 'opencode.json'
+    if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: opencode.json'; return }
+    $incoming = ConvertFrom-PortableNode (Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    $targetPath = Join-Path $ConfigDir 'opencode.json'
+    $live = Read-LiveJson $targetPath 'opencode.json'
+    if (-not $live) { return }
+    if (Test-Path -LiteralPath (Join-Path $ConfigDir 'opencode.jsonc')) {
+        $ManualSteps.Add('opencode.jsonc exists next to opencode.json: OpenCode merges both files; check the two do not contradict each other')
+    }
+    $merged = Merge-OpenCodeConfig $live.document $incoming
+    Add-ShellSetting $merged
+    Add-ModelSetting $merged
+    if (-not $merged.Contains('model')) {
+        $ManualSteps.Add('choose the model in OpenCode Desktop or set it in opencode.json ("model": "provider/model-id"); the repo leaves it to you because providers differ per PC; set agents.searcher.model, agents.implementer.model and agents.reviewer.model the same way, as "provider/model#variant" (see README)')
+    }
+    Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label 'opencode.json'
+}
+
+# A step for each secret env value sync.ps1 left out of the repo (names in opencode.meta.json) that this PC has not set
+# yet, as an environment variable, and for each secret config value it left out. Only names are printed, never values.
+function Add-MissingSecretStep {
+    $meta = Read-JsonFile (Join-Path $ClientTree 'opencode.meta.json')
+    if (-not $meta) { return }
+    foreach ($name in @($meta['secretEnvKeys'] | Where-Object { $_ })) {
+        if (Test-EnvValueSet $name) { continue }
+        $ManualSteps.Add("set the user environment variable `"$name`"; sync.ps1 keeps secret values out of the repo")
+    }
+    $configPath = Join-Path $ConfigDir 'opencode.json'
+    # A dry run wrote nothing: the config as the merge would leave it is not on disk, so the PC's present one is read.
+    $config = if (Test-Path -LiteralPath $configPath) { Read-JsonFile $configPath } else { $null }
+    foreach ($dottedPath in @($meta['secretConfigKeys'] | Where-Object { $_ })) {
+        if (Test-ConfigPathSet $config $dottedPath) { continue }
+        $ManualSteps.Add("set `"$dottedPath`" in opencode.json (best as a {env:NAME} reference to a user environment variable); sync.ps1 keeps secret values out of the repo")
+    }
+}
+
+# True when the dotted path (mcp.servers.github.headers.Authorization) names a value in a parsed config.
+function Test-ConfigPathSet($Config, [string]$DottedPath) {
+    $node = $Config
+    foreach ($part in $DottedPath -split '\.') {
+        if ($node -isnot [System.Collections.IDictionary] -or -not $node.Contains($part)) { return $false }
+        $node = $node[$part]
+    }
+    return $true
+}
+
+# The github MCP server reads its token from this variable; only a PC that chose that server needs it.
+function Add-McpTokenStep {
+    if ('github' -notin $Selection.mcpIds) { return }
+    if (-not (Test-EnvValueSet 'GITHUB_MCP_TOKEN')) {
+        $ManualSteps.Add('to use the github MCP server set the user environment variable GITHUB_MCP_TOKEN (a GitHub token of yours) and set "disabled": false for mcp.servers.github in a project''s opencode.json; gh covers GitHub without it')
+    }
+}
+
+# Once OpenCode has a temp folder of its own (task T7 renames it in the manifest), the measured step durations move
+# with it: durations.jsonl is copied once from the folder it shared with Claude Code. While the manifest still names
+# the shared folder this does nothing.
+function Copy-SharedDuration {
+    $ownTemp = Get-ClientTempDir $ClientManifest
+    if ($ClientManifest['install']['tempName'] -eq $SharedTempName) { return }
+    $source = Join-Path $env:TEMP "$SharedTempName\$DurationsFileName"
+    $target = Join-Path $ownTemp $DurationsFileName
+    if ((Test-Path -LiteralPath $target) -or -not (Test-Path -LiteralPath $source)) { return }
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Force $ownTemp | Out-Null
+        Copy-Item -LiteralPath $source -Destination $target
+    }
+    Write-Change 'created' "$target (copied once from $source)"
+}
