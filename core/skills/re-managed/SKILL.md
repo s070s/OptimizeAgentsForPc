@@ -1,0 +1,24 @@
+---
+name: re-managed
+description: "RE: .NET, Java/Android, JS/Electron/WASM, web APIs."
+---
+
+# Reverse engineering: managed code, web and protocols
+
+Scope, guardrails and evidence rules: skill `re-start`. Decompiled output goes to `<temp>/re/<target>/src/`; read it with `rg` and single files.
+
+| Target | Tool | Command |
+|---|---|---|
+| .NET assembly | ILSpy command line | `ilspycmd -p -o <out> <assembly>` (install: `dotnet tool install -g ilspycmd`) |
+| Java JAR, Android APK | jadx | `jadx -d <out> <file>` |
+| Android resources and manifest | apktool | `apktool d <apk> -o <out>` |
+| Electron app | asar unpack | `npx --yes @electron/asar extract <app.asar> <out>` (ask before the first `npx` download) |
+| JavaScript bundle | source maps first (`*.map` next to the bundle), then a formatter (`npx --yes prettier <file>`) |
+| WASM | WABT | `wasm2wat <file> -o <out>.wat` |
+| Web API, own app's traffic | mitmproxy, browser dev tools HAR | capture in `re-dynamic` |
+
+Steps:
+1. Decompile, then run `extract_endpoints.py <out>` (skill `re-triage`) for URLs, API paths and crypto use.
+2. Map the feature surface: entry points, UI screens or routes, data models (classes, JSON shapes, database schema), settings and file formats. One finding each, with label and source file.
+3. APIs: record each call as method, path, request and response shape, auth type (never the secret value), errors seen. Prefer the app's own schema files (OpenAPI, protobuf, GraphQL) when they ship with it.
+4. Obfuscated names: keep a rename table like `re-native` and mark meanings `inferred` until a caller or string confirms them.
