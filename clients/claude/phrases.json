@@ -29,7 +29,6 @@
     "model: haiku",
     "effort: low"
   ],
-  "script-heavy-mjs-1": "  const candidates = [gitBash, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];",
   "skills-index-1": "",
   "automation-pacing-1": "Claude in Chrome, my own sign-ins) or the Claude Desktop built-in browser",
   "code-health-1": "${CLAUDE_SKILL_DIR}",
@@ -74,22 +73,9 @@
     "    { \"id\": \"unity@claude-plugins-official\", \"tier\": \"optional\", \"enabled\": false, \"groups\": [\"gamedev\"], \"why\": \"Unity game development (31 skills: enable per Unity project)\" },",
     "    { \"id\": \"github@claude-plugins-official\", \"tier\": \"optional\", \"enabled\": false, \"groups\": [\"devops\"], \"why\": \"GitHub MCP server; stays disabled (needs a token), gh covers GitHub\" }"
   ],
-  "fresh-pc-setup-inventory-ps1-1": [
-    "# Items are named by id; plugins by their short name (superpowers for superpowers@claude-plugins-official).",
-    "function Get-PluginName([string]$PluginId) {",
-    "    return $PluginId.Split('@')[0]",
-    "}",
-    ""
-  ],
-  "fresh-pc-setup-inventory-ps1-2": "    return @(@($Inventory['tools']) + @($Inventory['plugins']))",
-  "fresh-pc-setup-inventory-ps1-3": "    foreach ($item in Get-InventoryItem $Inventory) { $itemsByName[(Get-PluginName $item['id'])] = $item }",
-  "fresh-pc-setup-inventory-ps1-4": "        $entries.Add([ordered]@{ name = Get-PluginName $item['id']; text = $item['why'] })",
-  "fresh-pc-setup-inventory-ps1-5": "    foreach ($item in $items) { $itemsByName[(Get-PluginName $item['id'])] = $item }",
-  "fresh-pc-setup-inventory-ps1-6": "        foreach ($member in $members) { $pending.Enqueue((Get-PluginName $member['id'])) }",
-  "fresh-pc-setup-inventory-ps1-7": "    return @($items | ForEach-Object { Get-PluginName $_['id'] } | Where-Object { $chosen.Contains($_) })",
+  "fresh-pc-setup-inventory-ps1-1": "# Items are named by id; plugins by their short name (superpowers for superpowers@claude-plugins-official).",
   "fresh-pc-setup-setup-ps1-1": "    groups or tools; without it, the optional tools this PC chose (pc-profile.json in the Claude config dir, written by",
   "fresh-pc-setup-setup-ps1-2": "$ConfigDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }",
-  "fresh-pc-setup-setup-ps1-3": "    $knownNames = @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] })",
   "fresh-pc-setup-setup-ps1-4": "# MCP servers are added per project (-s local) when first needed, never here.",
   "fresh-pc-setup-shared-ps1-1": [
     "",
@@ -121,7 +107,6 @@
     "`.claude/launch.json` or the preview tools, never a shell, and stop them by PID when done."
   ],
   "optimize-performance-2": "${CLAUDE_SKILL_DIR}",
-  "optimize-performance-plan-mjs-1": "  const inventoryById = new Map([...inventory.tools, ...inventory.plugins].map(item => [item.id, item]));",
   "owner-report-1": "AskUserQuestion tool",
   "owner-report-2": [
     "6. **Longer packs** (more than 5 decisions, a handover, an audit, anything longer than one screen): publish an",

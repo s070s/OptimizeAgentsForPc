@@ -511,7 +511,7 @@ function main() {
   }
   const roles = requestedRoles ? knownRoles.filter(role => requestedRoles.includes(role)) : knownRoles;
   const inventory = readJson(INVENTORY_PATH);
-{{agents:optimize-performance-plan-mjs-1}}
+  const inventoryById = new Map([...inventory.tools, ...(inventory.plugins ?? []), ...(inventory.mcp ?? [])].map(item => [item.id, item]));
   const selection = lib.readPcProfile()?.selection || {};
   const chosen = new Set([...(selection.chosen || []), ...(selection.optional || [])]);
   const files = projectFiles(projectDir);

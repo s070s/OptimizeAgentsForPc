@@ -19,8 +19,34 @@ const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
 // Rendered files that intentionally differ from the golden tree: installed path -> { sha256, reason }.
 const ACCEPTED_DIFFERENCES = {
-  claude: {},
-  opencode: {},
+  claude: {
+    'scripts/heavy.mjs': {
+      sha256: '5547faa94b9738dda8e2cb4157a107423cdd70a9a4fa3f58b93c9ded5563cdd2',
+      reason: 'one body for both clients: Git Bash is also looked up in OPENCODE_GIT_BASH_PATH (the OpenCode list)',
+    },
+    'skills/fresh-pc-setup/scripts/inventory.ps1': {
+      sha256: '7a789ab614bba784bab6130608206c5bff1473489b997c138317da0df6973be2',
+      reason: 'one body for both clients: Get-InventoryItem returns tools, plugins and mcp items, whichever the inventory has',
+    },
+    'skills/optimize-performance/scripts/plan.mjs': {
+      sha256: 'e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c',
+      reason: 'one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has',
+    },
+  },
+  opencode: {
+    'skills/fresh-pc-setup/scripts/inventory.ps1': {
+      sha256: '1d6b70350452ff22471f74cfcc24b0012c79ba240aa2781ad3dc89ba9ef2d415',
+      reason: 'one body for both clients: names go through Claude\'s Get-PluginName, which returns an id without "@" unchanged',
+    },
+    'skills/fresh-pc-setup/scripts/setup.ps1': {
+      sha256: 'c2bda01422e347439393493cd4edb7c40ff8a41f6d7c24464bc3750a2a541785',
+      reason: 'one body for both clients: the known names go through Get-PluginName, as in the Claude copy',
+    },
+    'skills/optimize-performance/scripts/plan.mjs': {
+      sha256: 'e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c',
+      reason: 'one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has',
+    },
+  },
 };
 
 let scratchDir;

@@ -74,7 +74,7 @@ function Get-RequestedName {
     $pcProfile = Get-Content -LiteralPath $PcProfilePath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
     if (-not $pcProfile.Contains('selection')) { return @() }
     # Names dropped from the inventory since the choice was recorded are ignored.
-{{agents:fresh-pc-setup-setup-ps1-3}}
+    $knownNames = @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] })
     return @($pcProfile['selection']['optional'] | Where-Object { $_ -in $knownNames })
 }
 
