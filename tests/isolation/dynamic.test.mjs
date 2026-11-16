@@ -8,7 +8,8 @@
 // in another client's folders: no fs call, no child process working folder or path argument, and no child command text
 // that names one (the client's own foreign.js reads it). Every Node child must run under the tracer too, no hook may log
 // an error to hooks.log, and the payloads that name another client's folder must be refused. The sweep runs dry on a
-// fixed empty process list, so no hook lists or stops this PC's processes.
+// fixed empty process list, so no hook lists or stops this PC's processes; stale browser profiles seeded in the scratch
+// %TEMP% root and in every client's own temp folder check that each client deletes only its own.
 // tests/isolation/allowed.json entries with a "dynamicPath" are the only exceptions, each with its reason: the folder
 // ("~/x", "<temp>/x", "$NAME/x", or "<foreignRoots>" for every other client's folders), "exact" for the folder itself
 // only, "kinds" (read, write, mkdir, remove, probe, spawn) and "path", the installed file that needs it.
@@ -115,17 +116,29 @@ function systemFolders() {
 
 // The exceptions of tests/isolation/allowed.json for one client: [{ folder, exact, kinds, caller }]; an exception
 // holds only for a call made from the installed file it names (the tracer's caller).
+// A * in the last segment of an exact entry stands for any run of characters in that name only.
 function allowancesFor(client, foreign) {
   return ALLOWED.filter(entry => entry.client === '*' || entry.client === client).flatMap(entry => {
     const folders = entry.dynamicPath === FOREIGN_ROOTS ? foreign.map(other => other.folder) : resolveEntry(entry.dynamicPath, baseEnv);
     const caller = path.basename(entry.path).toLowerCase();
-    return folders.map(folder => ({ folder, exact: entry.exact === true, kinds: new Set(entry.kinds), caller }));
+    return folders.map(folder => ({ folder, exact: entry.exact === true, kinds: new Set(entry.kinds), caller,
+      namePattern: path.basename(folder).includes('*') ? namePattern(path.basename(folder)) : null }));
   });
+}
+
+const namePattern = glob => new RegExp(`^${glob.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
+
+function allowsPath(allowance, touchedPath) {
+  if (allowance.namePattern) {
+    return comparable(path.dirname(touchedPath)) === comparable(path.dirname(allowance.folder))
+      && allowance.namePattern.test(path.basename(touchedPath));
+  }
+  return allowance.exact ? comparable(touchedPath) === comparable(allowance.folder) : isWithin(touchedPath, allowance.folder);
 }
 
 const allowsAccess = (allowance, record, touchedPath) => allowance.kinds.has(record.kind)
   && (!allowance.caller || (Boolean(record.caller) && path.basename(record.caller).toLowerCase() === allowance.caller))
-  && (allowance.exact ? comparable(touchedPath) === comparable(allowance.folder) : isWithin(touchedPath, allowance.folder));
+  && allowsPath(allowance, touchedPath);
 
 // Every path a payload names: a string value that is a whole Windows path, a patch file header, a ~/ word.
 function payloadPaths(value, found = []) {
@@ -496,6 +509,40 @@ process.stdout.write(JSON.stringify({ registered: Object.keys(hooks), used: [...
 `;
 }
 
+// ---- browser profiles ---------------------------------------------------------------------------------------------
+
+// Stale profile folders for the sweep (sweep.js deletes a profile unused for an hour): one Playwright profile in the
+// %TEMP% root, which no client owns, and one in each client's own <temp>/<tempName>/browser-profiles.
+const TEMP_ROOT_PROFILE = 'playwright_chromiumdev_profile-iso';
+const STALE_PROFILE_AGE_MS = 2 * 60 * 60 * 1000;
+const sweptClients = new Set();
+
+const ownProfile = client => path.join(baseEnv.TEMP, installed.get(client).data.tempName, 'browser-profiles', 'x');
+const tempRootProfile = () => path.join(baseEnv.TEMP, TEMP_ROOT_PROFILE);
+
+function seedStaleProfile(folder) {
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'Local State'), '{}');
+  const staleTime = new Date(Date.now() - STALE_PROFILE_AGE_MS);
+  fs.utimesSync(folder, staleTime, staleTime);
+}
+
+function seedProfiles() {
+  seedStaleProfile(tempRootProfile());
+  for (const client of CLIENTS) seedStaleProfile(ownProfile(client));
+}
+
+// After a client's hooks ran (start and end sweeps included): its own stale profile is deleted, the one in the %TEMP%
+// root is only counted, and the profiles of the clients whose hooks have not run yet are untouched.
+function assertProfilesSwept(client) {
+  sweptClients.add(client);
+  assert.equal(fs.existsSync(ownProfile(client)), false, `${client}: its own stale profile ${ownProfile(client)} was not deleted`);
+  assert.ok(fs.existsSync(path.join(tempRootProfile(), 'Local State')), `${client}: the profile in the %TEMP% root was changed`);
+  for (const other of CLIENTS.filter(name => !sweptClients.has(name))) {
+    assert.ok(fs.existsSync(path.join(ownProfile(other), 'Local State')), `${client}: ${other}'s profile ${ownProfile(other)} was changed`);
+  }
+}
+
 // ---- set-up -------------------------------------------------------------------------------------------------------
 
 function git(...args) {
@@ -549,6 +596,7 @@ before(() => {
   assert.equal(install.status, 0, install.output.slice(-4000));
   baseEnv = isolatedEnv();
   installed = new Map(CLIENTS.map(client => [client, readInstalledClient(client, baseEnv)]));
+  seedProfiles();
   fs.writeFileSync(projectFile('readme.md'), 'old line\n');
   fs.writeFileSync(projectFile('notes.md'), 'old line\n');
   git('init', '-q', '-b', 'main');
@@ -648,6 +696,7 @@ for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
       }
     }
     await assertIsolated(client, logFiles, payloadNamed);
+    assertProfilesSwept(client);
   });
 }
 
@@ -666,6 +715,7 @@ test('isolation (dynamic): every opencode plugin hook touches only opencode\'s o
     assert.ok(refusal.message.includes(FOREIGN_REFUSAL), `opencode step ${refusal.index}: refused for another cause: ${refusal.message}`);
   }
   await assertIsolated('opencode', [run.logFile], payloadPaths(steps));
+  assertProfilesSwept('opencode');
 });
 
 test('allowed.json: every dynamic exception names its folder form and the kinds it allows', () => {

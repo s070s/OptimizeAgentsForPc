@@ -25,6 +25,14 @@
     "dynamicPath": "<temp>",
     "exact": true,
     "kinds": ["read"],
-    "reason": "the sweep lists the names in the %TEMP% root to find Playwright and Lighthouse temp profiles, which no client owns; it never enters another client's temp folder (sweep scope by owner is T8's)"
+    "reason": "the sweep lists the names in the %TEMP% root to find the Playwright, Lighthouse and headless Chrome profile folders tooling leaves there, which no client owns, so it can count the stale ones; it never enters another client's temp folder"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/sweep.js",
+    "dynamicPath": "<temp>/playwright_chromiumdev_profile-*",
+    "exact": true,
+    "kinds": ["probe"],
+    "reason": "the sweep reads the age (stat) of each Playwright profile folder in the %TEMP% root to count the stale ones; it never reads, enters or deletes them, since no client owns them"
   }
 ]
