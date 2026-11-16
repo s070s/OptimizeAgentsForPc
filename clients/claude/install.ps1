@@ -206,6 +206,7 @@ function Install-Plugin {
 
 function Invoke-PluginCommand([string[]]$Arguments, [string]$Label) {
     if ($DryRun) { Write-Output "dry-run: claude $($Arguments -join ' ')"; return }
+    Assert-NotTestInstall 'the plugin step'
     $PSNativeCommandUseErrorActionPreference = $false
     $output = & claude @Arguments 2>&1
     if ($LASTEXITCODE -eq 0) { Write-Output "done: $Label"; return }

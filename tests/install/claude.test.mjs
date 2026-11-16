@@ -165,6 +165,16 @@ test('install claude writes the PC values into settings.json env and only the ch
   assert.ok(!essentialOnly.includes('superpowers@claude-plugins-official'), 'an optional plugin nobody chose stays out');
 });
 
+// A real plugin install would change the user's real Claude Code: the test flag refuses it (the fake claude lists
+// no plugins, so the step would install the essential ones).
+test('with AGENTS_INSTALL_TEST=1 a real plugin step is refused', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'guard-plugins');
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipToolkit'], { keepSteps: true });
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /AGENTS_INSTALL_TEST=1: the plugin step installs programs on this PC/);
+  assert.doesNotMatch(result.output, /done: install /);
+});
+
 // The plugin step (skipped by the other tests) must find its shared helpers. -DryRun writes nothing; the fake
 // `claude` first on PATH answers the list calls with empty JSON.
 test('install claude: the plugin step runs (dry run, fake claude)', { skip: noPwsh }, () => {

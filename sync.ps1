@@ -279,6 +279,12 @@ function ConvertTo-ExportRecord([string]$Name, $Text, [string[]]$LivePaths, [boo
     return [ordered]@{ name = $Name; text = $Text; livePaths = @($LivePaths); checkAhead = $CheckAhead; summary = $Summary }
 }
 
+# With AGENTS_INSTALL_TEST=1 (set by every test) the real config dir is never read and this repo is written only in
+# a dry run: a test that left out -ConfigDir or -RepoDir stops here.
+Assert-ScratchHome -WriteRoots @($ConfigDir) -TempDirs @()
+if ($env:AGENTS_INSTALL_TEST -eq '1' -and -not $DryRun -and (Test-PathInside $ExportRepoDir $RepoDir)) {
+    throw "AGENTS_INSTALL_TEST=1 and this run would write into this repo ($RepoDir): give -RepoDir a scratch repo, or use -DryRun"
+}
 if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw "Config dir not found: $ConfigDir" }
 Write-Output "sync $ConfigDir -> $Target$(if ($DryRun) { ' (dry run)' })"
 $ToolkitStaging = Join-Path $env:TEMP "$SelectionFolderName\sync-$Client-$PID"

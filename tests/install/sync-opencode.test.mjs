@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { openCodeShellAsks } from '../../tools/generators.mjs';
 import { REPO_DIR, SCRIPT_TIMEOUT_MS, SYNC, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
@@ -317,6 +318,26 @@ test('sync opencode: -DryRun lists what it would write and writes nothing', { sk
 function repoStatus() {
   return spawnSync('git', ['-C', REPO_DIR, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS }).stdout;
 }
+
+test('with AGENTS_INSTALL_TEST=1 sync refuses to write into this repo without -DryRun', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeLive(scratch, 'opencode.json', { update: 'notify' });
+  const statusBefore = repoStatus();
+  const result = runSync(scratch, [], REPO_DIR);
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /AGENTS_INSTALL_TEST=1 and this run would write into this repo/);
+  assert.equal(repoStatus(), statusBefore, 'the repo must stay unchanged');
+});
+
+test('with AGENTS_INSTALL_TEST=1 sync refuses the real user\'s config dir, even for a dry run', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  // os.homedir() is this user's real profile; the folder does not exist and must not be created
+  const realConfigDir = path.join(os.homedir(), '.config', 'opencode', 't9-sync-guard-probe-nonexistent');
+  const result = runSync(scratch, ['-DryRun', '-ConfigDir', realConfigDir]);
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /AGENTS_INSTALL_TEST=1 and this run would touch the real user's folders/);
+  assert.ok(!fs.existsSync(realConfigDir));
+});
 
 test('sync opencode -DryRun against this repo lists its plan and changes nothing in the repo', { skip: noPwsh }, () => {
   const scratch = newCase();

@@ -154,7 +154,7 @@ function Assert-ScratchHome([string[]]$WriteRoots, [string[]]$TempDirs) {
     if ($problems.Count -gt 0) { throw "AGENTS_INSTALL_TEST=1 and this run would touch the real user's folders: $($problems -join '; ')" }
 }
 
-# With AGENTS_INSTALL_TEST=1 a step that installs programs PC-wide (winget, mise) runs only as a dry run.
+# With AGENTS_INSTALL_TEST=1 a step that installs programs PC-wide (winget, mise, claude plugin) runs only as a dry run.
 function Assert-NotTestInstall([string]$What) {
     if ($env:AGENTS_INSTALL_TEST -eq '1' -and -not $DryRun) { throw "AGENTS_INSTALL_TEST=1: $What installs programs on this PC; use -DryRun or skip it" }
 }
