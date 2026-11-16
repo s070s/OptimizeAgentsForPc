@@ -14,7 +14,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 {{agents:global-2}}
 
 ## Machine
-- This PC's OS, CPU, RAM, drives, pwsh version, antivirus, heavy slots and free-RAM floor: `rules/machine.md` (bootstrap.ps1 writes it from the {{agents:global-3}} native programs (node, python, pwsh) need the Windows path inside their own strings, as a plain argument, `process.env.TEMP` or `cygpath -m` (forward slashes): `node -e` with `/tmp/...` reads `C:\tmp`): every scratch file, log, download and build/test output goes there, never into the repo.
+- This PC's OS, CPU, RAM, drives, pwsh version, antivirus, heavy slots and free-RAM floor: `rules/machine.md` (install.ps1 writes it from the {{agents:global-3}} native programs (node, python, pwsh) need the Windows path inside their own strings, as a plain argument, `process.env.TEMP` or `cygpath -m` (forward slashes): `node -e` with `/tmp/...` reads `C:\tmp`): every scratch file, log, download and build/test output goes there, never into the repo.
 - Git Bash may rewrite `/x` switches and POSIX-looking paths when calling native programs: native Windows commands (`cmd /c …`, `\\?\` paths, `reg`, `.ps1`) → `pwsh -NoProfile -NonInteractive -Command '…'`, never bare in Git Bash.
 {{agents:global-4}}
 - Antivirus (named in `rules/machine.md`): slow installs/builds/temp churn = scanning; use a project's AV-excluded work folder if it names one.

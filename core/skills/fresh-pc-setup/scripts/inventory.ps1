@@ -1,5 +1,5 @@
-# Dot-sourced by setup.ps1 and bootstrap.ps1: reads ../inventory.json items, turns group or item names into item
-# names and builds bootstrap's menu entries.
+# Dot-sourced by setup.ps1 and install.ps1: reads ../inventory.json items, turns group or item names into item
+# names and builds install.ps1's menu entries.
 
 {{agents:fresh-pc-setup-inventory-ps1-1}}
 function Get-PluginName([string]$PluginId) {
@@ -30,7 +30,7 @@ function Get-GroupMember($Inventory, [string]$GroupId) {
     return @(Get-InventoryItem $Inventory | Where-Object { $_.Contains('groups') -and $GroupId -in $_['groups'] -and (Test-OptionalInstallItem $_) })
 }
 
-# Menu entries (bootstrap.ps1): groups with something to install, then optional items without a group. A group's
+# Menu entries (install.ps1): groups with something to install, then optional items without a group. A group's
 # count includes the runtimes and tools its members pull in (security brings dotnet-sdk, llvm, rustup, go, ruby).
 function Get-MenuEntry($Inventory) {
     $entries = [System.Collections.Generic.List[object]]::new()

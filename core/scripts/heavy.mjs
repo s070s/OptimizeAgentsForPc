@@ -36,7 +36,7 @@ function numberFromEnvironment(name, fallback) {
   return process.env[name] && Number.isFinite(value) ? value : fallback;
 }
 
-// Without a PC profile, assume the safest values bootstrap.ps1 would ever pick.
+// Without a PC profile, assume the safest values install.ps1 would ever pick.
 const FALLBACK_HEAVY_SLOTS = 1;
 const FALLBACK_RAM_FLOOR_GB = 2;
 const CPU_SAMPLE_MS = 1000;
@@ -122,7 +122,7 @@ function parseArguments(argv) {
 
 function readLimits() {
   const profile = lib.readPcProfile();
-  if (!profile) console.log('heavy: no pc-profile.json, using 1 slot and a 2 GB RAM floor (run bootstrap.ps1)');
+  if (!profile) console.log('heavy: no pc-profile.json, using 1 slot and a 2 GB RAM floor (run install.ps1)');
   const slots = Number.isInteger(profile?.heavySlots) && profile.heavySlots > 0 ? profile.heavySlots : FALLBACK_HEAVY_SLOTS;
   const ramFloorGb = typeof profile?.freeRamFloorGb === 'number' ? profile.freeRamFloorGb : FALLBACK_RAM_FLOOR_GB;
   return { slots, ramFloorGb, gitBash: profile?.gitBash };

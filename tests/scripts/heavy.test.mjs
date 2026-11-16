@@ -628,7 +628,7 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('session-start: says when the hardware differs from pc-profile.json', () => {
     writeProfile({ threads: os.cpus().length + 4, ramGb: 1 });
-    assert.match(runSessionStart().stdout, /hardware changed since bootstrap/);
+    assert.match(runSessionStart().stdout, /hardware changed since the last install/);
   });
 
   test('session-start: silent when the hardware matches', () => {

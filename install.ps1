@@ -1,7 +1,7 @@
 #Requires -Version 7.3
 <#
 .SYNOPSIS
-Installs this repo's agent set-up for one or more clients (Claude Code, OpenCode 2, GitHub Copilot CLI; Codex follows).
+Installs this repo's agent set-up for one or more clients (Claude Code, OpenCode 2, GitHub Copilot CLI, OpenAI Codex CLI).
 .DESCRIPTION
 Order: toolkit selection (PC-level) -> toolkit (setup.ps1, once for the PC) -> for each client: render its tree from
 core/ and clients/<client>/files (node tools/render.mjs), copy it into the client's own config dir, merge the

@@ -48,7 +48,7 @@ function configDir() {
   throw new Error('client.json: no configDirDefault entry applies');
 }
 
-// The PC profile bootstrap.ps1 writes (hardware, heavy slots, RAM floor); null when missing or unreadable.
+// The PC profile install.ps1 writes (hardware, heavy slots, RAM floor); null when missing or unreadable.
 function readPcProfile() {
   try {
     const text = fs.readFileSync(path.join(configDir(), 'pc-profile.json'), 'utf8').replace(/^﻿/, '');

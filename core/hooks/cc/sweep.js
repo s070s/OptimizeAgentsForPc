@@ -20,7 +20,7 @@ const path = require('path');
 
 const HOOK = 'sweep';
 const lib = require('./boot').loadLib(HOOK, 'note');
-// bootstrap.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
+// install.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
 const QUICK_INTERVAL_MS = 5 * 60 * 1000;
@@ -83,7 +83,7 @@ const PROCESS_QUERY = [
 function heavySlotsText() {
   const profile = lib.readPcProfile();
   if (profile && Number.isInteger(profile.heavySlots) && profile.heavySlots > 0) return String(profile.heavySlots);
-  return `${FALLBACK_HEAVY_SLOTS} (no pc-profile.json: run bootstrap.ps1)`;
+  return `${FALLBACK_HEAVY_SLOTS} (no pc-profile.json: run install.ps1)`;
 }
 
 function readSystemState() {

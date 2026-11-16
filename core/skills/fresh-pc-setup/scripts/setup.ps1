@@ -5,7 +5,7 @@
 .DESCRIPTION
     The tools, their tiers and groups come from ../inventory.json. Always installs the essentials. -Only adds the named
     groups or tools; without it, the optional tools this PC chose (pc-profile.json in the {{agents:fresh-pc-setup-setup-ps1-1}} config dir, written by
-    bootstrap.ps1). A chosen tool brings the runtime it needs. Reference items are listed, never installed.
+    install.ps1). A chosen tool brings the runtime it needs. Reference items are listed, never installed.
 .EXAMPLE
     pwsh -NoProfile -NonInteractive -File .\setup.ps1 -DryRun -Only python,hyperfine
 #>

@@ -11,7 +11,7 @@ const COMPACT_NOTE = lib.client.compactNote;
 const JUSTFILE_NAMES = ['justfile', 'Justfile', '.justfile'];
 const MISE_FILE_NAMES = ['mise.toml', '.mise.toml'];
 const BYTES_PER_GB = 1024 ** 3;
-// bootstrap rounds the RAM it reads; allow for that rounding
+// install.ps1 rounds the RAM it reads; allow for that rounding
 const RAM_TOLERANCE_GB = 1;
 
 function outputLines(result) {
@@ -23,17 +23,17 @@ function hasAnyFile(directory, names) {
   return names.some(name => fs.existsSync(path.join(directory, name)));
 }
 
-// One line when the CPU threads or RAM differ from what bootstrap.ps1 recorded, so its limits get refreshed.
+// One line when the CPU threads or RAM differ from what install.ps1 recorded, so its limits get refreshed.
 function hardwareNotice() {
   const profile = lib.readPcProfile();
-  if (!profile) return 'no pc-profile.json: run bootstrap.ps1 so limits fit this PC';
+  if (!profile) return `no pc-profile.json: run install.ps1 -Clients ${lib.client.id} so limits fit this PC`;
   const threads = os.cpus().length;
   const ramGb = Math.round(os.totalmem() / BYTES_PER_GB);
   const threadsChanged = Number.isInteger(profile.threads) && profile.threads !== threads;
   const ramChanged = typeof profile.ramGb === 'number' && Math.abs(profile.ramGb - ramGb) > RAM_TOLERANCE_GB;
   if (!threadsChanged && !ramChanged) return null;
-  return `hardware changed since bootstrap (${profile.threads} -> ${threads} threads, ${profile.ramGb} -> ${ramGb} GB): `
-    + 'run bootstrap.ps1 -SkipToolkit -SkipPlugins';
+  return `hardware changed since the last install (${profile.threads} -> ${threads} threads, ${profile.ramGb} -> ${ramGb} GB): `
+    + `run install.ps1 -Clients ${lib.client.id} -SkipToolkit -SkipPlugins`;
 }
 
 lib.main('session-start', input => {
