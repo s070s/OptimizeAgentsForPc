@@ -442,7 +442,7 @@ function loadedScripts(client, records) {
 
 // The OpenCode 2 plugin host, reduced to what a plugin's setup() gets (location, tool, permission, shell, session,
 // event domains; the shape of docs/CLIENT-FACTS.md, OpenCode 2): loads every plugins/*.js of the config dir, runs the
-// steps in order, then the plugins' cleanup. Prints { registered, used } hook names and the refused step indexes.
+// steps in order, then the plugins' cleanup. Prints { registered, used } hook names and the refused steps (index and error message).
 function openCodeDriver(configDir, steps) {
   return `
 import fs from 'node:fs';
@@ -489,7 +489,7 @@ for (const [index, step] of steps.entries()) {
   used.add(step.hook);
   if (!hooks[step.hook]) continue;
   // a refusal is an error thrown from the hook
-  try { await hooks[step.hook](step.input); } catch { refused.push(index); }
+  try { await hooks[step.hook](step.input); } catch (error) { refused.push({ index, message: String(error && error.message) }); }
 }
 for (const cleanup of cleanups) await cleanup();
 process.stdout.write(JSON.stringify({ registered: Object.keys(hooks), used: [...used], refused }));
@@ -561,11 +561,16 @@ after(() => removeScratchRoot(scratch));
 // ---- tests --------------------------------------------------------------------------------------------------------
 
 // A hook that throws still exits 0 (lib.main and the adapters fail open) and only logs the error to hooks.log in the
-// client's temp folder: such a line fails the test.
+// client's temp folder: such a line fails the test. The adapters log nothing but failures (a crash, a guard not run in
+// time or killed, a transcript not read), so every line of theirs counts; the hook lines count by their error forms.
+const ADAPTER_LINE = /^\S+ (?:copilot-adapter|codex-adapter|opencode-guards): /;
+const HOOK_FAILURE_LINE = /: (?:error:|\w*Error\b)|not run, |, killed$|ETIMEDOUT|ENOENT/;
+
 function hookErrors(client) {
   const logFile = path.join(baseEnv.TEMP, installed.get(client).data.tempName, 'hooks.log');
   if (!fs.existsSync(logFile)) return [];
-  return fs.readFileSync(logFile, 'utf8').split('\n').filter(line => /: error:/i.test(line));
+  return fs.readFileSync(logFile, 'utf8').split(/\r?\n/)
+    .filter(line => ADAPTER_LINE.test(line) || HOOK_FAILURE_LINE.test(line));
 }
 
 async function assertIsolated(client, logFiles, payloadNamed) {
@@ -580,12 +585,28 @@ async function assertIsolated(client, logFiles, payloadNamed) {
   assert.deepEqual(problems, [], `${client}: ${problems.length} paths outside its own folders:\n${problems.join('\n')}`);
 }
 
+// The text every refusal of another client's folder carries (foreign.js through pre-bash, read-guard and the rest).
+const FOREIGN_REFUSAL = 'belongs to another agent client';
+
 // A refusal: exit 2 (Claude), or a deny decision on stdout (Claude's JSON form, Copilot, Codex).
 function isRefusal(run) {
   if (run.status === 2) return true;
   try {
     const answer = JSON.parse(run.stdout);
     return (answer.hookSpecificOutput || answer).permissionDecision === 'deny';
+  } catch {
+    return false;
+  }
+}
+
+// A refusal for naming another client's folder: the reason (stderr on exit 2, permissionDecisionReason on a deny)
+// says so, which tells it from a refusal for another cause or a fail-closed adapter error.
+function isForeignRefusal(run) {
+  if (run.status === 2) return run.stderr.includes(FOREIGN_REFUSAL);
+  try {
+    const answer = JSON.parse(run.stdout);
+    const decision = answer.hookSpecificOutput || answer;
+    return decision.permissionDecision === 'deny' && String(decision.permissionDecisionReason || '').includes(FOREIGN_REFUSAL);
   } catch {
     return false;
   }
@@ -617,7 +638,12 @@ for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
           if (run.status === 0) assert.equal(run.stderr, '', `${client} ${label}: stderr on exit 0`);
           logFiles.push(run.logFile);
         }
-        if (EXPECT_REFUSAL.has(payload)) assert.ok(runs.some(isRefusal), `${client} ${label}: not refused: ${JSON.stringify(payload.tool_input)}`);
+        const refusals = runs.filter(isRefusal);
+        if (EXPECT_REFUSAL.has(payload)) {
+          assert.ok(runs.some(isForeignRefusal), `${client} ${label}: not refused as another client's folder: ${JSON.stringify(payload.tool_input)}\n${refusals.map(run => run.stderr || run.stdout).join('\n')}`);
+        } else if (event === 'PreToolUse') {
+          assert.deepEqual(refusals.map(run => run.stderr || run.stdout), [], `${client} ${label}: refused: ${JSON.stringify(payload.tool_input)}`);
+        }
         payloadNamed.push(...payloadPaths(payload));
       }
     }
@@ -635,7 +661,10 @@ test('isolation (dynamic): every opencode plugin hook touches only opencode\'s o
   assert.deepEqual(registered.filter(name => !used.includes(name)), [], 'plugin hooks without a step (add one to openCodeSteps)');
   assert.deepEqual(used.filter(name => !registered.includes(name)), [], 'steps for hooks the plugin does not register');
   const expectedRefusals = steps.flatMap((step, index) => (step.refused ? [index] : []));
-  assert.deepEqual(refused, expectedRefusals, 'opencode: refused steps');
+  assert.deepEqual(refused.map(refusal => refusal.index), expectedRefusals, `opencode: refused steps\n${refused.map(refusal => `${refusal.index}: ${refusal.message}`).join('\n')}`);
+  for (const refusal of refused) {
+    assert.ok(refusal.message.includes(FOREIGN_REFUSAL), `opencode step ${refusal.index}: refused for another cause: ${refusal.message}`);
+  }
   await assertIsolated('opencode', [run.logFile], payloadPaths(steps));
 });
 
