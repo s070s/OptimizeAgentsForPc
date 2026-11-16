@@ -75,7 +75,7 @@ function makeFixture() {
 
 function land(fixture, extraArgs = [], options = {}) {
   const args = ['--repo', fixture.main, '--branch', BRANCH, ...extraArgs];
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+  const result = spawnSync(process.execPath, [...(options.nodeArgs || []), SCRIPT, ...args], {
     cwd: options.cwd || fixture.main,
     env: { ...process.env, ...options.env },
     encoding: 'utf8',
@@ -389,9 +389,17 @@ test('gate and post run through bash: $HOME, ~ and single quotes work', () => {
 
 test('an unexpected error after the gate becomes a JSON line with failedStep internal, not a stack trace', () => {
   const fixture = makeFixture();
-  const notAFolder = path.join(fixture.root, 'temp-is-a-file');
-  fs.writeFileSync(notAFolder, 'x');
-  const { status, json } = land(fixture, ['--gate', gatePass], { env: { TEMP: notAFolder, TMP: notAFolder } });
+  // a full disk when the merge lock folder is created, right after the gate
+  const fullDisk = path.join(fixture.root, 'full-disk.cjs');
+  fs.writeFileSync(fullDisk, [
+    'const fs = require("node:fs");',
+    'const mkdirSync = fs.mkdirSync;',
+    'fs.mkdirSync = (target, ...rest) => {',
+    '  if (String(target).endsWith("land.lock")) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });',
+    '  return mkdirSync(target, ...rest);',
+    '};',
+  ].join('\n'));
+  const { status, json } = land(fixture, ['--gate', gatePass], { nodeArgs: ['--require', fullDisk] });
   assert.equal(status, FAILED_EXIT_CODE);
   assert.equal(json.ok, false);
   assert.equal(json.failedStep, 'internal');
