@@ -137,9 +137,10 @@ test('guardFailureOf names a guard that did not answer (any exit but 0 and 2) wi
     /^hook pre-read\.js failed \(exit -1\): spawnSync node ETIMEDOUT\. /);
 });
 
-test('shellTextOf turns the keys of a write_* tool into text: {enter} a newline, {tab}/{escape} dropped, ${name} and other {Word} kept', () => {
+test('shellTextOf turns the keys of a write_* tool into text: {enter} a newline, ${name} and other {Word} kept, Tab/Escape refused', () => {
   assert.equal(adapter.shellTextOf('write_powershell', { shellId: '1', input: 'git push{ENTER}{enter}' }), 'git push\n\n');
-  assert.equal(adapter.shellTextOf('write_powershell', { input: 'echo ${env}{tab}x{Escape}' }), 'echo ${env}x');
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'echo ${env}x{enter}' }), 'echo ${env}x\n');
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'echo ${env}{tab}x{Escape}' }), null);
   assert.equal(adapter.shellTextOf('write_powershell', { input: 'Invoke-Command {Remove-Item}{enter}' }), 'Invoke-Command {Remove-Item}\n');
   assert.equal(adapter.shellTextOf('powershell', { command: 'git status{enter}' }), 'git status{enter}');
 });
@@ -220,6 +221,8 @@ test('pre-tool reads the keys write_powershell types: git push{enter} is an ask,
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git pushh{backspace}{enter}' }), 'edits the line or recalls history');
   assertDenied(preTool('write_powershell', { shellId: '1', input: '{up}{enter}' }), 'edits the line or recalls history');
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'x{ctrl+a}git push{enter}' }), 'edits the line or recalls history');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git{tab}push{enter}' }), 'edits the line or recalls history');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'Write-Output x{esc}git push{enter}' }), 'edits the line or recalls history');
 });
 
 test('pre-tool refuses a patch that deletes a file as it refuses rm: a deny with the ask hint', () => {

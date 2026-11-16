@@ -59,13 +59,13 @@ export const ASK_HINT = 'Copilot cannot show this hook\'s question, so the comma
   + 'after a yes the user runs it at the Copilot prompt (a lone $ and Enter opens a shell), then go on';
 // Copilot's tool names (PascalCase events map some of them to Claude's names); compared in lower case.
 const SHELL_TOOL = /^(write_)?(bash|powershell|pwsh|shell)$/;
-// write_powershell types its input into a running shell: {enter} is the Enter key; {tab} and {escape} add no command
-// text; keys that edit the line or recall history would make the shell run other text than the hook checks, so an
-// input with one is refused. Any other {Word} stays as text (a script block). ${name} is a PowerShell variable.
+// write_powershell types its input into a running shell: {enter} is the Enter key. Keys that complete, revert or edit
+// the line or recall history (Tab, Escape, arrows, function keys, modifier chords) would make the shell run other
+// text than the hook checks, so an input with one is refused. Any other {Word} stays as text (a script block).
+// ${name} is a PowerShell variable.
 const KEYSTROKE_TOOL = /^write_/;
 const ENTER_KEY = /\{enter\}/gi;
-const NO_TEXT_KEY = /(?<!\$)\{(tab|esc|escape)\}/gi;
-const LINE_EDIT_KEY = /(?<!\$)\{(backspace|bs|delete|del|left|right|up|down|home|end|pgup|pgdn|pageup|pagedown|ctrl\+[^}]*|alt\+[^}]*)\}/i;
+const LINE_EDIT_KEY = /(?<!\$)\{(tab|esc|escape|backspace|bs|delete|del|insert|ins|left|right|up|down|home|end|pgup|pgdn|pageup|pagedown|f\d{1,2}|shift\+[^}]*|ctrl\+[^}]*|alt\+[^}]*)\}/i;
 export const LINE_EDIT_REFUSAL = 'hook copilot-adapter: this input uses a key that edits the line or recalls history, so the '
   + 'command the shell runs is not the text the guards can check. Use: type the whole command as plain text';
 const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
@@ -191,13 +191,13 @@ function shellCommandOf(toolInput) {
   return firstText(toolInput.command, toolInput.input) || '';
 }
 
-// The command text the shell sees from a tool's input: for write_* tools {enter} becomes a newline and the keys that
-// add no text go; null when a line-editing key makes that text unknowable.
+// The command text the shell sees from a tool's input: for write_* tools {enter} becomes a newline; null when a
+// line-editing key makes that text unknowable.
 export function shellTextOf(toolName, toolInput) {
   const text = shellCommandOf(toolInput);
   if (!KEYSTROKE_TOOL.test(String(toolName || '').toLowerCase())) return text;
   if (LINE_EDIT_KEY.test(text)) return null;
-  return text.replace(ENTER_KEY, '\n').replace(NO_TEXT_KEY, '');
+  return text.replace(ENTER_KEY, '\n');
 }
 
 function budgetMs(key) {
