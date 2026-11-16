@@ -1,0 +1,346 @@
+// The GitHub Copilot CLI hook adapter (clients/copilot/files/hooks/copilot-adapter.mjs) in a scratch render of the
+// copilot tree: its pure helpers, every event run as Copilot runs it (stdin JSON, stdout JSON, always exit 0), and the
+// PowerShell coverage of the shell policy: every ask of core/policy/shell-policy.json in its PowerShell forms, and
+// every ask case of tests/core/pre-bash.cases.json, comes back as a refusal (with the ask hint), never as a silent
+// allow, because Copilot shows no hook question. The PowerShell cases of pre-bash.cases.json and the generated
+// foreign-root cases also run through the copilot render's pre-bash.js, as the legacy suites do for the other clients.
+// TEMP and TMP point into the scratch folder and the sweep runs dry on an empty process list, so no test touches this
+// PC's processes, its real temp folders or ~/.copilot.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { REPO_DIR, renderTo } from '../../tools/render.mjs';
+import { readShellPolicy } from '../../tools/generators.mjs';
+import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
+
+const SCRATCH_DIR = path.join(process.env.AGENTS_TEST_SCRATCH_DIR || path.join(os.tmpdir(), 'claude'),
+  `test-copilot-${crypto.randomBytes(6).toString('hex')}`);
+const TREE_DIR = path.join(SCRATCH_DIR, 'tree');
+const PROJECT_DIR = path.join(SCRATCH_DIR, 'project');
+const TEMP_DIR = path.join(SCRATCH_DIR, 'tmp');
+fs.mkdirSync(TEMP_DIR, { recursive: true });
+fs.mkdirSync(PROJECT_DIR, { recursive: true });
+const SWEEP_STATE_FILE = path.join(SCRATCH_DIR, 'sweep-state.json');
+const SWEEP_MSYS_FILE = path.join(SCRATCH_DIR, 'sweep-msys.txt');
+fs.writeFileSync(SWEEP_STATE_FILE, '{"procs":[]}');
+fs.writeFileSync(SWEEP_MSYS_FILE, '');
+// every child (adapter, guard scripts, detached sweep) inherits these; os.tmpdir() follows TEMP as well
+Object.assign(process.env, {
+  TEMP: TEMP_DIR, TMP: TEMP_DIR, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1',
+  AGENT_SWEEP_STATE_FILE: SWEEP_STATE_FILE, AGENT_SWEEP_MSYS_FILE: SWEEP_MSYS_FILE,
+});
+renderTo('copilot', TREE_DIR);
+const MACHINE_MARKER = 'machine rule marker 7f3a';
+fs.mkdirSync(path.join(TREE_DIR, 'rules'), { recursive: true });
+fs.writeFileSync(path.join(TREE_DIR, 'rules', 'machine.md'), `# This PC\n\n- ${MACHINE_MARKER}\n`);
+
+const ADAPTER = path.join(TREE_DIR, 'hooks', 'copilot-adapter.mjs');
+const PRE_BASH = path.join(TREE_DIR, 'hooks', 'cc', 'pre-bash.js');
+const adapter = await import(pathToFileURL(ADAPTER).href);
+const HOOK_TIMEOUT_MS = 30000;
+const FOREIGN_FILE = path.join(os.homedir(), '.claude', 'settings.json').replace(/\\/g, '/');
+const FOREIGN_REFUSAL = 'belongs to another agent client';
+
+after(() => fs.rmSync(SCRATCH_DIR, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }));
+
+// One adapter run: { status, stdout, stderr, answer } (answer = parsed stdout, or null when it is empty).
+function runAdapter(eventName, payload, { rawInput } = {}) {
+  const result = spawnSync(process.execPath, [ADAPTER, eventName], {
+    input: rawInput ?? JSON.stringify(payload), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+  });
+  const stdout = result.stdout || '';
+  return { status: result.status, stdout, stderr: result.stderr || '', answer: stdout.trim() === '' ? null : JSON.parse(stdout) };
+}
+
+const preTool = (toolName, toolInput, cwd = PROJECT_DIR) => runAdapter('pre-tool', {
+  hook_event_name: 'PreToolUse', session_id: 'test', cwd, tool_name: toolName, tool_input: toolInput,
+});
+
+function assertDenied(result, text) {
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.answer, `expected a refusal; stderr: ${result.stderr}`);
+  assert.equal(result.answer.permissionDecision, 'deny');
+  assert.ok(result.answer.permissionDecisionReason.includes(text), result.answer.permissionDecisionReason);
+}
+
+function assertAllowed(result) {
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '', `expected no answer; stdout: ${result.stdout}`);
+}
+
+// --- pure helpers ---
+
+test('normalizePayload reads camelCase payloads and parses a JSON toolArgs text', () => {
+  const payload = adapter.normalizePayload({ sessionId: 's1', cwd: 'C:/p', toolName: 'powershell', toolArgs: '{"command":"git push"}' });
+  assert.equal(payload.session_id, 's1');
+  assert.equal(payload.tool_name, 'powershell');
+  assert.deepEqual(payload.tool_input, { command: 'git push' });
+  const patch = '*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\n';
+  assert.equal(adapter.normalizePayload({ tool_name: 'Edit', tool_input: patch }).tool_input, patch);
+});
+
+test('parsePatch lists each file with its action, move target and changed lines', () => {
+  const files = adapter.parsePatch([
+    '*** Begin Patch', '*** Update File: C:\\p\\a.txt', '@@', '-old', '+new', ' same',
+    '*** Add File: b.txt', '+hello', '*** Delete File: c.txt', '*** Update File: d.txt', '*** Move to: e.txt', '@@', '-x', '+y',
+    '*** End Patch', '',
+  ].join('\n'));
+  assert.deepEqual(files.map(file => [file.action, file.filePath, file.moveTo]), [
+    ['Update', 'C:\\p\\a.txt', null], ['Add', 'b.txt', null], ['Delete', 'c.txt', null], ['Update', 'd.txt', 'e.txt'],
+  ]);
+  assert.deepEqual([files[0].removed, files[0].added], [['old'], ['new']]);
+  assert.deepEqual(files[1].added, ['hello']);
+});
+
+test('editPayloads gives one Edit per patched file (move targets included) and Write for a created file', () => {
+  const cwd = path.join(SCRATCH_DIR, 'p');
+  const patch = '*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-x\n+y\n*** Delete File: c.txt\n*** End Patch\n';
+  assert.deepEqual(adapter.editPayloads(patch, cwd).map(edit => [edit.tool_name, edit.tool_input.file_path]),
+    [['Edit', path.join(cwd, 'a.txt')], ['Edit', path.join(cwd, 'b.txt')], ['Edit', path.join(cwd, 'c.txt')]]);
+  assert.equal(adapter.editPayloads(patch, cwd, { includeDeleted: false }).length, 2);
+  assert.deepEqual(adapter.editPayloads({ path: 'n.txt', file_text: 'hi' }, cwd),
+    [{ tool_name: 'Write', tool_input: { file_path: path.join(cwd, 'n.txt'), content: 'hi' } }]);
+  assert.deepEqual(adapter.editPayloads({ path: 'n.txt', old_str: 'a', new_str: 'b' }, cwd),
+    [{ tool_name: 'Edit', tool_input: { file_path: path.join(cwd, 'n.txt'), old_string: 'a', new_string: 'b' } }]);
+  assert.deepEqual(adapter.editPayloads({ input: patch }, cwd).length, 3);
+});
+
+test('toolKind sorts Copilot tool names, raw and Claude-shaped, into shell, edit and read', () => {
+  const kinds = Object.fromEntries(['Bash', 'powershell', 'write_powershell', 'Edit', 'apply_patch', 'create', 'Read', 'view',
+    'Grep', 'Glob', 'report_intent', 'task'].map(name => [name, adapter.toolKind(name)]));
+  assert.deepEqual(kinds, { Bash: 'shell', powershell: 'shell', write_powershell: 'shell', Edit: 'edit', apply_patch: 'edit',
+    create: 'edit', Read: 'read', view: 'read', Grep: 'read', Glob: 'read', report_intent: null, task: null });
+});
+
+test('refusalOf turns exit 2, deny and ask into a refusal text, the ask with the hint, and lets the rest pass', () => {
+  assert.equal(adapter.refusalOf({ status: 2, stdout: '', stderr: 'hook x: no.\n' }), 'hook x: no.');
+  const ask = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask',
+    permissionDecisionReason: 'git push needs your confirmation (skipped in Bypass permissions mode)' } });
+  assert.equal(adapter.refusalOf({ status: 0, stdout: ask, stderr: '' }), `hook pre-bash: git push needs your confirmation. ${adapter.ASK_HINT}.`);
+  const deny = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'plan mode' } });
+  assert.equal(adapter.refusalOf({ status: 0, stdout: deny, stderr: '' }), 'plan mode');
+  assert.equal(adapter.refusalOf({ status: 0, stdout: '', stderr: '' }), null);
+  assert.equal(adapter.refusalOf({ status: -1, stdout: '', stderr: '' }), null);
+});
+
+test('transcriptFromEvents keeps user and assistant messages and turns tool requests into tool_use blocks', () => {
+  const lines = adapter.transcriptFromEvents([
+    { type: 'session.start', data: {} },
+    { type: 'user.message', data: { content: 'hi' } },
+    { type: 'assistant.message', data: { content: '', toolRequests: [{ toolCallId: '1', name: 'ask_user', arguments: { question: 'ok?' } }] } },
+    { type: 'tool.execution_start', data: {} },
+    { type: 'assistant.message', data: { content: 'Done.' } },
+  ]);
+  assert.deepEqual(lines, [
+    { type: 'user', message: { content: [{ type: 'text', text: 'hi' }] } },
+    { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'ask_user', input: { question: 'ok?' } }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } },
+  ]);
+});
+
+// --- events as Copilot runs them ---
+
+test('the hooks template runs the adapter with node for each event it handles', () => {
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'optimize-agents.hooks.json'), 'utf8'));
+  assert.equal(template.version, 1);
+  const events = Object.entries(template.hooks).map(([event, entries]) => {
+    assert.equal(entries.length, 1, event);
+    const [entry] = entries;
+    assert.deepEqual([entry.type, entry.exec, entry.args[0]], ['command', 'node', '<CFG>/hooks/copilot-adapter.mjs'], event);
+    return entry.args[1];
+  });
+  assert.deepEqual(events.sort(), ['post-tool', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
+});
+
+test('pre-tool refuses reads, searches and edits of another client\'s folders with a deny decision on stdout', () => {
+  assertDenied(preTool('Read', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
+  assertDenied(preTool('view', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
+  assertDenied(preTool('Grep', { pattern: 'x', paths: path.dirname(FOREIGN_FILE), output_mode: 'content' }), FOREIGN_REFUSAL);
+  assertDenied(preTool('Glob', { pattern: '**/*.json', paths: path.dirname(FOREIGN_FILE) }), FOREIGN_REFUSAL);
+  const patch = `*** Begin Patch\n*** Update File: ${FOREIGN_FILE}\n@@\n-a\n+b\n*** End Patch\n`;
+  assertDenied(preTool('Edit', patch), FOREIGN_REFUSAL);
+  assertDenied(preTool('create', { path: FOREIGN_FILE, file_text: '{}' }), FOREIGN_REFUSAL);
+});
+
+test('pre-tool lets project reads, edits, plain commands and unguarded tools pass with no output', () => {
+  assertAllowed(preTool('Read', { path: path.join(PROJECT_DIR, 'a.txt') }));
+  assertAllowed(preTool('Edit', '*** Begin Patch\n*** Add File: notes.txt\n+hello\n*** End Patch\n'));
+  assertAllowed(preTool('Bash', { command: 'git status', description: 'status' }));
+  assertAllowed(preTool('report_intent', { intent: 'x' }));
+});
+
+test('pre-tool turns a pre-bash ask into a deny with the hint, for Claude-shaped and camelCase payloads', () => {
+  assertDenied(preTool('Bash', { command: 'git push origin main' }), adapter.ASK_HINT);
+  assertDenied(runAdapter('pre-tool', { sessionId: 'test', cwd: PROJECT_DIR, toolName: 'powershell', toolArgs: '{"command":"Remove-Item x"}' }),
+    adapter.ASK_HINT);
+});
+
+test('pre-tool passes a pre-bash block on as a deny with its replacement', () => {
+  assertDenied(preTool('Bash', { command: 'Get-ChildItem -Recurse' }), 'Use: fd');
+});
+
+test('an unreadable payload or an unknown event fails open: exit 0, no output', () => {
+  assertAllowed(runAdapter('pre-tool', null, { rawInput: '{not json' }));
+  assertAllowed(runAdapter('no-such-event', {}));
+});
+
+test('session-start answers with additionalContext holding the start line, the workflow line and this PC\'s machine rules', () => {
+  const result = runAdapter('session-start', { hook_event_name: 'SessionStart', session_id: 'start-test', cwd: PROJECT_DIR, source: 'new' });
+  assert.equal(result.status, 0, result.stderr);
+  const context = result.answer.additionalContext;
+  assert.match(context, /^now \d{4}-\d\d-\d\d/);
+  assert.match(context, /\nworkflow: /);
+  assert.ok(context.includes(MACHINE_MARKER), context);
+});
+
+test('prompt answers with the user-prompt-submit note as additionalContext', () => {
+  const result = runAdapter('prompt', { hook_event_name: 'UserPromptSubmit', session_id: 'prompt-test', cwd: PROJECT_DIR, prompt: 'hi' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.answer.additionalContext, /^now /);
+});
+
+// A git project with one untracked file and a Copilot events.jsonl whose last turn ends with the given assistant text.
+function stopProject(name, closingText) {
+  const project = path.join(SCRATCH_DIR, name);
+  fs.mkdirSync(project, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', project], { encoding: 'utf8' }).status, 0);
+  fs.writeFileSync(path.join(project, 'new.txt'), 'x\n');
+  const eventsPath = path.join(SCRATCH_DIR, `${name}-events.jsonl`);
+  const events = [
+    { type: 'user.message', data: { content: 'do it' } },
+    { type: 'assistant.message', data: { content: closingText, toolRequests: [] } },
+  ];
+  fs.writeFileSync(eventsPath, `${events.map(event => JSON.stringify(event)).join('\n')}\n`);
+  return { project, eventsPath };
+}
+
+const stopPayload = (cwd, transcriptPath, extra = {}) => ({ hook_event_name: 'Stop', session_id: 'stop-test', cwd,
+  transcript_path: transcriptPath, stop_reason: 'end_turn', stop_hook_active: false, ...extra });
+
+test('stop blocks a turn that leaves uncommitted files and lets a closing question, a repeat and an unreadable transcript pass', () => {
+  const done = stopProject('stop-done', 'All done.');
+  const blocked = runAdapter('stop', stopPayload(done.project, done.eventsPath));
+  assert.equal(blocked.status, 0, blocked.stderr);
+  assert.equal(blocked.answer.decision, 'block');
+  assert.match(blocked.answer.reason, /uncommitted changes/);
+  assertAllowed(runAdapter('stop', stopPayload(done.project, done.eventsPath, { stop_hook_active: true })));
+  const asking = stopProject('stop-asking', 'Shall I commit?');
+  assertAllowed(runAdapter('stop', stopPayload(asking.project, asking.eventsPath)));
+  assertAllowed(runAdapter('stop', stopPayload(done.project, path.join(SCRATCH_DIR, 'missing-events.jsonl'))));
+  assert.deepEqual(fs.readdirSync(path.join(TEMP_DIR, 'copilot')).filter(name => name.startsWith('copilot-transcript-')), []);
+});
+
+test('session-end runs the sweep and answers nothing', () => {
+  assertAllowed(runAdapter('session-end', { hook_event_name: 'sessionEnd', session_id: 'end-test', cwd: PROJECT_DIR }));
+});
+
+// --- PowerShell coverage of the shell policy ---
+
+// Each ask of core/policy/shell-policy.json in the PowerShell forms Copilot's shell tool runs (on Windows its shell
+// tool is PowerShell, whatever the payload's tool_name says).
+const POWERSHELL_ASKS = {
+  'git-push': ['git push', '& git push', 'git.exe push origin main', '& "git.exe" push', 'git -C . push', 'git -c a=b push',
+    "pwsh -NoProfile -Command 'git push'", "powershell -c 'git push'", 'cmd /c git push', 'iex "git push"', 'Invoke-Expression "git push"',
+    '& { git push }', 'git push; echo done', 'if ($true) { git push }', '$x = git push', '$(git push)', 'Set-Location sub; git push'],
+  'git-branch-delete': ['git branch -d old', 'git branch -D old', 'git branch --delete old'],
+  'gh-pr-merge': ['gh pr merge 3', 'gh.exe pr merge 3 --squash'],
+  'mise-use': ['mise use node@22', 'mise.exe use -g node'],
+  'npm-install': ['npm install', 'npm i lodash', 'npm.cmd install', 'npm ci', 'npm add x', 'npm --prefix app install', '& npm install'],
+  'pnpm-install': ['pnpm install', 'pnpm add zod', 'pnpm.cmd add zod'],
+  'yarn-bare': ['yarn', 'yarn.cmd'],
+  'yarn-install': ['yarn install', 'yarn add zod'],
+  'bun-install': ['bun install', 'bun add x', 'bun i'],
+  'pip-install': ['pip install x', 'pip3 install x', 'pip.exe install x'],
+  'python-pip-install': ['python -m pip install x', 'py -m pip install x', 'python.exe -m pip install x'],
+  'uv-add': ['uv add x', 'uv.exe add x'],
+  'uv-pip-install': ['uv pip install x'],
+  rm: ['rm x', 'rm -Recurse -Force x', 'ls | rm'],
+  'remove-item-alias': ['del x', 'erase x', 'rd x', 'ri x', 'rmdir x', 'gci | ri', 'cmd /c del x', 'cmd /c rd /s /q x'],
+  'remove-item': ['Remove-Item x', 'remove-item x', 'Remove-Item -LiteralPath x', 'Microsoft.PowerShell.Management\\Remove-Item x',
+    'Get-ChildItem x | Remove-Item'],
+  'fd-exec': ['fd -e tmp -x rm', 'fd -X rm', 'fd --exec rm', 'fd.exe -x rm'],
+  'rg-pre': ['rg --pre cat x', 'rg.exe --pre=cat x'],
+  'git-output': ['git diff --output=x', 'git log --output x', 'git show --output=x', 'git format-patch --output x'],
+};
+// Ask cases of pre-bash.cases.json written for Git Bash whose PowerShell meaning is another command.
+const BASH_ONLY_ASKS = {
+  'g\\it push': 'in PowerShell g\\it is the relative path g\\it, not git',
+};
+
+test('every shell-policy ask has PowerShell forms in this test', () => {
+  assert.deepEqual(Object.keys(POWERSHELL_ASKS).sort(), readShellPolicy().ask.map(entry => entry.id).sort());
+});
+
+for (const [id, commands] of Object.entries(POWERSHELL_ASKS)) {
+  test(`policy ask ${id}: every PowerShell form is refused with the ask hint`, () => {
+    for (const command of commands) assertDenied(preTool('Bash', { command }), adapter.ASK_HINT);
+  });
+}
+
+const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR);
+const CASES = loadCases();
+
+test('every ask case of pre-bash.cases.json is refused with the ask hint in the copilot render', () => {
+  const askCases = CASES.filter(testCase => testCase.expect === 'ask' && !testCase.mode && !(testCase.command in BASH_ONLY_ASKS));
+  assert.ok(askCases.length > 0);
+  for (const testCase of askCases) {
+    const command = fillPlaceholders(testCase.command, PLACEHOLDERS);
+    if (command === null) continue;
+    const cwd = testCase.cwd === undefined ? PROJECT_DIR : fillPlaceholders(testCase.cwd, PLACEHOLDERS);
+    const result = preTool('Bash', { command }, cwd);
+    assert.ok(result.answer, `${testCase.tool} ${command}: allowed with no refusal`);
+    assert.ok(result.answer.permissionDecisionReason.includes(adapter.ASK_HINT), `${command}: ${result.answer.permissionDecisionReason}`);
+  }
+});
+
+// --- the shared cases through the copilot render's pre-bash.js ---
+
+function runPreBash(command, { tool = 'PowerShell', cwd, mode, env } = {}) {
+  const environment = { ...process.env };
+  for (const [name, value] of Object.entries(env || {})) {
+    for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
+    if (value !== null) environment[name] = value;
+  }
+  const input = { tool_name: tool, tool_input: { command }, cwd: cwd || REPO_DIR.replace(/\\/g, '/'), permission_mode: mode || 'default' };
+  const result = spawnSync(process.execPath, [PRE_BASH], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, env: environment });
+  return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
+}
+
+function checkPreBash(result, expect, reason) {
+  const details = `stderr: ${result.stderr || '(none)'}; stdout: ${result.stdout || '(none)'}`;
+  const output = result.stdout.trim() === '' ? null : JSON.parse(result.stdout).hookSpecificOutput;
+  if (reason !== undefined) {
+    const message = expect === 'ask' || expect === 'deny' ? output.permissionDecisionReason : result.stderr;
+    assert.ok(message.includes(reason), `expected the message to name "${reason}"; ${details}`);
+  }
+  if (expect === 'ask' || expect === 'deny') {
+    assert.equal(result.status, 0, details);
+    assert.equal(output && output.permissionDecision, expect, details);
+  } else if (expect === 'silent') {
+    assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', ''], details);
+  } else {
+    assert.equal(result.status, expect, details);
+    if (expect === 0) assert.notEqual(output && output.permissionDecision, 'ask', details);
+  }
+}
+
+for (const testCase of foreignRootCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
+  test(`copilot pre-bash foreign root: ${testCase.name} -> ${testCase.expect}`, () => {
+    checkPreBash(runPreBash(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+  });
+}
+
+for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell')) {
+  const command = fillPlaceholders(testCase.command, PLACEHOLDERS);
+  const cwd = testCase.cwd === undefined ? undefined : fillPlaceholders(testCase.cwd, PLACEHOLDERS);
+  const mode = testCase.mode ? ` [${testCase.mode}]` : '';
+  const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
+  test(`copilot pre-bash: PowerShell ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`, { skip }, () => {
+    checkPreBash(runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
+  });
+}

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "hooks": {},
+  "id": "copilot",
+  "configDirEnv": "COPILOT_HOME",
+  "configDirDefault": ["~/.copilot"],
+  "tempName": "copilot",
+  "instructionFile": "AGENTS.md",
+  "localInstructionFile": "AGENTS.local.md",
+  "questionTools": [
+    { "name": "ask_user" }
+  ],
+  "attributionPatterns": [
+    "Co-Authored-By:.*(Claude|Anthropic|anthropic\\.com|Copilot)",
+    "Generated with \\[?(Claude Code|GitHub Copilot)",
+    "Claude-Session:",
+    "claude\\.ai\\/code\\/session"
+  ],
+  "gitBashEnv": ["AGENT_GIT_BASH_PATH"],
+  "hookBudgetsMs": {
+    "session-start.js": 20000,
+    "sweep.js --report": 30000,
+    "user-prompt-submit.js": 10000,
+    "pre-bash.js": 10000,
+    "sweep.js --quick": 10000,
+    "pre-edit-write.js": 10000,
+    "pre-read.js": 10000,
+    "post-edit-write.js": 60000,
+    "stop.js": 20000,
+    "sweep.js": 60000,
+    "sweep.js --orphans": 60000
+  },
+  "shellDialect": "powershell",
+  "toolNames": { "edit": "edit/create", "read": "view" },
+  "devServerHint": {
+    "rule": "dev servers are not started from a shell (the shell tool waits for the process)",
+    "use": "the project's build or test command, or ask the user to start the server in their own terminal"
+  },
+  "compactNote": "Context was compacted: read wip.md in the Copilot memory folder (<config>/projects/<project slug>/memory/) before continuing.",
+  "foreignRoots": [
+    "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",
+    "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode",
+    "$XDG_STATE_HOME/opencode", "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "~/.codex", "$CODEX_HOME",
+    "~/.agents/skills", "<temp>/claude", "<temp>/opencode", "<temp>/codex"
+  ],
+  "ownedPaths": ["$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME"]
+}

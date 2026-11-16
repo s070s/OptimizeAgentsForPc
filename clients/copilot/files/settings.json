@@ -1,0 +1,11 @@
+{
+  "includeCoAuthoredBy": false,
+  "ignoredSkillsLocations": ["~/.agents/skills"],
+  "subagents": {
+    "agents": {
+      "searcher": { "effortLevel": "low" },
+      "implementer": { "effortLevel": "medium" },
+      "reviewer": { "effortLevel": "high" }
+    }
+  }
+}
