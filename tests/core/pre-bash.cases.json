@@ -474,7 +474,7 @@
   { "tool": "PowerShell", "command": "git -C $dir status", "expect": 0 },
   { "tool": "PowerShell", "command": "[scriptblock]::Create('Get-Date')", "expect": 0 },
   { "tool": "Bash", "command": "g=git; $g push", "expect": "ask", "reason": "git push (run through $g" },
-  { "tool": "Bash", "command": "git $(echo push)", "expect": "ask", "reason": "git $(echo push) (a computed word" },
+  { "tool": "Bash", "command": "git $(echo push)", "expect": "ask", "reason": "git $(...) (a computed word" },
   { "tool": "Bash", "command": "git commit -m \"$m\"", "expect": 0 },
   { "tool": "Bash", "command": "$EDITOR notes.txt", "expect": 0 },
   { "tool": "Bash", "command": "git branch -D old", "mode": "bypassPermissions", "expect": "silent" },
