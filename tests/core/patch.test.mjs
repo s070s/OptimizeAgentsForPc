@@ -23,6 +23,8 @@ test('parsePatch lists each file with its action, move target and changed lines'
   assert.deepEqual(files[1].added, ['hello']);
   assert.deepEqual([files[3].removed, files[3].added], [['x'], ['y']], '*** lines are no changed lines');
   assert.deepEqual(patch.parsePatch('*** Begin Patch\r\n*** Add File: x.txt\r\n+a\r\n*** End Patch\r\n')[0].added, ['a'], 'CRLF');
+  assert.deepEqual(patch.parsePatch('*** Begin Patch\n  *** Update File: x.txt  \n\t*** Move to: y.txt\n@@\n-a\n+b\n*** End Patch\n')
+    .map(file => [file.filePath, file.moveTo]), [['x.txt', 'y.txt']], 'indented headers still name their files');
   assert.deepEqual(patch.parsePatch(''), []);
   assert.deepEqual(patch.parsePatch(null), []);
 });

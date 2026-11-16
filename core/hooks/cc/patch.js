@@ -5,8 +5,10 @@
 const path = require('path');
 
 const PATCH_START = '*** Begin Patch';
-const FILE_HEADER = /^\*\*\* (Add|Update|Delete) File: (.+)$/;
-const MOVE_HEADER = /^\*\*\* Move to: (.+)$/;
+// Codex trims a header line before it reads it, so spaces around it still name a file (the safe side: a context line
+// that looks like a header is checked as one more file).
+const FILE_HEADER = /^\s*\*\*\* (Add|Update|Delete) File: (.+)$/;
+const MOVE_HEADER = /^\s*\*\*\* Move to: (.+)$/;
 // Fields a tool input may carry the patch text in (Codex: command).
 const PATCH_FIELDS = ['command', 'input', 'patch', 'patchText'];
 
