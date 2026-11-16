@@ -1,0 +1,30 @@
+{
+  "client": "codex",
+  "tree": "codex",
+  "layers": ["core", "clients/codex/files"],
+  "phrases": "clients/codex/phrases.json",
+  "exclude": ["agents/"],
+  "clientOnlyNames": ["codex-adapter", "codex-asks", "optimize-agents.rules", "AGENTS.override.md", "mcp_servers", "spawn_agent"],
+  "generatedSlots": ["codex-shell-rules", "codex-agent-implementer-instructions", "codex-agent-reviewer-instructions",
+    "codex-agent-searcher-instructions"],
+  "targets": {
+    "policy/shell-policy.json": "hooks/cc/shell-policy.json",
+    "rules/global.md": "AGENTS.md",
+    "rules/csharp.md": "skills/rules-csharp/SKILL.md",
+    "rules/justfile.md": "skills/rules-justfile/SKILL.md",
+    "rules/powershell.md": "skills/rules-powershell/SKILL.md",
+    "rules/tests.md": "skills/rules-tests/SKILL.md",
+    "agent-roles/implementer.toml": "agents/implementer.toml",
+    "agent-roles/reviewer.toml": "agents/reviewer.toml",
+    "agent-roles/searcher.toml": "agents/searcher.toml"
+  },
+  "install": {
+    "configDir": { "env": "CODEX_HOME", "default": "~/.codex" },
+    "tempName": "codex",
+    "mergedFiles": ["AGENTS.md", "config.toml", "codex-hooks.json", "codex.meta.json"],
+    "machineRule": "rules/machine.md",
+    "roots": [
+      { "prefix": "skills/", "configDir": { "default": "~/.agents/skills" } }
+    ]
+  }
+}

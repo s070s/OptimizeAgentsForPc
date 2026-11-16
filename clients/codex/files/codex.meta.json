@@ -1,0 +1,7 @@
+{
+  "secretConfigKeys": [],
+  "tokens": {
+    "<CFG>": "config dir with forward slashes",
+    "<TEMP>": "the client temp folder with forward slashes"
+  }
+}

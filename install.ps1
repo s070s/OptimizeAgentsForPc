@@ -49,7 +49,7 @@ $RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
 . (Join-Path $RepoDir 'installer\common.ps1')
 
 $KnownClients = @('claude', 'opencode', 'copilot', 'codex')
-$PlannedClients = @{ codex = 'T11' }
+$PlannedClients = @{}
 $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()

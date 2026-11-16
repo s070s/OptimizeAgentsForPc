@@ -1,0 +1,241 @@
+# OpenAI Codex CLI steps of install.ps1 (dot-sourced per step by Invoke-ClientStep in installer/common.ps1): the Codex
+# CLI check, the managed block of config.toml (tools/toml-merge.mjs), the guard hook group in hooks.json, the managed
+# block of AGENTS.md (the global rules with this PC's machine rules inline, since Codex reads no other rules file) and
+# the trust, sign-in and secret reminders. auth.json (the sign-in), sessions and the PC's own keys, hooks, rules files
+# and AGENTS.md text stay. Skills go to ~/.agents/skills through the manifest's roots. Reads the shared state that
+# common.ps1 describes: $ConfigDir, $ClientTree, $Inventory, $Selection, $PcProfile, $ClientOptions, $StagingDir.
+
+$CodexMisePackage = 'npm:@openai/codex'
+$ConfigTemplateName = 'config.toml'
+$HookTemplateName = 'codex-hooks.json'
+$HookFileName = 'hooks.json'
+$InstructionFileName = 'AGENTS.md'
+# Codex reads AGENTS.override.md instead of AGENTS.md when both exist.
+$OverrideFileName = 'AGENTS.override.md'
+# The handler command that marks this repo's group in each hooks.json event.
+$AdapterName = 'codex-adapter.mjs'
+$TempToken = '<TEMP>'
+$InstructionStartMarker = '<!-- >>> optimize-agents: written by install.ps1 (OptimizeAgentsForPc), which rewrites everything up to the end marker; keep your own text outside it -->'
+$InstructionEndMarker = '<!-- <<< optimize-agents -->'
+# The start of each marker line: a marker line with other wording still counts, so a hand-edited marker is not
+# taken for missing markers (which would put a second block above it).
+$InstructionStartPrefix = '<!-- >>> optimize-agents'
+$InstructionEndPrefix = '<!-- <<< optimize-agents'
+# Codex's default project_doc_max_bytes: it reads no more of the instruction files than this.
+$InstructionByteLimit = 32768
+
+function Install-ClientApp {
+    if (-not $ClientOptions.SkipApp) { Install-CodexApp }
+}
+
+function Merge-ClientConfig {
+    Install-CodexConfig
+    Install-CodexHook
+    Install-CodexInstruction
+    Add-CodexOverrideStep
+}
+
+function Complete-ClientInstall {
+    Add-MissingCodexSecretStep
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        $ManualSteps.Add('install Node.js (mise use -g node@lts): Codex starts the guard hooks with node, and without it no guard runs')
+    }
+    $ManualSteps.Add('trust the guard hooks: start `codex`, run `/hooks` and approve the OptimizeAgentsForPc hooks (Codex skips hooks it has not been told to trust; a session whose context lacks the "guards: active" line runs unguarded); again whenever /hooks lists them as new or changed')
+    $ManualSteps.Add('quit every running codex session and start it again, so the new hooks, rules, AGENTS.md, skills and agents load')
+    $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
+}
+
+# The Codex CLI from mise (npm package); a copy on PATH counts as present.
+function Install-CodexApp {
+    Write-Output '--- OpenAI Codex CLI'
+    $onPath = Get-Command codex -ErrorAction SilentlyContinue
+    if ($onPath) { Write-Output "present: codex ($($onPath.Source))"; return }
+    if ($DryRun) { Write-Output "dry-run: mise use -g $CodexMisePackage"; return }
+    if (-not (Get-Command mise -ErrorAction SilentlyContinue)) {
+        $ManualSteps.Add("install the Codex CLI (mise use -g $CodexMisePackage once mise and Node are installed)")
+        return
+    }
+    Assert-NotTestInstall 'the Codex CLI step'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & mise use -g $CodexMisePackage 2>&1
+    if ($LASTEXITCODE -eq 0) { Write-Output "done: mise use -g $CodexMisePackage"; return }
+    $text = ($output -join ' ')
+    $Issues.Add("Codex CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+}
+
+function Get-ForwardPath([string]$Path) {
+    return $Path.Replace('\', '/')
+}
+
+# A text file of the rendered tree; $null (with a line) when the tree lacks it.
+function Read-TreeText([string]$Name) {
+    $path = Join-Path $ClientTree $Name
+    if (-not (Test-Path -LiteralPath $path)) { Write-Output "absent in repo: $Name"; return $null }
+    return [IO.File]::ReadAllText($path) -replace "`r`n", "`n"
+}
+
+# Writes a text as UTF-8 without adding a BOM (a BOM the text starts with is kept), after a backup.
+function Save-CodexText([string]$Path, [string]$Text, [string]$State, [string]$Label) {
+    Backup-File $Path
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+        [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
+    }
+    Write-Change $State $Label
+}
+
+# The inventory MCP servers this PC did not choose, as config.toml table keys the merge leaves out.
+function Get-OmittedServerKey {
+    $omitted = foreach ($server in @($(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) | Where-Object { $_ })) {
+        if ($server['id'] -notin $Selection.mcpIds) { "mcp_servers.$($server['id'])" }
+    }
+    return @($omitted)
+}
+
+# config.toml: the repo's tables in the managed block, merged by tools/toml-merge.mjs, which keeps every key outside
+# the block (comments, BOM and line endings included) and refuses a file it cannot read as TOML.
+function Install-CodexConfig {
+    Write-Output '--- config.toml'
+    $template = Read-TreeText $ConfigTemplateName
+    if ($null -eq $template) { return }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $Issues.Add('config.toml: node is not on PATH, so it was not merged'); return }
+    $block = $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
+    $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
+    Write-Utf8LfFile $blockPath $block
+    $targetPath = Join-Path $ConfigDir $ConfigTemplateName
+    $arguments = @((Join-Path $RepoDir 'tools\toml-merge.mjs'), 'merge', $targetPath, $blockPath)
+    foreach ($key in Get-OmittedServerKey) { $arguments += @('--omit', $key) }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & node @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { $Issues.Add("config.toml: toml-merge.mjs failed: $(($output | ForEach-Object { "$_" }) -join ' ')"); return }
+    $result = ($output -join "`n") | ConvertFrom-Json -AsHashtable
+    foreach ($note in @($result['notes'])) { if ($note) { Write-Output "note: $note" } }
+    foreach ($kept in @($result['kept'])) { if ($kept) { Write-Output "kept (this PC's own table): [$kept]" } }
+    switch ($result['state']) {
+        'refused' { $Issues.Add((@($result['notes']) -join '; ')) }
+        'unchanged' { Write-Output "unchanged: $ConfigTemplateName" }
+        default { Save-CodexText -Path $targetPath -Text $result['text'] -State $(if ($result['state'] -eq 'created') { 'created' } else { 'merged' }) -Label $ConfigTemplateName }
+    }
+}
+
+# True when a hooks.json group holds this repo's adapter.
+function Test-AdapterGroup($Group) {
+    if ($Group -isnot [System.Collections.IDictionary] -or -not $Group.Contains('hooks')) { return $false }
+    return @(@($Group['hooks']) | Where-Object { $_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName) }).Count -gt 0
+}
+
+# This repo's group for an event, with the handlers the PC added to the live group kept after this repo's handler.
+function Join-AdapterGroup($LiveGroup, $OurGroup) {
+    $others = @(@($LiveGroup['hooks']) | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName)) })
+    if ($others.Count -eq 0) { return $OurGroup }
+    $joined = Merge-Dictionary $OurGroup ([ordered]@{})
+    $joined['hooks'] = @(@($OurGroup['hooks']) + $others)
+    return $joined
+}
+
+# Per event: this repo's group replaces the one already there in place (Codex keys its trust by the group's position),
+# else it is added at the end; the PC's own groups, handlers and events stay.
+function Merge-CodexHook($Existing, $Incoming) {
+    $merged = Merge-Dictionary $Existing ([ordered]@{})
+    $events = if ($merged.Contains('hooks') -and $merged['hooks'] -is [System.Collections.IDictionary]) { Merge-Dictionary $merged['hooks'] ([ordered]@{}) } else { [ordered]@{} }
+    foreach ($eventName in @($Incoming['hooks'].Keys)) {
+        $ourGroup = @($Incoming['hooks'][$eventName])[0]
+        $groups = [System.Collections.Generic.List[object]]::new()
+        $placed = $false
+        foreach ($group in @($(if ($events.Contains($eventName)) { $events[$eventName] }) | Where-Object { $null -ne $_ })) {
+            if (-not (Test-AdapterGroup $group)) { $groups.Add($group); continue }
+            if ($placed) { continue }
+            $groups.Add((Join-AdapterGroup $group $ourGroup))
+            $placed = $true
+        }
+        if (-not $placed) { $groups.Add($ourGroup) }
+        $events[$eventName] = $groups
+    }
+    $merged['hooks'] = $events
+    return $merged
+}
+
+# hooks.json: the tree's hook template with this PC's config dir (quoted for the pwsh command line Codex runs).
+function Install-CodexHook {
+    Write-Output '--- hooks.json'
+    $template = Read-TreeText $HookTemplateName
+    if ($null -eq $template) { return }
+    # PowerShell reads the typographic single quotes as quote marks too, so each is doubled like '
+    $quotePattern = "['$(-join ([char[]](0x2018, 0x2019, 0x201A, 0x201B)))]"
+    $quotedConfigDir = (Get-ForwardPath $ConfigDir) -replace $quotePattern, '$0$0'
+    $incoming = $template.Replace($ForwardToken, $quotedConfigDir) | ConvertFrom-Json -AsHashtable -Depth 50
+    $targetPath = Join-Path $ConfigDir $HookFileName
+    $live = Read-LiveJson $targetPath $HookFileName
+    if (-not $live) { return }
+    $document = $live.document
+    if ($document -isnot [System.Collections.IDictionary] -or ($document.Contains('hooks') -and $document['hooks'] -isnot [System.Collections.IDictionary])) {
+        $Issues.Add("$HookFileName on this PC is not a JSON object with a `"hooks`" object, so it was left alone: fix it or delete it")
+        return
+    }
+    Save-MergedJson -Path $targetPath -Live $live -Merged (Merge-CodexHook $live.document $incoming) -Label $HookFileName
+}
+
+# The live AGENTS.md with the managed block replaced, or put first when there is none; $null when its markers are
+# broken (left alone).
+function Merge-CodexInstruction([string]$Live, [string]$Block) {
+    if ($Live.Trim() -eq '') { return $Block }
+    $startCount = ([regex]::Matches($Live, [regex]::Escape($InstructionStartPrefix))).Count
+    $endCount = ([regex]::Matches($Live, [regex]::Escape($InstructionEndPrefix))).Count
+    if ($startCount -eq 0 -and $endCount -eq 0) { return "$Block`n$Live" }
+    $start = $Live.IndexOf($InstructionStartPrefix, [StringComparison]::Ordinal)
+    $end = $Live.IndexOf($InstructionEndMarker, [StringComparison]::Ordinal)
+    if ($startCount -ne 1 -or $endCount -ne 1 -or $end -lt $start) { return $null }
+    $after = $end + $InstructionEndMarker.Length
+    if ($after -lt $Live.Length -and $Live[$after] -eq "`n") { $after++ }
+    return $Live.Substring(0, $start) + $Block + $Live.Substring($after)
+}
+
+# AGENTS.md in the config dir: the managed block holds the rendered global rules and this PC's machine rules; the
+# PC's own text outside the block stays.
+function Install-CodexInstruction {
+    Write-Output "--- $InstructionFileName"
+    $rules = Read-TreeText $InstructionFileName
+    if ($null -eq $rules) { return }
+    $machine = Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames $Selection.chosen
+    $block = "$InstructionStartMarker`n$($rules.TrimEnd())`n`n$($machine.TrimEnd())`n$InstructionEndMarker`n"
+    $targetPath = Join-Path $ConfigDir $InstructionFileName
+    $exists = Test-Path -LiteralPath $targetPath
+    # the PC's file as it is (ReadAllText drops a BOM, so it is read from the bytes), merged with LF line ends and
+    # written back with its BOM and CRLF line ends when it had them
+    $original = if ($exists) { [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes($targetPath)) } else { '' }
+    $bom = if ($original.StartsWith([char]0xFEFF)) { [string][char]0xFEFF } else { '' }
+    $usesCrlf = $original.Contains("`r`n")
+    $live = $original.Substring($bom.Length) -replace "`r`n", "`n"
+    $merged = Merge-CodexInstruction $live $block
+    if ($null -eq $merged) {
+        $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: fix the markers or delete the block")
+        return
+    }
+    if ($usesCrlf) { $merged = $merged.Replace("`n", "`r`n") }
+    $merged = $bom + $merged
+    $byteCount = [Text.Encoding]::UTF8.GetByteCount($merged)
+    if ($byteCount -gt $InstructionByteLimit) { $Issues.Add("$InstructionFileName would be $byteCount bytes; Codex reads only the first $InstructionByteLimit (project_doc_max_bytes): shorten your own text in it") }
+    if ($exists -and $merged -ceq $original) { Write-Output "unchanged: $InstructionFileName" }
+    else { Save-CodexText -Path $targetPath -Text $merged -State $(if ($exists) { 'merged' } else { 'created' }) -Label $InstructionFileName }
+}
+
+# A manual step when AGENTS.override.md exists: Codex then reads it instead of AGENTS.md, whatever the merge did.
+function Add-CodexOverrideStep {
+    if (Test-Path -LiteralPath (Join-Path $ConfigDir $OverrideFileName)) {
+        $ManualSteps.Add("$OverrideFileName in $ConfigDir replaces $InstructionFileName, so Codex ignores this setup's rules while it exists: move its text into $InstructionFileName (outside the marked block) and delete it")
+    }
+}
+
+# A step for each secret value sync.ps1 left out of config.toml (dotted paths in codex.meta.json secretConfigKeys)
+# whose key this PC's config.toml does not set yet. Only names are printed.
+function Add-MissingCodexSecretStep {
+    $meta = Read-JsonFile (Join-Path $ClientTree 'codex.meta.json')
+    if (-not $meta -or -not $meta.Contains('secretConfigKeys')) { return }
+    $configPath = Join-Path $ConfigDir $ConfigTemplateName
+    $configText = if (Test-Path -LiteralPath $configPath) { [IO.File]::ReadAllText($configPath) } else { '' }
+    foreach ($dottedPath in @($meta['secretConfigKeys'] | Where-Object { $_ })) {
+        $name = @($dottedPath -split '\.')[-1]
+        if ($configText -match "(?m)^\s*$([regex]::Escape($name))\s*=") { continue }
+        $ManualSteps.Add("set `"$dottedPath`" in config.toml on this PC; sync.ps1 keeps secret values out of the repo")
+    }
+}

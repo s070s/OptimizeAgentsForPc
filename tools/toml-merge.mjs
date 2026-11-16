@@ -1,0 +1,847 @@
+// Codex config.toml: the keys this repo sets live in one managed block between two comment lines,
+//   # >>> optimize-agents ...      (start marker)
+//   # owned: [["agents","searcher"], ...]   (the tables the block holds, as key paths)
+//   # repo-keys: {"[\"agents\",\"searcher\"]": ["[\"description\"]", ...], ...}   (the key ids the repo wrote per table)
+//   ...tables...
+//   # <<< optimize-agents          (end marker)
+// and everything outside the markers is the PC's own and stays byte for byte. Zero dependencies: a TOML 1.0 parser
+// (validation, data and statement positions) is part of this file. Usage (JSON result on stdout, exit 0 unless the
+// arguments are wrong):
+//   node tools/toml-merge.mjs merge <live config.toml> <block template> [--omit <table key>]...
+//       -> { state: created|merged|unchanged|refused, text, notes[], kept[] }; the file is not written
+//   node tools/toml-merge.mjs export <live config.toml> <repo template> <spec.json>
+//       -> { text, secretPaths[], notes[] }: the repo template with the live managed block's tables (sync.ps1)
+//   node tools/toml-merge.mjs check <file>   -> { valid, error? }
+// merge: a missing or empty file gets the block alone; a file without markers gets the block before its first table
+// (TOML keys above any table belong to the root table, so the block never goes above them); a file with markers gets
+// its block replaced. Tables inside the old markers that the old owned list does not name (Codex appends the tables it
+// writes, such as [hooks.state."..."] or [projects."..."], at the end of the file, which can be inside the markers)
+// are moved below the end marker, never dropped. A table the PC defines itself is left as it is and the block's copy
+// of it is dropped (named in kept). The result is parsed again and must hold exactly the PC's data plus the block's;
+// any doubt refuses and leaves the file alone. A BOM and CRLF line endings are kept.
+import fs from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+export const START_MARKER = '# >>> optimize-agents';
+export const END_MARKER = '# <<< optimize-agents';
+export const OWNED_PREFIX = '# owned: ';
+const REPO_KEYS_PREFIX = '# repo-keys: ';
+const START_LINE = `${START_MARKER}: written by install.ps1 (OptimizeAgentsForPc), which rewrites everything up to the end marker; keep your own keys outside it`;
+const BOM = '﻿';
+const USAGE_EXIT_CODE = 2;
+
+export class TomlError extends Error {
+  constructor(message, line, column) {
+    super(`line ${line}, column ${column}: ${message}`);
+    this.line = line;
+    this.column = column;
+  }
+}
+
+// A TOML date, time or date-time, kept as its text.
+export class TomlDateTime {
+  constructor(text) {
+    this.text = text;
+  }
+}
+
+// --- parser
+
+// table kinds: implicit (named on the way to a [header]), explicit ([header]), dotted (by a dotted key), inline ({ })
+const TABLE_KINDS = new WeakMap();
+// arrays of tables ([[header]]); every other array is static
+const TABLE_ARRAYS = new WeakSet();
+
+const isTable = value => value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof TomlDateTime);
+const hasKey = (table, key) => Object.prototype.hasOwnProperty.call(table, key);
+const BARE_KEY_CHARACTER = /[A-Za-z0-9_-]/;
+const VALUE_TOKEN = /[0-9A-Za-z_:.+-]+/y;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))?)?$/;
+const LOCAL_TIME = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?$/;
+const DECIMAL_INTEGER = /^[+-]?(?:0|[1-9](?:_?\d)*)$/;
+const PREFIXED_INTEGERS = [[/^0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*$/, 16], [/^0o[0-7](?:_?[0-7])*$/, 8], [/^0b[01](?:_?[01])*$/, 2]];
+const FLOAT = /^[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?$/;
+const SPECIAL_FLOAT = /^[+-]?(?:inf|nan)$/;
+const ESCAPES = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '\\' };
+const MAX_CODE_POINT = 0x10ffff;
+const SURROGATES = [0xd800, 0xdfff];
+const MAX_QUOTE_RUN = 5;
+
+function newTable(kind) {
+  const table = Object.create(null);
+  TABLE_KINDS.set(table, kind);
+  return table;
+}
+
+// Control characters TOML allows nowhere outside multi-line strings (tab is allowed).
+const isControl = character => {
+  const code = character.charCodeAt(0);
+  return (code < 0x20 && character !== '\t') || code === 0x7f;
+};
+
+class Parser {
+  constructor(text) {
+    this.text = text;
+    this.pos = 0;
+    this.root = newTable('explicit');
+    this.statements = [];
+  }
+
+  fail(message, at = this.pos) {
+    const before = this.text.slice(0, at);
+    const line = before.split('\n').length;
+    const column = at - before.lastIndexOf('\n');
+    throw new TomlError(message, line, column);
+  }
+
+  peek(offset = 0) {
+    return this.text[this.pos + offset];
+  }
+
+  startsWith(text) {
+    return this.text.startsWith(text, this.pos);
+  }
+
+  expect(text) {
+    if (!this.startsWith(text)) this.fail(`expected ${JSON.stringify(text)}`);
+    this.pos += text.length;
+  }
+
+  skipSpaces() {
+    while (this.peek() === ' ' || this.peek() === '\t') this.pos++;
+  }
+
+  // A newline (LF or CRLF) at pos: its length, else 0.
+  newlineLength() {
+    if (this.peek() === '\n') return 1;
+    if (this.peek() === '\r' && this.peek(1) === '\n') return 2;
+    return 0;
+  }
+
+  skipComment() {
+    this.pos++;
+    while (this.pos < this.text.length && this.newlineLength() === 0) {
+      if (isControl(this.peek())) this.fail('control character in a comment');
+      this.pos++;
+    }
+  }
+
+  // After a key/value pair or a header: spaces, an optional comment, then a newline or the end.
+  endLine() {
+    this.skipSpaces();
+    if (this.peek() === '#') this.skipComment();
+    if (this.pos >= this.text.length) return;
+    const length = this.newlineLength();
+    if (length === 0) this.fail('expected the end of the line');
+    this.pos += length;
+  }
+
+  // Spaces, newlines and comments (inside arrays).
+  skipBlank() {
+    for (;;) {
+      this.skipSpaces();
+      if (this.peek() === '#') { this.skipComment(); continue; }
+      const length = this.newlineLength();
+      if (length === 0) return;
+      this.pos += length;
+    }
+  }
+
+  parse() {
+    let current = this.root;
+    let currentKey = [];
+    while (this.pos < this.text.length) {
+      const start = this.pos;
+      this.skipSpaces();
+      if (this.pos >= this.text.length) break;
+      const newline = this.newlineLength();
+      if (newline > 0) { this.pos += newline; continue; }
+      if (this.peek() === '\r') this.fail('carriage return without a line feed');
+      if (this.peek() === '#') {
+        const commentStart = this.pos;
+        this.skipComment();
+        const text = this.text.slice(commentStart, this.pos);
+        this.endLine();
+        this.statements.push({ kind: 'comment', text, start, end: this.pos });
+        continue;
+      }
+      if (this.peek() === '[') {
+        const isArray = this.peek(1) === '[';
+        this.pos += isArray ? 2 : 1;
+        this.skipSpaces();
+        const key = this.parseKey();
+        this.expect(isArray ? ']]' : ']');
+        this.endLine();
+        current = isArray ? this.defineTableArrayItem(key) : this.defineTable(key);
+        currentKey = key;
+        this.statements.push({ kind: isArray ? 'tableArray' : 'table', key, start, end: this.pos });
+        continue;
+      }
+      const key = this.parseKey();
+      this.expect('=');
+      this.skipSpaces();
+      const value = this.parseValue();
+      this.assign(current, key, value, 'dotted', start);
+      this.endLine();
+      this.statements.push({ kind: 'pair', key, table: currentKey, start, end: this.pos });
+    }
+    return { data: this.root, statements: this.statements };
+  }
+
+  parseKey() {
+    const segments = [];
+    for (;;) {
+      this.skipSpaces();
+      const character = this.peek();
+      if (character === '"') segments.push(this.parseBasicString());
+      else if (character === "'") segments.push(this.parseLiteralString());
+      else {
+        const start = this.pos;
+        while (this.pos < this.text.length && BARE_KEY_CHARACTER.test(this.peek())) this.pos++;
+        if (this.pos === start) this.fail('expected a key');
+        segments.push(this.text.slice(start, this.pos));
+      }
+      this.skipSpaces();
+      if (this.peek() !== '.') return segments;
+      this.pos++;
+    }
+  }
+
+  // The table one step down a [header]'s path: created as implicit when missing, the last item of an array of tables.
+  descendForHeader(table, key, at) {
+    if (!hasKey(table, key)) {
+      const created = newTable('implicit');
+      table[key] = created;
+      return created;
+    }
+    const existing = table[key];
+    if (Array.isArray(existing)) {
+      if (!TABLE_ARRAYS.has(existing)) this.fail(`${key} is an array, not a table`, at);
+      return existing[existing.length - 1];
+    }
+    if (!isTable(existing)) this.fail(`${key} is a value, not a table`, at);
+    if (TABLE_KINDS.get(existing) === 'inline') this.fail(`${key} is an inline table and cannot be extended`, at);
+    return existing;
+  }
+
+  defineTable(keys) {
+    const at = this.pos;
+    let table = this.root;
+    for (const key of keys.slice(0, -1)) table = this.descendForHeader(table, key, at);
+    const last = keys[keys.length - 1];
+    if (!hasKey(table, last)) {
+      const created = newTable('explicit');
+      table[last] = created;
+      return created;
+    }
+    const existing = table[last];
+    if (isTable(existing) && TABLE_KINDS.get(existing) === 'implicit') {
+      TABLE_KINDS.set(existing, 'explicit');
+      return existing;
+    }
+    return this.fail(`table [${keys.join('.')}] is defined more than once`, at);
+  }
+
+  defineTableArrayItem(keys) {
+    const at = this.pos;
+    let table = this.root;
+    for (const key of keys.slice(0, -1)) table = this.descendForHeader(table, key, at);
+    const last = keys[keys.length - 1];
+    const item = newTable('explicit');
+    if (!hasKey(table, last)) {
+      const list = [item];
+      TABLE_ARRAYS.add(list);
+      table[last] = list;
+      return item;
+    }
+    const existing = table[last];
+    if (!Array.isArray(existing) || !TABLE_ARRAYS.has(existing)) this.fail(`[[${keys.join('.')}]] names something that is not an array of tables`, at);
+    existing.push(item);
+    return item;
+  }
+
+  // key = value into a table; the tables a dotted key passes are created with the given kind.
+  assign(table, keys, value, dottedKind, at) {
+    let current = table;
+    for (const key of keys.slice(0, -1)) {
+      if (!hasKey(current, key)) {
+        const created = newTable(dottedKind);
+        current[key] = created;
+        current = created;
+        continue;
+      }
+      const existing = current[key];
+      if (!isTable(existing) || TABLE_KINDS.get(existing) !== dottedKind) this.fail(`a dotted key cannot add to ${key}: it is defined elsewhere`, at);
+      current = existing;
+    }
+    const last = keys[keys.length - 1];
+    if (hasKey(current, last)) this.fail(`key ${keys.join('.')} is defined more than once`, at);
+    current[last] = value;
+  }
+
+  parseValue() {
+    const character = this.peek();
+    if (character === '"') return this.startsWith('"""') ? this.parseMultilineString('"""') : this.parseBasicString();
+    if (character === "'") return this.startsWith("'''") ? this.parseMultilineString("'''") : this.parseLiteralString();
+    if (character === '[') return this.parseArray();
+    if (character === '{') return this.parseInlineTable();
+    if (this.startsWith('true') && !BARE_KEY_CHARACTER.test(this.peek(4) || '')) { this.pos += 4; return true; }
+    if (this.startsWith('false') && !BARE_KEY_CHARACTER.test(this.peek(5) || '')) { this.pos += 5; return false; }
+    return this.parseScalar();
+  }
+
+  // Numbers, dates and times: one token (a date and a time may be joined by one space).
+  parseScalar() {
+    const start = this.pos;
+    VALUE_TOKEN.lastIndex = this.pos;
+    const match = VALUE_TOKEN.exec(this.text);
+    if (!match) this.fail('expected a value');
+    let token = match[0];
+    this.pos += token.length;
+    if (DATE_ONLY.test(token) && this.peek() === ' ' && /\d{2}:/.test(this.text.slice(this.pos + 1, this.pos + 4))) {
+      VALUE_TOKEN.lastIndex = this.pos + 1;
+      const time = VALUE_TOKEN.exec(this.text);
+      token = `${token} ${time[0]}`;
+      this.pos += 1 + time[0].length;
+    }
+    if (DECIMAL_INTEGER.test(token)) return BigInt(token.replace(/_/g, ''));
+    for (const [pattern, radix] of PREFIXED_INTEGERS) {
+      if (pattern.test(token)) return BigInt(`0${'xob'[[16, 8, 2].indexOf(radix)]}${token.slice(2).replace(/_/g, '')}`);
+    }
+    if (SPECIAL_FLOAT.test(token)) return token.endsWith('nan') ? NaN : (token.startsWith('-') ? -Infinity : Infinity);
+    if (FLOAT.test(token)) return Number(token.replace(/_/g, ''));
+    if (this.isDateTime(token)) return new TomlDateTime(token);
+    return this.fail(`not a TOML value: ${token}`, start);
+  }
+
+  isDateTime(token) {
+    const date = DATE_TIME.exec(token);
+    if (date) {
+      const [, , month, day, hour, minute, second, offsetHour, offsetMinute] = date.map(Number);
+      const timeOk = date[4] === undefined || (hour < 24 && minute < 60 && second <= 60);
+      const offsetOk = date[7] === undefined || (offsetHour < 24 && offsetMinute < 60);
+      return month >= 1 && month <= 12 && day >= 1 && day <= 31 && timeOk && offsetOk;
+    }
+    const time = LOCAL_TIME.exec(token);
+    return Boolean(time) && Number(time[1]) < 24 && Number(time[2]) < 60 && Number(time[3]) <= 60;
+  }
+
+  parseEscape() {
+    const at = this.pos;
+    const character = this.peek(1);
+    if (character in ESCAPES) { this.pos += 2; return ESCAPES[character]; }
+    const length = character === 'u' ? 4 : character === 'U' ? 8 : 0;
+    if (length === 0) this.fail(`invalid escape \\${character}`, at);
+    const digits = this.text.slice(this.pos + 2, this.pos + 2 + length);
+    if (!/^[0-9A-Fa-f]+$/.test(digits) || digits.length !== length) this.fail('invalid unicode escape', at);
+    const codePoint = parseInt(digits, 16);
+    if (codePoint > MAX_CODE_POINT || (codePoint >= SURROGATES[0] && codePoint <= SURROGATES[1])) this.fail('escape is not a unicode scalar value', at);
+    this.pos += 2 + length;
+    return String.fromCodePoint(codePoint);
+  }
+
+  parseBasicString() {
+    const start = this.pos;
+    this.pos++;
+    let value = '';
+    for (;;) {
+      const character = this.peek();
+      if (character === undefined || character === '\n' || character === '\r') this.fail('unterminated string', start);
+      if (character === '"') { this.pos++; return value; }
+      if (character === '\\') { value += this.parseEscape(); continue; }
+      if (isControl(character)) this.fail('control character in a string');
+      value += character;
+      this.pos++;
+    }
+  }
+
+  parseLiteralString() {
+    const start = this.pos;
+    this.pos++;
+    const close = this.text.indexOf("'", this.pos);
+    const lineEnd = this.text.slice(this.pos).search(/[\r\n]/);
+    if (close === -1 || (lineEnd !== -1 && this.pos + lineEnd < close)) this.fail('unterminated string', start);
+    const value = this.text.slice(this.pos, close);
+    if ([...value].some(isControl)) this.fail('control character in a string');
+    this.pos = close + 1;
+    return value;
+  }
+
+  // """...""" (escapes, line-ending backslash) or '''...''' (raw); a newline right after the opening is dropped.
+  parseMultilineString(delimiter) {
+    const start = this.pos;
+    const isBasic = delimiter === '"""';
+    const quote = delimiter[0];
+    this.pos += 3;
+    this.pos += this.newlineLength();
+    let value = '';
+    for (;;) {
+      if (this.pos >= this.text.length) this.fail('unterminated multi-line string', start);
+      if (this.startsWith(delimiter)) {
+        let run = 0;
+        while (this.peek(run) === quote) run++;
+        if (run > MAX_QUOTE_RUN) this.fail('too many quotes at the end of a multi-line string');
+        value += quote.repeat(run - 3);
+        this.pos += run;
+        return value;
+      }
+      const newline = this.newlineLength();
+      if (newline > 0) { value += '\n'; this.pos += newline; continue; }
+      const character = this.peek();
+      if (isBasic && character === '\\') {
+        if (this.skipLineEndingBackslash()) continue;
+        value += this.parseEscape();
+        continue;
+      }
+      if (isControl(character)) this.fail('control character in a string');
+      value += character;
+      this.pos++;
+    }
+  }
+
+  // A backslash followed only by spaces up to the end of the line: it and every following space and newline go.
+  skipLineEndingBackslash() {
+    let probe = this.pos + 1;
+    while (this.text[probe] === ' ' || this.text[probe] === '\t') probe++;
+    const isNewline = this.text[probe] === '\n' || (this.text[probe] === '\r' && this.text[probe + 1] === '\n');
+    if (!isNewline) return false;
+    this.pos = probe;
+    for (;;) {
+      this.skipSpaces();
+      const length = this.newlineLength();
+      if (length === 0) return true;
+      this.pos += length;
+    }
+  }
+
+  parseArray() {
+    this.pos++;
+    const list = [];
+    for (;;) {
+      this.skipBlank();
+      if (this.peek() === ']') { this.pos++; return list; }
+      list.push(this.parseValue());
+      this.skipBlank();
+      if (this.peek() === ',') { this.pos++; continue; }
+      if (this.peek() === ']') { this.pos++; return list; }
+      this.fail('expected , or ] in an array');
+    }
+  }
+
+  parseInlineTable() {
+    this.pos++;
+    const table = newTable('inline');
+    this.skipSpaces();
+    if (this.peek() === '}') { this.pos++; return table; }
+    for (;;) {
+      const at = this.pos;
+      const key = this.parseKey();
+      this.expect('=');
+      this.skipSpaces();
+      this.assign(table, key, this.parseValue(), 'inline', at);
+      this.skipSpaces();
+      if (this.peek() === ',') { this.pos++; this.skipSpaces(); continue; }
+      if (this.peek() === '}') { this.pos++; return table; }
+      this.fail('expected , or } in an inline table');
+    }
+  }
+}
+
+// The parsed data and the top-level statements ({ kind: comment|table|tableArray|pair, key, start, end }, offsets of
+// whole lines) of a TOML text; throws TomlError.
+export function parseToml(text) {
+  return new Parser(text).parse();
+}
+
+// "a.\"b c\"" -> ["a", "b c"]
+export function parseDottedKey(text) {
+  const parser = new Parser(text);
+  const key = parser.parseKey();
+  if (parser.pos !== text.length) parser.fail('not a single key');
+  return key;
+}
+
+// --- managed block
+
+class Refusal extends Error {}
+
+const keyId = key => JSON.stringify(key);
+const startsWithKey = (key, prefix) => prefix.length <= key.length && prefix.every((segment, index) => key[index] === segment);
+
+// The text cut into sections: the part before the first header (header null) and each header with everything up to
+// the next header.
+function sections(text, statements, from = 0, to = text.length) {
+  const inside = statements.filter(statement => statement.start >= from && statement.end <= to);
+  const headers = inside.filter(statement => statement.kind === 'table' || statement.kind === 'tableArray');
+  const result = [];
+  const firstHeader = headers.length > 0 ? headers[0].start : to;
+  result.push({ key: null, kind: null, text: text.slice(from, firstHeader), statements: inside.filter(statement => statement.end <= firstHeader) });
+  headers.forEach((header, index) => {
+    const end = index + 1 < headers.length ? headers[index + 1].start : to;
+    result.push({ key: header.key, kind: header.kind, text: text.slice(header.start, end), statements: inside.filter(statement => statement.start >= header.start && statement.end <= end) });
+  });
+  return result;
+}
+
+// The managed block of a parsed text: { start, end, bodyStart, bodyEnd, owned } or null without markers.
+function findBlock(statements) {
+  const comments = statements.filter(statement => statement.kind === 'comment');
+  const starts = comments.filter(comment => comment.text.startsWith(START_MARKER));
+  const ends = comments.filter(comment => comment.text.startsWith(END_MARKER));
+  if (starts.length === 0 && ends.length === 0) return null;
+  if (starts.length !== 1 || ends.length !== 1 || ends[0].start < starts[0].end) {
+    throw new Refusal(`its "${START_MARKER}" and "${END_MARKER}" lines are not one pair in that order`);
+  }
+  const ownedLine = comments.find(comment => comment.start === starts[0].end && comment.text.startsWith(OWNED_PREFIX));
+  let owned;
+  try {
+    owned = JSON.parse(ownedLine.text.slice(OWNED_PREFIX.length));
+    if (!Array.isArray(owned) || !owned.every(key => Array.isArray(key) && key.every(segment => typeof segment === 'string'))) throw new Error('not a list of keys');
+  } catch {
+    throw new Refusal(`the "${OWNED_PREFIX.trim()}" line right after "${START_MARKER}" is missing or unreadable`);
+  }
+  // the repo's key names per table (an older block has no such line: every extra key then counts as the PC's)
+  const repoKeysLine = comments.find(comment => comment.start === ownedLine.end && comment.text.startsWith(REPO_KEYS_PREFIX));
+  let repoKeys = null;
+  if (repoKeysLine) {
+    try {
+      repoKeys = JSON.parse(repoKeysLine.text.slice(REPO_KEYS_PREFIX.length));
+      if (!isTable(repoKeys) || !Object.values(repoKeys).every(names => Array.isArray(names) && names.every(name => typeof name === 'string'))) throw new Error('not a map of key lists');
+    } catch {
+      throw new Refusal(`the "${REPO_KEYS_PREFIX.trim()}" line after "${OWNED_PREFIX.trim()}" is unreadable`);
+    }
+  }
+  return { start: starts[0].start, end: ends[0].end, bodyStart: (repoKeysLine || ownedLine).end, bodyEnd: ends[0].start, owned, repoKeys };
+}
+
+// A value at a key path of parsed data: { found, value, blocked } (blocked: a non-table sits on the way).
+function lookUp(data, key) {
+  let node = data;
+  for (const segment of key) {
+    if (Array.isArray(node) && TABLE_ARRAYS.has(node)) node = node[node.length - 1];
+    if (!isTable(node)) return { found: false, blocked: true };
+    if (!hasKey(node, segment)) return { found: false, blocked: false };
+    node = node[segment];
+  }
+  return { found: true, value: node, blocked: false };
+}
+
+// The PC's data plus the block's tables, as a fresh tree (for the re-parse comparison).
+function mergeData(base, addition) {
+  const merged = Object.create(null);
+  for (const key of Object.keys(base)) merged[key] = base[key];
+  for (const key of Object.keys(addition)) {
+    merged[key] = isTable(merged[key]) && isTable(addition[key]) ? mergeData(merged[key], addition[key]) : addition[key];
+  }
+  return merged;
+}
+
+const ensureNewline = text => (text === '' || text.endsWith('\n') ? text : `${text}\n`);
+
+function blockText(blockSections) {
+  const owned = blockSections.map(section => section.key);
+  const body = ensureNewline(blockSections.map(section => section.text).join('')).replace(/\n+$/, '\n');
+  // the key names the repo wrote per table, so a later install can tell a key the repo dropped from one the PC added
+  const repoKeys = Object.fromEntries(blockSections.map(section => [keyId(section.key), section.repoKeys || repoKeyNames(section)]));
+  return `${START_LINE}\n${OWNED_PREFIX}${JSON.stringify(owned)}\n${REPO_KEYS_PREFIX}${JSON.stringify(repoKeys)}\n${body}${END_MARKER}\n`;
+}
+
+// Where a new block goes in a file without markers: before the first header and the comment lines right above it.
+function insertionPoint(statements, textLength) {
+  const index = statements.findIndex(statement => statement.kind === 'table' || statement.kind === 'tableArray');
+  if (index === -1) return textLength;
+  let point = statements[index].start;
+  for (let previous = index - 1; previous >= 0; previous--) {
+    const statement = statements[previous];
+    if (statement.kind !== 'comment' || statement.end !== point) break;
+    point = statement.start;
+  }
+  return point;
+}
+
+// The block template's tables, without the omitted ones (and their sub-tables); refuses keys outside a table.
+function templateSections(blockTemplate, omit) {
+  const parsed = parseToml(blockTemplate);
+  const [preamble, ...tables] = sections(blockTemplate, parsed.statements);
+  if (preamble.statements.some(statement => statement.kind === 'pair')) throw new Refusal('the block template has keys outside a table');
+  if (tables.some(section => section.kind !== 'table')) throw new Refusal('the block template may hold only [tables]');
+  return tables.filter(section => !omit.some(prefix => startsWithKey(section.key, prefix)));
+}
+
+function detectLayout(rawText) {
+  const hasBom = rawText.startsWith(BOM);
+  const text = hasBom ? rawText.slice(1) : rawText;
+  const crlfCount = (text.match(/\r\n/g) || []).length;
+  const lfCount = (text.match(/\n/g) || []).length - crlfCount;
+  return { hasBom, crlf: crlfCount > lfCount, text: text.replace(/\r\n/g, '\n') };
+}
+
+const restoreLayout = (text, layout) => `${layout.hasBom ? BOM : ''}${layout.crlf ? text.replace(/\n/g, '\r\n') : text}`;
+
+const pairsOf = section => section.statements.filter(statement => statement.kind === 'pair');
+// key ids, not dotted names: a quoted "a.b" and a dotted a.b are different keys
+const repoKeyNames = section => pairsOf(section).map(pair => keyId(pair.key));
+const tableOf = section => lookUp(parseToml(section.text).data, section.key).value;
+// An MCP server's own `enabled` switch is the PC's (Codex's /mcp toggle writes it, and the repo ships it off).
+const keepsPcValue = (tableKey, pairKey) => tableKey[0] === 'mcp_servers' && keyId(pairKey) === keyId(['enabled']);
+
+// The template section with the PC's edits of the old block's section of the same table: keys the template does not set
+// stay, an MCP server's `enabled` stays, any other differing value goes back to the template's and is noted.
+function carryPcEdits(template, live, liveText, notes, oldRepoKeys) {
+  const templatePairs = pairsOf(template);
+  const templateTable = tableOf(template);
+  const liveTable = tableOf(live);
+  const base = template.statements[0].start;
+  const edits = [];
+  const extraLines = [];
+  for (const livePair of pairsOf(live)) {
+    const liveLine = ensureNewline(liveText.slice(livePair.start, livePair.end));
+    const match = templatePairs.find(pair => keyId(pair.key) === keyId(livePair.key));
+    if (!match) {
+      if (oldRepoKeys?.includes(keyId(livePair.key))) {
+        notes.push(`config.toml: ${[...template.key, ...livePair.key].join('.')} removed (no longer in the repo)`);
+        continue;
+      }
+      extraLines.push(liveLine);
+      continue;
+    }
+    if (isDeepStrictEqual(lookUp(templateTable, match.key).value, lookUp(liveTable, livePair.key).value)) continue;
+    if (keepsPcValue(template.key, livePair.key)) {
+      edits.push({ start: match.start - base, end: match.end - base, text: liveLine });
+      continue;
+    }
+    const oldValue = liveLine.replace(/^[^=]*=/, '').trim().replace(/\s*\n\s*/g, ' ');
+    notes.push(`config.toml: ${[...template.key, ...livePair.key].join('.')} reset to the repo value (was ${oldValue})`);
+  }
+  let text = template.text;
+  for (const edit of edits.sort((a, b) => b.start - a.start)) text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  const body = ensureNewline(text).replace(/\n+$/, '\n');
+  return { ...template, text: body + extraLines.join('') + ensureNewline(text).slice(body.length), repoKeys: repoKeyNames(template) };
+}
+
+// The merge itself on LF text: { text, kept[], notes[] }.
+function mergeText(liveText, blockTemplate, omit) {
+  const notes = [];
+  let parsed;
+  try {
+    parsed = parseToml(liveText);
+  } catch (error) {
+    throw new Refusal(`it is not valid TOML (${error.message})`);
+  }
+  const block = findBlock(parsed.statements);
+  let before = liveText;
+  let after = '';
+  let moved = '';
+  const oldBlockSections = new Map();
+  if (block) {
+    const [preamble, ...inner] = sections(liveText, parsed.statements, block.bodyStart, block.bodyEnd);
+    const ownedIds = new Set(block.owned.map(keyId));
+    // keys right after the owned line belong to the table above the block: they stay above it
+    const keptPreamble = preamble.statements.some(statement => statement.kind === 'pair') ? preamble.text : '';
+    for (const section of inner.filter(section => ownedIds.has(keyId(section.key)))) oldBlockSections.set(keyId(section.key), section);
+    const foreign = inner.filter(section => !ownedIds.has(keyId(section.key)));
+    for (const section of foreign) notes.push(`[${section.key.join('.')}] was inside the managed block but is not the repo's: moved below it`);
+    before = ensureNewline(liveText.slice(0, block.start) + keptPreamble);
+    moved = foreign.map(section => section.text).join('');
+    after = liveText.slice(block.end);
+  }
+  const placeAt = block ? before.length : insertionPoint(parsed.statements, liveText.length);
+  if (!block) {
+    before = liveText.slice(0, placeAt);
+    after = liveText.slice(placeAt);
+  }
+  const userText = `${ensureNewline(before)}${ensureNewline(moved)}${after}`;
+  let userData;
+  try {
+    userData = parseToml(userText).data;
+  } catch (error) {
+    throw new Refusal(`without its managed block it is not valid TOML (${error.message})`);
+  }
+  const kept = [];
+  const chosen = templateSections(blockTemplate, omit).filter(section => {
+    const lookup = lookUp(userData, section.key);
+    if (!lookup.found && !lookup.blocked) return true;
+    // a table that exists only through a deeper header of the PC ([mcp_servers.x.env] alone) is not the PC's own:
+    // the block's [mcp_servers.x] still defines it (a header may come before its sub-tables' headers)
+    if (lookup.found && isTable(lookup.value) && TABLE_KINDS.get(lookup.value) === 'implicit') return true;
+    kept.push(section.key.join('.'));
+    return false;
+  });
+  const keptKeys = kept.map(name => parseDottedKey(name));
+  const finalSections = chosen
+    .filter(section => !keptKeys.some(prefix => startsWithKey(section.key, prefix)))
+    .map(section => (oldBlockSections.has(keyId(section.key)) ? carryPcEdits(section, oldBlockSections.get(keyId(section.key)), liveText, notes, block?.repoKeys?.[keyId(section.key)]) : section));
+  const newBlock = finalSections.length > 0 ? blockText(finalSections) : '';
+  const separator = before !== '' && !before.endsWith('\n\n') && newBlock !== '' ? '\n' : '';
+  const text = `${ensureNewline(before)}${separator}${newBlock}${moved !== '' ? ensureNewline(moved) : ''}${after}`;
+  verify(text, userData, finalSections);
+  return { text, kept, notes };
+}
+
+// The result must parse and hold exactly the PC's data plus the block's tables.
+function verify(text, userData, blockSections) {
+  let resultData;
+  try {
+    resultData = parseToml(text).data;
+  } catch (error) {
+    throw new Refusal(`the merged text would not be valid TOML (${error.message})`);
+  }
+  const blockData = blockSections.length > 0 ? parseToml(blockSections.map(section => ensureNewline(section.text)).join('')).data : Object.create(null);
+  if (!isDeepStrictEqual(resultData, mergeData(userData, blockData))) throw new Refusal('the merged text would not hold the same keys as before plus the block');
+}
+
+// config.toml text (or '' when missing) + block template -> { state, text, notes, kept }.
+export function mergeManagedBlock(rawLive, blockTemplate, { omit = [] } = {}) {
+  const layout = detectLayout(rawLive || '');
+  const template = blockTemplate.replace(/\r\n/g, '\n');
+  try {
+    if (layout.text.trim() === '') {
+      const sectionsToWrite = templateSections(template, omit);
+      const text = sectionsToWrite.length > 0 ? blockText(sectionsToWrite) : '';
+      verify(text, Object.create(null), sectionsToWrite);
+      return { state: rawLive ? 'merged' : 'created', text: restoreLayout(text, layout), notes: [], kept: [] };
+    }
+    const result = mergeText(layout.text, template, omit);
+    const text = restoreLayout(result.text, layout);
+    return { state: text === rawLive ? 'unchanged' : 'merged', text, notes: result.notes, kept: result.kept };
+  } catch (error) {
+    if (!(error instanceof Refusal) && !(error instanceof TomlError)) throw error;
+    return { state: 'refused', text: rawLive, notes: [`config.toml was left alone: ${error.message}`], kept: [] };
+  }
+}
+
+// --- export (sync.ps1): the live managed block's tables back into the repo template
+
+// A pattern of the export spec: a regular expression text, or { source, flags }.
+const toRegExp = pattern => (typeof pattern === 'string' ? new RegExp(pattern) : new RegExp(pattern.source, pattern.flags || ''));
+const INNER_KEY = /([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=/g;
+const QUOTED_TEXT = /"((?:[^"\\]|\\.)*)"|'([^']*)'/g;
+// Tables whose values are a name -> value map (environment variables, HTTP headers): a long random word there is a
+// token, as sync.ps1 treats env and header maps.
+const MAP_TABLE = /^(env|http_headers|headers)$/i;
+// Characters that end a path inside TOML text (the next one is a separator, a quote, a bracket, space or the end).
+const WHOLE_PATH_END = '(?=$|[\\\\/\\s"\'`;,|()<>\\[\\]{}*?:])';
+
+// The texts inside quotes of a TOML value.
+const quotedTexts = value => [...value.matchAll(QUOTED_TEXT)].map(match => match[1] ?? match[2]);
+
+// A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }) or its value looks secret; a value of
+// a map table, or of an inline table, is secret as one long random word too
+// (secrets: { namePattern, valuePatterns[], longWordPattern? }).
+function isSecretPair(statementText, key, secrets, sectionKey) {
+  const namePattern = toRegExp(secrets.namePattern);
+  const value = statementText.slice(statementText.indexOf('=') + 1);
+  const innerNames = [...value.matchAll(INNER_KEY)].map(match => match[1].replace(/^["']|["']$/g, ''));
+  if ([...key, ...innerNames].some(name => namePattern.test(name))) return true;
+  if (secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value))) return true;
+  if (!secrets.longWordPattern) return false;
+  // the table holding the value: the section, or the table a dotted key names inside it (env.OTHER = "...")
+  const parentName = String([...sectionKey, ...key.slice(0, -1)].at(-1) || '');
+  const isMapValue = value.trim().startsWith('{') || MAP_TABLE.test(parentName);
+  const longWord = toRegExp(secrets.longWordPattern);
+  return isMapValue && quotedTexts(value).some(text => longWord.test(text.trim()));
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// One pattern per [pc path, token] of spec.paths: the path as a whole path in any letter case, written with /, with \
+// or with the \\ of a TOML basic string; every form becomes the token (Codex reads / paths on Windows).
+function pathPatterns(spec) {
+  return (spec.paths || []).map(([pcPath, token]) => {
+    const forward = pcPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const forms = [forward, forward.replace(/\//g, '\\'), forward.replace(/\//g, '\\\\')];
+    return { pattern: new RegExp(`(?:${forms.map(escapeRegExp).join('|')})${WHOLE_PATH_END}`, 'gi'), token };
+  });
+}
+
+// A live section with secret pairs removed and this PC's paths turned back into tokens; secret paths are collected.
+function portableSection(section, spec, secretPaths) {
+  let text = section.text;
+  const pairs = section.statements.filter(statement => statement.kind === 'pair');
+  const sectionStart = section.statements.length > 0 ? section.statements[0].start : 0;
+  for (const pair of [...pairs].reverse()) {
+    const start = pair.start - sectionStart;
+    const pairText = text.slice(start, pair.end - sectionStart);
+    if (!isSecretPair(pairText, pair.key, spec.secrets, section.key)) continue;
+    secretPaths.push([...section.key, ...pair.key].join('.'));
+    text = text.slice(0, start) + text.slice(pair.end - sectionStart);
+  }
+  for (const { pattern, token } of pathPatterns(spec)) text = text.replace(pattern, () => token);
+  return text;
+}
+
+// spec: { paths: [[pc path, token]], secrets: { namePattern, valuePatterns[], longWordPattern? } }; a pattern is a
+// regular expression text or { source, flags }.
+export function exportManagedBlock(rawLive, rawTemplate, spec) {
+  const live = detectLayout(rawLive).text;
+  const template = rawTemplate.replace(/\r\n/g, '\n');
+  const parsed = parseToml(live);
+  const block = findBlock(parsed.statements);
+  if (!block) return { text: null, secretPaths: [], notes: ['config.toml has no managed block (install.ps1 has not run here)'] };
+  const ownedIds = new Set(block.owned.map(keyId));
+  const liveSections = sections(live, parsed.statements, block.bodyStart, block.bodyEnd).slice(1).filter(section => ownedIds.has(keyId(section.key)));
+  const templateParsed = parseToml(template);
+  const [templatePreamble, ...templateTables] = sections(template, templateParsed.statements);
+  const secretPaths = [];
+  const liveById = new Map(liveSections.map(section => [keyId(section.key), section]));
+  const pieces = templateTables.map(section => {
+    const liveSection = liveById.get(keyId(section.key));
+    liveById.delete(keyId(section.key));
+    return liveSection ? portableSection(liveSection, spec, secretPaths) : section.text;
+  });
+  for (const section of liveById.values()) pieces.push(portableSection(section, spec, secretPaths));
+  const body = pieces.map(ensureNewline).join('');
+  const text = ensureNewline(`${templatePreamble.text}${body}`.replace(/\n+$/, '\n'));
+  parseToml(text);
+  return { text, secretPaths, notes: [] };
+}
+
+// --- command line
+
+function readText(filePath) {
+  return fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+}
+
+function main(args) {
+  const [command, ...rest] = args;
+  if (command === 'merge' && rest.length >= 2) {
+    const omit = [];
+    for (let index = 2; index < rest.length; index += 2) {
+      if (rest[index] !== '--omit' || rest[index + 1] === undefined) return usage();
+      omit.push(parseDottedKey(rest[index + 1]));
+    }
+    return print(mergeManagedBlock(readText(rest[0]), readText(rest[1]), { omit }));
+  }
+  if (command === 'export' && rest.length === 3) {
+    const spec = JSON.parse(readText(rest[2]).replace(/^﻿/, ''));
+    return print(exportManagedBlock(readText(rest[0]), readText(rest[1]), spec));
+  }
+  if (command === 'check' && rest.length === 1) {
+    try {
+      parseToml(detectLayout(readText(rest[0])).text);
+      return print({ valid: true });
+    } catch (error) {
+      if (!(error instanceof TomlError)) throw error;
+      return print({ valid: false, error: error.message });
+    }
+  }
+  return usage();
+}
+
+function usage() {
+  console.error('usage: node tools/toml-merge.mjs merge <live> <block> [--omit <key>]... | export <live> <template> <spec.json> | check <file>');
+  return USAGE_EXIT_CODE;
+}
+
+// Non-ASCII as \u escapes, so a PowerShell reading the output with another code page gets the same text.
+function print(result) {
+  process.stdout.write(JSON.stringify(result).replace(/[^ -~]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`));
+  return 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2));
+}

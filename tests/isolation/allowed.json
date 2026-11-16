@@ -4,5 +4,11 @@
     "path": "hooks/cc/client.json",
     "jsonField": "foreignRoots",
     "reason": "foreignRoots names the other clients' folders on purpose: the guards refuse commands and edits that touch them"
+  },
+  {
+    "client": "copilot",
+    "path": "settings.json",
+    "jsonField": "ignoredSkillsLocations",
+    "reason": "Copilot would load Codex's ~/.agents/skills on its own; naming it here hides that folder from Copilot on purpose"
   }
 ]

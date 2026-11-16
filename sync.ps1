@@ -16,7 +16,7 @@ pwsh -NoProfile -NonInteractive -File .\sync.ps1 -Client claude -DryRun
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('claude', 'opencode', 'copilot')]
+    [ValidateSet('claude', 'opencode', 'copilot', 'codex')]
     [string]$Client,
     # The live config dir; default: the client's own (from its manifest and environment).
     [string]$ConfigDir,

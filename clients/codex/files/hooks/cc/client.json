@@ -1,0 +1,44 @@
+{
+  "id": "codex",
+  "configDirEnv": "CODEX_HOME",
+  "configDirDefault": ["~/.codex"],
+  "tempName": "codex",
+  "instructionFile": "AGENTS.md",
+  "localInstructionFile": "AGENTS.local.md",
+  "questionTools": [],
+  "attributionPatterns": [
+    "Co-Authored-By:.*(Claude|Anthropic|anthropic\\.com|Codex|OpenAI|openai\\.com)",
+    "Generated with \\[?(Claude Code|Codex|OpenAI Codex)",
+    "Claude-Session:",
+    "claude\\.ai\\/code\\/session",
+    "chatgpt\\.com\\/codex"
+  ],
+  "gitBashEnv": ["AGENT_GIT_BASH_PATH"],
+  "hookBudgetsMs": {
+    "session-start.js": 20000,
+    "sweep.js --report": 30000,
+    "user-prompt-submit.js": 10000,
+    "pre-bash.js": 10000,
+    "sweep.js --quick": 10000,
+    "pre-edit-write.js": 10000,
+    "pre-read.js": 10000,
+    "post-edit-write.js": 60000,
+    "stop.js": 20000,
+    "sweep.js": 60000,
+    "sweep.js --orphans": 60000
+  },
+  "shellDialect": "powershell",
+  "toolNames": { "edit": "apply_patch", "read": "shell (Get-Content, rg)" },
+  "devServerHint": {
+    "rule": "dev servers are not started from a shell (the shell tool waits for the process)",
+    "use": "the project's build or test command, or ask the user to start the server in their own terminal"
+  },
+  "compactNote": "Context was compacted: read wip.md in the Codex memory folder (<config>/projects/<project slug>/memory/) before continuing.",
+  "foreignRoots": [
+    "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",
+    "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode",
+    "$XDG_STATE_HOME/opencode", "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "~/.copilot", "$COPILOT_HOME",
+    "$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME", "<temp>/claude", "<temp>/opencode", "<temp>/copilot"
+  ],
+  "ownedPaths": ["~/.agents/skills"]
+}
