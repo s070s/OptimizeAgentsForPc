@@ -1131,14 +1131,28 @@ function startProcessInner(words, index) {
   return filePath ? [filePath, ...argumentWords].join(' ') : null;
 }
 
-// Non-flag arguments, skipping the values of flags that take one.
-function positionals(args, valueFlags, stopFlags = new Set()) {
+// A cluster of short flags (-nm) whose first value-taking flag is its last letter takes the next word as that value
+// (-nm 1); one with letters after it holds the value itself (-m1n).
+function clusterTakesNextWord(arg, valueFlags) {
+  if (arg.startsWith('--') || arg.length < 3) return false;
+  const letters = [...arg.slice(1)];
+  return letters.findIndex(letter => valueFlags.has(`-${letter}`)) === letters.length - 1;
+}
+
+// The first value-taking flag letter of a short-flag cluster or single short flag (-ne -> e), else null.
+function firstValueLetter(arg, valueFlags) {
+  if (!/^-[^-]/.test(arg)) return null;
+  return [...arg.slice(1)].find(letter => valueFlags.has(`-${letter}`)) || null;
+}
+
+// Non-flag arguments, skipping the values of flags that take one; `clusters` also reads short-flag clusters.
+function positionals(args, valueFlags, stopFlags = new Set(), clusters = false) {
   const result = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (stopFlags.has(arg)) break;
     if (arg.startsWith('-') && arg.length > 1) {
-      if (valueFlags.has(arg)) index++;
+      if (valueFlags.has(arg) || (clusters && clusterTakesNextWord(arg, valueFlags))) index++;
       continue;
     }
     result.push(arg);
@@ -1148,8 +1162,10 @@ function positionals(args, valueFlags, stopFlags = new Set()) {
 
 function searchRoots(name, args) {
   if (name === 'rg') {
-    const explicitPattern = args.some(arg => ['-e', '-f', '--regexp', '--file', '--files', '--type-list'].includes(arg) || /^--(regexp|file)=/.test(arg));
-    const words = positionals(args, RG_VALUE_FLAGS);
+    // -e and -f (also in a cluster: -ne x, -efoo) give the pattern, so every positional is a root
+    const explicitPattern = args.some(arg => ['--regexp', '--file', '--files', '--type-list'].includes(arg) || /^--(regexp|file)=/.test(arg)
+      || ['e', 'f'].includes(firstValueLetter(arg, RG_VALUE_FLAGS)));
+    const words = positionals(args, RG_VALUE_FLAGS, new Set(), true);
     return explicitPattern ? words : words.slice(1);
   }
   if (name === 'fd') {
@@ -1157,10 +1173,22 @@ function searchRoots(name, args) {
     args.forEach((arg, index) => {
       if (FD_ROOT_FLAGS.has(arg) && args[index + 1]) roots.push(args[index + 1]);
     });
-    return roots.concat(positionals(args, new Set([...FD_VALUE_FLAGS, ...FD_ROOT_FLAGS]), FD_STOP_FLAGS).slice(1));
+    return roots.concat(positionals(args, new Set([...FD_VALUE_FLAGS, ...FD_ROOT_FLAGS]), FD_STOP_FLAGS, true).slice(1));
   }
-  const words = positionals(args, AST_GREP_VALUE_FLAGS);
+  const words = positionals(args, AST_GREP_VALUE_FLAGS, new Set(), true);
   return AST_GREP_SUBCOMMANDS.has(words[0]) ? words.slice(1) : words;
+}
+
+// A search of a drive root or the home folder is refused; so is a search of a folder that holds another client's
+// folder (the temp root holds every client's temp folder), which would read that folder too. No root: the working
+// directory is searched.
+function checkSearchRoots(name, args, context) {
+  const roots = searchRoots(name, args);
+  if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
+  for (const root of roots.length > 0 ? roots : ['.']) {
+    const folder = foreign.directoryOf(root, context.pathDirectories);
+    if (folder && foreign.foreignRootBelow(folder)) refuseForeign(root);
+  }
 }
 
 function isUnderTemp(target, cwd) {
@@ -1862,9 +1890,7 @@ function checkCommand(name, args, context, argTokens = []) {
   if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
-  if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
-    stop('search root is a drive root or home', 'scope the search to the project folder');
-  }
+  if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
   if (isDevServer(name, args)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
   if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
