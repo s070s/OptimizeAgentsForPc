@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
+import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
 
 // A repo file each client installs (OpenCode gets the rules as skills).
 const MODIFIED_REPO_FILES = { claude: path.join('rules', 'tests.md'), opencode: path.join('skills', 'rules-tests', 'SKILL.md') };
@@ -105,6 +105,25 @@ test('install on a pre-filled home: the dry run changes nothing, the real run ke
     assert.match(second.output, /summary \(opencode\): 0 created, 0 replaced/);
     assert.deepEqual(installedHashes(layout), afterFirst, 'a second run must not change or add a file');
   });
+
+// The installer creates %TEMP%\<install.tempName>; the rendered tree names its temp folder by the phrases' "temp" slot.
+// Both must name the same folder.
+test('each client manifest\'s install.tempName is the last part of its phrases.json temp path', () => {
+  const clientsDir = path.join(REPO_DIR, 'clients');
+  const checked = [];
+  for (const client of fs.readdirSync(clientsDir)) {
+    const manifestPath = path.join(clientsDir, client, 'manifest.json');
+    const phrasesPath = path.join(clientsDir, client, 'phrases.json');
+    if (!fs.existsSync(manifestPath) || !fs.existsSync(phrasesPath)) continue;
+    const tempName = readJson(manifestPath).install?.tempName;
+    const tempPhrase = readJson(phrasesPath).temp;
+    if (tempName === undefined || tempPhrase === undefined) continue;
+    const tempText = Array.isArray(tempPhrase) ? tempPhrase.join('\n') : tempPhrase;
+    assert.equal(tempName, tempText.split(/[\\/]/).at(-1), `clients/${client}`);
+    checked.push(client);
+  }
+  assert.ok(checked.includes('claude') && checked.includes('opencode'), `checked: ${checked.join(', ')}`);
+});
 
 // Both old bootstraps ran on this PC: each client's pc-profile.json holds its own choice (a Claude plugin, an OpenCode
 // MCP server), and no selection.json exists yet.
