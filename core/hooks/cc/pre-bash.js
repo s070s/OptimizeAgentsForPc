@@ -137,6 +137,12 @@ const XARGS_VALUE_FLAGS =['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg
   '--max-lines', '--max-procs', '--max-chars', '--process-slot-var'];
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
+// A search root with one of these is a glob the shell expands; checkSearchRoots checks what it matches.
+const SEARCH_GLOB_CHARACTER = /[*?[]/;
+// The entries under Git Bash's / that can hold another client's folder: /tmp and the drive letters.
+const GIT_BASH_ROOT_NAMES = ['tmp', ...'abcdefghijklmnopqrstuvwxyz'];
+// More matched entries than this in one search root glob is refused instead of checked one by one.
+const MAX_GLOB_MATCHES = 500;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
 // The client's temp folder name (client.json tempName), lower case as the prefixes are compared.
 const TEMP_NAME = lib.client.tempName.toLowerCase();
@@ -1131,14 +1137,28 @@ function startProcessInner(words, index) {
   return filePath ? [filePath, ...argumentWords].join(' ') : null;
 }
 
-// Non-flag arguments, skipping the values of flags that take one.
-function positionals(args, valueFlags, stopFlags = new Set()) {
+// A cluster of short flags (-nm) whose first value-taking flag is its last letter takes the next word as that value
+// (-nm 1); one with letters after it holds the value itself (-m1n).
+function clusterTakesNextWord(arg, valueFlags) {
+  if (arg.startsWith('--') || arg.length < 3) return false;
+  const letters = [...arg.slice(1)];
+  return letters.findIndex(letter => valueFlags.has(`-${letter}`)) === letters.length - 1;
+}
+
+// The first value-taking flag letter of a short-flag cluster or single short flag (-ne -> e), else null.
+function firstValueLetter(arg, valueFlags) {
+  if (!/^-[^-]/.test(arg)) return null;
+  return [...arg.slice(1)].find(letter => valueFlags.has(`-${letter}`)) || null;
+}
+
+// Non-flag arguments, skipping the values of flags that take one; `clusters` also reads short-flag clusters.
+function positionals(args, valueFlags, stopFlags = new Set(), clusters = false) {
   const result = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (stopFlags.has(arg)) break;
     if (arg.startsWith('-') && arg.length > 1) {
-      if (valueFlags.has(arg)) index++;
+      if (valueFlags.has(arg) || (clusters && clusterTakesNextWord(arg, valueFlags))) index++;
       continue;
     }
     result.push(arg);
@@ -1148,8 +1168,10 @@ function positionals(args, valueFlags, stopFlags = new Set()) {
 
 function searchRoots(name, args) {
   if (name === 'rg') {
-    const explicitPattern = args.some(arg => ['-e', '-f', '--regexp', '--file', '--files', '--type-list'].includes(arg) || /^--(regexp|file)=/.test(arg));
-    const words = positionals(args, RG_VALUE_FLAGS);
+    // -e and -f (also in a cluster: -ne x, -efoo) give the pattern, so every positional is a root
+    const explicitPattern = args.some(arg => ['--regexp', '--file', '--files', '--type-list'].includes(arg) || /^--(regexp|file)=/.test(arg)
+      || ['e', 'f'].includes(firstValueLetter(arg, RG_VALUE_FLAGS)));
+    const words = positionals(args, RG_VALUE_FLAGS, new Set(), true);
     return explicitPattern ? words : words.slice(1);
   }
   if (name === 'fd') {
@@ -1157,10 +1179,88 @@ function searchRoots(name, args) {
     args.forEach((arg, index) => {
       if (FD_ROOT_FLAGS.has(arg) && args[index + 1]) roots.push(args[index + 1]);
     });
-    return roots.concat(positionals(args, new Set([...FD_VALUE_FLAGS, ...FD_ROOT_FLAGS]), FD_STOP_FLAGS).slice(1));
+    return roots.concat(positionals(args, new Set([...FD_VALUE_FLAGS, ...FD_ROOT_FLAGS]), FD_STOP_FLAGS, true).slice(1));
   }
-  const words = positionals(args, AST_GREP_VALUE_FLAGS);
+  const words = positionals(args, AST_GREP_VALUE_FLAGS, new Set(), true);
   return AST_GREP_SUBCOMMANDS.has(words[0]) ? words.slice(1) : words;
+}
+
+// A search of a drive root or the home folder is refused; so is a search of a folder that holds another client's
+// folder (the temp root holds every client's temp folder), which would read that folder too. No root: the working
+// directory is searched. A root with glob characters is checked as every folder it matches.
+function checkSearchRoots(name, args, context) {
+  const roots = searchRoots(name, args);
+  if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
+  for (const root of roots.length > 0 ? roots : ['.']) {
+    // bash makes /{tmp,x} into /tmp and /x without checking that they exist
+    const alternatives = foreign.braceAlternatives(root);
+    if (alternatives.truncated) stop('search root has too many {...} alternatives to check', 'name the folders to search');
+    for (const alternative of alternatives) {
+      const folders = SEARCH_GLOB_CHARACTER.test(alternative)
+        ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
+        : [foreign.directoryOf(alternative, context.pathDirectories)];
+      if (folders.some(folder => folder && (foreign.foreignRootBelow(folder) || foreign.foreignRootOfPath(folder)))) {
+        refuseForeign(root);
+      }
+    }
+  }
+}
+
+// A folder entry a glob matched: { name, linked } (linked: a junction or link, which can lead anywhere).
+function folderEntries(folder) {
+  return fs.readdirSync(folder, { withFileTypes: true }).map(entry => ({ name: entry.name, linked: entry.isSymbolicLink() }));
+}
+
+function resolvedFolder(folder) {
+  try {
+    return fs.realpathSync.native(folder);
+  } catch {
+    return folder;
+  }
+}
+
+// The paths a glob path (forward slashes) matches that may lead to another client's folder, as directoryOf gives
+// them: each glob segment is matched against the entries of the folder before it; after a leading / (Git Bash)
+// against the folders bash has there (tmp, the drives). Only a match that is a foreign root, holds one or lies in one
+// (compared as text, the folder also resolved), or is a link, is kept and checked in full; every other match cannot
+// reach one, so a glob over many files costs no disk look-ups. [a-z] classes count as one character of any kind,
+// which only refuses more. More than MAX_GLOB_MATCHES kept matches are refused rather than checked in part.
+function globPaths(text, directories, budget) {
+  const segments = text.split('/');
+  const globIndex = segments.findIndex(segment => SEARCH_GLOB_CHARACTER.test(segment));
+  if (globIndex < 0) return [foreign.directoryOf(text, directories)];
+  const prefix = segments.slice(0, globIndex).join('/');
+  const glob = segments[globIndex].replace(/\[[^\]]*\]/g, '?');
+  const rest = segments.slice(globIndex + 1);
+  const fromGitBashRoot = prefix === '' && text.startsWith('/');
+  let entries;
+  let mayLead;
+  if (fromGitBashRoot) {
+    entries = GIT_BASH_ROOT_NAMES.map(name => ({ name, linked: false }));
+    mayLead = name => {
+      const folder = foreign.directoryOf(`/${name}`, directories);
+      return Boolean(folder) && foreign.mayLeadToForeign(folder);
+    };
+  } else {
+    const folder = foreign.directoryOf(prefix === '' ? '.' : `${prefix}/`, directories);
+    if (!folder) return [];
+    try {
+      entries = folderEntries(folder);
+    } catch {
+      return [];
+    }
+    const resolved = resolvedFolder(folder);
+    // the plain part of the path after the match (up to the next glob) may pass through a link below the match
+    const nextGlob = rest.findIndex(segment => SEARCH_GLOB_CHARACTER.test(segment));
+    const plainRest = rest.slice(0, nextGlob < 0 ? rest.length : nextGlob);
+    mayLead = name => foreign.mayLeadToForeign(path.join(folder, name)) || foreign.mayLeadToForeign(path.join(resolved, name))
+      || (plainRest.length > 0 && foreign.mayLeadToForeign(foreign.canonical(path.join(folder, name, ...plainRest))));
+  }
+  const kept = entries.filter(entry => globMatches(glob, entry.name) && (entry.linked || mayLead(entry.name)));
+  budget.left -= kept.length;
+  if (budget.left < 0) stop('search root glob matches too many folders near other clients\' folders', 'name the folders to search');
+  const base = prefix === '' && !fromGitBashRoot ? '' : `${prefix}/`;
+  return kept.flatMap(entry => globPaths([`${base}${entry.name}`, ...rest].join('/'), directories, budget));
 }
 
 function isUnderTemp(target, cwd) {
@@ -1862,9 +1962,7 @@ function checkCommand(name, args, context, argTokens = []) {
   if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
-  if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
-    stop('search root is a drive root or home', 'scope the search to the project folder');
-  }
+  if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
   if (isDevServer(name, args)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
   if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
