@@ -1193,7 +1193,9 @@ function checkSearchRoots(name, args, context) {
   if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
   for (const root of roots.length > 0 ? roots : ['.']) {
     // bash makes /{tmp,x} into /tmp and /x without checking that they exist
-    for (const alternative of foreign.braceAlternatives(root)) {
+    const alternatives = foreign.braceAlternatives(root);
+    if (alternatives.truncated) stop('search root has too many {...} alternatives to check', 'name the folders to search');
+    for (const alternative of alternatives) {
       const folders = SEARCH_GLOB_CHARACTER.test(alternative)
         ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
         : [foreign.directoryOf(alternative, context.pathDirectories)];
@@ -1248,7 +1250,11 @@ function globPaths(text, directories, budget) {
       return [];
     }
     const resolved = resolvedFolder(folder);
-    mayLead = name => foreign.mayLeadToForeign(path.join(folder, name)) || foreign.mayLeadToForeign(path.join(resolved, name));
+    // the plain part of the path after the match (up to the next glob) may pass through a link below the match
+    const nextGlob = rest.findIndex(segment => SEARCH_GLOB_CHARACTER.test(segment));
+    const plainRest = rest.slice(0, nextGlob < 0 ? rest.length : nextGlob);
+    mayLead = name => foreign.mayLeadToForeign(path.join(folder, name)) || foreign.mayLeadToForeign(path.join(resolved, name))
+      || (plainRest.length > 0 && foreign.mayLeadToForeign(foreign.canonical(path.join(folder, name, ...plainRest))));
   }
   const kept = entries.filter(entry => globMatches(glob, entry.name) && (entry.linked || mayLead(entry.name)));
   budget.left -= kept.length;

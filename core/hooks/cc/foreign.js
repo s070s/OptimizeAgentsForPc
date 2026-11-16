@@ -52,17 +52,24 @@ function comparable(text) {
 
 // The alternatives of the first {a,b,...} group in a text (nested and later groups too), each as a whole text: bash
 // makes ~/.{x,y}/f into ~/.x/f and ~/.y/f without checking that they exist. A group without a comma (${NAME}) stays.
-// At most MAX_BRACE_ALTERNATIVES texts; a text without such a group is returned alone.
+// At most MAX_BRACE_ALTERNATIVES texts (the array's `truncated` is then true); a text without such a group is
+// returned alone. Sequences ({a..d}, {1..9..2}) count as groups too.
 function braceAlternatives(text, limit = MAX_BRACE_ALTERNATIVES) {
-  if (!text.includes('{') || !text.includes(',')) return [text];
+  if (!text.includes('{') || !(text.includes(',') || text.includes('..'))) return [text];
   for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-    const group = braceGroupAt(text, start);
+    const group = braceGroupAt(text, start, limit);
     if (!group) continue;
     const results = [];
     for (const part of group.parts) {
-      for (const alternative of braceAlternatives(`${text.slice(0, start)}${part}${text.slice(group.end + 1)}`, limit)) {
+      const inner = braceAlternatives(`${text.slice(0, start)}${part}${text.slice(group.end + 1)}`, limit);
+      for (const alternative of inner) {
         results.push(alternative);
-        if (results.length >= limit) return results;
+        if (results.length > limit) break;
+      }
+      if (inner.truncated || results.length > limit) {
+        results.length = Math.min(results.length, limit);
+        results.truncated = true;
+        return results;
       }
     }
     return results;
@@ -70,9 +77,28 @@ function braceAlternatives(text, limit = MAX_BRACE_ALTERNATIVES) {
   return [text];
 }
 
-// The parts of the {...} group that opens at `start`, split at its own commas, and the index of its closing brace;
-// null when the group has no comma of its own or is not closed.
-function braceGroupAt(text, start) {
+const BRACE_SEQUENCE = /^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?$/;
+
+// The words of a bash sequence body (a..d, 1..9, 9..1..2), at most `max` + 1 of them; null when it is no sequence.
+function sequenceParts(body, max) {
+  const match = BRACE_SEQUENCE.exec(body);
+  if (!match) return null;
+  const numeric = /\d/.test(match[1]);
+  if (numeric !== /\d/.test(match[2])) return null;
+  const first = numeric ? Number(match[1]) : match[1].charCodeAt(0);
+  const last = numeric ? Number(match[2]) : match[2].charCodeAt(0);
+  const step = Math.max(1, Math.abs(Number(match[3] || 1))) * (last >= first ? 1 : -1);
+  const parts = [];
+  for (let value = first; step > 0 ? value <= last : value >= last; value += step) {
+    parts.push(numeric ? String(value) : String.fromCharCode(value));
+    if (parts.length > max) break;
+  }
+  return parts;
+}
+
+// The parts of the {...} group that opens at `start`, split at its own commas (or a sequence's words), and the index
+// of its closing brace; null when the group has neither or is not closed.
+function braceGroupAt(text, start, limit = MAX_BRACE_ALTERNATIVES) {
   let depth = 0;
   let partStart = start + 1;
   const parts = [];
@@ -83,7 +109,10 @@ function braceGroupAt(text, start) {
       parts.push(text.slice(partStart, index));
       partStart = index + 1;
     } else if (character === '}' && --depth === 0) {
-      if (parts.length === 0) return null;
+      if (parts.length === 0) {
+        const sequence = sequenceParts(text.slice(start + 1, index), limit);
+        return sequence ? { parts: sequence, end: index } : null;
+      }
       parts.push(text.slice(partStart, index));
       return { parts, end: index };
     }
@@ -417,7 +446,10 @@ function insideForeignRoot(directory) {
 // (the default) is bash's glob rule; PowerShell, cmd and the file tools pass false. Each brace alternative counts.
 function foreignRootOfWord(word, directories, options = DOT_NAMES_HIDDEN) {
   if (word.length > MAX_PATH_WORD || word.includes('\n') || word.includes('://')) return null;
-  for (const alternative of braceAlternatives(word)) {
+  const alternatives = braceAlternatives(word);
+  // the alternatives past the cap are not checked, so the word is refused as if it named a root
+  if (alternatives.truncated) return `a {...} group of more than ${MAX_BRACE_ALTERNATIVES} alternatives`;
+  for (const alternative of alternatives) {
     const found = foreignRootOfOneWord(alternative, directories, options);
     if (found) return found;
   }
@@ -493,5 +525,5 @@ function ownCopyHint() {
   return `this client's own config dir (${ownConfigDir()}) or temp folder (${paths.TEMP_DIR})`;
 }
 
-module.exports = { braceAlternatives, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
+module.exports = { braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
   foreignRootOfWord, mayLeadToForeign, ownCopyHint };
