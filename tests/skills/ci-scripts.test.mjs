@@ -28,10 +28,12 @@ describeEachClient(ALL_CLIENTS, target => {
     return fs.existsSync(candidate) ? candidate : null;
   }
 
+  // Found while the tests are defined, not in before(): each test's skip option reads it then.
+  bash = findBash();
+
   before(() => {
     scratchDir = path.join(SCRATCH_BASE, `ci-${crypto.randomBytes(6).toString('hex')}`);
     fs.mkdirSync(scratchDir, { recursive: true });
-    bash = findBash();
   });
 
   after(() => {

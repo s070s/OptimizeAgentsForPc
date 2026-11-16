@@ -36,6 +36,9 @@ describeEachClient(ALL_CLIENTS, target => {
     return fs.existsSync(candidate) ? candidate : null;
   }
 
+  // Found while the tests are defined, not in before(): each test's skip option reads it then.
+  bash = findBash();
+
   before(() => {
     testDir = path.join(SCRATCH_BASE, `test-${crypto.randomBytes(6).toString('hex')}`);
     fs.mkdirSync(testDir, { recursive: true });
@@ -48,7 +51,6 @@ describeEachClient(ALL_CLIENTS, target => {
       GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@example.com',
     };
-    bash = findBash();
   });
 
   after(() => {
