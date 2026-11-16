@@ -6,8 +6,7 @@ const path = require('path');
 
 const HOOK = 'pre-bash';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
-// loaded after boot.js, which turns a missing or invalid client.json into a refusal
-const foreign = require('./foreign');
+const foreign = lib.foreign;
 // The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
 // rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
 // command is checked; a missing, unreadable or malformed file is logged and every command then needs confirmation,

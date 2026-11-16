@@ -8,8 +8,7 @@ const path = require('path');
 
 const HOOK = 'pre-edit-write';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
-// loaded after boot.js, which turns a missing or invalid client.json into a refusal
-const foreign = require('./foreign');
+const foreign = lib.foreign;
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
   'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
   'packages.lock.json', 'flake.lock']);

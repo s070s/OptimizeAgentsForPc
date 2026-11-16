@@ -133,6 +133,28 @@ test('without client.json every hook says so: the guards refuse the call, the ot
   });
 });
 
+// A guard whose foreign-root module is missing refuses the call: lib.js loads it, inside boot.js's guarded load, so the
+// hook never fails with exit 1 (which lets the call run).
+const GUARD_PAYLOADS = {
+  'pre-bash.js': { tool_name: 'Bash', tool_input: { command: 'git push --force' } },
+  'pre-edit-write.js': { tool_name: 'Write', tool_input: { file_path: 'notes.md', content: 'x' } },
+  'pre-read.js': { tool_name: 'Read', tool_input: { file_path: 'notes.md' } },
+};
+
+test('without foreign.js every guard refuses the call', () => {
+  withHooksCopy(folder => {
+    fs.rmSync(path.join(folder, 'foreign.js'));
+    for (const [hook, payload] of Object.entries(GUARD_PAYLOADS)) {
+      if (!fs.existsSync(path.join(folder, hook))) continue;
+      const input = JSON.stringify({ ...payload, cwd: folder, permission_mode: 'default', session_id: 'test' });
+      const result = spawnSync(process.execPath, [path.join(folder, hook)], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      const details = `${hook}: exit ${result.status}, stdout ${result.stdout}, stderr ${result.stderr}`;
+      assert.equal(result.status, 2, details);
+      assert.match(result.stderr, /hooks folder incomplete or unusable \(Cannot find module '\.\/foreign'[\s\S]*\)/, details);
+    }
+  });
+});
+
 // Each variant breaks one field of the client's own client.json; client.js must refuse it and name that field.
 const CLIENT_FIELD_BREAKS = [
   ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
