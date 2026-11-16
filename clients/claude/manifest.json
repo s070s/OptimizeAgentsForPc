@@ -3,6 +3,7 @@
   "tree": "claude",
   "layers": ["core", "clients/claude/files"],
   "phrases": "clients/claude/phrases.json",
+  "exclude": ["project/"],
   "targets": {
     "rules/global.md": "CLAUDE.md"
   }

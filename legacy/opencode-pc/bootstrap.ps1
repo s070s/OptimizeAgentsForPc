@@ -44,7 +44,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
 # Repo files that are merged or left out when the tree is copied (top level only).
-$MetaFiles = @('opencode.json', 'opencode.meta.json')
+$MetaFiles = @('opencode.json', 'opencode.meta.json', '.rendered')
 # provider/model, optionally #variant (the reasoning effort, such as low, medium, high)
 $ModelPattern = '^[^/\s#]+/[^\s#]+(#[^\s#]+)?$'
 $DesktopPackageId = 'Anomaly.OpenCode.Desktop'

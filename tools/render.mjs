@@ -3,11 +3,14 @@
 // clients/<client>/manifest.json names the tree and an ordered list of layers (folders under the repo root); a file in
 // a later layer replaces the file at the same path in an earlier one, so clients/<client>/files overrides core/.
 // `targets` maps a source path to another installed path (core/rules/tests.md -> skills/rules-tests/SKILL.md).
+// `exclude` lists folder prefixes ("project/") of layer-relative paths that are never installed.
+// Layer names, target paths and exclude prefixes are plain forward-slash relative paths (letters, digits, . _ -).
 // Every {{agents:<slot>}} marker is replaced by that slot's value from the client's phrases.json (a string, or an
 // array of lines joined with "\n"); a value may hold markers of its own. An unknown slot, a slot no file uses, a
-// malformed marker or two files for one installed path stop the render. Files are written byte for byte: line
+// malformed marker, two files for one installed path (or two paths differing only in case) stop the render. Files are written byte for byte: line
 // endings and a BOM stay as they are in the source.
-// The output folder must be empty or missing, or a git-ignored folder inside this repo (a previous render).
+// The output folder must be empty or missing, or a git-ignored folder inside this repo that holds the .rendered marker
+// a previous render wrote.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +25,9 @@ const MARKER = /\{\{agents:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}/g;
 // A value may name other slots; deeper nesting than this is a mistake (or a cycle).
 const MAX_NESTING = 4;
 const GIT_TIMEOUT_MS = 30000;
+// Written into every output folder: only a folder with it may be replaced.
+export const RENDERED_MARKER = '.rendered';
+const SAFE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 
 export class RenderError extends Error {}
 
@@ -30,6 +36,29 @@ function readJson(filePath) {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (error) {
     throw new RenderError(`${path.relative(REPO_DIR, filePath)}: ${error.message}`);
+  }
+}
+
+// A relative forward-slash path without empty, "." or ".." segments; anything else could leave the folder it names.
+function requireSafePath(value, what, manifestLabel) {
+  const safe = typeof value === 'string' && SAFE_PATH.test(value) && !value.split('/').some(part => part === '.' || part === '..');
+  if (!safe) throw new RenderError(`${manifestLabel}: ${what} is not a plain relative path: ${JSON.stringify(value)}`);
+}
+
+export function checkManifestPaths(manifest, manifestLabel) {
+  const { targets, exclude } = manifest;
+  if (typeof targets !== 'object' || targets === null || Array.isArray(targets)) {
+    throw new RenderError(`${manifestLabel}: targets must be an object`);
+  }
+  if (!Array.isArray(exclude)) throw new RenderError(`${manifestLabel}: exclude must be an array`);
+  for (const layer of manifest.layers) requireSafePath(layer, 'a layer', manifestLabel);
+  for (const [source, target] of Object.entries(targets)) {
+    requireSafePath(source, 'a target source', manifestLabel);
+    requireSafePath(target, 'a target path', manifestLabel);
+  }
+  for (const prefix of exclude) {
+    if (typeof prefix !== 'string' || !prefix.endsWith('/')) throw new RenderError(`${manifestLabel}: an exclude prefix must be a folder ending in "/": ${JSON.stringify(prefix)}`);
+    requireSafePath(prefix.slice(0, -1), 'an exclude prefix', manifestLabel);
   }
 }
 
@@ -42,7 +71,9 @@ export function readManifest(client) {
   if (typeof manifest.tree !== 'string' || !Array.isArray(manifest.layers) || typeof manifest.phrases !== 'string') {
     throw new RenderError(`clients/${client}/manifest.json needs tree, layers and phrases`);
   }
-  return { targets: {}, ...manifest };
+  const complete = { targets: {}, exclude: [], ...manifest };
+  checkManifestPaths(complete, `clients/${client}/manifest.json`);
+  return complete;
 }
 
 // Every file below a folder as forward-slash paths relative to it, sorted. A missing folder is an empty layer
@@ -57,24 +88,37 @@ function listFiles(directory) {
   return found.sort();
 }
 
-// Installed path -> source file, later layers winning. Two files of one layer for one installed path is an error.
-export function collectFiles(manifest) {
+// Installed path -> source file, later layers winning. Two files of one layer for one installed path is an error, and so
+// are two installed paths that differ only in case (Windows would treat them as one file).
+function requireNoCaseCollisions(installedPaths) {
+  const seen = new Map();
+  for (const installedPath of installedPaths) {
+    const key = installedPath.toLowerCase();
+    if (seen.has(key)) throw new RenderError(`${seen.get(key)} and ${installedPath} differ only in case`);
+    seen.set(key, installedPath);
+  }
+}
+
+export function collectFiles(manifest, rootDir = REPO_DIR) {
   const unusedTargets = new Set(Object.keys(manifest.targets));
   const sources = new Map();
   for (const layer of manifest.layers) {
-    const layerDir = path.join(REPO_DIR, layer);
+    const layerDir = path.join(rootDir, layer);
     const claimed = new Map();
     for (const relativePath of listFiles(layerDir)) {
+      if (manifest.exclude.some(prefix => relativePath.startsWith(prefix))) continue;
       unusedTargets.delete(relativePath);
       const installedPath = manifest.targets[relativePath] ?? relativePath;
       if (claimed.has(installedPath)) {
         throw new RenderError(`${layer}: ${claimed.get(installedPath)} and ${relativePath} both install as ${installedPath}`);
       }
+      if (installedPath === RENDERED_MARKER) throw new RenderError(`${layer}: ${relativePath} would install as ${RENDERED_MARKER}, the render marker`);
       claimed.set(installedPath, relativePath);
       sources.set(installedPath, path.join(layerDir, relativePath));
     }
   }
   if (unusedTargets.size > 0) throw new RenderError(`targets name files no layer has: ${[...unusedTargets].join(', ')}`);
+  requireNoCaseCollisions(sources.keys());
   return sources;
 }
 
@@ -138,10 +182,15 @@ function isIgnoredInRepo(directory) {
   return check.status === 0;
 }
 
-// An existing, non-empty output folder is replaced only when it is a git-ignored folder of this repo.
+// An existing, non-empty output folder is replaced only when it holds the marker of a previous render and is a
+// git-ignored folder of this repo.
 function prepareOutput(outputDir) {
   if (!fs.existsSync(outputDir)) return;
+  if (!fs.statSync(outputDir).isDirectory()) throw new RenderError(`${outputDir} exists and is not a folder`);
   if (fs.readdirSync(outputDir).length === 0) return;
+  if (!fs.existsSync(path.join(outputDir, RENDERED_MARKER))) {
+    throw new RenderError(`${outputDir} is not empty and has no ${RENDERED_MARKER} marker from a previous render: not replacing it`);
+  }
   if (!isIgnoredInRepo(outputDir)) {
     throw new RenderError(`${outputDir} is not empty and not a git-ignored folder of this repo: not replacing it`);
   }
@@ -157,6 +206,7 @@ export function renderTo(client, outputDir) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, bytes);
   }
+  fs.writeFileSync(path.join(target, RENDERED_MARKER), 'written by tools/render.mjs; the next render may replace this folder\n');
   return rendered.size;
 }
 

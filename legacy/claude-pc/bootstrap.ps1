@@ -37,7 +37,7 @@ $OwnHookPattern = '/hooks/cc/'
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
 $PluginIdsNotPortable = '@synced$|@inline$|@skills-dir$'
-$MetaFiles = @('settings.json', 'settings.meta.json', 'plugins.json')
+$MetaFiles = @('settings.json', 'settings.meta.json', 'plugins.json', '.rendered')
 # Former "ask" rules: Claude Code shows them as dialogs even in Bypass permissions mode, so hooks/cc/pre-bash.js
 # asks for these commands instead, outside Bypass only. A PC that still has them gets them removed.
 $RetiredAskCommands = @('gh pr merge *', 'git branch --delete *', 'git branch -D *', 'git branch -d *', 'git push *',
