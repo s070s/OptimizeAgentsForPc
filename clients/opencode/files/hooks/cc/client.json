@@ -1,0 +1,39 @@
+{
+  "id": "opencode",
+  "configDirEnv": "OPENCODE_GUARDS_CONFIG_DIR",
+  "configDirDefault": ["$XDG_CONFIG_HOME/opencode", "~/.config/opencode"],
+  "tempName": "claude",
+  "instructionFile": "AGENTS.md",
+  "localInstructionFile": "AGENTS.local.md",
+  "questionTools": [
+    { "name": "question" }
+  ],
+  "attributionPatterns": [
+    "Co-Authored-By:.*(Claude|Anthropic|anthropic\\.com|opencode)",
+    "Generated with \\[?(Claude Code|opencode)",
+    "Claude-Session:",
+    "claude\\.ai\\/code\\/session",
+    "opencode\\.ai\\/s\\/"
+  ],
+  "gitBashEnv": ["OPENCODE_GIT_BASH_PATH", "CLAUDE_CODE_GIT_BASH_PATH"],
+  "hookBudgetsMs": {
+    "session-start.js": 20000,
+    "sweep.js --report": 30000,
+    "user-prompt-submit.js": 10000,
+    "pre-bash.js": 10000,
+    "sweep.js --quick": 10000,
+    "pre-edit-write.js": 10000,
+    "post-edit-write.js": 60000,
+    "stop.js": 20000,
+    "sweep.js": 60000,
+    "sweep.js --orphans": 60000
+  },
+  "shellDialect": "tool-name",
+  "toolNames": { "edit": "write/edit", "read": "read" },
+  "devServerHint": {
+    "rule": "dev servers are not started from a shell (the bash tool waits for the process and never returns)",
+    "use": "the project's build or test command, or ask the user to start the server in their own terminal"
+  },
+  "compactNote": "Context was compacted: read wip.md in the OpenCode memory folder (<config>/projects/<project slug>/memory/) before continuing.",
+  "foreignRoots": []
+}

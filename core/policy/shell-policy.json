@@ -1,0 +1,191 @@
+{
+  "ask": [
+    {
+      "id": "git-push",
+      "commands": ["git"],
+      "words": [["push"]],
+      "reason": "git push",
+      "native": [
+        { "argv": ["git", "push"], "bare": true },
+        { "glob": "git -C * push*" },
+        { "glob": "git -c * push*" }
+      ]
+    },
+    {
+      "id": "git-branch-delete",
+      "commands": ["git"],
+      "words": [["branch"]],
+      "options": { "exact": ["-d", "-D", "--delete"] },
+      "reason": "git branch delete",
+      "native": [
+        { "argv": ["git", "branch", ["-D", "-d", "--delete"]] }
+      ]
+    },
+    {
+      "id": "gh-pr-merge",
+      "commands": ["gh"],
+      "words": [["pr"], ["merge"]],
+      "reason": "gh pr merge",
+      "native": [
+        { "argv": ["gh", "pr", "merge"] }
+      ]
+    },
+    {
+      "id": "mise-use",
+      "commands": ["mise"],
+      "words": [["use"]],
+      "reason": "mise use",
+      "native": [
+        { "argv": ["mise", "use"] }
+      ]
+    },
+    {
+      "id": "npm-install",
+      "commands": ["npm"],
+      "words": [["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci",
+        "clean-install", "ic", "install-clean", "isntall-clean", "install-test", "it", "install-ci-test", "cit"]],
+      "reason": "npm {word}",
+      "native": [
+        { "argv": ["npm", "install"], "bare": true },
+        { "glob": "npm -* install*" },
+        { "glob": "npm -* i *" },
+        { "argv": ["npm", "i"] },
+        { "argv": ["npm", "ci"], "bare": true },
+        { "argv": ["npm", "add"] }
+      ]
+    },
+    {
+      "id": "pnpm-install",
+      "commands": ["pnpm"],
+      "words": [["add", "install", "i"]],
+      "reason": "pnpm {word}",
+      "native": [
+        { "argv": ["pnpm", "install"], "bare": true },
+        { "argv": ["pnpm", "add"] }
+      ]
+    },
+    {
+      "id": "yarn-bare",
+      "commands": ["yarn"],
+      "noArgs": true,
+      "reason": "yarn",
+      "native": [
+        { "argv": ["yarn"], "bare": true, "withArgs": false }
+      ]
+    },
+    {
+      "id": "yarn-install",
+      "commands": ["yarn"],
+      "words": [["add", "install"]],
+      "reason": "yarn {word}",
+      "native": [
+        { "argv": ["yarn", "install"], "bare": true, "withArgs": false },
+        { "argv": ["yarn", "add"] }
+      ]
+    },
+    {
+      "id": "bun-install",
+      "commands": ["bun"],
+      "words": [["add", "a", "install", "i"]],
+      "reason": "bun {word}",
+      "native": [
+        { "argv": ["bun", "install"], "bare": true },
+        { "argv": ["bun", "add"] }
+      ]
+    },
+    {
+      "id": "pip-install",
+      "commands": ["pip", "pip3"],
+      "words": [["install"]],
+      "reason": "{command} install",
+      "native": [
+        { "argv": [["pip", "pip3"], "install"] }
+      ]
+    },
+    {
+      "id": "python-pip-install",
+      "commands": ["python", "python3", "py"],
+      "module": { "names": ["pip", "pip3"], "then": "install" },
+      "reason": "{command} -m pip install",
+      "native": [
+        { "argv": ["python", "-m", "pip", "install"] },
+        { "glob": "* -m pip install*" }
+      ]
+    },
+    {
+      "id": "uv-add",
+      "commands": ["uv"],
+      "words": [["add"]],
+      "reason": "uv add",
+      "native": [
+        { "argv": ["uv", "add"] }
+      ]
+    },
+    {
+      "id": "uv-pip-install",
+      "commands": ["uv"],
+      "words": [["pip"], ["install"]],
+      "reason": "uv pip install",
+      "native": [
+        { "argv": ["uv", "pip", "install"] }
+      ]
+    },
+    {
+      "id": "rm",
+      "commands": ["rm"],
+      "reason": "rm",
+      "native": [
+        { "argv": ["rm"] }
+      ]
+    },
+    {
+      "id": "remove-item-alias",
+      "commands": ["del", "erase", "rd", "ri", "rmdir"],
+      "reason": "Remove-Item ({command})",
+      "native": [
+        { "argv": [["del", "erase", "rd", "ri", "rmdir"]] }
+      ]
+    },
+    {
+      "id": "remove-item",
+      "commands": ["remove-item"],
+      "reason": "Remove-Item",
+      "native": [
+        { "argv": ["Remove-Item"] }
+      ]
+    },
+    {
+      "id": "fd-exec",
+      "commands": ["fd"],
+      "options": { "withValue": ["--exec", "--exec-batch"], "shortLetters": "xX", "shortValueLetters": "eEtdjcS" },
+      "reason": "fd --exec (runs a command)",
+      "native": [
+        { "glob": "fd *-x*" },
+        { "glob": "fd *-X*" },
+        { "glob": "fd *--exec*" }
+      ]
+    },
+    {
+      "id": "rg-pre",
+      "commands": ["rg"],
+      "options": { "withValue": ["--pre"] },
+      "reason": "rg --pre (runs a program)",
+      "native": [
+        { "glob": "rg *--pre*" }
+      ]
+    },
+    {
+      "id": "git-output",
+      "commands": ["git"],
+      "words": [["diff", "log", "show", "format-patch"]],
+      "options": { "withValue": ["--output"] },
+      "reason": "git {word} --output (writes a file)",
+      "native": [
+        { "glob": "git diff *--output*" },
+        { "glob": "git log *--output*" },
+        { "glob": "git show *--output*" },
+        { "glob": "git format-patch *--output*" }
+      ]
+    }
+  ]
+}

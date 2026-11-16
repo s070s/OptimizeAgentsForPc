@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,7 +59,7 @@ function runHook(command, options = {}) {
     cwd: options.cwd || DEFAULT_CWD,
     permission_mode: options.mode || 'default',
   };
-  const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
   return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
 }
 
@@ -218,4 +219,55 @@ test('a bracket nest deeper than the cap is blocked', () => {
   const result = runHook(`echo ${'('.repeat(150)}`);
   assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /too deep to check/);
+});
+
+// A copy of the hooks folder in <tmp>/claude/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).
+function hooksWithPolicy(edit) {
+  const folder = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  fs.cpSync(path.dirname(HOOK), folder, { recursive: true });
+  const policyFile = path.join(folder, 'shell-policy.json');
+  const content = edit(fs.readFileSync(policyFile, 'utf8'));
+  if (content === null) fs.rmSync(policyFile);
+  else fs.writeFileSync(policyFile, content);
+  return folder;
+}
+
+function withPolicy(edit, check) {
+  const folder = hooksWithPolicy(edit);
+  try {
+    check(path.join(folder, 'pre-bash.js'));
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+  }
+}
+
+const POLICY_UNREADABLE = 'every command (shell-policy.json is unreadable)';
+// A broken ask list once crashed the hook on its first ask check, which let every later block of the line through.
+const BROKEN_POLICIES = [
+  ['missing', () => null],
+  ['truncated', text => text.slice(0, Math.floor(text.length / 2))],
+  ['malformed (words is not a list of lists)', text => {
+    const policy = JSON.parse(text);
+    policy.ask[0].words = 'push';
+    return JSON.stringify(policy);
+  }],
+];
+for (const [label, edit] of BROKEN_POLICIES) {
+  test(`a ${label} shell-policy.json: every block still runs and every command needs confirmation`, () => {
+    withPolicy(edit, hook => {
+      checkResult(runHook('cd x && find .', { hook }), 2, 'find is blocked');
+      checkResult(runHook('ls; git reset --hard', { hook }), 2, 'never discard changes');
+      checkResult(runHook('echo x', { hook }), 'ask', POLICY_UNREADABLE);
+      checkResult(runHook('echo x', { hook, mode: 'plan' }), 'deny', POLICY_UNREADABLE);
+      checkResult(runHook('echo x', { hook, mode: 'bypassPermissions' }), 'silent');
+    });
+  });
+}
+
+test('a shell-policy.json with a BOM is read as usual', () => {
+  withPolicy(text => `\uFEFF${text}`, hook => {
+    checkResult(runHook('cd x && find .', { hook }), 2, 'find is blocked');
+    checkResult(runHook('echo x', { hook }), 'silent');
+    checkResult(runHook('git push', { hook }), 'ask', 'git push');
+  });
 });

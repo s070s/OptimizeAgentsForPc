@@ -4,8 +4,8 @@
 // Local only, never in CI: it reads the transcripts under <config dir>/projects (CLAUDE_CONFIG_DIR or ~/.claude).
 //
 // usage: node tests/replay-pre-bash.mjs [--base <git ref>] [--limit <n>]
-// Exit 0 = no new blocks; 1 = new blocks or new timeouts (a hook run past its 10 s) found; 2 = bad arguments or
-// the base hook could not be read.
+// Exit 0 = no new blocks; 1 = new blocks, new timeouts (a hook run past its 10 s) or new errors (an exit code other
+// than 0 and 2) found; 2 = bad arguments, the base hook could not be read, or it failed on some command.
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -14,7 +14,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOOK_FILES = ['pre-bash.js', 'lib.js'];
+// A base ref's hook, as the Claude render installs it: core/hooks/cc/ with the Claude client.json and the ask list
+// next to it (paths from the repo root; refs before the hooks moved to core/ are not supported).
+const HOOK_SOURCE_DIR = 'core/hooks/cc';
+const BASE_EXTRA_FILES = [
+  ['clients/claude/files/hooks/cc/client.json', 'client.json'],
+  ['core/policy/shell-policy.json', 'shell-policy.json'],
+];
 const CURRENT_HOOK = path.join(REPO_DIR, 'claude', 'hooks', 'cc', 'pre-bash.js');
 const DEFAULT_LIMIT = 2000;
 const CONCURRENCY = 4;
@@ -38,11 +44,18 @@ function parseArguments(argv) {
   return options;
 }
 
-// The base hook (and the lib.js it requires) written to a fresh temp folder.
+function gitShow(ref, repoPath) {
+  return execFileSync('git', ['-C', REPO_DIR, 'show', `${ref}:${repoPath}`], { encoding: 'utf8' });
+}
+
+// The base hook (with every module it requires, client.json and the ask list) written to a fresh temp folder.
 function extractBaseHook(ref, folder) {
-  for (const file of HOOK_FILES) {
-    const text = execFileSync('git', ['-C', REPO_DIR, 'show', `${ref}:claude/hooks/cc/${file}`], { encoding: 'utf8' });
-    fs.writeFileSync(path.join(folder, file), text);
+  // --full-tree: REPO_DIR is a subfolder, and ls-tree would otherwise list only the paths below it
+  const listing = execFileSync('git', ['-C', REPO_DIR, 'ls-tree', '--full-tree', '--name-only', ref, `${HOOK_SOURCE_DIR}/`], { encoding: 'utf8' });
+  const files = listing.split('\n').filter(repoPath => repoPath.endsWith('.js')).map(repoPath => [repoPath, path.basename(repoPath)]);
+  if (files.length === 0) throw new Error(`no ${HOOK_SOURCE_DIR}/*.js at ${ref}`);
+  for (const [repoPath, fileName] of [...files, ...BASE_EXTRA_FILES]) {
+    fs.writeFileSync(path.join(folder, fileName), gitShow(ref, repoPath));
   }
   return path.join(folder, 'pre-bash.js');
 }
@@ -96,14 +109,17 @@ function runHook(hookPath, tool, command) {
   });
 }
 
+// Any exit code but 0 (allow or ask) and 2 (block) is an error: the hook crashed, and Claude Code lets the command run.
 function verdict(result) {
   if (result.timedOut) return 'timeout';
   if (result.code === 2) return 'block';
+  if (result.code !== 0) return 'error';
   return result.asks ? 'ask' : 'allow';
 }
 
 async function compareAll(cases, baseHook) {
-  const changes = { 'new blocks': [], 'new timeouts': [], 'new asks': [], 'new allows': [] };
+  const changes = { 'new blocks': [], 'new timeouts': [], 'new errors': [], 'new asks': [], 'new allows': [] };
+  let baseErrors = 0;
   let next = 0;
   const worker = async () => {
     while (next < cases.length) {
@@ -112,16 +128,18 @@ async function compareAll(cases, baseHook) {
         runHook(CURRENT_HOOK, current.tool, current.command)]);
       const was = verdict(before);
       const now = verdict(after);
+      if (was === 'error') baseErrors += 1;
       if (was === now) continue;
       const shown = `${current.tool} | ${current.command.replace(/\s+/g, ' ').slice(0, SHOWN_COMMAND_CHARS)}`;
       if (now === 'block') changes['new blocks'].push(`${shown}\n    -> ${after.reason.slice(0, SHOWN_REASON_CHARS)}`);
       else if (now === 'timeout') changes['new timeouts'].push(`${shown} (was ${was})`);
+      else if (now === 'error') changes['new errors'].push(`${shown} (exit ${after.code}: ${after.reason.slice(0, SHOWN_REASON_CHARS)})`);
       else if (now === 'ask') changes['new asks'].push(`${shown} (was ${was})`);
       else changes['new allows'].push(`${shown} (was ${was}: ${before.reason.slice(0, SHOWN_REASON_CHARS)})`);
     }
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  return changes;
+  return { changes, baseErrors };
 }
 
 const options = parseArguments(process.argv.slice(2));
@@ -137,10 +155,16 @@ try {
   }
   if (baseHook) {
     const cases = collectCommands(options.limit);
-    const changes = await compareAll(cases, baseHook);
+    const { changes, baseErrors } = await compareAll(cases, baseHook);
     console.log(`replayed ${cases.length} unique commands: ${options.base} hook vs working tree`);
     for (const [label, lines] of Object.entries(changes)) console.log(`\n${label.toUpperCase()} (${lines.length})${lines.length ? `:\n${lines.join('\n')}` : ''}`);
-    process.exitCode = changes['new blocks'].length + changes['new timeouts'].length > 0 ? 1 : 0;
+    const regressions = changes['new blocks'].length + changes['new timeouts'].length + changes['new errors'].length;
+    process.exitCode = regressions > 0 ? 1 : 0;
+    if (baseErrors > 0) {
+      // a base that crashes makes every comparison with it meaningless
+      console.error(`\nthe ${options.base} hook failed (exit code other than 0 and 2) on ${baseErrors} commands: see its hooks.log`);
+      process.exitCode = 2;
+    }
   }
 } finally {
   fs.rmSync(tempFolder, { recursive: true, force: true });

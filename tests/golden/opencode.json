@@ -133,5 +133,7 @@
     "commands/project-tasks.md",
     "commands/reverse-engineer.md"
   ],
-  "behaviourTested": []
+  "behaviourTested": [
+    "hooks/"
+  ]
 }

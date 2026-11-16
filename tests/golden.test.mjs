@@ -106,7 +106,8 @@ function compareTree(client, rendered, golden, data) {
     }
   }
   for (const filePath of golden.keys()) {
-    if (!rendered.has(filePath) && !startsWithAny(filePath, behaviourTested)) problems.push(`${filePath}: missing from the render`);
+    // A behaviour-tested golden file must still be rendered.
+    if (!rendered.has(filePath)) problems.push(`${filePath}: missing from the render`);
   }
   for (const filePath of Object.keys(accepted)) {
     if (!rendered.has(filePath)) problems.push(`${filePath}: listed as accepted but not rendered`);
@@ -115,7 +116,7 @@ function compareTree(client, rendered, golden, data) {
 }
 
 for (const client of CLIENTS) {
-  test(`golden: the ${client} render equals the T0 tree byte for byte`, () => {
+  test(`golden: the ${client} render equals the T0 tree byte for byte, outside the behaviour-tested hooks`, () => {
     const { tree } = readManifest(client);
     const outputDir = path.join(scratchDir, client);
     renderTo(client, outputDir);
@@ -148,11 +149,14 @@ test('golden mechanism: an addedPaths prefix does not excuse a changed golden fi
   assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, addedPaths: ['new/'] }), ['x: new/a.txt: bytes differ']);
 });
 
-test('golden mechanism: behaviourTested prefixes are left out of the comparison on both sides', () => {
+test('golden mechanism: behaviourTested files may differ or be new, but a golden one must still be rendered', () => {
   const golden = new Map([['hooks/cc/old.js', bytesOf('old')], ['a.txt', bytesOf('a')]]);
-  const rendered = new Map([['hooks/cc/new.js', bytesOf('new')], ['a.txt', bytesOf('a')]]);
-  assert.deepEqual(compareTree('x', rendered, golden, { ...NO_ALLOWANCES, behaviourTested: ['hooks/cc/'] }), []);
+  const rendered = new Map([['hooks/cc/old.js', bytesOf('changed')], ['hooks/cc/new.js', bytesOf('new')], ['a.txt', bytesOf('a')]]);
+  const allowances = { ...NO_ALLOWANCES, behaviourTested: ['hooks/cc/'] };
+  assert.deepEqual(compareTree('x', rendered, golden, allowances), []);
   assert.equal(compareTree('x', rendered, golden, NO_ALLOWANCES).length, 2);
+  rendered.delete('hooks/cc/old.js');
+  assert.deepEqual(compareTree('x', rendered, golden, allowances), ['x: hooks/cc/old.js: missing from the render']);
 });
 
 test('golden mechanism: an accepted difference needs its exact SHA-256', () => {

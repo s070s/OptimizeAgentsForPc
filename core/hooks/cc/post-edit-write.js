@@ -1,12 +1,12 @@
 'use strict';
-// PostToolUse for Edit and Write: runs the formatter/linter the project already has on the changed file.
+// PostToolUse for Edit and Write: runs the formatter/linter the project already has on the changed file. For a client
+// that formats nothing unless its config enables its formatters, this is the formatter: prettier, eslint --fix,
+// biome, ruff, rustfmt, gofmt, plus PSScriptAnalyzer findings.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
-const lib = require('./lib');
 
 const HOOK = 'post-edit-write';
+const lib = require('./boot').loadLib(HOOK, 'report');
 const PRETTIER_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.json', '.css', '.scss', '.md', '.yaml', '.yml', '.html', '.vue', '.svelte']);
 const ESLINT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.vue', '.svelte']);
 const POWERSHELL_EXTENSIONS = new Set(['.ps1', '.psm1', '.psd1']);

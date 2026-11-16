@@ -1,0 +1,40 @@
+{
+  "id": "claude",
+  "configDirEnv": "CLAUDE_CONFIG_DIR",
+  "configDirDefault": ["~/.claude"],
+  "tempName": "claude",
+  "instructionFile": "CLAUDE.md",
+  "localInstructionFile": "CLAUDE.local.md",
+  "questionTools": [
+    { "name": "AskUserQuestion" },
+    { "name": "mcp__ccd_turn__wrap_up", "inputField": "ask" }
+  ],
+  "attributionPatterns": [
+    "Co-Authored-By:.*(Claude|Anthropic|anthropic\\.com)",
+    "Generated with \\[Claude Code\\]",
+    "Claude-Session:",
+    "claude\\.ai\\/code\\/session"
+  ],
+  "gitBashEnv": ["CLAUDE_CODE_GIT_BASH_PATH"],
+  "hookBudgetsMs": {
+    "session-start.js": 20000,
+    "sweep.js --report": 30000,
+    "user-prompt-submit.js": 10000,
+    "pre-bash.js": 10000,
+    "sweep.js --quick": 10000,
+    "pre-edit-write.js": 10000,
+    "permission-request.js": 10000,
+    "post-edit-write.js": 60000,
+    "stop.js": 20000,
+    "sweep.js": 60000,
+    "sweep.js --orphans": 60000
+  },
+  "shellDialect": "tool-name",
+  "toolNames": { "edit": "Write/Edit", "read": "Read" },
+  "devServerHint": {
+    "rule": "dev servers are not started from a shell",
+    "use": ".claude/launch.json or preview tools"
+  },
+  "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
+  "foreignRoots": []
+}

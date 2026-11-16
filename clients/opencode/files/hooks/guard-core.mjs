@@ -11,20 +11,37 @@
 //                                            "ask", so OpenCode shows its own permission dialog with the reason
 //   stdout text                           -> session start: system prompt; prompt note: a text part on its user message
 // Scripts run as asynchronous child processes, so a slow script never blocks OpenCode's event loop.
-// Every internal failure fails open (logged to <temp>/claude/hooks.log), as the Claude hooks do.
+// Every internal failure fails open (logged to the hooks.log of the client's temp folder), as the Claude hooks do; only
+// a missing or invalid hooks/cc/client.json refuses every tool call, since no guard could run at all.
+// The temp folder, the config dir variable and the script timeouts come from hooks/cc/client.json, through the
+// guard scripts' own modules.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
+const require = createRequire(import.meta.url);
+// A missing or invalid hooks/cc/client.json throws here; createGuards then refuses every tool call with the reason
+// (see inactiveGuards) instead of the plugin failing to load, which would leave OpenCode without any guard and no note.
+let client = null;
+let paths = null;
+let clientError = null;
+try {
+  client = require('./cc/client.js');
+  paths = require('./cc/paths.js');
+} catch (error) {
+  clientError = error;
+}
+
 const EXIT_BLOCK = 2;
-const TEMP_DIR = path.join(os.tmpdir(), 'claude');
-const LOG_FILE = path.join(TEMP_DIR, 'hooks.log');
+// null without client.json, which names the temp folder: nothing is logged then
+const TEMP_DIR = paths && paths.TEMP_DIR;
+const LOG_FILE = paths && paths.LOG_FILE;
 const KILL_MARGIN_MS = 1000;
 const SECOND_MS = 1000;
 const PLAN_AGENT = 'plan';
 // the child scripts read this to find pc-profile.json, projects/<slug>/memory/wip.md and so on
-const CONFIG_DIR_ENV = 'OPENCODE_GUARDS_CONFIG_DIR';
+const CONFIG_DIR_ENV = client && client.configDirEnv;
 const DIALECT_ENV = 'OPENCODE_GUARDS_DIALECT';
 const SHELL_TOOL = 'shell';
 // OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check.
@@ -38,20 +55,11 @@ const MAX_TRANSCRIPT_ENTRIES = 40;
 const GUARDS_INACTIVE_NOTE = 'guards inactive: node was not found on PATH, so none of the guard scripts (shell, edit, stop checks) ran; '
   + 'install Node.js (mise use -g node@lts) and restart OpenCode';
 
-// Seconds a guard script may run: the same numbers as the timeouts hooks/cc/lib.js knows (tests/hook-lib.test.mjs).
-export const HOOK_TIMEOUTS_MS = {
-  'session-start.js': 20 * SECOND_MS,
-  'sweep.js --report': 30 * SECOND_MS,
-  'user-prompt-submit.js': 10 * SECOND_MS,
-  'pre-bash.js': 10 * SECOND_MS,
-  'sweep.js --quick': 10 * SECOND_MS,
-  'pre-edit-write.js': 10 * SECOND_MS,
-  'post-edit-write.js': 60 * SECOND_MS,
-  'stop.js': 20 * SECOND_MS,
-  'sweep.js': 60 * SECOND_MS,
-};
+// Milliseconds a guard script may run: client.json hookBudgetsMs, the time budgets hooks/cc/lib.js keeps to.
+export const HOOK_TIMEOUTS_MS = client ? client.hookBudgetsMs : {};
 
 function log(message) {
+  if (!LOG_FILE) return;
   try {
     fs.mkdirSync(TEMP_DIR, { recursive: true });
     fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} opencode-guards: ${message}\n`);
@@ -262,9 +270,22 @@ export function readShellEnv(configDir) {
   }
 }
 
+// Without a valid hooks/cc/client.json no guard script can run: every tool call is refused with the reason, and every
+// model request of a session names it in the system prompt, so the gap is never silent.
+async function inactiveGuards(ctx, error) {
+  const note = `guards inactive: hooks/cc/client.json missing or invalid (${error.message}); reinstall this client and `
+    + 'restart OpenCode';
+  await ctx.tool.hook('execute.before', async () => { throw new Error(note); });
+  await ctx.session.hook('context', async event => { event.system.push({ type: 'text', text: note }); });
+  const cleanup = async () => {};
+  cleanup.whenIdle = async () => {};
+  return cleanup;
+}
+
 // The guard as OpenCode 2 plugin hooks. `ctx` is the plugin context (location, tool, shell, session, permission, event
 // domains); tests pass a fake with the same shape. Resolves to the cleanup function OpenCode calls at unload.
 export async function createGuards({ configDir, ctx, nodeCommand = null }) {
+  if (clientError) return inactiveGuards(ctx, clientError);
   const directory = ctx.location && ctx.location.directory;
   const sessions = new Map();
   // pre-bash "ask" answers by tool call id, until that call's permission evaluation turns them into a dialog

@@ -1,11 +1,8 @@
 'use strict';
-// New user prompt (the plugin runs it from the chat.message hook): one line with the local time and the time since the
-// session started, plus the busy orphans sweep.js queued since the last prompt.
+// UserPromptSubmit (a client without hook events runs it from its plugin per prompt): one line with the local time and
+// the time since the session started, plus the busy orphans sweep.js queued since the last prompt.
 const fs = require('fs');
-const os = require('os');
-const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
-const lib = require('./lib');
+const lib = require('./boot').loadLib('user-prompt-submit', 'context');
 
 // older entries may name processes that have exited (or PIDs reused) since
 const BUSY_REPORT_MAX_AGE_MS = 60 * 60 * 1000;
@@ -44,7 +41,7 @@ lib.main('user-prompt-submit', input => {
   }
   const elapsedSeconds = Math.max(0, nowSeconds - startSeconds);
   lib.writeOut(`now ${lib.localIso(now)} | session elapsed (wall clock, incl. idle) ${lib.formatDuration(elapsedSeconds)}\n`);
-  // AGENTS.md's ask-first items count as approved while this line shows
+  // the global rules' ask-first items count as approved while this line shows
   if (lib.field(input, 'permission_mode') === BYPASS_MODE) lib.writeOut(BYPASS_NOTE);
   const reports = takeBusyReports();
   if (reports.length > 0) lib.writeOut(`${lib.BUSY_ORPHANS_NOTE}: ${reports.join('; ')}\n`);

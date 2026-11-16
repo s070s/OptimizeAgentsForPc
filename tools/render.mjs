@@ -6,7 +6,8 @@
 // `exclude` lists folder prefixes ("project/") of layer-relative paths that are never installed.
 // Layer names, target paths and exclude prefixes are plain forward-slash relative paths (letters, digits, . _ -).
 // Every {{agents:<slot>}} marker is replaced by that slot's value from the client's phrases.json (a string, or an
-// array of lines joined with "\n"); a value may hold markers of its own. An unknown slot, a slot no file uses, a
+// array of lines joined with "\n"; slots in the manifest's `generatedSlots` are computed by tools/generators.mjs,
+// e.g. OpenCode's shell "ask" rules from core/policy/shell-policy.json); a value may hold markers of its own. An unknown slot, a slot no file uses, a
 // malformed marker, two files for one installed path (or two paths differing only in case) stop the render. Files are written byte for byte: line
 // endings and a BOM stay as they are in the source.
 // The output folder must be empty or missing, or a git-ignored folder inside this repo that holds the .rendered marker
@@ -15,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GENERATORS } from './generators.mjs';
 
 export const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE_TEXT = 'usage: node tools/render.mjs <client> <output folder>';
@@ -136,8 +138,15 @@ export function phraseMap(phrases, phrasesLabel) {
   return values;
 }
 
+// The phrases.json slots plus the manifest's `generatedSlots`, whose values tools/generators.mjs computes.
 export function readPhrases(manifest) {
-  return phraseMap(readJson(path.join(REPO_DIR, manifest.phrases)), manifest.phrases);
+  const phrases = phraseMap(readJson(path.join(REPO_DIR, manifest.phrases)), manifest.phrases);
+  for (const name of manifest.generatedSlots ?? []) {
+    if (!Object.hasOwn(GENERATORS, name)) throw new RenderError(`clients/${manifest.client}/manifest.json: no generator for slot ${name}`);
+    if (phrases.has(name)) throw new RenderError(`${manifest.phrases}: slot ${name} is generated, so it cannot be set here`);
+    phrases.set(name, GENERATORS[name]());
+  }
+  return phrases;
 }
 
 // The text with every marker replaced; `used` collects the slot names it met, values' own markers included.

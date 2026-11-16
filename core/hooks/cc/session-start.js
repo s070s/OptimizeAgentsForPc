@@ -1,13 +1,13 @@
 'use strict';
-// SessionStart: time, git state and task list into context; records the session start time.
+// SessionStart: time, git state and task list into context; records the session start time. (A client without hook
+// events runs it from its plugin on the first prompt of a primary agent and adds its output to the system prompt.)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
-const lib = require('./lib');
+const lib = require('./boot').loadLib('session-start', 'context');
 
 const MAX_LINES = 60;
-const COMPACT_NOTE = "Context was compacted: read wip.md in Claude's project memory folder before continuing.";
+const COMPACT_NOTE = lib.client.compactNote;
 const JUSTFILE_NAMES = ['justfile', 'Justfile', '.justfile'];
 const MISE_FILE_NAMES = ['mise.toml', '.mise.toml'];
 const BYTES_PER_GB = 1024 ** 3;

@@ -3,15 +3,70 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
-const lib = require('./lib');
 
 const HOOK = 'pre-bash';
+const lib = require('./boot').loadLib(HOOK, 'refuse');
+// The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
+// rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
+// command is checked; a missing, unreadable or malformed file is logged and every command then needs confirmation,
+// while the blocks below still run.
+const SHELL_POLICY_FILE = path.join(__dirname, 'shell-policy.json');
+const POLICY_UNREADABLE_REASON = 'every command (shell-policy.json is unreadable)';
+// command name -> its ask entries in file order (a Map, so a command named like an Object property finds nothing);
+// undefined until read, null when the file could not be used
+let askEntriesCache;
+// client.json: the client's names for its edit and read tools, and where it starts dev servers instead of a shell
+const TOOL_NAMES = lib.client.toolNames;
+const DEV_SERVER_HINT = lib.client.devServerHint;
 const MAX_NESTING = 5;
 // A command longer than this is blocked rather than risk the 10 s hook timeout analysing it.
 const MAX_COMMAND_BYTES = 64 * 1024;
 // The lexer's cost grows with the square of the bracket depth; real commands stay far below this.
 const MAX_BRACKET_DEPTH = 100;
+
+const isStringList = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+const isOptional = (value, check) => value === undefined || check(value);
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// True when the entry has every field confirmationReason and matchesPolicyEntry read, each of the type they expect.
+function isValidAskEntry(entry) {
+  if (!isPlainObject(entry) || !isStringList(entry.commands) || typeof entry.reason !== 'string') return false;
+  if (!isOptional(entry.words, words => Array.isArray(words) && words.every(isStringList))) return false;
+  if (!isOptional(entry.noArgs, noArgs => typeof noArgs === 'boolean')) return false;
+  const isModule = module => isPlainObject(module) && isStringList(module.names) && typeof module.then === 'string';
+  if (!isOptional(entry.module, isModule)) return false;
+  return isOptional(entry.options, options => isPlainObject(options)
+    && isOptional(options.exact, isStringList) && isOptional(options.withValue, isStringList)
+    && isOptional(options.shortLetters, letters => typeof letters === 'string')
+    && isOptional(options.shortValueLetters, letters => typeof letters === 'string'));
+}
+
+function readAskEntries() {
+  const policy = JSON.parse(fs.readFileSync(SHELL_POLICY_FILE, 'utf8').replace(/^﻿/, ''));
+  if (!isPlainObject(policy) || !Array.isArray(policy.ask)) throw new Error('no "ask" list');
+  const invalidIndex = policy.ask.findIndex(entry => !isValidAskEntry(entry));
+  if (invalidIndex >= 0) throw new Error(`ask entry ${invalidIndex} is malformed`);
+  const byCommand = new Map();
+  for (const entry of policy.ask) {
+    for (const command of entry.commands) {
+      if (!byCommand.has(command)) byCommand.set(command, []);
+      byCommand.get(command).push(entry);
+    }
+  }
+  return byCommand;
+}
+
+// The ask entries by command, read once; null (logged) when the file is missing, unreadable or malformed.
+function askEntriesByCommand() {
+  if (askEntriesCache !== undefined) return askEntriesCache;
+  try {
+    askEntriesCache = readAskEntries();
+  } catch (error) {
+    lib.log(HOOK, `${SHELL_POLICY_FILE}: ${error.message}`);
+    askEntriesCache = null;
+  }
+  return askEntriesCache;
+}
 
 // The deepest run of open ( { [ in the raw text (quotes ignored: only an extreme depth matters).
 function bracketDepth(text) {
@@ -137,8 +192,6 @@ const FD_VALUE_FLAGS = new Set(['-e', '-E', '-t', '-d', '-j', '-c', '-S', '--ext
   '--color', '--size', '--owner', '--format', '--ignore-file']);
 const FD_ROOT_FLAGS = new Set(['--search-path', '--base-directory']);
 const FD_STOP_FLAGS = new Set(['-x', '-X', '--exec', '--exec-batch']);
-// fd short flags that take a value (from FD_VALUE_FLAGS): in -tx the x is the type, not --exec
-const FD_VALUE_LETTERS = 'eEtdjcS';
 const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern', '--lang', '--rewrite', '--config',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
@@ -187,18 +240,6 @@ const EXPORT_COMMANDS = new Set(['export', 'declare', 'typeset']);
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
 // Plan mode is read-only and permission-request.js approves its dialogs, so a confirmation there is a refusal.
 const READ_ONLY_MODE = 'plan';
-const GIT_BRANCH_DELETE_FLAGS = new Set(['-d', '-D', '--delete']);
-// npm install, ci and add with the aliases npm itself accepts
-const NPM_INSTALL_WORDS = new Set(['install', 'i', 'in', 'ins', 'inst', 'insta', 'instal', 'isnt', 'isnta', 'isntal',
-  'isntall', 'add', 'ci', 'clean-install', 'ic', 'install-clean', 'isntall-clean', 'install-test', 'it',
-  'install-ci-test', 'cit']);
-// a Map, so a command named like an Object property (constructor) finds nothing
-const PACKAGE_INSTALL_WORDS = new Map([
-  ['pnpm', new Set(['add', 'install', 'i'])],
-  ['yarn', new Set(['add', 'install'])],
-  ['bun', new Set(['add', 'a', 'install', 'i'])],
-]);
-const PIP_COMMANDS = new Set(['pip', 'pip3']);
 const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
 // Git Bash turns a plain /tmp/x argument into a Windows path, but not one inside the code string of node -e,
 // python -c or pwsh -Command: there the program resolves it to C:\tmp\x. The path must follow some character (a
@@ -213,9 +254,6 @@ const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X']);
 const GIT_BASH_TMP_PATH = /[^\w.:/\\$~-]\/tmp(?=\/|['"`)]|$)/;
 // In PowerShell code a statement or pipeline also ends a path: Get-ChildItem /tmp; ... or /tmp | ...
 const GIT_BASH_TMP_PATH_PWSH = /[^\w.:/\\$~-]\/tmp(?=[\/'"`)]|\s*[;|,]|\s*$)/;
-// Remove-Item and its PowerShell aliases (rm is handled on its own, for bash too)
-const REMOVE_ITEM_COMMANDS = new Set(['remove-item', 'del', 'erase', 'rd', 'ri', 'rmdir']);
-const GIT_OUTPUT_SUBCOMMANDS = new Set(['diff', 'log', 'show', 'format-patch']);
 // PowerShell list commands (Get-ChildItem and its gci, dir and ls aliases) whose -Recurse walks the tree like fd.
 const POWERSHELL_LIST_COMMANDS = new Set(['get-childitem', 'gci', 'dir', 'ls']);
 // -Depth implies -Recurse; -de is its shortest unambiguous prefix (-di is -Directory)
@@ -1107,7 +1145,7 @@ function checkWriteTarget(target, cwd) {
   checkReservedName(bashTarget);
   const bashClimbs = bashTarget.split('/').includes('..');
   if (!isUnderTemp(target, cwd) || (bashClimbs && !isUnderTemp(bashTarget, cwd))) {
-    stop(`shell writes to ${target}`, 'Write/Edit tool, or redirect into <temp>');
+    stop(`shell writes to ${target}`, `${TOOL_NAMES.edit} tool, or redirect into <temp>`);
   }
 }
 
@@ -1473,53 +1511,54 @@ function stopsProcessByName(name, args, dialect) {
   return stopTargets(args, powershell).some(target => !PROCESS_ID.test(target));
 }
 
-function gitConfirmationReason(args) {
-  const index = gitSubcommandIndex(args);
-  const subcommand = args[index];
-  const rest = args.slice(index + 1);
-  if (subcommand === 'push') return 'git push';
-  if (subcommand === 'branch' && rest.some(arg => GIT_BRANCH_DELETE_FLAGS.has(arg))) return 'git branch delete';
-  // the allow rules approve git diff and git log without a prompt, --output=<file> included
-  if (GIT_OUTPUT_SUBCOMMANDS.has(subcommand) && rest.some(arg => arg === '--output' || arg.startsWith('--output='))) {
-    return `git ${subcommand} --output (writes a file)`;
+// The words an ask entry's "words" are compared with, and the arguments its "options" are looked for in: for git the
+// subcommand (global flags skipped) and the arguments after it; for a package manager its words from the subcommand on
+// (see packageWords); for any other command its arguments that do not start with '-', and all of its arguments.
+function policyWords(name, args) {
+  if (name === 'git') {
+    const index = gitSubcommandIndex(args);
+    return { words: args.slice(index, index + 1), options: args.slice(index + 1) };
   }
-  return null;
+  if (PACKAGE_RUNNERS.has(name)) return { words: packageWords(name, args), options: args };
+  return { words: args.filter(arg => !arg.startsWith('-')), options: args };
 }
 
-// npm install/ci/add and their aliases, pnpm/yarn/bun add or install (bare yarn installs too), pip install,
-// python -m pip install, uv add and uv pip install.
-function installReason(name, args, words) {
-  if (name === 'npm' && NPM_INSTALL_WORDS.has(words[0])) return `npm ${words[0]}`;
-  if (PACKAGE_INSTALL_WORDS.has(name) && PACKAGE_INSTALL_WORDS.get(name).has(words[0])) return `${name} ${words[0]}`;
-  if (name === 'yarn' && args.length === 0) return 'yarn';
-  if (PIP_COMMANDS.has(name) && words[0] === 'install') return `${name} install`;
+// True when one argument is one of the entry's options: an exact flag, a long flag alone or as --flag=value, or a short
+// flag letter in a group (-xa) before any letter that takes a value (in fd -tx the x is the type, not --exec).
+function hasPolicyOption(options, args) {
+  const exact = options.exact || [];
+  const withValue = options.withValue || [];
+  if (args.some(arg => exact.includes(arg) || withValue.some(flag => arg === flag || arg.startsWith(`${flag}=`)))) return true;
+  const valueLetters = options.shortValueLetters || '';
+  return [...(options.shortLetters || '')].some(letter => shortGroupHas(args, letter, valueLetters));
+}
+
+// python -m pip install: the module after -m is one of module.names and module.then follows it.
+function runsPolicyModule(module, args) {
   const moduleIndex = args.indexOf('-m');
-  if (PYTHON_COMMANDS.has(name) && moduleIndex >= 0 && PIP_COMMANDS.has(args[moduleIndex + 1])
-    && args.slice(moduleIndex + 2).includes('install')) return `${name} -m pip install`;
-  if (name === 'uv' && words[0] === 'add') return 'uv add';
-  if (name === 'uv' && words[0] === 'pip' && words[1] === 'install') return 'uv pip install';
-  return null;
+  return moduleIndex >= 0 && module.names.includes(args[moduleIndex + 1]) && args.slice(moduleIndex + 2).includes(module.then);
 }
 
-// fd -x/-X/--exec/--exec-batch run a command per result; the allow rules approve fd without a prompt.
-function runsFdExec(args) {
-  return args.some(arg => FD_STOP_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg))
-    || shortGroupHas(args, 'x', FD_VALUE_LETTERS) || shortGroupHas(args, 'X', FD_VALUE_LETTERS);
+// Every condition the entry names holds: the leading words, an option, no arguments at all, a python module.
+function matchesPolicyEntry(entry, args, parsed) {
+  if (entry.words && !entry.words.every((choices, index) => choices.includes(parsed.words[index]))) return false;
+  if (entry.options && !hasPolicyOption(entry.options, parsed.options)) return false;
+  if (entry.noArgs && args.length > 0) return false;
+  if (entry.module && !runsPolicyModule(entry.module, args)) return false;
+  return true;
 }
 
-// Commands that need your confirmation outside bypassPermissions mode; null when none is needed.
+// Commands that need your confirmation outside bypassPermissions mode (the "ask" list of policy/shell-policy.json, the
+// first matching entry of the command); null when none is needed. Without a usable list every command needs it.
 function confirmationReason(name, args) {
-  const words = PACKAGE_RUNNERS.has(name) ? packageWords(name, args) : args.filter(arg => !arg.startsWith('-'));
-  if (name === 'git') return gitConfirmationReason(args);
-  if (name === 'gh' && words[0] === 'pr' && words[1] === 'merge') return 'gh pr merge';
-  if (name === 'mise' && words[0] === 'use') return 'mise use';
-  const install = installReason(name, args, words);
-  if (install) return install;
-  if (name === 'fd' && runsFdExec(args)) return 'fd --exec (runs a command)';
-  if (name === 'rg' && args.some(arg => arg === '--pre' || arg.startsWith('--pre='))) return 'rg --pre (runs a program)';
-  if (name === 'rm') return 'rm';
-  if (REMOVE_ITEM_COMMANDS.has(name)) return name === 'remove-item' ? 'Remove-Item' : `Remove-Item (${name})`;
-  return null;
+  const askEntries = askEntriesByCommand();
+  if (askEntries === null) return POLICY_UNREADABLE_REASON;
+  const entries = askEntries.get(name);
+  if (!entries) return null;
+  const parsed = policyWords(name, args);
+  const entry = entries.find(candidate => matchesPolicyEntry(candidate, args, parsed));
+  if (!entry) return null;
+  return entry.reason.replace('{command}', name).replace('{word}', parsed.words[0]);
 }
 
 // The parameter name and its -Name:value value (null without a colon), lower case.
@@ -1623,7 +1662,7 @@ function checkCommand(name, args, context, argTokens = []) {
   if (name === 'cloc') stop('cloc is blocked', withInstallHint('tokei'));
   if (name === 'findstr') stop('findstr is blocked', 'rg');
   if (name === 'fzf' && !args.some(arg => arg === '-f' || /^-f./.test(arg) || arg.startsWith('--filter'))) stop('fzf is human-only', "fzf -f '<query>' as a filter, or rg");
-  if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', 'the Read tool, or bat -A -pp for invisible characters');
+  if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', `the ${TOOL_NAMES.read} tool, or bat -A -pp for invisible characters`);
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
   // the anywhere rules see only unquoted text; a quoted "--watch" reaches the program all the same
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
@@ -1635,7 +1674,7 @@ function checkCommand(name, args, context, argTokens = []) {
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name) && searchRoots(name, args).some(root => BAD_SEARCH_ROOT.test(root))) {
     stop('search root is a drive root or home', 'scope the search to the project folder');
   }
-  if (isDevServer(name, args)) stop('dev servers are not started from a shell', '.claude/launch.json or preview tools');
+  if (isDevServer(name, args)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
   if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
   // Remembered, not answered yet: a later block in the same command line must still win.
@@ -2079,6 +2118,13 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   context.depth = startDepth;
 }
 
+// The shell the command is written for: client.json shellDialect, where 'tool-name' means PowerShell for the
+// PowerShell tool and a POSIX shell (Git Bash) for any other.
+function inputDialect(toolName) {
+  if (lib.client.shellDialect === 'powershell' || lib.client.shellDialect === 'posix') return lib.client.shellDialect;
+  return toolName === 'PowerShell' ? 'powershell' : 'posix';
+}
+
 // Bypass: no output; plan mode: refused until the plan is approved; any other mode: a confirmation dialog.
 function confirmationDecision(confirmation, mode) {
   if (mode === MODE_WITHOUT_CONFIRMATIONS) return null;
@@ -2110,7 +2156,8 @@ lib.main(HOOK, input => {
   // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
     dialect: null, depth: 0, profileVariables: new Set() };
-  const dialect = lib.field(input, 'tool_name') === 'PowerShell' ? 'powershell' : 'posix';
+  const dialect = inputDialect(lib.field(input, 'tool_name'));
+  askEntriesByCommand();
   analyzeText(command, context, 0, dialect);
   if (!context.confirmation) return;
   const decision = confirmationDecision(context.confirmation, lib.field(input, 'permission_mode'));

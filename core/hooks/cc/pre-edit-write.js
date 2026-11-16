@@ -1,13 +1,13 @@
 'use strict';
-// Before the edit, multiedit, write and patch tools (the plugin maps their arguments to file_path, old_string, new_string
-// and content): blocks lockfiles, secret files, generated files and check-silencing code.
+// PreToolUse for Edit, MultiEdit, Write and NotebookEdit (a client with other edit tools has its plugin map
+// their arguments to file_path, old_string, new_string and content): blocks lockfiles, secret files,
+// generated files and check-silencing code.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
-const lib = require('./lib');
 
 const HOOK = 'pre-edit-write';
+const lib = require('./boot').loadLib(HOOK, 'refuse');
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
   'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
   'packages.lock.json', 'flake.lock']);
@@ -16,7 +16,13 @@ const SECRET_NAMES = new Set(['mise.local.toml', '.envrc']);
 const GENERATED_SEGMENTS = new Set(['node_modules', '.next', 'coverage', 'obj']);
 const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/i;
 const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
-const IGNORED_BUT_EDITABLE = /^(AGENTS\.local\.md|settings\.local\.json)$|\.local\./i;
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// the client's local instruction file (client.json localInstructionFile) is git-ignored on purpose
+const IGNORED_BUT_EDITABLE = new RegExp(`^(${escapeRegExp(lib.client.localInstructionFile)}|settings\\.local\\.json)$|\\.local\\.`, 'i');
 const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt',
   '.ipynb']);
 // Counted per pattern, so that swapping one silencer for another is still an addition.

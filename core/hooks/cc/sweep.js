@@ -2,7 +2,7 @@
 // SessionStart (--report) and SessionEnd: stops orphaned test browsers, Git's find.exe, MCP helpers and lighthouse runs
 // of this tooling left by closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
 // PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
-// stale find.exe from killed commands or other agents (OpenCode, scripts) are stopped during a long session too.
+// stale find.exe from killed commands or other agents or scripts are stopped during a long session too.
 // Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin)
 // left behind by a killed shell, only reported otherwise (the user's own program, or a job started with & or nohup
 // on purpose); the next prompt shows each reported one once.
@@ -12,10 +12,9 @@ const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-fs.mkdirSync(path.join(os.tmpdir(), 'claude'), { recursive: true });
-const lib = require('./lib');
 
 const HOOK = 'sweep';
+const lib = require('./boot').loadLib(HOOK, 'note');
 // bootstrap.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
@@ -35,7 +34,8 @@ const MASK = '***';
 const BUSY_MIN_CPU_MS = 60 * 1000;
 const BUSY_CORE_SHARE = 0.25;
 // Git's Unix tools (bash, find, grep, sed, xargs, ...) only ever run under a shell, so an orphan there is a leftover.
-// Not mise or WinGet: their node.exe or claude.exe may be the user's dev server or session; not mingw64 (git gc).
+// Not mise or WinGet: their node.exe or an agent's executable may be the user's dev server or session; not mingw64
+// (git gc).
 const TOOL_FOLDER_PATTERNS = ['\\git\\usr\\bin\\'];
 // the user's terminal windows and key agents, which outlive their launcher on purpose
 const NEVER_STOPPED_NAMES = new Set(['mintty.exe', 'ssh-agent.exe', 'gpg-agent.exe']);
@@ -93,7 +93,8 @@ function readSystemState() {
 
 function gitBashPath() {
   const profile = lib.readPcProfile();
-  const candidates = [profile && profile.gitBash, process.env.OPENCODE_GIT_BASH_PATH, process.env.CLAUDE_CODE_GIT_BASH_PATH, DEFAULT_GIT_BASH];
+  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
+  const candidates = [profile && profile.gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
   return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 
@@ -161,7 +162,7 @@ function msysEntryOf(processInfo, msysTable) {
   return msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
 }
 
-// A Git Bash program started by a Windows program (Claude Code, pwsh, node, another agent) leads its own session.
+// A Git Bash program started by a Windows program (an agent, pwsh, node) leads its own session.
 // Its Windows parent can be a Git Bash stub that is not in the table (the shell that replaced itself with the
 // program): look past those to the Windows program that started it.
 function launcherGone(processInfo, processesById, msysTable) {
@@ -219,8 +220,8 @@ function isLighthouse(processInfo) {
   return String(processInfo.n || '').toLowerCase() === 'node.exe' && String(processInfo.c || '').toLowerCase().includes('lighthouse');
 }
 
-// Lighthouse run the way CLAUDE.md asks (TEMP under browser-profiles) names that folder in its own command line or
-// in its Chrome's --user-data-dir; any other lighthouse may be the user's own.
+// Lighthouse run the way the global rules ask (TEMP under browser-profiles) names that folder in its own command line
+// or in its Chrome's --user-data-dir; any other lighthouse may be the user's own.
 function isOwnLighthouse(processInfo, processesById) {
   const mentionsProfiles = candidate => lib.normalizeSlashes(candidate.c || '').toLowerCase().includes(PROFILE_ROOT_NAME);
   if (mentionsProfiles(processInfo)) return true;
@@ -398,7 +399,7 @@ function profileFolders() {
       // root missing: nothing to sweep there
     }
   };
-  // browser-profiles/persistent/<project>-<purpose> holds the profiles CLAUDE.md says to reuse
+  // browser-profiles/persistent/<project>-<purpose> holds the profiles the global rules say to reuse
   addChildren(profileRoot, name => name.toLowerCase() !== PERSISTENT_FOLDER);
   addChildren(os.tmpdir(), name => TEMP_PROFILE_PATTERNS.some(pattern => pattern.test(name)));
   return folders;
