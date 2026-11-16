@@ -168,7 +168,7 @@ test('isolation patterns: config dir and temp folder spellings', () => {
     'join-path $env:temp claude', "tempfile.gettempdir(), 'claude'", "[io.path]::gettemppath() + 'claude'",
     '${env:temp}/claude'];
   for (const text of tempTexts) assert.match(text, temp, text);
-  for (const text of ['/tmp/claude-atomic-x', 'claude/temp', 'legacy/claude-pc/claude/x']) assert.doesNotMatch(text, temp, text);
+  for (const text of ['/tmp/claude-atomic-x', 'claude/temp', 'tests/claude/x']) assert.doesNotMatch(text, temp, text);
 });
 
 test('isolation patterns: another client\'s variable prefix', () => {

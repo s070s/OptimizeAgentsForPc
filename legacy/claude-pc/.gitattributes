@@ -1,2 +1,0 @@
-# The claude/ tree is copied byte for byte into ~/.claude: keep LF so shell scripts run and bootstrap sees no false changes.
-claude/** text=auto eol=lf

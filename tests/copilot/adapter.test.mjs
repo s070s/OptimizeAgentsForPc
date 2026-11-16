@@ -3,7 +3,8 @@
 // PowerShell coverage of the shell policy: every ask of core/policy/shell-policy.json in its PowerShell forms, and
 // every ask case of tests/core/pre-bash.cases.json, comes back as a refusal (with the ask hint), never as a silent
 // allow, because Copilot shows no hook question. The PowerShell cases of pre-bash.cases.json and the generated
-// foreign-root cases also run through the copilot render's pre-bash.js, as the legacy suites do for the other clients.
+// foreign-root cases also run through the copilot render's pre-bash.js, as tests/hooks/pre-bash.test.mjs does for the
+// claude and opencode renders.
 // TEMP and TMP point into the scratch folder and the sweep runs dry on an empty process list, so no test touches this
 // PC's processes, its real temp folders or ~/.copilot.
 import { after, test } from 'node:test';

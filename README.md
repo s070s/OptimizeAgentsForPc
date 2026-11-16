@@ -1,0 +1,135 @@
+# OptimizeAgentsForPc
+
+One source for the global agent set-up of four coding agents on a Windows PC: rules, skills, subagents, guard hooks, helper scripts and the toolkit of command-line tools they use. You install one client or any selection; each gets its own copy, built from the same source.
+
+The source lives in `core/` (shared by every client) and `clients/<client>/` (what differs). `install.ps1` builds each client's tree with `tools/render.mjs` and copies it into that client's own folders. Rendered trees are never committed.
+
+## Clients and where they install
+
+| Client | Config dir | Temp folder | Skills folder |
+|---|---|---|---|
+| Claude Code (`claude`) | `~/.claude` (or `CLAUDE_CONFIG_DIR`) | `%TEMP%\claude` | `~/.claude/skills` |
+| OpenCode 2 (`opencode`) | `~/.config/opencode` (or `XDG_CONFIG_HOME\opencode`) | `%TEMP%\opencode` | `~/.config/opencode/skills` |
+| GitHub Copilot CLI (`copilot`) | `~/.copilot` (or `COPILOT_HOME`) | `%TEMP%\copilot` | `~/.copilot/skills` |
+| OpenAI Codex CLI (`codex`) | `~/.codex` (or `CODEX_HOME`) | `%TEMP%\codex` | `~/.agents/skills` (Codex's only user skills folder) |
+
+The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it.
+
+## Install on a fresh PC
+
+1. Install the prerequisites and sign in to GitHub (the repo is private):
+   ```powershell
+   winget install -e --id Git.Git
+   winget install -e --id Microsoft.PowerShell
+   winget install -e --id GitHub.cli
+   gh auth login
+   gh repo clone s070s/OptimizeAgentsForPc
+   ```
+2. In the clone, from PowerShell 7 (3 or later):
+   ```powershell
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Clients claude,codex
+   ```
+   - `-Clients` takes `claude`, `opencode`, `copilot`, `codex` or `all`. Left out in an interactive console, a menu asks.
+   - `-DryRun` lists what would be created, replaced or merged, and which live files differ. It writes nothing.
+   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them the PC's last choice is used, else the essentials only.
+   - `-SkipToolkit` installs only the client set-ups, no tools.
+   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (OpenCode Desktop or Copilot CLI check and install), `-Model` and `-AgentModel` (OpenCode models).
+
+The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop and Copilot CLI via winget, Codex CLI via `mise`; Claude Code is not installed by the script, it is listed as a manual step when missing), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
+
+## Install over an existing set-up
+
+Running `install.ps1` again, or over a set-up made by hand, is safe:
+- Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`.
+- Files that exist only on the PC are never deleted. A file an earlier run installed and the repo has since removed is moved to such a backup, unless it changed on the PC.
+- Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys, hooks, servers and text stay.
+- A config file with comments or that is not plain JSON or TOML is left alone and reported.
+- Secrets are never written. When a needed secret value is not set, the installer asks for it without printing it, or lists it as a manual step.
+- An old Claude or OpenCode set-up's toolkit choice is taken over into `selection.json`.
+
+## One client or a selection
+
+Each client is installed on its own and touches only its own folders, so `-Clients opencode` leaves Claude Code alone. Add a client later with another run.
+
+## Pulling config back: `sync.ps1`
+
+`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets and per-PC keys are left out. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
+
+## What you get
+
+- `/workflow`: shows or sets how much the agent asks, plans, tests, reviews, commits and pushes (presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo).
+- Project set-up skills, writing into the project's `.agents/project/` folder, which `project-init` makes `tracked` (committed), `ignored` (via `.gitignore`) or `local` (via `.git/info/exclude`):
+  - `project-init`: `AGENTS.md`, a one-line `CLAUDE.md`, `STACK.md` and the folder.
+  - `project-conventions`: the repo's conventions and architecture from its code.
+  - `project-requirements`: numbered requirements with a verification method each.
+  - `project-tasks`: one task file per task, `TASKS.md` and the resume point.
+- Reverse-engineering skills (scope and guardrails first; no DRM removal, game cheats or antivirus evasion):
+  - `re-start`: scope, permission, guardrails and routing.
+  - `re-triage`: identify a file or app (format, packer, framework, engine).
+  - `re-native`: native PE/ELF/Mach-O code with headless Ghidra.
+  - `re-managed`: .NET, Java/Android, iOS, JS/Electron/WASM, web APIs, protocols.
+  - `re-game`: game engines, assets, formats, console images.
+  - `re-dynamic`: runtime observation, sandboxed only.
+  - `re-spec`: findings into requirements and tasks.
+
+## Isolation
+
+- Every installed tree names only its own config dir and its own temp folder. Logs, locks, caches, browser profiles and the PC profile all stay there.
+- The guards refuse commands, edits and reads that touch another client's folders, with a hint to use the client's own copy.
+- Copilot is told to skip `~/.agents/skills` (Codex's folder). OpenCode has no switch and also reads `~/.claude/skills` and `~/.agents/skills`; its own copy of every skill wins there.
+- Shared on purpose: the toolkit choice file, a PC-wide count of running heavy jobs (read from the process list), the merge lock inside the target repo, and stopping Git's orphaned Unix tools. A client stops only its own browsers.
+
+## Steps only the owner can do
+
+- Sign in: Claude Code (`claude`, then `/login`), Copilot CLI (`copilot`, then `/login`; needs a Copilot plan), Codex CLI (ChatGPT sign-in), and an OpenCode model provider (then choose the model).
+- Codex: start `codex`, run `/hooks` once and approve the installed hooks. Until then no guard runs.
+- Restart each client after its install, so it loads the new set-up.
+- Set any secret value the installer lists.
+
+## Verified
+
+Automated checks run on every test run, against scratch homes and scratch renders. Live checks with the real clients on this PC are planned in task T17.
+
+### Claude Code
+
+| Check | Status |
+|---|---|
+| Render, isolation (static and dynamic), guards (all pre-bash cases), hooks, scripts, skills | tested automatically |
+| Install, re-install over an existing set-up, sync | tested automatically |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+
+### OpenCode 2
+
+| Check | Status |
+|---|---|
+| Render, isolation, guards (all pre-bash cases), plugin (guard-core), hooks, scripts, skills | tested automatically |
+| Install (including the OpenCode 1 conversion), re-install, sync | tested automatically |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+
+### GitHub Copilot CLI
+
+| Check | Status |
+|---|---|
+| Render, isolation, hook adapter, PowerShell guard cases, every ask refused with a hint, hooks, scripts, skills | tested automatically |
+| Install, re-install, sync | tested automatically |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+
+### OpenAI Codex CLI
+
+| Check | Status |
+|---|---|
+| Render, isolation, hook adapter, prompt rules for every ask, TOML merge, instruction size budget, hooks, scripts, skills | tested automatically |
+| Install, re-install, sync | tested automatically |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+
+## Running the tests
+
+Needs Node 24 or later, PowerShell 7.3 or later and Git for Windows; a few tests skip with a reason when Python, Playwright or PSScriptAnalyzer is missing. From the repo root:
+
+```powershell
+node --test "tests/**/*.test.mjs"
+```
+
+On a PC with this set-up installed, run it through the client's `heavy.mjs`, so it waits for a free heavy slot: `node <config dir>/scripts/heavy.mjs --cache -- node --test "tests/**/*.test.mjs"`. Tests never touch the real config dirs: they use scratch renders and scratch homes under `%TEMP%\claude` (or `AGENTS_TEST_SCRATCH_DIR`).
+
+After a change to `core/hooks/cc/pre-bash.js`, also run `node tools/replay-pre-bash.mjs`: it replays this PC's Claude Code shell commands through the committed and the working-tree hook and lists every changed verdict.

@@ -1,6 +1,6 @@
 # Client facts
 
-Facts each client port relies on (rule: `AGENTS.md`, "Client facts"). `Verified`: `run` = seen on this PC (Windows 11), `doc` = documented only, not run. A fact that is not listed was not checked. Raw probe artifacts stay outside the repo (copilot and codex probe folders under the owner's `%TEMP%`, 2026-11-16). `<repo>` paths below point at the merged legacy trees.
+Facts each client port relies on (rule: `AGENTS.md`, "Client facts"). `Verified`: `run` = seen on this PC (Windows 11), `doc` = documented only, not run. A fact that is not listed was not checked. Raw probe artifacts stay outside the repo (copilot and codex probe folders under the owner's `%TEMP%`, 2026-11-16). Sources named `legacy/...` are files of the T0 merge commit 50166dd (read them with `git show 50166dd:<path>`); the `legacy/` folder was removed in T16.
 
 ## Claude Code
 
@@ -33,7 +33,7 @@ Version: the installed release on the owner's PC (not re-probed for this file; f
 
 ## OpenCode 2
 
-Version: 2.0.29 (OpenCode Desktop's bundled `opencode-cli.exe`; plugin types `@opencode/plugin` 2.3.0). Date: 2026-11-15. OS: Windows 11. All facts below are copied from `legacy/opencode-pc/docs/OPENCODE-FACTS.md` (section numbers in Source); `run` there = its probe.
+Version: 2.0.29 (OpenCode Desktop's bundled `opencode-cli.exe`; plugin types `@opencode/plugin` 2.3.0). Date: 2026-11-15. OS: Windows 11. All facts below are copied from `docs/OPENCODE-FACTS.md` (line numbers in Source); `run` there = its probe.
 
 | Fact | Value | Source | Verified |
 |---|---|---|---|
