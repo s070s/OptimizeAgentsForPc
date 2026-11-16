@@ -165,6 +165,24 @@ test('install claude writes the PC values into settings.json env and only the ch
   assert.ok(!essentialOnly.includes('superpowers@claude-plugins-official'), 'an optional plugin nobody chose stays out');
 });
 
+function sortedEntries(directory) {
+  return fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [];
+}
+
+// Isolation the other way round: a Claude-only run touches no OpenCode folder, only Claude's config dir, its temp
+// folder, selection.json and its own staging (removed at the end). pwsh keeps its start-up cache under LOCALAPPDATA.
+test('install claude alone writes only Claude\'s folders and selection.json, nothing of OpenCode', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'claude-only');
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.ok(!fs.existsSync(layout.opencode), 'the OpenCode config dir must not exist');
+  assert.deepEqual(sortedEntries(layout.home), ['.claude', 'AppData', 'fake-bin', 'tmp']);
+  assert.deepEqual(sortedEntries(layout.localAppData).filter(name => name !== 'Microsoft'), ['OptimizeAgentsForPc']);
+  assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['selection.json']);
+  assert.deepEqual(sortedEntries(layout.temp), ['claude'], 'only Claude\'s temp folder; the staging folder is gone');
+  assert.deepEqual(sortedEntries(path.join(layout.temp, 'claude')), ['browser-profiles']);
+});
+
 // A real plugin install would change the user's real Claude Code: the test flag refuses it (the fake claude lists
 // no plugins, so the step would install the essential ones).
 test('with AGENTS_INSTALL_TEST=1 a real plugin step is refused', { skip: noPwsh }, () => {
