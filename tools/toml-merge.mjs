@@ -1,7 +1,7 @@
 // Codex config.toml: the keys this repo sets live in one managed block between two comment lines,
 //   # >>> optimize-agents ...      (start marker)
 //   # owned: [["agents","searcher"], ...]   (the tables the block holds, as key paths)
-//   # repo-keys: {"[\"agents\",\"searcher\"]": ["description", ...], ...}   (the key names the repo wrote per table)
+//   # repo-keys: {"[\"agents\",\"searcher\"]": ["[\"description\"]", ...], ...}   (the key ids the repo wrote per table)
 //   ...tables...
 //   # <<< optimize-agents          (end marker)
 // and everything outside the markers is the PC's own and stays byte for byte. Zero dependencies: a TOML 1.0 parser
@@ -582,7 +582,8 @@ function detectLayout(rawText) {
 const restoreLayout = (text, layout) => `${layout.hasBom ? BOM : ''}${layout.crlf ? text.replace(/\n/g, '\r\n') : text}`;
 
 const pairsOf = section => section.statements.filter(statement => statement.kind === 'pair');
-const repoKeyNames = section => pairsOf(section).map(pair => pair.key.join('.'));
+// key ids, not dotted names: a quoted "a.b" and a dotted a.b are different keys
+const repoKeyNames = section => pairsOf(section).map(pair => keyId(pair.key));
 const tableOf = section => lookUp(parseToml(section.text).data, section.key).value;
 // An MCP server's own `enabled` switch is the PC's (Codex's /mcp toggle writes it, and the repo ships it off).
 const keepsPcValue = (tableKey, pairKey) => tableKey[0] === 'mcp_servers' && keyId(pairKey) === keyId(['enabled']);
@@ -600,7 +601,7 @@ function carryPcEdits(template, live, liveText, notes, oldRepoKeys) {
     const liveLine = ensureNewline(liveText.slice(livePair.start, livePair.end));
     const match = templatePairs.find(pair => keyId(pair.key) === keyId(livePair.key));
     if (!match) {
-      if (oldRepoKeys?.includes(livePair.key.join('.'))) {
+      if (oldRepoKeys?.includes(keyId(livePair.key))) {
         notes.push(`config.toml: ${[...template.key, ...livePair.key].join('.')} removed (no longer in the repo)`);
         continue;
       }

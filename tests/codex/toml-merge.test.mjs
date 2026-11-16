@@ -129,7 +129,7 @@ test('the PC\'s edits inside a block table survive a re-install: extra keys and 
 
 test('a key the repo wrote earlier and dropped is removed with a note; the PC\'s own key in that table stays', () => {
   const installed = mergeManagedBlock('model = "x"\n', BLOCK).text;
-  assert.match(installed, /^# repo-keys: \{.*"command".*\}$/m);
+  assert.match(installed, /^# repo-keys: \{.*\\"command\\".*\}$/m);
   const edited = installed.replace('enabled = false', 'enabled = false\nstartup_timeout_sec = 60');
   const urlTemplate = [
     '[agents.searcher]', 'description = "Read-only search"', 'config_file = "agents/searcher.toml"', '',
