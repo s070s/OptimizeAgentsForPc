@@ -137,6 +137,12 @@ const XARGS_VALUE_FLAGS =['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg
   '--max-lines', '--max-procs', '--max-chars', '--process-slot-var'];
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
+// A search root with one of these is a glob the shell expands; checkSearchRoots checks what it matches.
+const SEARCH_GLOB_CHARACTER = /[*?[]/;
+// The entries under Git Bash's / that can hold another client's folder: /tmp and the drive letters.
+const GIT_BASH_ROOT_NAMES = ['tmp', ...'abcdefghijklmnopqrstuvwxyz'];
+// More matched entries than this in one search root glob is refused instead of checked one by one.
+const MAX_GLOB_MATCHES = 500;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
 // The client's temp folder name (client.json tempName), lower case as the prefixes are compared.
 const TEMP_NAME = lib.client.tempName.toLowerCase();
@@ -1181,14 +1187,47 @@ function searchRoots(name, args) {
 
 // A search of a drive root or the home folder is refused; so is a search of a folder that holds another client's
 // folder (the temp root holds every client's temp folder), which would read that folder too. No root: the working
-// directory is searched.
+// directory is searched. A root with glob characters is checked as every folder it matches.
 function checkSearchRoots(name, args, context) {
   const roots = searchRoots(name, args);
   if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
   for (const root of roots.length > 0 ? roots : ['.']) {
-    const folder = foreign.directoryOf(root, context.pathDirectories);
-    if (folder && foreign.foreignRootBelow(folder)) refuseForeign(root);
+    const folders = SEARCH_GLOB_CHARACTER.test(root)
+      ? globPaths(lib.normalizeSlashes(root), context.pathDirectories, { left: MAX_GLOB_MATCHES })
+      : [foreign.directoryOf(root, context.pathDirectories)];
+    if (folders.some(folder => folder && (foreign.foreignRootBelow(folder) || foreign.foreignRootOfPath(folder)))) {
+      refuseForeign(root);
+    }
   }
+}
+
+// The paths a glob path (forward slashes) matches, as directoryOf gives them: each glob segment is matched against
+// the entries of the folder before it; after a leading / (Git Bash) against the folders bash has there (tmp, the
+// drives). [a-z] classes count as one character of any kind, which only refuses more. A glob that matches more than
+// MAX_GLOB_MATCHES entries is refused rather than read in part.
+function globPaths(text, directories, budget) {
+  const segments = text.split('/');
+  const globIndex = segments.findIndex(segment => SEARCH_GLOB_CHARACTER.test(segment));
+  if (globIndex < 0) return [foreign.directoryOf(text, directories)];
+  const prefix = segments.slice(0, globIndex).join('/');
+  const glob = segments[globIndex].replace(/\[[^\]]*\]/g, '?');
+  const rest = segments.slice(globIndex + 1);
+  const fromGitBashRoot = prefix === '' && text.startsWith('/');
+  let names = GIT_BASH_ROOT_NAMES;
+  if (!fromGitBashRoot) {
+    const folder = foreign.directoryOf(prefix === '' ? '.' : `${prefix}/`, directories);
+    if (!folder) return [];
+    try {
+      names = fs.readdirSync(folder);
+    } catch {
+      return [];
+    }
+  }
+  const matched = names.filter(entry => globMatches(glob, entry));
+  budget.left -= matched.length;
+  if (budget.left < 0) stop('search root glob matches too many entries', 'name the folders to search');
+  const base = prefix === '' && !fromGitBashRoot ? '' : `${prefix}/`;
+  return matched.flatMap(entry => globPaths([`${base}${entry}`, ...rest].join('/'), directories, budget));
 }
 
 function isUnderTemp(target, cwd) {
