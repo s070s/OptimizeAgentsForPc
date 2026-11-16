@@ -106,8 +106,8 @@
       "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
     },
     "scripts/heavy.mjs": {
-      "sha256": "301f2501a24cc62b4b6256ab4556db727507ac5625ee980a87affe5c8ba1609e",
-      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable); the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8); the owners of other locks are looked up with Get-Process, not tasklist, which hangs at below-normal priority"
+      "sha256": "71f8161f6cdf5070147827ab72fe27657811bbd6f2fb16295a4e231edd545c6e",
+      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable); the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8), and a heavy.mjs inside a running heavy job runs in its slot (T8 review); lock owners are judged from that list, else looked up with Get-Process, not tasklist, which hangs at below-normal priority"
     },
     "scripts/land.mjs": {
       "sha256": "5d8c79073ba44cac3b6751f85dd229ed343dc847ae1c9f94decc6cf261d4c1e2",

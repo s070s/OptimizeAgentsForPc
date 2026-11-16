@@ -52,10 +52,13 @@ function writeProcessList(name, processes) {
   return listPath;
 }
 
-// a 0 GB RAM floor and a CPU limit above 100 % so the load of the other test files never blocks a test
+// a 0 GB RAM floor and a CPU limit above 100 % so the load of the other test files never blocks a test; without the
+// HEAVY_PARENT_PID of the heavy.mjs this suite may run in, so the jobs under test queue like jobs of their own
 function testEnvironment(extra = {}) {
+  const inherited = { ...process.env };
+  delete inherited.HEAVY_PARENT_PID;
   return {
-    ...process.env,
+    ...inherited,
     TEMP: tempDir,
     TMP: tempDir,
     OPENCODE_GUARDS_CONFIG_DIR: configDir,
@@ -206,11 +209,94 @@ test('heavy: an older heavy.mjs of another agent client takes a slot, a newer on
   const older = writeProcessList('older-other', otherClientJob(HOUR_MS, true));
   const waits = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: older, HEAVY_MAX_WAIT_MS: '1500' });
   assert.equal(waits.status, NO_SLOT_EXIT_CODE, waits.stdout + waits.stderr);
-  assert.match(waits.stdout, /all 1 heavy slot\(s\) in use, 1 of them by heavy\.mjs jobs of other agent clients/);
+  assert.match(waits.stdout, /all 1 heavy slot\(s\) in use, 1 of them by heavy\.mjs jobs seen only in the process list/);
   const newer = writeProcessList('newer-other', otherClientJob(-HOUR_MS, false));
   const runs = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: newer });
   assert.equal(runs.status, 0, runs.stdout + runs.stderr);
   assert.match(runs.stdout, /ran/);
+  // a node option's value (here a --require preload) is not taken for the script
+  const [preloaded, preloadedChild] = otherClientJob(HOUR_MS, true);
+  preloaded.c = 'node --require C:\\other-client\\hook.cjs -r C:\\x.cjs C:\\other-client\\scripts\\heavy.mjs -- npm test';
+  const withPreload = writeProcessList('preloaded-other', [preloaded, preloadedChild]);
+  const waitsToo = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: withPreload, HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(waitsToo.status, NO_SLOT_EXIT_CODE, waitsToo.stdout + waitsToo.stderr);
+});
+
+// A heavy.mjs P that runs its job (a Git Bash child), and the test process as a process of that job: a heavy.mjs the
+// test starts then runs inside P's job, like a suite that runs heavy.mjs again.
+function runningOuterJob(startedAt, chained = true) {
+  const outer = { i: OTHER_HEAVY_PID + 10, pp: 4, n: 'node.exe', c: 'node C:\\x\\scripts\\heavy.mjs -- node --test', t: startedAt };
+  const shell = { i: OTHER_HEAVY_PID + 11, pp: outer.i, n: 'bash.exe', c: '', t: startedAt + 1000 };
+  const testProcess = { i: process.pid, pp: chained ? shell.i : 4, n: 'node.exe', c: 'node --test', t: startedAt + 2000 };
+  return [outer, shell, testProcess];
+}
+
+test('heavy: a heavy.mjs inside a running heavy job runs in its slot, even with an older job waiting, and counts once', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const twoHoursAgo = Date.now() - 2 * HOUR_MS;
+  // W started after P but before the nested job, and waits for P
+  const waiting = otherClientJob(HOUR_MS, false);
+  const nested = writeProcessList('nested', [...runningOuterJob(twoHoursAgo), ...waiting]);
+  const inside = runHeavy(['--', 'echo nested-ran'], { HEAVY_PROCESS_LIST_FILE: nested, HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(inside.status, 0, inside.stdout + inside.stderr);
+  assert.match(inside.stdout, /nested-ran/);
+  // the chain broken (P's shell not followed): HEAVY_PARENT_PID still names P
+  const broken = writeProcessList('nested-broken', [...runningOuterJob(twoHoursAgo, false), ...waiting]);
+  const parentPid = String(OTHER_HEAVY_PID + 10);
+  const named = runHeavy(['--', 'echo named-ran'], { HEAVY_PROCESS_LIST_FILE: broken, HEAVY_PARENT_PID: parentPid, HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(named.status, 0, named.stdout + named.stderr);
+  // an outsider with 2 slots counts P once, not P and the heavy.mjs inside its job
+  writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
+  const [outer, shell] = runningOuterJob(twoHoursAgo);
+  const inner = { i: OTHER_HEAVY_PID + 12, pp: shell.i, n: 'node.exe', c: 'node C:\\x\\scripts\\heavy.mjs -- npm test', t: twoHoursAgo + 3000 };
+  const outsider = writeProcessList('outsider', [outer, shell, inner]);
+  const runs = runHeavy(['--', 'echo outsider-ran'], { HEAVY_PROCESS_LIST_FILE: outsider, HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(runs.status, 0, runs.stdout + runs.stderr);
+});
+
+test('heavy: a heavy.mjs ancestor that runs no job (a node shim) gives no slot', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  const shim = { i: process.pid, pp: process.ppid, n: 'node.exe', c: 'node C:\\shim\\scripts\\heavy.mjs -- echo never', t: Date.now() - HOUR_MS };
+  const list = writeProcessList('shim', [shim, ...otherClientJob(2 * HOUR_MS, false)]);
+  const result = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: list, HEAVY_MAX_WAIT_MS: '1500' });
+  assert.equal(result.status, NO_SLOT_EXIT_CODE, result.stdout + result.stderr);
+});
+
+test('heavy: a lock owner the process list shows is judged from the list, with no lookup of its own', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  // no such process exists: only the list can keep its lock alive
+  const listedPid = OTHER_HEAVY_PID + 20;
+  const startedAt = Date.now() - HOUR_MS;
+  const lockPath = path.join(lockDir(), `${listedPid}.lock`);
+  fs.writeFileSync(lockPath, JSON.stringify({ ownerPid: listedPid, startedAt, takenAt: 1, running: true }));
+  try {
+    const listed = writeProcessList('listed-owner', [{ i: listedPid, pp: 4, n: 'node.exe', c: 'node C:\\x\\scripts\\heavy.mjs -- x', t: startedAt }]);
+    const result = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: listed, HEAVY_MAX_WAIT_MS: '1000' });
+    assert.equal(result.status, NO_SLOT_EXIT_CODE, result.stdout + result.stderr);
+    assert.ok(fs.existsSync(lockPath), 'the listed owner\'s lock should stay');
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+});
+
+test('heavy: an unreadable lock stays while it is new and is removed once old', () => {
+  writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+  fs.mkdirSync(lockDir(), { recursive: true });
+  const fresh = path.join(lockDir(), `${DEAD_PID}.lock`);
+  const old = path.join(lockDir(), `${DEAD_PID + 1}.lock`);
+  fs.writeFileSync(fresh, '{half');
+  fs.writeFileSync(old, '{half');
+  const longAgo = new Date(Date.now() - HOUR_MS);
+  fs.utimesSync(old, longAgo, longAgo);
+  try {
+    const result = runHeavy(['--', 'echo ran']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(fs.existsSync(fresh), 'a lock just being scanned should stay');
+    assert.ok(!fs.existsSync(old), 'a lock unreadable for long should be removed');
+  } finally {
+    fs.rmSync(fresh, { force: true });
+  }
 });
 
 test('heavy: its own parent chain and other node scripts never take a slot', () => {
@@ -250,6 +336,17 @@ test('heavy: an unreadable process list counts only this client\'s jobs and says
   const result = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: broken });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /could not read the process list; counting only this client's heavy jobs/);
+  // a list that hides node command lines (as a sandbox may) cannot show other clients' jobs either
+  const hidden = writeProcessList('hidden-command-lines', [{ i: OTHER_HEAVY_PID, pp: 4, n: 'node.exe', c: null, t: Date.now() - HOUR_MS }]);
+  const blind = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: hidden });
+  assert.equal(blind.status, 0, blind.stdout + blind.stderr);
+  assert.match(blind.stdout, /could not read the process list \(node command lines hidden\); counting only this client's heavy jobs/);
+  // one elevated node process hiding its own command line is no sandbox
+  const visible = { i: OTHER_HEAVY_PID + 1, pp: 4, n: 'node.exe', c: 'node server.js', t: Date.now() - HOUR_MS };
+  const oneHidden = writeProcessList('one-hidden-command-line', [{ i: OTHER_HEAVY_PID, pp: 4, n: 'node.exe', c: null, t: Date.now() - HOUR_MS }, visible]);
+  const seeing = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: oneHidden });
+  assert.equal(seeing.status, 0, seeing.stdout + seeing.stderr);
+  assert.doesNotMatch(seeing.stdout, /could not read/);
 });
 
 // Runs heavy.mjs without waiting for it, so the test knows its PID.
