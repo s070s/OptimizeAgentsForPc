@@ -10,5 +10,21 @@
     "path": "settings.json",
     "jsonField": "ignoredSkillsLocations",
     "reason": "Copilot would load Codex's ~/.agents/skills on its own; naming it here hides that folder from Copilot on purpose"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/foreign.js",
+    "dynamicPath": "<foreignRoots>",
+    "exact": true,
+    "kinds": ["probe"],
+    "reason": "the guards check whether each other client's folder exists and resolve its junctions and short names (existsSync and realpathSync.native on the folder itself, never on anything in it), so a path that reaches it through a junction is refused too"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/sweep.js",
+    "dynamicPath": "<temp>",
+    "exact": true,
+    "kinds": ["read"],
+    "reason": "the sweep lists the names in the %TEMP% root to find Playwright and Lighthouse temp profiles, which no client owns; it never enters another client's temp folder (sweep scope by owner is T8's)"
   }
 ]

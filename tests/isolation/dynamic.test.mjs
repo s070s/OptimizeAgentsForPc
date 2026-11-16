@@ -1,0 +1,553 @@
+// Dynamic isolation check: a real install of every client (install.ps1 -Clients all -Set Essentials) into one scratch
+// home, then every hook entry point each client registers runs with a recorded payload of its own client's shape
+// (docs/CLIENT-FACTS.md), under fs-tracer.cjs (NODE_OPTIONS=--require), which logs every path the hook processes read,
+// write, create, remove, open, probe or load, and every child process's folder and path arguments. Every such path must
+// lie in that client's own folders (its config dir defaults, its %TEMP%\<tempName> and its ownedPaths, from its
+// installed hooks/cc/client.json, resolved against the scratch home), the project folder the payload names, a path the
+// payload names, the test's own fixtures, or a system folder listed below (read-only); never in another client's
+// folders. The sweep runs dry on a fixed empty process list, so no hook lists or stops this PC's processes.
+// tests/isolation/allowed.json entries with a "dynamicPath" are the only exceptions, each with its reason: the folder
+// ("~/x", "<temp>/x", "$NAME/x", or "<foreignRoots>" for every other client's folders), "exact" for the folder itself
+// only, "kinds" (read, write, mkdir, remove, probe, spawn) and "path", the installed file that needs it.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, scratchEnv } from '../install/helpers.mjs';
+import { REPO_DIR } from '../../tools/render.mjs';
+
+const TRACER = path.join(REPO_DIR, 'tests', 'isolation', 'fs-tracer.cjs');
+const TRACE_ENV = 'AGENTS_FS_TRACE_LOG';
+const HOOK_TIMEOUT_MS = 90 * 1000;
+const CHILD_WAIT_MS = 60 * 1000;
+const POLL_MS = 200;
+const SESSION_ID = 'iso-test';
+const READ_ONLY_KINDS = new Set(['read', 'probe', 'spawn']);
+const PROBE_ONLY = new Set(['probe']);
+// the dynamicPath of an allowed.json entry that stands for every other client's folders
+const FOREIGN_ROOTS = '<foreignRoots>';
+// the variables install.ps1's tests point into the scratch home (helpers.mjs scratchEnv); every other variable a
+// client names is removed, so no inherited value leads a hook to the real folders
+const SCRATCH_VARIABLES = new Set(['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR',
+  'COPILOT_HOME', 'CODEX_HOME', 'TEMP', 'TMP', 'PATH']);
+const ALLOWED = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'isolation', 'allowed.json'), 'utf8'))
+  .filter(entry => entry.dynamicPath);
+
+const CLIENTS = fs.readdirSync(path.join(REPO_DIR, 'clients'), { withFileTypes: true })
+  .filter(entry => entry.isDirectory() && fs.existsSync(path.join(REPO_DIR, 'clients', entry.name, 'manifest.json')))
+  .map(entry => entry.name)
+  .sort();
+
+let scratch = null;
+let layout = null;
+let project = null;
+let fixtures = null;
+let traceDir = null;
+let baseEnv = null;
+let installed = new Map();
+const leftoverChildren = new Set();
+
+// ---- paths --------------------------------------------------------------------------------------------------------
+
+const comparable = text => path.resolve(text).toLowerCase().replace(/\\/g, '/').replace(/\/$/, '');
+const isWithin = (inner, outer) => {
+  const innerPath = comparable(inner);
+  const outerPath = comparable(outer);
+  return innerPath === outerPath || innerPath.startsWith(`${outerPath}/`);
+};
+
+// A client.json entry ("~[/x]", "<temp>[/x]", "$NAME[/x]") as absolute paths in the scratch environment; [] for an
+// unset variable.
+function resolveEntry(entry, env) {
+  if (entry === '~' || entry.startsWith('~/')) return [path.join(env.USERPROFILE, entry.slice(1))];
+  if (entry === '<temp>' || entry.startsWith('<temp>/')) {
+    const rest = entry.slice('<temp>'.length);
+    return [env.TEMP, env.TMP, path.join(env.LOCALAPPDATA, 'Temp')].map(folder => path.join(folder, rest));
+  }
+  const variable = /^\$([A-Za-z_][A-Za-z0-9_]*)(?:\/(.+))?$/.exec(entry);
+  if (!variable || !env[variable[1]]) return [];
+  return [variable[2] ? path.join(env[variable[1]], variable[2]) : env[variable[1]]];
+}
+
+// The installed client.json of a client: found through its configDirDefault entries.
+function readInstalledClient(client, env) {
+  const repoData = readJson(path.join(REPO_DIR, 'clients', client, 'files', 'hooks', 'cc', 'client.json'));
+  const configDir = repoData.configDirDefault.flatMap(entry => resolveEntry(entry, env))
+    .find(folder => fs.existsSync(path.join(folder, 'hooks', 'cc', 'client.json')));
+  assert.ok(configDir, `${client}: no installed hooks/cc/client.json in ${repoData.configDirDefault.join(', ')}`);
+  return { configDir, data: readJson(path.join(configDir, 'hooks', 'cc', 'client.json')) };
+}
+
+// [{ label, folder }] of one client's own folders: config dir defaults and variable, temp folder, ownedPaths.
+function ownedFolders(client, env) {
+  const { data } = installed.get(client);
+  const entries = [...data.configDirDefault, `$${data.configDirEnv}`, `<temp>/${data.tempName}`, ...data.ownedPaths];
+  return entries.flatMap(entry => resolveEntry(entry, env).map(folder => ({ label: `${client} ${entry}`, folder })));
+}
+
+function findOnPath(name) {
+  for (const folder of String(baseEnv.PATH || '').split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(folder, `${name}.exe`);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+// Folders any hook may read (never write), each with its reason and the kinds of access it allows.
+function systemFolders() {
+  const git = findOnPath('git');
+  const pwsh = findOnPath('pwsh');
+  const folders = [
+    { folder: path.dirname(process.execPath), reason: 'the Node installation every hook runs on' },
+    { folder: pwsh && path.dirname(pwsh), reason: 'pwsh, which the sweep and the guards may start' },
+    // git.exe sits in <Git>\cmd or <Git>\bin; Git Bash and its tools are in the same installation
+    { folder: git && path.dirname(path.dirname(git)), reason: 'Git for Windows: git and Git Bash for the git and sweep checks' },
+    { folder: process.env.SystemRoot, reason: 'Windows itself: cmd.exe, where.exe and the system DLLs a child process loads' },
+  ].map(entry => ({ ...entry, kinds: READ_ONLY_KINDS }));
+  // lib.resolveCommand looks a program up (just, ruff, ...) by a stat of <folder>\<name><extension> in each PATH folder
+  const pathFolders = String(baseEnv.PATH || '').split(path.delimiter).filter(Boolean)
+    .map(folder => ({ folder, reason: 'a program lookup on PATH', kinds: PROBE_ONLY }));
+  return [...folders, ...pathFolders].filter(entry => entry.folder);
+}
+
+// The exceptions of tests/isolation/allowed.json for one client: [{ folder, exact, kinds, label }].
+function allowancesFor(client, foreign) {
+  return ALLOWED.filter(entry => entry.client === '*' || entry.client === client).flatMap(entry => {
+    const folders = entry.dynamicPath === FOREIGN_ROOTS ? foreign.map(other => other.folder) : resolveEntry(entry.dynamicPath, baseEnv);
+    return folders.map(folder => ({ folder, exact: entry.exact === true, kinds: new Set(entry.kinds), label: `allowed.json ${entry.path}` }));
+  });
+}
+
+const allowsAccess = (allowance, record, touchedPath) => allowance.kinds.has(record.kind)
+  && (allowance.exact ? comparable(touchedPath) === comparable(allowance.folder) : isWithin(touchedPath, allowance.folder));
+
+// Every absolute path a payload names (any string value that is a whole Windows path, or a patch file header).
+function payloadPaths(value, found = []) {
+  if (typeof value === 'string') {
+    if (/^[A-Za-z]:[\\/]/.test(value)) found.push(value);
+    for (const match of value.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) found.push(match[1].trim());
+  } else if (Array.isArray(value)) {
+    for (const item of value) payloadPaths(item, found);
+  } else if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) payloadPaths(item, found);
+  }
+  return found;
+}
+
+// ---- payloads -----------------------------------------------------------------------------------------------------
+
+const projectFile = name => path.join(project, name);
+const patchText = filePath => ['*** Begin Patch', `*** Update File: ${filePath.replace(/\\/g, '/')}`, '@@', '-old line', '+new line', '*** End Patch', ''].join('\n');
+
+// Claude Code: settings.json hooks; a PreToolUse/PostToolUse matcher picks the payloads by tool_name, SessionStart's by
+// source.
+function claudePayloads(configDir) {
+  const transcript = path.join(configDir, 'projects', 'iso-project', `${SESSION_ID}.jsonl`);
+  writeTranscript(transcript, [
+    { type: 'user', message: { content: [{ type: 'text', text: 'list the files' }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } },
+  ]);
+  const common = { session_id: SESSION_ID, transcript_path: transcript, cwd: project, permission_mode: 'default' };
+  const tool = (name, input) => ({ ...common, hook_event_name: 'PreToolUse', tool_name: name, tool_input: input });
+  const edit = { file_path: projectFile('notes.md'), old_string: 'old line', new_string: 'new line' };
+  return {
+    SessionStart: [{ ...common, hook_event_name: 'SessionStart', source: 'startup' }],
+    UserPromptSubmit: [{ ...common, hook_event_name: 'UserPromptSubmit', prompt: 'list the files' }],
+    PreToolUse: [
+      tool('Bash', { command: 'git status -sb && cat readme.md', description: 'status' }),
+      tool('PowerShell', { command: 'Get-Content readme.md' }),
+      tool('Edit', edit),
+      tool('Write', { file_path: projectFile('new.md'), content: 'text\n' }),
+      tool('Read', { file_path: projectFile('readme.md') }),
+      tool('Grep', { pattern: 'line', path: project }),
+      tool('Glob', { pattern: '**/*.md', path: project }),
+    ],
+    PermissionRequest: [{ ...common, hook_event_name: 'PermissionRequest', permission_mode: 'plan', tool_name: 'Bash', tool_input: { command: 'git status' } }],
+    PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: { filePath: edit.file_path, success: true } }],
+    Stop: [{ ...common, hook_event_name: 'Stop', stop_hook_active: false }],
+    SessionEnd: [{ ...common, hook_event_name: 'SessionEnd', reason: 'exit' }],
+  };
+}
+
+// GitHub Copilot CLI: PascalCase events with Claude-shaped payloads, sessionEnd camelCase.
+function copilotPayloads(configDir) {
+  const transcript = path.join(configDir, 'session-state', SESSION_ID, 'events.jsonl');
+  writeTranscript(transcript, [
+    { type: 'user.message', data: { content: 'list the files' } },
+    { type: 'assistant.message', data: { content: 'Done.', toolRequests: [{ toolCallId: 't1', name: 'view', arguments: { path: projectFile('readme.md') } }] } },
+  ]);
+  const common = { session_id: SESSION_ID, timestamp: '2026-11-16T10:00:00.000Z', cwd: project };
+  const tool = (name, input) => ({ ...common, hook_event_name: 'PreToolUse', tool_use_id: 't1', tool_name: name, tool_input: input });
+  const edit = { path: projectFile('notes.md'), old_str: 'old line', new_str: 'new line' };
+  return {
+    SessionStart: [{ ...common, hook_event_name: 'SessionStart', source: 'new', initial_prompt: 'list the files' }],
+    UserPromptSubmit: [{ ...common, hook_event_name: 'UserPromptSubmit', prompt: 'list the files' }],
+    PreToolUse: [
+      tool('Bash', { command: 'git status -sb; Get-Content readme.md', description: 'status' }),
+      tool('Edit', edit),
+      tool('Edit', patchText(projectFile('notes.md'))),
+      tool('Read', { path: projectFile('readme.md') }),
+      tool('Grep', { pattern: 'line', paths: [project], output_mode: 'content' }),
+      tool('Glob', { pattern: '**/*.md', paths: [project] }),
+    ],
+    PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: 'edited' }],
+    Stop: [{ ...common, hook_event_name: 'Stop', transcript_path: transcript, stop_reason: 'end_turn', stop_hook_active: false }],
+    sessionEnd: [{ sessionId: SESSION_ID, timestamp: Date.parse(common.timestamp), cwd: project, reason: 'complete' }],
+  };
+}
+
+// OpenAI Codex CLI: Claude-shaped payloads; the shell tool is Bash with the PowerShell script, edits are apply_patch.
+function codexPayloads(configDir) {
+  const transcript = path.join(configDir, 'sessions', '2026', '11', '16', `rollout-${SESSION_ID}.jsonl`);
+  writeTranscript(transcript, [{ type: 'session_meta', payload: { id: SESSION_ID } }]);
+  const common = { session_id: SESSION_ID, transcript_path: transcript, cwd: project, model: 'gpt-5-codex', permission_mode: 'default' };
+  const tool = (name, input) => ({ ...common, hook_event_name: 'PreToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: name, tool_input: input });
+  const patch = { command: patchText(projectFile('notes.md')) };
+  return {
+    SessionStart: [{ ...common, hook_event_name: 'SessionStart', source: 'startup' }],
+    UserPromptSubmit: [{ ...common, hook_event_name: 'UserPromptSubmit', turn_id: 'turn-1', prompt: 'list the files' }],
+    PreToolUse: [
+      tool('Bash', { command: 'git status -sb; Get-Content readme.md' }),
+      tool('apply_patch', patch),
+      tool('view_image', { path: projectFile('readme.md') }),
+    ],
+    PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: 'apply_patch', tool_input: patch, tool_response: 'Success.' }],
+    Stop: [{ ...common, hook_event_name: 'Stop', turn_id: 'turn-1', stop_hook_active: false, last_assistant_message: 'Done.' }],
+    SessionEnd: [{ ...common, hook_event_name: 'SessionEnd', reason: 'exit' }],
+  };
+}
+
+// OpenCode 2: plugin hooks (by name) and bus events, run in order by the driver below.
+function openCodeSteps() {
+  const call = (id, tool, input) => ({ hook: 'tool.execute.before', input: { tool, sessionID: SESSION_ID, agent: 'build', messageID: 'msg_1', id, input } });
+  const edit = { path: projectFile('notes.md'), oldString: 'old line', newString: 'new line' };
+  return [
+    { hook: 'session.prompt', input: { sessionID: SESSION_ID, messageID: 'msg_1', prompt: { text: 'list the files', files: [] }, delivery: 'steer' } },
+    { hook: 'session.context', input: { sessionID: SESSION_ID, agent: 'build', system: [], messages: [], tools: {}, options: {} } },
+    call('call-1', 'shell', { command: 'git status -sb && cat readme.md', workdir: project }),
+    { hook: 'permission.evaluate', input: { sessionID: SESSION_ID, agent: 'build', action: 'shell', resources: ['git status'], source: { type: 'tool', messageID: 'msg_1', id: 'call-1' }, effect: 'allow' } },
+    { hook: 'shell.create.before', input: { sessionID: SESSION_ID, cwd: project, env: {} } },
+    call('call-2', 'edit', edit),
+    call('call-3', 'write', { path: projectFile('new.md'), content: 'text\n' }),
+    call('call-4', 'patch', { patchText: patchText(projectFile('notes.md')) }),
+    call('call-5', 'read', { path: projectFile('readme.md') }),
+    call('call-6', 'glob', { pattern: '**/*.md', path: project }),
+    call('call-7', 'grep', { pattern: 'line', path: project }),
+    call('call-8', 'list', { path: project }),
+    { hook: 'tool.execute.after', input: { tool: 'edit', sessionID: SESSION_ID, id: 'call-2', status: 'completed', input: edit, result: { content: [] } } },
+    { hook: 'session.compaction', input: { sessionID: SESSION_ID, system: [] } },
+    { event: { type: 'session.text.ended', properties: { sessionID: SESSION_ID, assistantMessageID: 'a1', ordinal: 0, text: 'Done.' } } },
+    { event: { type: 'session.execution.succeeded', properties: { sessionID: SESSION_ID } } },
+  ];
+}
+
+function writeTranscript(filePath, lines) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${lines.map(line => JSON.stringify(line)).join('\n')}\n`);
+}
+
+// ---- registrations: [{ event, matcher, script, args }] ------------------------------------------------------------
+
+// `node "<path>" args` (Claude) or `node '<path>' event; ...` (Codex): the script and its plain-word arguments.
+function parseNodeCommand(command) {
+  const match = /^node\s+(["'])(.+?)\1((?:\s+[\w-]+)*)/.exec(command);
+  assert.ok(match, `not a node hook command: ${command}`);
+  return { script: match[2], args: match[3].trim().split(/\s+/).filter(Boolean) };
+}
+
+function nestedRegistrations(hooksByEvent) {
+  return Object.entries(hooksByEvent).flatMap(([event, groups]) => groups.flatMap(group => group.hooks
+    .filter(hook => hook.type === 'command')
+    .map(hook => ({ event, matcher: group.matcher, ...parseNodeCommand(hook.command) }))));
+}
+
+const REGISTRATIONS = {
+  claude: configDir => nestedRegistrations(readJson(path.join(configDir, 'settings.json')).hooks),
+  codex: configDir => nestedRegistrations(readJson(path.join(configDir, 'hooks.json')).hooks),
+  copilot: configDir => Object.entries(readJson(path.join(configDir, 'hooks', 'optimize-agents.json')).hooks)
+    .flatMap(([event, hooks]) => hooks.map(hook => {
+      assert.equal(hook.exec, 'node', JSON.stringify(hook));
+      return { event, matcher: undefined, script: hook.args[0], args: hook.args.slice(1) };
+    })),
+};
+const PAYLOADS = { claude: claudePayloads, copilot: copilotPayloads, codex: codexPayloads };
+
+// The payloads of one registration: all of its event, narrowed by its matcher (tool name or session source).
+function payloadsFor(registration, table) {
+  const payloads = table[registration.event] || [];
+  if (!registration.matcher) return payloads;
+  const matcher = new RegExp(`^(?:${registration.matcher})$`);
+  return payloads.filter(payload => matcher.test(payload.tool_name ?? payload.source ?? ''));
+}
+
+// ---- running and reading traces -----------------------------------------------------------------------------------
+
+let runCounter = 0;
+
+function traceEnv(client, label) {
+  runCounter += 1;
+  const logFile = path.join(traceDir, `${client}-${String(runCounter).padStart(3, '0')}-${label.replace(/[^\w-]+/g, '_')}.jsonl`);
+  // forward slashes: NODE_OPTIONS reads a backslash inside quotes as an escape
+  return { logFile, env: { ...baseEnv, NODE_OPTIONS: `--require "${TRACER.replace(/\\/g, '/')}"`, [TRACE_ENV]: logFile } };
+}
+
+function runNode(client, label, args, input) {
+  const { logFile, env } = traceEnv(client, label);
+  const result = spawnSync(process.execPath, args, { input, encoding: 'utf8', env, cwd: project, timeout: HOOK_TIMEOUT_MS, windowsHide: true });
+  assert.equal(result.error, undefined, `${client} ${label}: ${result.error && result.error.message}`);
+  return { logFile, status: result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
+}
+
+function readTrace(logFile) {
+  if (!fs.existsSync(logFile)) return [];
+  return fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+
+const isAlive = pid => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// Waits for the detached children a run started (the startup and end sweeps); records any still running.
+async function waitForChildren(logFiles) {
+  const deadline = Date.now() + CHILD_WAIT_MS;
+  for (;;) {
+    const running = logFiles.flatMap(readTrace).map(record => record.child).filter(pid => pid && isAlive(pid));
+    if (running.length === 0) return;
+    if (Date.now() > deadline) {
+      for (const pid of running) leftoverChildren.add(pid);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, POLL_MS));
+  }
+}
+
+// The problems of one client's trace: a path in another client's folders, or outside every allowed folder.
+function traceProblems(client, records, payloadNamed) {
+  const own = [...ownedFolders(client, baseEnv), { label: 'project', folder: project }, { label: 'test fixtures', folder: fixtures },
+    ...payloadNamed.map(folder => ({ label: 'named by the payload', folder }))];
+  const foreign = CLIENTS.filter(other => other !== client).flatMap(other => ownedFolders(other, baseEnv));
+  const allowances = allowancesFor(client, foreign);
+  const system = systemFolders();
+  const problems = new Set();
+  for (const record of records) {
+    const touched = record.kind === 'spawn' ? [record.cwd, ...record.paths] : [record.path];
+    for (const touchedPath of touched) {
+      if (allowances.some(allowance => allowsAccess(allowance, record, touchedPath))) continue;
+      const foreignFolder = foreign.find(entry => isWithin(touchedPath, entry.folder));
+      if (foreignFolder) {
+        problems.add(`${record.op} ${touchedPath}: inside ${foreignFolder.label}`);
+        continue;
+      }
+      if (own.some(entry => isWithin(touchedPath, entry.folder))) continue;
+      if (system.some(entry => entry.kinds.has(record.kind) && isWithin(touchedPath, entry.folder))) continue;
+      // a probe of a folder that holds a known one (the home folder, an upward search for a project file or for the
+      // existing part of a path, a recursive mkdir): it lies in no client's folder
+      if (PROBE_ONLY.has(record.kind) && [...own, ...foreign].some(entry => isWithin(entry.folder, touchedPath))) continue;
+      problems.add(`${record.op} (${record.kind}) ${touchedPath}: outside every allowed folder`);
+    }
+  }
+  return [...problems];
+}
+
+// The hooks/cc scripts a client's budgets name (session-start.js, pre-bash.js, ...): every one must have run.
+function expectedScripts(client) {
+  return [...new Set(Object.keys(installed.get(client).data.hookBudgetsMs).map(key => key.split(' ')[0]))];
+}
+
+function loadedScripts(client, records) {
+  const guards = path.join(installed.get(client).configDir, 'hooks', 'cc');
+  return new Set(records.filter(record => record.op === 'load' && isWithin(record.path, guards)).map(record => path.basename(record.path)));
+}
+
+// ---- OpenCode driver ----------------------------------------------------------------------------------------------
+
+// The OpenCode 2 plugin host, reduced to what a plugin's setup() gets (location, tool, permission, shell, session,
+// event domains; the shape of docs/CLIENT-FACTS.md, OpenCode 2): loads every plugins/*.js of the config dir, runs the
+// steps in order, then the plugins' cleanup. Prints { registered, used } hook names.
+function openCodeDriver(configDir, steps) {
+  return `
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const configDir = ${JSON.stringify(configDir)};
+const directory = ${JSON.stringify(project)};
+const steps = ${JSON.stringify(steps)};
+const hooks = {};
+const queue = [];
+let wake = null;
+const domain = name => ({ hook: async (hookName, callback) => { hooks[name + '.' + hookName] = callback; return { dispose: async () => {} }; } });
+const subscribe = ({ signal } = {}) => ({
+  async *[Symbol.asyncIterator]() {
+    if (signal) signal.addEventListener('abort', () => { if (wake) wake(); });
+    while (!(signal && signal.aborted)) {
+      if (queue.length > 0) { yield queue.shift(); continue; }
+      await new Promise(resolve => { wake = resolve; });
+      wake = null;
+    }
+  },
+});
+const ctx = {
+  location: { directory, project: { id: 'iso', directory } },
+  tool: domain('tool'), permission: domain('permission'), shell: domain('shell'),
+  session: { ...domain('session'), synthetic: async input => ({ id: 'msg_synthetic', ...input }) },
+  event: { subscribe },
+};
+const cleanups = [];
+for (const name of fs.readdirSync(path.join(configDir, 'plugins')).filter(name => name.endsWith('.js'))) {
+  const plugin = (await import(pathToFileURL(path.join(configDir, 'plugins', name)).href)).default;
+  cleanups.push(await plugin.setup(ctx));
+}
+const used = new Set();
+for (const step of steps) {
+  if (step.event) {
+    queue.push(step.event);
+    if (wake) wake();
+    for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve));
+    for (const cleanup of cleanups) if (cleanup.whenIdle) await cleanup.whenIdle();
+    continue;
+  }
+  used.add(step.hook);
+  if (!hooks[step.hook]) continue;
+  try { await hooks[step.hook](step.input); } catch { /* a refusal is an answer */ }
+}
+for (const cleanup of cleanups) await cleanup();
+process.stdout.write(JSON.stringify({ registered: Object.keys(hooks), used: [...used] }));
+`;
+}
+
+// ---- set-up -------------------------------------------------------------------------------------------------------
+
+function git(...args) {
+  const result = spawnSync('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', env: baseEnv, timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+// Variables a client names (config-dir variables, foreignRoots and ownedPaths variables, its variable prefix): taken
+// out of the inherited environment unless the scratch home sets them.
+function clientVariableNames() {
+  const names = new Set();
+  const prefixes = new Set();
+  for (const client of CLIENTS) {
+    const data = readJson(path.join(REPO_DIR, 'clients', client, 'files', 'hooks', 'cc', 'client.json'));
+    for (const entry of [...data.configDirDefault, ...data.foreignRoots, ...data.ownedPaths, `$${data.configDirEnv}`]) {
+      const variable = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(entry);
+      if (variable) names.add(variable[1].toUpperCase());
+    }
+    for (const name of data.gitBashEnv) names.add(name.toUpperCase());
+    const prefix = /^([A-Z][A-Z0-9]*_)/.exec(data.configDirEnv);
+    if (prefix) prefixes.add(prefix[1]);
+  }
+  prefixes.add('AGENT_SWEEP_');
+  return { names, prefixes: [...prefixes] };
+}
+
+function isolatedEnv() {
+  const env = scratchEnv(layout, {});
+  const { names, prefixes } = clientVariableNames();
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    if (SCRATCH_VARIABLES.has(upper)) continue;
+    if (names.has(upper) || prefixes.some(prefix => upper.startsWith(prefix)) || upper === 'NODE_OPTIONS') delete env[key];
+  }
+  const stateFile = path.join(fixtures, 'sweep-state.json');
+  const msysFile = path.join(fixtures, 'sweep-msys.txt');
+  fs.writeFileSync(stateFile, '{"procs":[],"cpu":1,"freeKB":8388608}');
+  fs.writeFileSync(msysFile, '');
+  return { ...env, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_STATE_FILE: stateFile, AGENT_SWEEP_MSYS_FILE: msysFile };
+}
+
+before(() => {
+  if (noPwsh) return;
+  scratch = newScratchRoot();
+  layout = newHome(scratch, 'home');
+  project = path.join(scratch, 'project');
+  fixtures = path.join(scratch, 'fixtures');
+  traceDir = path.join(scratch, 'trace');
+  for (const folder of [project, fixtures, traceDir]) fs.mkdirSync(folder, { recursive: true });
+  const install = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials']);
+  assert.equal(install.status, 0, install.output.slice(-4000));
+  baseEnv = isolatedEnv();
+  installed = new Map(CLIENTS.map(client => [client, readInstalledClient(client, baseEnv)]));
+  fs.writeFileSync(projectFile('readme.md'), 'old line\n');
+  fs.writeFileSync(projectFile('notes.md'), 'old line\n');
+  git('init', '-q', '-b', 'main');
+  git('add', 'readme.md');
+  git('commit', '-q', '-m', 'first');
+});
+
+after(() => {
+  // stop by exact PID only the children the traced hooks started and that outlived the wait
+  for (const pid of leftoverChildren) {
+    try { process.kill(pid); } catch { /* already gone */ }
+  }
+  removeScratchRoot(scratch);
+});
+
+// ---- tests --------------------------------------------------------------------------------------------------------
+
+function assertIsolated(client, logFiles, payloadNamed) {
+  const records = logFiles.flatMap(readTrace);
+  assert.ok(records.length > 0, `${client}: the tracer logged nothing`);
+  const missing = expectedScripts(client).filter(script => !loadedScripts(client, records).has(script));
+  assert.deepEqual(missing, [], `${client}: hook scripts that never ran`);
+  const problems = traceProblems(client, records, payloadNamed);
+  assert.deepEqual(problems, [], `${client}: ${problems.length} paths outside its own folders:\n${problems.join('\n')}`);
+}
+
+for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
+  test(`isolation (dynamic): every ${client} hook entry point touches only ${client}'s own folders`, { skip: noPwsh }, async () => {
+    assert.equal(leftoverChildren.size, 0, `children of an earlier run still running: ${[...leftoverChildren].join(', ')}`);
+    const { configDir } = installed.get(client);
+    const table = PAYLOADS[client](configDir);
+    const registrations = REGISTRATIONS[client](configDir);
+    assert.ok(registrations.length > 0, `${client}: no hooks registered`);
+    const logFiles = [];
+    const payloadNamed = [];
+    for (const registration of registrations) {
+      const payloads = payloadsFor(registration, table);
+      assert.ok(payloads.length > 0, `${client}: no payload for ${registration.event} ${registration.matcher || ''} (add one to the table)`);
+      for (const payload of payloads) {
+        const label = `${registration.event}-${payload.tool_name || payload.source || ''}`;
+        const run = runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload));
+        assert.ok(run.status === 0 || run.status === 2, `${client} ${label}: exit ${run.status}\n${run.stderr}`);
+        logFiles.push(run.logFile);
+        payloadNamed.push(...payloadPaths(payload));
+      }
+    }
+    await waitForChildren(logFiles);
+    assert.deepEqual([...leftoverChildren], [], `${client}: hook children still running after ${CHILD_WAIT_MS} ms`);
+    assertIsolated(client, logFiles, payloadNamed);
+  });
+}
+
+test('isolation (dynamic): every opencode plugin hook touches only opencode\'s own folders', { skip: noPwsh || !CLIENTS.includes('opencode') }, async () => {
+  const { configDir } = installed.get('opencode');
+  const steps = openCodeSteps();
+  const run = runNode('opencode', 'plugin', ['--input-type=module', '-e', openCodeDriver(configDir, steps)], '');
+  assert.equal(run.status, 0, run.stderr);
+  const { registered, used } = JSON.parse(run.stdout);
+  assert.deepEqual(registered.filter(name => !used.includes(name)), [], 'plugin hooks without a step (add one to openCodeSteps)');
+  assert.deepEqual(used.filter(name => !registered.includes(name)), [], 'steps for hooks the plugin does not register');
+  await waitForChildren([run.logFile]);
+  assert.deepEqual([...leftoverChildren], [], `opencode: hook children still running after ${CHILD_WAIT_MS} ms`);
+  assertIsolated('opencode', [run.logFile], payloadPaths(steps));
+});
+
+test('allowed.json: every dynamic exception names its folder form and the kinds it allows', () => {
+  const KINDS = new Set(['read', 'write', 'mkdir', 'remove', 'probe', 'spawn']);
+  for (const entry of ALLOWED) {
+    assert.match(entry.dynamicPath, /^(~|<temp>|<foreignRoots>|\$[A-Za-z_]\w*)(\/.+)?$/, JSON.stringify(entry));
+    assert.ok(Array.isArray(entry.kinds) && entry.kinds.length > 0 && entry.kinds.every(kind => KINDS.has(kind)), JSON.stringify(entry));
+  }
+});
+
+test('isolation (dynamic): every client takes part', { skip: noPwsh }, () => {
+  const covered = [...Object.keys(REGISTRATIONS), 'opencode'];
+  assert.deepEqual(CLIENTS.filter(client => !covered.includes(client)), [], 'a client without hook runs in this test');
+});
