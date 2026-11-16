@@ -120,19 +120,6 @@ function readLimits() {
   return { slots, ramFloorGb, gitBash: profile?.gitBash };
 }
 
-// Image name (lower case) of every running process, by PID: one tasklist call per check. Null when tasklist fails or
-// runs out of time (it waits for WMI, which a busy PC can hold up for minutes).
-function runningImages() {
-  const result = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: PROCESS_LIST_TIMEOUT_MS });
-  if (result.status !== 0) return null;
-  const images = new Map();
-  for (const line of (result.stdout || '').split(/\r?\n/)) {
-    const fields = line.match(/^"([^"]*)","(\d+)"/);
-    if (fields) images.set(Number(fields[2]), fields[1].toLowerCase());
-  }
-  return images;
-}
-
 function readLock(lockPath) {
   try {
     return JSON.parse(fs.readFileSync(lockPath, 'utf8'));
@@ -146,51 +133,53 @@ function ownStartTime() {
   return Math.round(Date.now() - process.uptime() * 1000);
 }
 
-// Start time (ms since 1970) of each running process among the PIDs, in one PowerShell call. A PID missing from the
-// result is unknown (the call failed, or the process just ended).
-function startTimes(pids) {
-  const times = new Map();
-  if (pids.length === 0) return times;
-  const script = `${HELPER_MARKER}; Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f $_.Id, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
+// Image name (lower case, without .exe) and start time (ms since 1970, null when Windows does not say) of each running
+// process among the PIDs, in one Get-Process call (tasklist, unlike Get-Process, can hang for minutes when it runs at
+// below-normal priority on a busy PC, as a heavy job's own heavy.mjs does). A PID missing from the result has ended;
+// null when PowerShell failed, so nothing is known.
+function processDetails(pids) {
+  const details = new Map();
+  if (pids.length === 0) return details;
+  const script = `${HELPER_MARKER}; Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { $start = try { ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() } catch { '' }; '{0} {1} {2}' -f $_.Id, $_.ProcessName, $start }; exit 0`;
   const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script],
     { encoding: 'utf8', windowsHide: true, timeout: START_TIME_TIMEOUT_MS });
+  if (result.status !== 0) return null;
   for (const line of (result.stdout || '').split(/\r?\n/)) {
-    const fields = line.trim().match(/^(\d+) (\d+)$/);
-    if (fields) times.set(Number(fields[1]), Number(fields[2]));
+    const fields = line.trim().match(/^(\d+) (.+?)(?: (\d+))?$/);
+    if (fields) details.set(Number(fields[1]), { image: fields[2].toLowerCase(), startedAt: fields[3] ? Number(fields[3]) : null });
   }
-  return times;
+  return details;
 }
 
-// A lock holds while its heavy.mjs still runs. Checking the image (node.exe) and the start time, not only the PID,
-// keeps a PID Windows reused for another program, or for another node process, from holding a slot. An unknown
-// start time (a lock from an older heavy.mjs, or the check failed) keeps the lock: a needless wait beats two jobs in
-// one slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real
-// shell cannot be followed); the CPU check still waits for it while no other heavy job runs.
-function lockHolds(lock, images, times) {
-  if (!lock || images.get(lock.ownerPid) !== 'node.exe') return false;
-  if (typeof lock.startedAt !== 'number' || !times.has(lock.ownerPid)) return true;
-  return Math.abs(times.get(lock.ownerPid) - lock.startedAt) <= START_TIME_TOLERANCE_MS;
+// A lock holds while its heavy.mjs still runs. Checking the image (node) and the start time, not only the PID, keeps
+// a PID Windows reused for another program, or for another node process, from holding a slot. An unknown start time
+// (a lock from an older heavy.mjs, or Windows does not say) keeps the lock: a needless wait beats two jobs in one
+// slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real shell
+// cannot be followed); the CPU check still waits for it while no other heavy job runs.
+function lockHolds(lock, details) {
+  const owner = details.get(lock.ownerPid);
+  if (!owner || owner.image !== 'node') return false;
+  if (typeof lock.startedAt !== 'number' || owner.startedAt === null) return true;
+  return Math.abs(owner.startedAt - lock.startedAt) <= START_TIME_TOLERANCE_MS;
 }
 
-// Live locks, oldest first; locks of jobs that died without cleaning up are removed. Without the process images every
-// readable lock counts as live: a needless wait beats two jobs in one slot.
+// Live locks, oldest first; locks of jobs that died without cleaning up are removed. When the owners cannot be looked
+// up, every readable lock counts as live: a needless wait beats two jobs in one slot.
 function liveLocks() {
-  const images = runningImages();
   const locks = [];
   const others = [];
   for (const name of fs.readdirSync(LOCK_DIR)) {
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
-    if (lock && (lock.ownerPid === process.pid || !images)) locks.push(lock);
+    if (lock && lock.ownerPid === process.pid) locks.push(lock);
     else others.push({ lockPath, lock });
   }
-  if (!images) return sortedLocks(locks);
-  // start times only for locks whose PID still runs node.exe: usually none, or the other heavy jobs
-  const nodePids = others.filter(({ lock }) => lock && images.get(lock.ownerPid) === 'node.exe').map(({ lock }) => lock.ownerPid);
-  const times = startTimes(nodePids);
+  // only whole PIDs go into the PowerShell command; a lock with any other owner is broken
+  const ownerPids = [...new Set(others.map(({ lock }) => lock?.ownerPid).filter(pid => Number.isInteger(pid) && pid > 0))];
+  const details = processDetails(ownerPids);
   for (const { lockPath, lock } of others) {
-    if (lockHolds(lock, images, times)) locks.push(lock);
+    if (lock && (!details || lockHolds(lock, details))) locks.push(lock);
     else fs.rmSync(lockPath, { force: true });
   }
   return sortedLocks(locks);

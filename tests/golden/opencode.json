@@ -134,8 +134,8 @@
       "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "scripts/heavy.mjs": {
-      "sha256": "668ff3f512e4828716c6e03aa5ae1371960d03eadf7996e4b0d4313d77a5509a",
-      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable; the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8); tasklist gets a time limit and a failed one keeps every lock"
+      "sha256": "da61ab79613a6105f8c3e1b7379ad1fefc8b47db07b74e270ed3e3ac6beaf46e",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable; the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8); the owners of other locks are looked up with Get-Process, not tasklist, which hangs at below-normal priority"
     },
     "skills/SKILLS-INDEX.md": {
       "sha256": "41445a0edc5e5b909533afd6dd3409d949e51c13363b9872be2af1cb00bc8e0c",
