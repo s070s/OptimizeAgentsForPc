@@ -75,7 +75,7 @@ function makeFixture() {
 
 function land(fixture, extraArgs = [], options = {}) {
   const args = ['--repo', fixture.main, '--branch', BRANCH, ...extraArgs];
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+  const result = spawnSync(process.execPath, [...(options.nodeArgs || []), SCRIPT, ...args], {
     cwd: options.cwd || fixture.main,
     env: { ...process.env, ...options.env },
     encoding: 'utf8',
@@ -255,6 +255,27 @@ test('main moved after the branch was prepared (not an ancestor under the lock):
   assert.equal(branchExists(fixture.main, BRANCH), true);
 });
 
+test('the merge lock is <git common dir>/land.lock: a held lock stops the landing before the merge, a stale one is cleared', () => {
+  const fixture = makeFixture();
+  // every agent client's land.mjs takes this one lock in the repo, not one in its own temp folder
+  const lockDir = path.join(fixture.main, '.git', 'land.lock');
+  fs.mkdirSync(lockDir);
+  const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+  const held = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '1500' } });
+  assert.equal(held.status, FAILED_EXIT_CODE, JSON.stringify(held.json));
+  assert.equal(held.json.failedStep, 'merge');
+  assert.ok(held.json.detail.toLowerCase().includes(`holds the lock ${lockDir.toLowerCase()}`), held.json.detail);
+  assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+  assert.equal(fs.existsSync(lockDir), true, 'a live lock is left alone');
+
+  // a lock older than the stale limit (10 minutes) is from a killed landing
+  const longAgo = new Date(Date.now() - 20 * 60 * 1000);
+  fs.utimesSync(lockDir, longAgo, longAgo);
+  const landed = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '5000' } });
+  assert.equal(landed.status, 0, JSON.stringify(landed.json));
+  assert.equal(fs.existsSync(lockDir), false, 'the lock is released after the merge');
+});
+
 test('main checkout switched to another branch during the gate: nothing is merged into it', () => {
   const fixture = makeFixture();
   const switcher = path.join(fixture.root, 'switch-branch.mjs');
@@ -368,9 +389,17 @@ test('gate and post run through bash: $HOME, ~ and single quotes work', () => {
 
 test('an unexpected error after the gate becomes a JSON line with failedStep internal, not a stack trace', () => {
   const fixture = makeFixture();
-  const notAFolder = path.join(fixture.root, 'temp-is-a-file');
-  fs.writeFileSync(notAFolder, 'x');
-  const { status, json } = land(fixture, ['--gate', gatePass], { env: { TEMP: notAFolder, TMP: notAFolder } });
+  // a full disk when the merge lock folder is created, right after the gate
+  const fullDisk = path.join(fixture.root, 'full-disk.cjs');
+  fs.writeFileSync(fullDisk, [
+    'const fs = require("node:fs");',
+    'const mkdirSync = fs.mkdirSync;',
+    'fs.mkdirSync = (target, ...rest) => {',
+    '  if (String(target).endsWith("land.lock")) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });',
+    '  return mkdirSync(target, ...rest);',
+    '};',
+  ].join('\n'));
+  const { status, json } = land(fixture, ['--gate', gatePass], { nodeArgs: ['--require', fullDisk] });
   assert.equal(status, FAILED_EXIT_CODE);
   assert.equal(json.ok, false);
   assert.equal(json.failedStep, 'internal');

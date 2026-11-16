@@ -106,8 +106,12 @@
       "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
     },
     "scripts/heavy.mjs": {
-      "sha256": "8eecc0fd1ba007d2c72bae847ed8e32474abd1bf16a6657990a136978879029e",
-      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable)"
+      "sha256": "ac5f2368c432a4550463e026c26e4655cd475ccc65809176582d272cf4b30391",
+      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable); the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8), and a heavy.mjs inside a running heavy job runs in its slot (T8 review); lock owners are judged from that list, else looked up with Get-Process, not tasklist, which hangs at below-normal priority; an unreadable lock goes only when the PID in its name is no live node, a waiting run puts back its own lock, and a run started through a node shim ranks and runs as that shim (T8 re-review)"
+    },
+    "scripts/land.mjs": {
+      "sha256": "5d8c79073ba44cac3b6751f85dd229ed343dc847ae1c9f94decc6cf261d4c1e2",
+      "reason": "the merge lock is <git common dir>/land.lock, shared by every agent client landing into the repo (T8)"
     },
     "settings.json": {
       "sha256": "a50de1a05a7e186a3fe5b3740699a60dc6f19bf99b5c278809dc1944bb1c8ed1",

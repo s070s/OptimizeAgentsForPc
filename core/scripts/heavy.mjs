@@ -12,6 +12,12 @@
 // The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
 // otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
 // free-RAM floor applies always.
+// The slot count is PC-wide: each agent client keeps its slot locks in its own temp folder, so heavy.mjs also counts
+// the heavy.mjs jobs of every other client in the process list (by script name; its own parent chain left out, so a
+// heavy job that runs heavy.mjs again never waits for itself). Every heavy.mjs ranks all jobs by process start time,
+// so all of them agree on which jobs hold the slots. A heavy.mjs started inside a running heavy job (found through its
+// parent chain, or HEAVY_PARENT_PID, which heavy.mjs sets for its job) runs in that job's slot at once, and nobody
+// counts it as a job of its own.
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -71,6 +77,26 @@ const DURATIONS_LOCK_RETRY_MS = 20;
 const DURATIONS_LOCK_STALE_MS = 10000;
 const COMMAND_HASH_LENGTH = 12;
 const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+const PROCESS_LIST_TIMEOUT_MS = 15000;
+const PROCESS_LIST_MAX_BYTES = 64 * 1024 * 1024;
+// Starts each PowerShell helper of heavy.mjs, so another heavy.mjs never takes a helper for a running job.
+const HELPER_MARKER = '$heavyHelper = 1';
+// heavy.mjs as the script of a node process, from any folder (each client runs its own copy)
+const HEAVY_SCRIPT_PATTERN = /(?:^|[\\/])heavy\.mjs$/i;
+// a heavy.mjs whose child is one of these (not a helper) runs its job
+const JOB_SHELL_NAMES = new Set(['bash.exe', 'pwsh.exe', 'powershell.exe']);
+// node options whose value is the next word (unless written as --option=value), so that word is not the script
+const NODE_OPTIONS_WITH_VALUE = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions']);
+// set for the job, so a heavy.mjs inside it knows it runs in this job's slot even where the parent chain breaks
+const PARENT_PID_VARIABLE = 'HEAVY_PARENT_PID';
+// a lock owner liveLocks could not look up: its lock is kept, since a needless wait beats two jobs in one slot
+const OWNER_UNKNOWN = 'unknown';
+// command lines only of the programs the check reads them from, so the list stays small
+const PROCESS_LIST_SCRIPT = [
+  HELPER_MARKER,
+  "$list = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; c = $(if ($_.Name -match '^(node|pwsh|powershell)\\.exe$') { $_.CommandLine } else { '' }); t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } })",
+  'ConvertTo-Json -InputObject $list -Compress',
+].join('; ');
 
 // Quotes one word for the target shell, so `-- printf '%s' "a  b"` keeps its words as they were passed.
 function quoteWord(word, usePwsh) {
@@ -102,17 +128,6 @@ function readLimits() {
   return { slots, ramFloorGb, gitBash: profile?.gitBash };
 }
 
-// Image name (lower case) of every running process, by PID: one tasklist call per check.
-function runningImages() {
-  const result = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
-  const images = new Map();
-  for (const line of (result.stdout || '').split(/\r?\n/)) {
-    const fields = line.match(/^"([^"]*)","(\d+)"/);
-    if (fields) images.set(Number(fields[2]), fields[1].toLowerCase());
-  }
-  return images;
-}
-
 function readLock(lockPath) {
   try {
     return JSON.parse(fs.readFileSync(lockPath, 'utf8'));
@@ -126,57 +141,133 @@ function ownStartTime() {
   return Math.round(Date.now() - process.uptime() * 1000);
 }
 
-// Start time (ms since 1970) of each running process among the PIDs, in one PowerShell call. A PID missing from the
-// result is unknown (the call failed, or the process just ended).
-function startTimes(pids) {
-  const times = new Map();
-  if (pids.length === 0) return times;
-  const script = `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f $_.Id, ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() }`;
-  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', windowsHide: true, timeout: START_TIME_TIMEOUT_MS });
-  for (const line of (result.stdout || '').split(/\r?\n/)) {
-    const fields = line.trim().match(/^(\d+) (\d+)$/);
-    if (fields) times.set(Number(fields[1]), Number(fields[2]));
+// Runs a PowerShell helper script in pwsh, or in Windows PowerShell when pwsh is not installed. Only a missing pwsh
+// tries the other one: after a timeout on a busy PC, the same query would only time out a second time.
+function runPowerShell(script, options) {
+  let result;
+  for (const shell of ['pwsh', 'powershell.exe']) {
+    result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, ...options });
+    if (result.error?.code !== 'ENOENT') break;
   }
-  return times;
+  return result;
 }
 
-// A lock holds while its heavy.mjs still runs. Checking the image (node.exe) and the start time, not only the PID,
-// keeps a PID Windows reused for another program, or for another node process, from holding a slot. An unknown
-// start time (a lock from an older heavy.mjs, or the check failed) keeps the lock: a needless wait beats two jobs in
-// one slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real
-// shell cannot be followed); the CPU check still waits for it while no other heavy job runs.
-function lockHolds(lock, images, times) {
-  if (!lock || images.get(lock.ownerPid) !== 'node.exe') return false;
-  if (typeof lock.startedAt !== 'number' || !times.has(lock.ownerPid)) return true;
-  return Math.abs(times.get(lock.ownerPid) - lock.startedAt) <= START_TIME_TOLERANCE_MS;
+// Image name (lower case, without .exe) and start time (ms since 1970, null when Windows does not say) of each running
+// process among the PIDs, in one Get-Process call (tasklist, unlike Get-Process, can hang for minutes when it runs at
+// below-normal priority on a busy PC, as a heavy job's own heavy.mjs does). A PID missing from the result has ended;
+// null when PowerShell failed, so nothing is known.
+function processDetails(pids) {
+  const details = new Map();
+  if (pids.length === 0) return details;
+  const script = `${HELPER_MARKER}; Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { $start = try { ([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds() } catch { '' }; '{0} {1} {2}' -f $_.Id, $_.ProcessName, $start }; exit 0`;
+  const result = runPowerShell(script, { timeout: START_TIME_TIMEOUT_MS });
+  if (result.status !== 0) return null;
+  for (const line of (result.stdout || '').split(/\r?\n/)) {
+    const fields = line.trim().match(/^(\d+) (.+?)(?: (\d+))?$/);
+    if (fields) details.set(Number(fields[1]), { image: fields[2].toLowerCase(), startedAt: fields[3] ? Number(fields[3]) : null });
+  }
+  return details;
 }
 
-// Live locks, oldest first; locks of jobs that died without cleaning up are removed.
-function liveLocks() {
-  const images = runningImages();
+// A lock holds while its heavy.mjs still runs. Checking the image (node) and the start time, not only the PID, keeps
+// a PID Windows reused for another program, or for another node process, from holding a slot. An unknown start time
+// (a lock from an older heavy.mjs, or Windows does not say) keeps the lock: a needless wait beats two jobs in one
+// slot. A job whose heavy.mjs was killed hard runs on outside any slot (Git Bash's launcher exits, so its real shell
+// cannot be followed); the CPU check still waits for it while no other heavy job runs.
+function lockHolds(lock, details) {
+  const owner = details.get(lock.ownerPid);
+  if (owner === OWNER_UNKNOWN) return true;
+  if (!owner || owner.image !== 'node') return false;
+  if (typeof lock.startedAt !== 'number' || owner.startedAt === null) return true;
+  return Math.abs(owner.startedAt - lock.startedAt) <= START_TIME_TOLERANCE_MS;
+}
+
+// The lock owners as lockHolds reads them, judged from the process list this check already read. Only an owner the
+// list does not show (a job that started after the list was read, or a list a test gave) costs a Get-Process call.
+function ownerDetails(pids, processes) {
+  if (!processes) return processDetails(pids) || new Map(pids.map(pid => [pid, OWNER_UNKNOWN]));
+  const listed = new Map(processes.map(entry => [entry.i, entry]));
+  const details = new Map();
+  const missing = [];
+  for (const pid of pids) {
+    const entry = listed.get(pid);
+    if (entry) details.set(pid, { image: String(entry.n || '').toLowerCase().replace(/\.exe$/, ''), startedAt: entry.t || null });
+    else missing.push(pid);
+  }
+  const looked = processDetails(missing);
+  for (const pid of missing) details.set(pid, looked ? looked.get(pid) : OWNER_UNKNOWN);
+  return details;
+}
+
+// The owner PID a lock's file name gives (<pid>.lock), or null.
+function pidFromLockName(name) {
+  const match = name.match(/^(\d+)\.lock$/);
+  return match ? Number(match[1]) : null;
+}
+
+// this run's own lock as written, for a check while the file cannot be read or has gone
+let ownLock = null;
+
+// Puts this run's own lock back when another job removed it: without it the job has no place in line for the others.
+function restoreOwnLock(lockPath) {
+  try {
+    writeLock(lockPath, ownLock);
+  } catch {
+    // the next check tries again; this check still counts the lock kept in memory
+  }
+}
+
+// Live locks, oldest first; locks of jobs that died without cleaning up are removed. When the owners cannot be looked
+// up, every readable lock counts as live: a needless wait beats two jobs in one slot. This run's own lock is never
+// removed here, and put back when it has gone. A lock that cannot be read (an antivirus scan can hold one for a moment)
+// is removed only when the PID in its name is no live node process; meanwhile its job, if any, is still counted from
+// the process list.
+function liveLocks(processes) {
+  const ownName = `${process.pid}${LOCK_SUFFIX}`;
   const locks = [];
   const others = [];
+  const unreadable = [];
+  let ownListed = false;
   for (const name of fs.readdirSync(LOCK_DIR)) {
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
-    if (lock && lock.ownerPid === process.pid) locks.push(lock);
-    else others.push({ lockPath, lock });
+    if (name === ownName) {
+      ownListed = true;
+      const own = lock?.ownerPid === process.pid ? lock : ownLock;
+      if (own) locks.push(own);
+    } else if (lock) {
+      others.push({ lockPath, lock });
+    } else {
+      unreadable.push({ lockPath, ownerPid: pidFromLockName(name) });
+    }
   }
-  // start times only for locks whose PID still runs node.exe: usually none, or the other heavy jobs
-  const nodePids = others.filter(({ lock }) => lock && images.get(lock.ownerPid) === 'node.exe').map(({ lock }) => lock.ownerPid);
-  const times = startTimes(nodePids);
+  if (!ownListed && ownLock) {
+    restoreOwnLock(path.join(LOCK_DIR, ownName));
+    locks.push(ownLock);
+  }
+  // only whole PIDs go into the PowerShell command; a lock with any other owner is broken
+  const ownerPids = [...new Set([...others.map(({ lock }) => lock.ownerPid), ...unreadable.map(({ ownerPid }) => ownerPid)]
+    .filter(pid => Number.isInteger(pid) && pid > 0))];
+  const details = ownerDetails(ownerPids, processes);
   for (const { lockPath, lock } of others) {
-    if (lockHolds(lock, images, times)) locks.push(lock);
+    if (lockHolds(lock, details)) locks.push(lock);
     else fs.rmSync(lockPath, { force: true });
   }
+  for (const { lockPath, ownerPid } of unreadable) {
+    if (!lockHolds({ ownerPid }, details)) fs.rmSync(lockPath, { force: true });
+  }
+  return sortedLocks(locks);
+}
+
+function sortedLocks(locks) {
   return locks.sort((first, second) => first.takenAt - second.takenAt || first.ownerPid - second.ownerPid);
 }
 
 // Written under a temporary name and then renamed, so another job never reads a half-written lock (and removes it
 // as broken); liveLocks skips the temporary name. An antivirus scan can hold a just-written file for a moment.
-async function writeLock(lockPath, fields) {
+// Synchronous, so liveLocks can put back this run's own lock in the middle of a check.
+function writeLock(lockPath, fields) {
   const temporaryPath = `${lockPath}${LOCK_TEMP_SUFFIX}`;
   fs.writeFileSync(temporaryPath, JSON.stringify(fields));
   for (let attempt = 1; ; attempt++) {
@@ -185,7 +276,7 @@ async function writeLock(lockPath, fields) {
       return;
     } catch (error) {
       if (attempt >= RENAME_ATTEMPTS || !RENAME_RETRY_CODES.includes(error.code)) throw error;
-      await new Promise(resolve => setTimeout(resolve, RENAME_RETRY_MS));
+      pauseMs(RENAME_RETRY_MS);
     }
   }
 }
@@ -208,18 +299,178 @@ async function cpuBusyPercent() {
   return total > 0 ? Math.round(100 * (1 - (after.idle - before.idle) / total)) : 0;
 }
 
+let processListWarned = false;
+
+// Every process as { i: PID, pp: parent PID, n: image name, c: command line (node and PowerShell only), t: start time
+// in ms since 1970 }, or null when it cannot be read. Tests pass a fixed list in HEAVY_PROCESS_LIST_FILE.
+function readProcessList() {
+  const listFile = process.env.HEAVY_PROCESS_LIST_FILE;
+  const parse = text => {
+    try {
+      const list = JSON.parse(text.replace(/^﻿/, ''));
+      return Array.isArray(list) ? list : null;
+    } catch {
+      return null;
+    }
+  };
+  if (listFile) {
+    try {
+      return parse(fs.readFileSync(listFile, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  const result = runPowerShell(PROCESS_LIST_SCRIPT, { timeout: PROCESS_LIST_TIMEOUT_MS, maxBuffer: PROCESS_LIST_MAX_BYTES });
+  return result.status === 0 ? parse(result.stdout || '') : null;
+}
+
+// The process list, or null (then only this client's own locks count); says so once per run, also when the list hides
+// the command lines of node processes (as a sandbox may), since then no heavy.mjs of another client can be seen. Only
+// when every node process hides it (this heavy.mjs is one of them): an elevated node process always hides its own.
+function processList() {
+  const list = readProcessList();
+  const nodeEntries = (list || []).filter(entry => String(entry.n || '').toLowerCase() === 'node.exe');
+  const hidesCommandLines = nodeEntries.length > 0 && nodeEntries.every(entry => !entry.c);
+  if ((!list || hidesCommandLines) && !processListWarned) {
+    const detail = list ? ' (node command lines hidden)' : '';
+    console.log(`heavy: could not read the process list${detail}; counting only this client's heavy jobs`);
+    processListWarned = true;
+  }
+  return list;
+}
+
+// The PIDs of the processes that started the entry, nearest first, as far as the list follows them.
+function parentChain(entry, processesById) {
+  const chain = [];
+  const seen = new Set([entry.i]);
+  let child = entry;
+  while (child && !seen.has(child.pp)) {
+    const parent = processesById.get(child.pp);
+    // a parent that started after its child is another program that got a reused PID
+    if (!parent || parent.t > child.t) break;
+    chain.push(parent.i);
+    seen.add(parent.i);
+    child = parent;
+  }
+  return chain;
+}
+
+// The heavy.mjs whose job started this one, from HEAVY_PARENT_PID, or null.
+function heavyParentPid() {
+  const pid = Number(process.env[PARENT_PID_VARIABLE]);
+  return Number.isInteger(pid) && pid > 0 && pid !== process.pid ? pid : null;
+}
+
+// This process and the processes that started it: a heavy job that runs heavy.mjs again must not wait for itself.
+function ownAncestors(processesById) {
+  const ancestors = new Set([process.pid, process.ppid]);
+  const parent = processesById.get(process.ppid);
+  if (parent) for (const pid of parentChain(parent, processesById)) ancestors.add(pid);
+  const heavyParent = heavyParentPid();
+  if (heavyParent) ancestors.add(heavyParent);
+  return ancestors;
+}
+
+// The script a node command line runs: its first word after the program that is neither an option nor an option's value.
+function scriptOf(commandLine) {
+  const words = (String(commandLine).match(/"[^"]*"|\S+/g) || []).slice(1).map(word => word.replace(/^"|"$/g, ''));
+  for (let index = 0; index < words.length; index++) {
+    if (!words[index].startsWith('-')) return words[index];
+    if (NODE_OPTIONS_WITH_VALUE.has(words[index])) index++;
+  }
+  return '';
+}
+
+// heavy.mjs as the script, not as an argument of another script
+function isHeavyProcess(entry) {
+  return String(entry.n || '').toLowerCase() === 'node.exe' && HEAVY_SCRIPT_PATTERN.test(scriptOf(entry.c || ''));
+}
+
+// A heavy.mjs runs its job while one of its children is a shell that is not one of its PowerShell helpers.
+function runsJob(heavyEntry, processes) {
+  return processes.some(child => child.pp === heavyEntry.i && child.t >= heavyEntry.t
+    && JOB_SHELL_NAMES.has(String(child.n || '').toLowerCase()) && !String(child.c || '').includes(HELPER_MARKER));
+}
+
+// The listed heavy.mjs processes that run a job: their own shell child, or one of a heavy.mjs inside them (a node shim
+// shows only itself to the others, while the real heavy.mjs under it runs the job).
+function runningHeavyPids(heavyPids, processesById, processes) {
+  const running = new Set();
+  for (const pid of heavyPids) {
+    const entry = processesById.get(pid);
+    if (!runsJob(entry, processes)) continue;
+    running.add(pid);
+    for (const parentPid of parentChain(entry, processesById)) if (heavyPids.has(parentPid)) running.add(parentPid);
+  }
+  return running;
+}
+
+// The outermost heavy.mjs above this run that runs no job (a node shim that started it), or null.
+function outermostShim(heavyPids, runningHeavy, processesById) {
+  const parent = processesById.get(process.ppid);
+  if (!parent) return null;
+  const chain = [parent.i, ...parentChain(parent, processesById)];
+  const shims = chain.filter(pid => heavyPids.has(pid) && !runningHeavy.has(pid));
+  return shims.length > 0 ? processesById.get(shims.at(-1)) : null;
+}
+
+// Every heavy job this run must count: this client's live locks and, from the process list, every other heavy.mjs
+// (another client's, whose locks live in its own temp folder, or one of this client's that has not written its lock
+// yet). Each job's place in line is its process start time; a lock of a PID missing from the list keeps its takenAt.
+// A heavy.mjs with another listed heavy.mjs in its parent chain (run inside that one's job, or started through a node
+// shim) is left out: the outer one already counts, ranked by its own start time and running while it or a heavy.mjs
+// inside it runs a job. So this run, when a shim started it, takes the shim's place in line, the one the others see.
+function heavyJobs(locks, processes) {
+  const processesById = new Map((processes || []).map(entry => [entry.i, entry]));
+  const heavyParent = heavyParentPid();
+  const ancestors = processes ? ownAncestors(processesById) : new Set([process.pid, ...(heavyParent ? [heavyParent] : [])]);
+  const heavyPids = new Set((processes || []).filter(isHeavyProcess).map(entry => entry.i));
+  const insideOtherHeavy = pid => {
+    const entry = processesById.get(pid);
+    return Boolean(entry) && parentChain(entry, processesById).some(parentPid => heavyPids.has(parentPid));
+  };
+  const runningHeavy = runningHeavyPids(heavyPids, processesById, processes || []);
+  const shim = outermostShim(heavyPids, runningHeavy, processesById);
+  const lockedPids = new Set(locks.map(lock => lock.ownerPid));
+  const jobs = locks.map(lock => ({
+    ownerPid: lock.ownerPid,
+    order: (lock.ownerPid === process.pid && shim?.t) || processesById.get(lock.ownerPid)?.t || lock.takenAt,
+    running: lock.running === true || runningHeavy.has(lock.ownerPid),
+    unlocked: false,
+  }));
+  for (const entry of processes || []) {
+    if (!heavyPids.has(entry.i) || lockedPids.has(entry.i) || entry.i === process.pid) continue;
+    jobs.push({ ownerPid: entry.i, order: entry.t, running: runningHeavy.has(entry.i), unlocked: true });
+  }
+  return jobs
+    .filter(job => job.ownerPid === process.pid || !insideOtherHeavy(job.ownerPid))
+    .map(job => ({ ...job, ancestor: job.ownerPid !== process.pid && ancestors.has(job.ownerPid) }));
+}
+
 // Why the job cannot start now (null when it can), and whether another heavy job is running. Takes the lock first,
 // then checks its place in line, so two jobs starting together cannot both take the last slot.
-function slotState(limits) {
-  const locks = liveLocks();
-  const place = locks.findIndex(lock => lock.ownerPid === process.pid);
-  const reason = place === -1 || place >= limits.slots ? `all ${limits.slots} heavy slot(s) in use` : null;
-  const otherJobRuns = locks.some(lock => lock.ownerPid !== process.pid && lock.running === true);
-  return { reason, otherJobRuns };
+function slotState(limits, processes) {
+  const jobs = heavyJobs(liveLocks(processes), processes);
+  // Inside a running heavy job this job runs in that job's slot: queueing would make the outer job wait for a job
+  // that waits for it. A heavy.mjs ancestor that runs no job (a node shim that started this one) gives no slot.
+  const heavyParent = heavyParentPid();
+  if (jobs.some(job => job.ancestor && (job.running || job.ownerPid === heavyParent))) return { reason: null, otherJobRuns: true };
+  // the parent chain is not in line (it waits for this job), but its running job still counts for the CPU check
+  const line = jobs.filter(job => !job.ancestor).sort((first, second) => first.order - second.order || first.ownerPid - second.ownerPid);
+  const place = line.findIndex(job => job.ownerPid === process.pid);
+  const otherJobRuns = jobs.some(job => job.ownerPid !== process.pid && job.running);
+  if (place !== -1 && place < limits.slots) return { reason: null, otherJobRuns };
+  const ahead = place === -1 ? line : line.slice(0, place);
+  const unlockedAhead = ahead.filter(job => job.unlocked).length;
+  // jobs with no lock here: another client's, or one of this client's that has not written its lock yet
+  const others = unlockedAhead > 0 ? `, ${unlockedAhead} of them by heavy.mjs jobs seen only in the process list` : '';
+  return { reason: `all ${limits.slots} heavy slot(s) in use${others}`, otherJobRuns };
 }
 
 async function waitReason(limits) {
-  const slot = slotState(limits);
+  // one process list per check: the other jobs' processes exist before they check, so it cannot miss a new one
+  const processes = processList();
+  const slot = slotState(limits, processes);
   if (slot.reason) return slot.reason;
   // the CPU check only while no other heavy job runs (see the top of this file)
   if (!slot.otherJobRuns) {
@@ -229,13 +480,14 @@ async function waitReason(limits) {
   const freeGb = os.freemem() / BYTES_PER_GB;
   if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
   // checked again: another job may have taken the slot during the CPU sample
-  return slotState(limits).reason;
+  return slotState(limits, processes).reason;
 }
 
 // Waits for a slot; once it has one, marks its lock as running, so other jobs skip the CPU check.
 async function takeSlot(lockPath, limits) {
   const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false };
-  await writeLock(lockPath, lock);
+  ownLock = lock;
+  writeLock(lockPath, lock);
   const deadline = Date.now() + MAX_WAIT_MS;
   let reason = await waitReason(limits);
   while (reason) {
@@ -244,7 +496,8 @@ async function takeSlot(lockPath, limits) {
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
     reason = await waitReason(limits);
   }
-  await writeLock(lockPath, { ...lock, running: true });
+  ownLock = { ...lock, running: true };
+  writeLock(lockPath, ownLock);
   return null;
 }
 
@@ -310,7 +563,8 @@ function runJob(shell, logPath, onStart) {
     const output = tailCollector(tail);
     const errors = tailCollector(tail);
     let startFailed = false;
-    const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const env = { ...process.env, [PARENT_PID_VARIABLE]: String(process.pid) };
+    const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
     onStart(child);
     child.stdout.on('data', chunk => { log.write(chunk); output.add(chunk); });
     child.stderr.on('data', chunk => { log.write(chunk); errors.add(chunk); });
@@ -457,7 +711,7 @@ async function storePass(cache, command, usePwsh, seconds, logPath, tail) {
   }
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   pruneCache();
-  await writeLock(cachePathFor(cache.key), { storedAt: Date.now(), tree: cache.tree, commandHash: commandHash(command), seconds, logPath, tail });
+  writeLock(cachePathFor(cache.key), { storedAt: Date.now(), tree: cache.tree, commandHash: commandHash(command), seconds, logPath, tail });
 }
 
 function printCachedPass(entry) {

@@ -118,8 +118,8 @@
       "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "scripts/land.mjs": {
-      "sha256": "55628ab2dcd9093eb597346d8e76f72edb6727471eb28ec15bd33d09d1fee6a9",
-      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+      "sha256": "19e0fa80ef35849449343c1d89f6a7bb7718197f52a745c17a013e837a856a13",
+      "reason": "the merge lock is <git common dir>/land.lock, shared by every agent client landing into the repo (T8), no longer in Claude's %TEMP%\\claude"
     },
     "skills/windows-dev-env/reference.md": {
       "sha256": "bec873b4b0c1f8b0dbe10694dfe9a4880ef089e48cef570d43dc24b9cc91d138",
@@ -134,8 +134,8 @@
       "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "scripts/heavy.mjs": {
-      "sha256": "5b93c03e18203b6dc1b8e9a64a1f6d2ae15b71d2085704c53f07ffe5c4716462",
-      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable"
+      "sha256": "bc2b018d211748c76166947523a8d45fc9e5db675f7cb463e87fdc4db2cd830f",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable; the slot count is PC-wide: heavy.mjs jobs of other agent clients in the process list count too (T8), and a heavy.mjs inside a running heavy job runs in its slot (T8 review); lock owners are judged from that list, else looked up with Get-Process, not tasklist, which hangs at below-normal priority; an unreadable lock goes only when the PID in its name is no live node, a waiting run puts back its own lock, and a run started through a node shim ranks and runs as that shim (T8 re-review)"
     },
     "skills/SKILLS-INDEX.md": {
       "sha256": "41445a0edc5e5b909533afd6dd3409d949e51c13363b9872be2af1cb00bc8e0c",

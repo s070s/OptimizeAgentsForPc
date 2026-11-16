@@ -3,9 +3,9 @@
 //     [--message <text>] [--push-helper gh:<user>] [--no-push] [--base main] [--remote origin] [--timeout <minutes>]
 // Steps, stopping at the first failure: (1) merge the base branch into the branch, in its worktree; a conflict goes to
 // merge-keep-both.mjs and, when that refuses, the merge is aborted; (2) run --gate in the worktree; (3) merge --no-ff
-// into the base branch of --repo under a short lock, only when the branch still contains the base (else exit 12: main
-// moved, redo the merge and the gate); (4) push, never forced; (5) run --post in --repo; (6) remove the worktree from
-// a cwd outside it and delete a leftover folder; (7) delete the branch locally and, when it exists on the remote and
+// into the base branch of --repo under a short lock (<git common dir>/land.lock), only when the branch still contains
+// the base (else exit 12: main moved, redo the merge and the gate); (4) push, never forced; (5) run --post in --repo;
+// (6) remove the worktree from a cwd outside it and delete a leftover folder; (7) delete the branch locally and, when it exists on the remote and
 // the push worked and its tip is already merged, there (a lease on that tip, never a force). --gate and --post run through
 // bash (Git Bash on Windows) with a timeout, so $HOME, ~ and single quotes work. Run this script from a folder outside the
 // worktree: a parent process whose cwd is inside it keeps Windows from deleting it; the script then reports the exact
@@ -15,9 +15,7 @@
 // attempted), postExit (null = not run), cleanupOk (null = not reached). Exit: 0 landed, 1 refused or failed, 2 usage,
 // 12 main moved before the merge.
 import { spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,7 +25,8 @@ const MAIN_MOVED_EXIT_CODE = 12;
 const GIT_TIMEOUT_MS = 120000;
 const PUSH_TIMEOUT_MS = 300000;
 const DEFAULT_COMMAND_TIMEOUT_MINUTES = 30;
-const LOCK_WAIT_MS = 60000;
+// Overridable so tests need not wait a minute for a held lock.
+const LOCK_WAIT_MS = Number(process.env.LAND_LOCK_WAIT_MS) > 0 ? Number(process.env.LAND_LOCK_WAIT_MS) : 60000;
 const LOCK_STALE_MS = 600000;
 const LOCK_POLL_MS = 500;
 const DETAIL_MAX_CHARS = 600;
@@ -208,10 +207,15 @@ function removeStaleLock(lockDir) {
   }
 }
 
+// The lock lives in the repo's own git folder (shared by all its worktrees), so every agent client's land.mjs, each
+// with its own temp folder, waits for the same lock.
+function lockDirFor(repo) {
+  const commonDir = gitOrStop('merge', null, repo, ['rev-parse', '--git-common-dir']);
+  return path.join(path.resolve(repo, commonDir), 'land.lock');
+}
+
 function acquireLock(repo) {
-  const key = crypto.createHash('sha1').update(path.resolve(repo).toLowerCase()).digest('hex').slice(0, 12);
-  const lockDir = path.join(os.tmpdir(), '{{agents:temp-name}}', `land-${key}.lock`);
-  fs.mkdirSync(path.dirname(lockDir), { recursive: true });
+  const lockDir = lockDirFor(repo);
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (Date.now() < deadline) {
     try {
