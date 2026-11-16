@@ -107,6 +107,34 @@ test('install opencode moves an OpenCode 1 config to 2.x and keeps the PC\'s own
   assert.deepEqual(installedHashes(layout), before, 'a second run must not change or add a file');
 });
 
+// OpenCode's measured step durations sat in the temp folder it shared with Claude Code; its own temp folder gets a
+// copy once, and the shared file stays for Claude Code.
+test('install opencode copies durations.jsonl once from the shared temp folder into its own, never in a dry run', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'durations');
+  const shared = path.join(layout.temp, 'claude', 'durations.jsonl');
+  const own = path.join(layout.temp, 'opencode', 'durations.jsonl');
+  const seeded = '{"step":"build","ms":1000}\n';
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.writeFileSync(shared, seeded);
+
+  const dryRun = installOpenCode(layout, ['-DryRun']);
+  assert.equal(dryRun.status, 0, dryRun.output);
+  assert.ok(!fs.existsSync(own), 'a dry run copies nothing');
+
+  const first = installOpenCode(layout);
+  assert.equal(first.status, 0, first.output);
+  assert.match(first.output, /durations\.jsonl \(copied once from /);
+  assert.equal(fs.readFileSync(own, 'utf8'), seeded);
+
+  const grown = `${seeded}{"step":"test","ms":2000}\n`;
+  fs.writeFileSync(shared, grown);
+  const second = installOpenCode(layout);
+  assert.equal(second.status, 0, second.output);
+  assert.doesNotMatch(second.output, /copied once from/);
+  assert.equal(fs.readFileSync(own, 'utf8'), seeded, 'the second run copies nothing');
+  assert.equal(fs.readFileSync(shared, 'utf8'), grown, 'the shared file stays as it is');
+});
+
 test('install opencode removes the rules an earlier version of the repo wrote and no longer defines, and nothing else', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'retired-rules');
   writeJson(path.join(layout.opencode, 'opencode.json'), { permission: { edit: 'allow', external_directory: { '*': 'ask', 'D:/mine/*': 'allow' }, webfetch: 'ask' } });
@@ -114,7 +142,7 @@ test('install opencode removes the rules an earlier version of the repo wrote an
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(layout.opencode, 'opencode.json'));
   assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'the old top-level edit allow would let the plan agent edit');
-  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/claude/*', '*/.config/opencode/*', 'D:/mine/*']);
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', 'D:/mine/*']);
   assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['allow'], 'a rule the repo still defines is the repo\'s');
   // the same retired rules written in the OpenCode 2 shape go too
   const native = newHome(scratchRoot, 'retired-rules-v2');

@@ -104,6 +104,14 @@
     "skills/worktree-item-pipeline/SKILL.md": {
       "sha256": "aaa6eab342de1846b3c313210c33b36f460321e836adeadb4ea50d43d06d161e",
       "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "scripts/heavy.mjs": {
+      "sha256": "8eecc0fd1ba007d2c72bae847ed8e32474abd1bf16a6657990a136978879029e",
+      "reason": "heavy.mjs finds Git Bash through client.json gitBashEnv (AGENT_GIT_BASH_PATH first, then the client's own variable)"
+    },
+    "settings.json": {
+      "sha256": "a50de1a05a7e186a3fe5b3740699a60dc6f19bf99b5c278809dc1944bb1c8ed1",
+      "reason": "T7 review: Read, Glob and Grep run hooks/cc/pre-read.js, which refuses reads of another client's folders"
     }
   },
   "addedPaths": [

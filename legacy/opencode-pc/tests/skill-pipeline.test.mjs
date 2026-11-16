@@ -1,6 +1,6 @@
 // Checks opencode/skills/parallel-helpers/scripts/worktree.mjs (add, list, remove and its refusals) and the exit codes
 // of opencode/skills/worktree-item-pipeline/scripts/merge_item.sh. Every repo, worktree and lock lives in
-// <tmp>/claude/test-<random>; git reads an empty global config there, so the user's git config and repos play no part.
+// <tmp>/opencode/test-<random>; git reads an empty global config there, so the user's git config and repos play no part.
 // Static checks keep the pipeline and helper templates free of AI-attribution trailers and recursive grep, and make
 // every agent call set model and effort.
 import { test, before, after } from 'node:test';
@@ -38,7 +38,7 @@ function findBash() {
 }
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(testDir, { recursive: true });
   const globalConfig = path.join(testDir, 'gitconfig');
   fs.writeFileSync(globalConfig, '');

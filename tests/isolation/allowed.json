@@ -1,0 +1,8 @@
+[
+  {
+    "client": "*",
+    "path": "hooks/cc/client.json",
+    "jsonField": "foreignRoots",
+    "reason": "foreignRoots names the other clients' folders on purpose: the guards refuse commands and edits that touch them"
+  }
+]

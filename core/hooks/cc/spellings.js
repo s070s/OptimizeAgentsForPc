@@ -1,0 +1,60 @@
+'use strict';
+// How shells, scripts and rules spell the home folder and the temp folder, and how code joins a folder name onto one.
+// Every text is compared lower-cased with backslashes turned into slashes. One source for the guards (foreign.js) and
+// the static isolation test (tests/isolation/static.test.mjs). Node built-ins only, and nothing read at load time.
+
+// The folder itself as the start of a path: "<prefix>/<name>".
+const HOME_PREFIXES = ['~', '$home', '${home}', '$env:home', '${env:home}', '$userprofile', '${userprofile}',
+  '$env:userprofile', '${env:userprofile}', '%userprofile%', '$homedrive$homepath', '${homedrive}${homepath}',
+  '$env:homedrive$env:homepath', '%homedrive%%homepath%'];
+const TEMP_PREFIXES = ['/tmp', '$temp', '${temp}', '$tmp', '${tmp}', '$tmpdir', '${tmpdir}', '$env:temp', '${env:temp}',
+  '$env:tmp', '${env:tmp}', '%temp%', '%tmp%', '$localappdata/temp', '${localappdata}/temp', '$env:localappdata/temp',
+  '${env:localappdata}/temp', '%localappdata%/temp'];
+// Code whose value is the folder, the base of a path join: join(homedir(), '.x'), `${tmpdir()}/x`, homedir() + '/.x',
+// Path.home() / '.x', [IO.Path]::GetTempPath() + 'x', [Environment]::GetFolderPath('UserProfile') + '\.x' (also as
+// the shell hands it on, its inner quotes removed).
+const HOME_CALLS = ['homedir()', "expanduser('~')", 'expanduser("~")', 'path.home()', 'process.env.home',
+  'process.env.userprofile', ...['getfolderpath', 'getenvironmentvariable']
+    .flatMap(call => [`${call}('userprofile')`, `${call}("userprofile")`, `${call}(userprofile)`])];
+const TEMP_CALLS = ['tmpdir()', 'gettempdir()', 'gettemppath()', 'process.env.temp', 'process.env.tmp'];
+
+// Between a join's base (or one folder name) and the next folder name: an optional closing quote, } of a template or
+// ) of a call, then a slash (also after a +), a + and a quote (GetTempPath() ends in a separator), the next argument
+// of a join, or a whitespace-separated argument (Join-Path $HOME .x).
+const JOINER = String.raw`['"\x60]?[})]*(?:\s*(?:\+\s*)?['"\x60]?\/+\s*['"\x60]?|\s*\+\s*['"\x60]|\s*,\s*['"\x60]?|\s+['"\x60]?)`;
+// A folder name ends where no name character follows (.x is not .x-old, .xy or .x.json).
+const NAME_END = String.raw`(?![\w.-])`;
+
+// The spellings of an environment variable NAME (lower case) in every shell and in Node.
+function variableSpellings(name) {
+  return [`$${name}`, `\${${name}}`, `$env:${name}`, `\${env:${name}}`, `%${name}%`, `process.env.${name}`];
+}
+
+// The prefixes a join may start from: the $ spellings and the calls (a bare ~, /tmp or %x% is never a join base).
+function joinBases(prefixes, calls) {
+  return [...prefixes.filter(prefix => prefix.startsWith('$') && !prefix.includes('/')), ...calls];
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The pattern of a path join from one of `bases` through the folder names of `rest` ("x/y" -> x JOINER y), or null
+// without a rest.
+function joinPattern(bases, rest) {
+  if (!rest) return null;
+  const names = rest.toLowerCase().split('/').filter(Boolean).map(escapeRegExp);
+  const alternation = bases.map(escapeRegExp).join('|');
+  return `(?<![\\w$])(?:${alternation})${JOINER}${names.join(JOINER)}${NAME_END}`;
+}
+
+module.exports = {
+  HOME_CALLS,
+  HOME_PREFIXES,
+  JOINER,
+  NAME_END,
+  TEMP_CALLS,
+  TEMP_PREFIXES,
+  escapeRegExp,
+  joinBases,
+  joinPattern,
+  variableSpellings,
+};

@@ -76,7 +76,7 @@ function withBusyRename(failures, action) {
 }
 
 test('writeFileAtomic retries a rename the target briefly refuses and leaves no temp file either way', () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-atomic-'));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-atomic-'));
   try {
     const file = path.join(folder, 'queue.json');
     withBusyRename(2, () => lib.writeFileAtomic(file, 'saved'));
@@ -92,9 +92,9 @@ test('writeFileAtomic retries a rename the target briefly refuses and leaves no 
 const HOOKS_DIR = path.dirname(LIB);
 const loadModule = createRequire(import.meta.url);
 
-// A copy of the hooks folder in <tmp>/claude/test-<random>, handed to `check` and removed afterwards.
+// A copy of the hooks folder in <tmp>/opencode/test-<random>, handed to `check` and removed afterwards.
 function withHooksCopy(check) {
-  const folder = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  const folder = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   fs.cpSync(HOOKS_DIR, folder, { recursive: true });
   try {
     return check(folder);
@@ -108,6 +108,7 @@ function withHooksCopy(check) {
 const CLIENT_FAILURE_REPORTS = {
   'pre-bash.js': { status: 2, stream: 'stderr' },
   'pre-edit-write.js': { status: 2, stream: 'stderr' },
+  'pre-read.js': { status: 2, stream: 'stderr' },
   'post-edit-write.js': { status: 2, stream: 'stderr' },
   'session-start.js': { status: 0, stream: 'stdout' },
   'user-prompt-submit.js': { status: 0, stream: 'stdout' },
@@ -133,16 +134,42 @@ test('without client.json every hook says so: the guards refuse the call, the ot
   });
 });
 
+// A guard whose foreign-root module is missing refuses the call: lib.js loads it, inside boot.js's guarded load, so the
+// hook never fails with exit 1 (which lets the call run).
+const GUARD_PAYLOADS = {
+  'pre-bash.js': { tool_name: 'Bash', tool_input: { command: 'git push --force' } },
+  'pre-edit-write.js': { tool_name: 'Write', tool_input: { file_path: 'notes.md', content: 'x' } },
+  'pre-read.js': { tool_name: 'Read', tool_input: { file_path: 'notes.md' } },
+};
+
+test('without foreign.js every guard refuses the call', () => {
+  withHooksCopy(folder => {
+    fs.rmSync(path.join(folder, 'foreign.js'));
+    for (const [hook, payload] of Object.entries(GUARD_PAYLOADS)) {
+      if (!fs.existsSync(path.join(folder, hook))) continue;
+      const input = JSON.stringify({ ...payload, cwd: folder, permission_mode: 'default', session_id: 'test' });
+      const result = spawnSync(process.execPath, [path.join(folder, hook)], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      const details = `${hook}: exit ${result.status}, stdout ${result.stdout}, stderr ${result.stderr}`;
+      assert.equal(result.status, 2, details);
+      assert.match(result.stderr, /hooks folder incomplete or unusable \(Cannot find module '\.\/foreign'[\s\S]*\)/, details);
+    }
+  });
+});
+
 // Each variant breaks one field of the client's own client.json; client.js must refuse it and name that field.
 const CLIENT_FIELD_BREAKS = [
   ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
     'attributionPatterns', 'gitBashEnv', 'hookBudgetsMs', 'shellDialect', 'toolNames', 'devServerHint', 'compactNote',
-    'foreignRoots'].map(name => [name, client => { delete client[name]; }]),
+    'foreignRoots', 'ownedPaths'].map(name => [name, client => { delete client[name]; }]),
   ['questionTools[0]', client => { delete client.questionTools[0].name; }],
   ['questionTools[1]', client => { client.questionTools[1] = { name: 'question', inputField: 1 }; }],
   ['attributionPatterns[0]', client => { client.attributionPatterns[0] = 1; }],
   ['attributionPatterns[1]', client => { client.attributionPatterns[1] = '(unclosed'; }],
   ['gitBashEnv[0]', client => { client.gitBashEnv[0] = null; }],
+  ['foreignRoots[0]', client => { client.foreignRoots[0] = 'relative/folder'; }],
+  ['foreignRoots[1]', client => { client.foreignRoots[1] = '~/'; }],
+  ['foreignRoots', client => { client.foreignRoots = []; }],
+  ['ownedPaths[0]', client => { client.ownedPaths = ['relative/folder']; }],
   ['configDirDefault[0]', client => { client.configDirDefault[0] = ''; }],
   ['configDirDefault', client => { client.configDirDefault = []; }],
   ['configDirDefault', client => { client.configDirDefault = ['$UNSET_VARIABLE/x']; }],

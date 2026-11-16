@@ -118,6 +118,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Read|Glob|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/pre-read.js\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PermissionRequest": [

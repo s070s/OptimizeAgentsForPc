@@ -53,7 +53,7 @@ export function chromePath() {
 
 // The browser's own TEMP and TMP point at one shared folder, so its profile folders are easy to find and sweep
 // (this process's TEMP stays as it is). Callers close the browser in a finally block.
-export function browserProfilesFolder() { return join(tmpdir(), "claude", "browser-profiles"); }
+export function browserProfilesFolder() { return join(tmpdir(), "{{agents:temp-name}}", "browser-profiles"); }
 
 export function browserLaunchOptions(baseEnv = process.env) {
   const profiles = browserProfilesFolder();

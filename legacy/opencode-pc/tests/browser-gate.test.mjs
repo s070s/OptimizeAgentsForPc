@@ -1,4 +1,4 @@
-// Checks opencode/scripts/browser-gate.mjs against local file:// pages under <tmp>/claude/test-gate-<random>. The script
+// Checks opencode/scripts/browser-gate.mjs against local file:// pages under <tmp>/opencode/test-gate-<random>. The script
 // runs with TEMP/TMP pointed at that folder, so its browser profiles land there and a leftover browser process or
 // profile folder can be found afterwards. Needs an installed Playwright (see the script header); no network.
 import { test, before, after } from 'node:test';
@@ -21,7 +21,7 @@ let testDir;
 let scriptTemp;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-gate-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-gate-${crypto.randomBytes(6).toString('hex')}`);
   scriptTemp = path.join(testDir, 'tmp');
   fs.mkdirSync(scriptTemp, { recursive: true });
 });
@@ -174,15 +174,15 @@ test('TEMP that already ends in browser-profiles is used as it is, not nested ag
   const url = writePage('already.html', '<p>x</p>');
   const { status } = gate(['--url', url, '--ready', 'true', '--run', '[{"name":"a","pass":true}]'], { TEMP: profiles, TMP: profiles });
   assert.equal(status, 0);
-  assert.equal(fs.existsSync(path.join(profiles, 'claude')), false, 'no nested claude/browser-profiles folder');
+  assert.equal(fs.existsSync(path.join(profiles, 'opencode')), false, 'no nested opencode/browser-profiles folder');
   // Node's own compile cache may sit in TEMP; a browser profile folder is named playwright_*.
   assert.deepEqual(fs.readdirSync(profiles).filter(name => name.startsWith('playwright')), [], 'no profile folder left');
 });
 
 test('no browser process and no profile folder is left after all runs above (also after the timeout and throw runs)', () => {
   assert.equal(browserProcessesLeft(), 0);
-  const profiles = path.join(scriptTemp, 'claude', 'browser-profiles');
+  const profiles = path.join(scriptTemp, 'opencode', 'browser-profiles');
   const leftovers = fs.existsSync(profiles) ? fs.readdirSync(profiles) : [];
   assert.deepEqual(leftovers, []);
-  assert.ok(fs.existsSync(profiles), 'the script created <temp>/claude/browser-profiles');
+  assert.ok(fs.existsSync(profiles), 'the script created <temp>/opencode/browser-profiles');
 });

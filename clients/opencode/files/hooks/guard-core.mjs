@@ -49,6 +49,9 @@ const SUBAGENT_NAMES = new Set(['searcher', 'implementer', 'reviewer', 'general'
 // Hidden agents OpenCode runs for its own bookkeeping (session titles, summaries, compaction).
 const INTERNAL_AGENTS = new Set(['title', 'summary', 'compaction']);
 const EDIT_TOOLS = new Set(['edit', 'write', 'patch']);
+// The read-only file tools, as the tool names pre-read.js knows; their input goes to it as it is (only read's `path`
+// is recorded in docs/CLIENT-FACTS.md, so pre-read checks every text field).
+const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['list', 'List']]);
 // The key of the prompt note in a user message's stored metadata (never shown in the chat).
 export const NOTE_METADATA_KEY = 'opencodeGuardsNote';
 const MAX_TRANSCRIPT_ENTRIES = 40;
@@ -337,6 +340,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
           refusal = refusalOf(await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID }));
           if (refusal) break;
         }
+      } else if (READ_TOOLS.has(tool)) {
+        const payload = { tool_name: READ_TOOLS.get(tool), tool_input: input, cwd: directory, session_id: event.sessionID };
+        refusal = refusalOf(await run('pre-read.js', [], payload));
       }
     } catch (error) {
       log(`before ${tool}: ${describeError(error)}`);

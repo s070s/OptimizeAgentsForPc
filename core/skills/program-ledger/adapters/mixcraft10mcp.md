@@ -1,6 +1,6 @@
 # Adapter: Mixcraft 10 MCP Bridge (`<project root>`)
 
-- plans_dir: `~/.claude/plans/` (only `mixcraft10mcp-*` files are ours).
+- plans_dir: `{{agents:config-dir}}/plans/` (only `mixcraft10mcp-*` files are ours).
 - Live program: `mixcraft10mcp-build.md` (plan) + `mixcraft10mcp-build.ledger.md`.
 - Spec: `docs/spec.md` in the repo (normative). Phase 0 results: `docs/phase0-results.md`.
 - Repo = GitHub `s070s/mixcraft10-mcp` (private); push straight to `main` (owner D2).

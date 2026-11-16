@@ -1,7 +1,7 @@
 // Checks opencode/skills/optimize-performance: stacks.json names only inventory tools and existing guides, and
 // scripts/plan.mjs detects stacks, finds ready tools (PATH, project-local bins, declared dependencies, PowerShell
 // modules) and sorts missing ones into install, ask and by-hand lists. Fixture projects, PATH, PSModulePath and
-// OPENCODE_GUARDS_CONFIG_DIR live in <tmp>/claude/test-<random>, so the real PATH and ~/.claude play no part.
+// OPENCODE_GUARDS_CONFIG_DIR live in <tmp>/opencode/test-<random>, so the real PATH and config dir play no part.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -40,7 +40,7 @@ function project(name, files) {
 }
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   binDir = path.join(testDir, 'bin');
   bareBinDir = path.join(testDir, 'bare-bin');
   moduleDir = path.join(testDir, 'modules');
@@ -237,7 +237,7 @@ test('plan: a perf folder with a space is quoted as a whole argument', () => {
   const env = testEnvironment({ Path: binDir, PATHEXT: '.EXE;.CMD', OPENCODE_GUARDS_CONFIG_DIR: configDir, TEMP: spacedTemp, TMP: spacedTemp });
   const result = spawnSync(process.execPath, [PLAN, project('spaced', { 'pyproject.toml': '[project]\nname = "app"\n' })], { encoding: 'utf8', env, timeout: RUN_TIMEOUT_MS });
   assert.equal(result.status, 0, result.stderr);
-  const perfDir = path.join(spacedTemp, 'claude', 'perf').split(path.sep).join('/');
+  const perfDir = path.join(spacedTemp, 'opencode', 'perf').split(path.sep).join('/');
   assert.ok(result.stdout.includes(`-o "${perfDir}/profile.speedscope.json"`), result.stdout);
   assert.ok(result.stdout.includes(`scalene run --memory -o "${perfDir}/scalene-profile.json"`), result.stdout);
 });

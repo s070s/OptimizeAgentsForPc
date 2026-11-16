@@ -1,13 +1,14 @@
 'use strict';
 // PreToolUse for Edit, MultiEdit, Write and NotebookEdit (a client with other edit tools has its plugin map
 // their arguments to file_path, old_string, new_string and content): blocks lockfiles, secret files,
-// generated files and check-silencing code.
+// generated files, check-silencing code and files in another agent client's folders (client.json foreignRoots).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const HOOK = 'pre-edit-write';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
+const foreign = lib.foreign;
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
   'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
   'packages.lock.json', 'flake.lock']);
@@ -145,7 +146,7 @@ function canonical(filePath) {
 
 function exemptPrefixes() {
   const temps = [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean);
-  const roots = [lib.configDir(), ...temps.map(temp => path.join(temp, 'claude', 'new'))];
+  const roots = [lib.configDir(), ...temps.map(temp => path.join(temp, lib.client.tempName, 'new'))];
   return roots.map(root => canonical(path.join(root, 'x')).replace(/x$/, ''));
 }
 
@@ -181,6 +182,10 @@ lib.main(HOOK, input => {
   // NotebookEdit names its file notebook_path
   const filePath = lib.field(toolInput, 'file_path') || lib.field(toolInput, 'notebook_path');
   if (typeof filePath !== 'string' || filePath === '') return;
+  // \\?\ prefixes, 8.3 short names and junctions are resolved first
+  if (foreign.foreignRootOfPath(filePath)) {
+    stop(`${filePath} belongs to another agent client`, foreign.ownCopyHint());
+  }
   const target = canonical(filePath);
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
 

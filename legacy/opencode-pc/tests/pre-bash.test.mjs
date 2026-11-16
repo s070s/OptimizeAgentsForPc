@@ -11,10 +11,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../../../tests/core/pre-bash-cases.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOOK = path.join(REPO_DIR, 'opencode', 'hooks', 'cc', 'pre-bash.js');
-const CASES = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'pre-bash.cases.json'), 'utf8'));
+const TREE_DIR = path.join(REPO_DIR, 'opencode');
+const HOOK = path.join(TREE_DIR, 'hooks', 'cc', 'pre-bash.js');
+// one cases file for every client, its placeholders filled in for this client's tree
+const CASES = loadCases();
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
 const TIMING_RUNS = 5;
@@ -22,34 +25,12 @@ const TIMING_RUNS = 5;
 const TIMING_LIMIT_MS = 200;
 const TIMING_COMMAND_BYTES = 5000;
 
-const toForwardSlashes = text => text.replace(/\\/g, '/');
-// C:/x -> /c/x, the Git Bash spelling
-const toGitBashPath = text => toForwardSlashes(text).replace(/^([A-Za-z]):/, (match, drive) => `/${drive.toLowerCase()}`);
-
-// Machine-specific paths: the real temp folder in each spelling the hook accepts, and the repo in Git Bash form.
-function placeholderValues() {
-  const tempDir = path.join(os.tmpdir(), 'claude');
-  const values = {
-    '@@TEMP_WIN@@': toForwardSlashes(tempDir),
-    '@@TEMP_GITBASH@@': toGitBashPath(tempDir),
-    '@@REPO_GITBASH@@': toGitBashPath(REPO_DIR),
-  };
-  // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)
-  const relativeToHome = path.relative(os.homedir(), tempDir);
-  if (!relativeToHome.startsWith('..') && !path.isAbsolute(relativeToHome)) values['@@TEMP_HOME@@'] = `~/${toForwardSlashes(relativeToHome)}`;
-  return values;
-}
-
-const PLACEHOLDERS = placeholderValues();
+const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR);
+const TEMP_NAME = PLACEHOLDERS['@@TEMP_NAME@@'];
 
 // The command with its @@NAME@@ placeholders filled in; null when one has no value on this machine.
 function resolveCommand(command) {
-  let resolved = command;
-  for (const token of command.match(/@@[A-Z_]+@@/g) || []) {
-    if (!(token in PLACEHOLDERS)) return null;
-    resolved = resolved.split(token).join(PLACEHOLDERS[token]);
-  }
-  return resolved;
+  return fillPlaceholders(command, PLACEHOLDERS);
 }
 
 function runHook(command, options = {}) {
@@ -59,8 +40,20 @@ function runHook(command, options = {}) {
     cwd: options.cwd || DEFAULT_CWD,
     permission_mode: options.mode || 'default',
   };
-  const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+  const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+    env: hookEnvironment(options.env) });
   return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
+}
+
+// The test's environment with `changes` applied (a null value unsets the variable).
+function hookEnvironment(changes) {
+  if (!changes) return process.env;
+  const environment = { ...process.env };
+  for (const [name, value] of Object.entries(changes)) {
+    for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
+    if (value !== null) environment[name] = value;
+  }
+  return environment;
 }
 
 function hookOutput(stdout) {
@@ -90,6 +83,13 @@ function checkResult(result, expect, reason) {
     assert.equal(result.status, expect, details);
     if (expect === 0) assert.notEqual(permissionDecision(result.stdout), 'ask', details);
   }
+}
+
+// Every foreignRoots entry of this client, generated from its client.json (tests/core/pre-bash-cases.mjs).
+for (const testCase of foreignRootCases(TREE_DIR)) {
+  test(`foreign root: ${testCase.name} -> ${testCase.expect}`, () => {
+    checkResult(runHook(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+  });
 }
 
 for (const testCase of CASES) {
@@ -139,11 +139,11 @@ test('opencode.json shell deny rules leave the read-only git stash list and show
 function timingCommand() {
   const lines = [];
   for (let index = 0; lines.join('\n').length < TIMING_COMMAND_BYTES; index++) {
-    lines.push(`cd /tmp/claude/build-${index} && npm run build -- --mode production 2>&1 | head -n 40`);
+    lines.push(`cd /tmp/${TEMP_NAME}/build-${index} && npm run build -- --mode production 2>&1 | head -n 40`);
     lines.push(`rg -n --glob '*.ts' "export function step${index}" src/ | head -n 20`);
-    lines.push(`cat > /tmp/claude/notes-${index}.md <<'EOF'\n# Step ${index}\nconst value = a > b ? "x" : 'y';\nEOF`);
+    lines.push(`cat > /tmp/${TEMP_NAME}/notes-${index}.md <<'EOF'\n# Step ${index}\nconst value = a > b ? "x" : 'y';\nEOF`);
     lines.push(`git -C "${DEFAULT_CWD}" log --oneline -n 5 -- src/step${index}.ts`);
-    lines.push(`node scripts/check.js --input "data/${index}.json" > /tmp/claude/check-${index}.txt 2>&1 || echo "failed ${index}"`);
+    lines.push(`node scripts/check.js --input "data/${index}.json" > /tmp/${TEMP_NAME}/check-${index}.txt 2>&1 || echo "failed ${index}"`);
   }
   return lines.join('\n');
 }
@@ -221,9 +221,9 @@ test('a bracket nest deeper than the cap is blocked', () => {
   assert.match(result.stderr, /too deep to check/);
 });
 
-// A copy of the hooks folder in <tmp>/claude/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).
+// A copy of the hooks folder in <tmp>/<temp name>/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).
 function hooksWithPolicy(edit) {
-  const folder = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  const folder = path.join(os.tmpdir(), TEMP_NAME, `test-${crypto.randomBytes(6).toString('hex')}`);
   fs.cpSync(path.dirname(HOOK), folder, { recursive: true });
   const policyFile = path.join(folder, 'shell-policy.json');
   const content = edit(fs.readFileSync(policyFile, 'utf8'));

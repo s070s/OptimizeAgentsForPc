@@ -1,0 +1,416 @@
+'use strict';
+// The other agent clients' folders and files (client.json foreignRoots): their config dirs, data folders and temp
+// folders. pre-bash, pre-edit-write and pre-read refuse a command, an edit or a read that names one, so a client never
+// reads or writes another client's copy. An entry is "~/<path>" (home folder), "<temp>/<path>" (the temp folder) or
+// "$NAME[/<path>]" (an environment variable). A root that holds this client's own config dir or temp folder is left out.
+// The checks:
+//   foreignRootIn(text)          a root's spellings anywhere in a text (code strings included): ~/x, $HOME/x,
+//                                %TEMP%\x, join(homedir(), 'x'), Join-Path $env:TEMP x, the absolute path, ...
+//   foreignRootOfWord(word, dirs) one path, resolved the way a shell would (variables, ~ and ~user, /tmp, Git Bash
+//                                drives, relative to the working directories, . and .., globs, 8.3 short names), and
+//                                compared with the roots folder by folder
+//   foreignRootOfPath(path)      one absolute path with its existing part resolved (short names, junctions, links)
+//   foreignRootBelow(folder)     a root inside a folder a tool searches recursively (the home folder excepted)
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const client = require('./client');
+const paths = require('./paths');
+const spellings = require('./spellings');
+
+const HOME_ENTRY = /^~\/(.+)$/;
+const TEMP_ENTRY = /^<temp>\/(.+)$/;
+const VARIABLE_ENTRY = /^\$([A-Za-z_][A-Za-z0-9_]*)(?:\/(.+))?$/;
+// A spelling counts only as a whole path start: not inside a longer name (x~/..., my$temp/...) ...
+const BEFORE_BOUNDARY = /[\w.$%~-]/;
+// ... and not as the start of a longer name (~/.client-old, ~/.client.json).
+const AFTER_BOUNDARY = /[\w.-]/;
+// Variable references in a word: ${env:NAME}, $env:NAME, ${NAME}, $NAME, %NAME%.
+const VARIABLE_REFERENCE = /\$\{env:([a-z_]\w*)\}|\$env:([a-z_]\w*)|\$\{([a-z_]\w*)\}|\$([a-z_]\w*)|%([a-z_]\w*)%/gi;
+const GLOB_CHARACTER = /[*?[]/;
+// An 8.3 short name (CLAUDE~1, CONFIG~1, CLAUDE~1.JSO): up to 6 characters of the long name, ~ and a number.
+const SHORT_NAME = /^([^~.\s]{1,6})~\d+(?:\.[^.]{0,3})?$/;
+const SHORT_NAME_IN_PATH = /~\d/;
+const DRIVE_PATH = /^[a-z]:\//;
+const ASSIGNMENT_WORD = /^[A-Za-z_]\w*=/;
+const MAY_NAME_A_ROOT = /[/\\$%~(]/;
+// A word that is one plain name (no folder separator, variable, ~, glob or short name): relative to a working
+// directory it can only be a root that lies directly in that directory.
+const PLAIN_NAME = /^[^/\\$%~*?[]+$/;
+// Words longer than this, or with a line break, are code or text, not one path; foreignRootIn still reads them.
+const MAX_PATH_WORD = 1024;
+const MAX_PARENT_PASSES = 20;
+
+// Lower case, forward slashes, no doubled slashes: the form every spelling and text is compared in.
+function comparable(text) {
+  return String(text).toLowerCase().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
+
+// ~/./x -> ~/x and ~/a/../x -> ~/x inside any text, so a detour through . or .. still names the folder.
+function withoutDotSegments(text) {
+  let result = text.replace(/\/(?:\.\/)+/g, '/');
+  for (let pass = 0; pass < MAX_PARENT_PASSES && result.includes('/..'); pass++) {
+    const next = result.replace(/\/(?!\.\.?(?:[/\s'"`]|$))[^/\s'"`]+\/\.\.(?=[/\s'"`]|$)/g, '');
+    if (next === result) break;
+    result = next;
+  }
+  return result;
+}
+
+// An absolute path in its Windows (c:/x) and Git Bash (/c/x) spellings.
+function absoluteSpellings(absolute) {
+  const windows = comparable(absolute).replace(/\/$/, '');
+  const gitBash = windows.replace(/^([a-z]):/, (match, drive) => `/${drive}`);
+  return windows === gitBash ? [windows] : [windows, gitBash];
+}
+
+const joined = (bases, rest) => bases.map(base => (rest ? `${base}/${comparable(rest)}` : base));
+const unique = values => [...new Set(values)];
+
+// ~user: the home folder spelled with the user's name (~gs/.x).
+function userHomePrefix() {
+  return `~${path.basename(os.homedir()).toLowerCase()}`;
+}
+
+// Every folder the temp folder is known by: os.tmpdir(), TEMP, TMP and %LOCALAPPDATA%\Temp (the Windows default).
+function tempFolders() {
+  const localAppData = process.env.LOCALAPPDATA;
+  return unique([os.tmpdir(), process.env.TEMP, process.env.TMP, localAppData && path.join(localAppData, 'Temp')]
+    .filter(Boolean).map(folder => path.resolve(folder)));
+}
+
+// { entry, absolutes, spellings, join, name } for one foreignRoots entry; absolutes is empty for an unset variable.
+function resolveEntry(entry) {
+  const home = HOME_ENTRY.exec(entry);
+  if (home) {
+    return {
+      entry,
+      rest: home[1],
+      absolutes: [path.join(os.homedir(), home[1])],
+      spellings: joined([...spellings.HOME_PREFIXES, userHomePrefix()], home[1]),
+      join: spellings.joinPattern(spellings.joinBases(spellings.HOME_PREFIXES, spellings.HOME_CALLS), home[1]),
+    };
+  }
+  const temp = TEMP_ENTRY.exec(entry);
+  if (temp) {
+    return {
+      entry,
+      rest: temp[1],
+      absolutes: tempFolders().map(folder => path.join(folder, temp[1])),
+      spellings: joined(spellings.TEMP_PREFIXES, temp[1]),
+      join: spellings.joinPattern(spellings.joinBases(spellings.TEMP_PREFIXES, spellings.TEMP_CALLS), temp[1]),
+    };
+  }
+  const variable = VARIABLE_ENTRY.exec(entry);
+  const bases = spellings.variableSpellings(variable[1].toLowerCase());
+  const value = process.env[variable[1]];
+  const rest = variable[2] || '';
+  const absolutes = value ? [rest ? path.join(value, rest) : path.resolve(value)] : [];
+  return { entry, rest, absolutes, spellings: joined(bases, rest), join: spellings.joinPattern(bases, rest) };
+}
+
+// The text every spelling of a root ends with (".config/opencode", "/codex"): a text without it names no spelling,
+// so most words of a long command are passed over with one search per root.
+function commonEnding(texts) {
+  let ending = texts[0];
+  for (const text of texts) {
+    while (!text.endsWith(ending)) ending = ending.slice(1);
+  }
+  return ending;
+}
+
+const segmentsOf = absolute => comparable(absolute).replace(/\/$/, '').split('/');
+
+// True when `inner` is `outer` or lies below it (compared lower-cased, with slashes).
+function isWithin(inner, outer) {
+  const innerPath = comparable(path.resolve(inner)).replace(/\/$/, '');
+  const outerPath = comparable(path.resolve(outer)).replace(/\/$/, '');
+  return innerPath === outerPath || innerPath.startsWith(`${outerPath}/`);
+}
+
+function ownConfigDir() {
+  try {
+    return paths.configDir();
+  } catch {
+    return null;
+  }
+}
+
+function ownFolders() {
+  return [ownConfigDir(), paths.TEMP_DIR].filter(Boolean);
+}
+
+// The existing part of an absolute path resolved (8.3 short names expanded, junctions and links followed), the rest
+// appended; the path as it is when nothing of it exists or it cannot be resolved.
+function canonical(absolute) {
+  let existing = absolute;
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) return absolute;
+    existing = parent;
+  }
+  try {
+    return path.join(fs.realpathSync.native(existing), path.relative(existing, absolute));
+  } catch {
+    return absolute;
+  }
+}
+
+let cachedRoots = null;
+
+// The resolved foreign roots. A folder that holds this client's own folders is left out (a variable pointing at this
+// client's own config dir, a temp folder that is set inside another client's), and a root with no folder left is
+// left out with its spellings.
+function foreignRoots() {
+  if (cachedRoots) return cachedRoots;
+  const own = ownFolders();
+  const holdsOwn = absolute => own.some(folder => isWithin(folder, absolute));
+  cachedRoots = client.foreignRoots.map(resolveEntry)
+    .filter(root => root.absolutes.length === 0 || !root.absolutes.every(holdsOwn))
+    .map(root => ({ ...root, absolutes: root.absolutes.filter(absolute => !holdsOwn(absolute)) }))
+    .map(root => {
+      const allSpellings = unique([...root.spellings, ...root.absolutes.flatMap(absoluteSpellings)]);
+      const lastNames = unique(root.absolutes.map(absolute => segmentsOf(absolute).pop()));
+      return {
+        entry: root.entry,
+        spellings: allSpellings,
+        tail: commonEnding(allSpellings),
+        join: root.join ? new RegExp(root.join) : null,
+        joinName: root.rest ? comparable(root.rest).split('/').filter(Boolean).pop() : null,
+        lastNames,
+        segments: root.absolutes.map(segmentsOf),
+        canonicalSegments: null,
+        absolutes: root.absolutes,
+      };
+    });
+  return cachedRoots;
+}
+
+let cachedNames = null;
+
+// The last folder names of every root (.claude, opencode, skills, ...), for the plain-name shortcut.
+function rootNames() {
+  if (!cachedNames) cachedNames = new Set(foreignRoots().flatMap(root => root.lastNames));
+  return cachedNames;
+}
+
+// The segments of a root's folders with their existing part resolved, worked out once and only when a check needs them.
+function canonicalSegmentsOf(root) {
+  if (!root.canonicalSegments) root.canonicalSegments = unique(root.absolutes.map(canonical)).map(segmentsOf);
+  return root.canonicalSegments;
+}
+
+function startsPathAt(text, index, length) {
+  const before = index === 0 ? '' : text[index - 1];
+  const after = text[index + length] || '';
+  return !BEFORE_BOUNDARY.test(before) && !AFTER_BOUNDARY.test(after);
+}
+
+function spellingIn(searched, root) {
+  if (!searched.includes(root.tail)) return false;
+  for (const spelling of root.spellings) {
+    let index = searched.indexOf(spelling);
+    while (index >= 0) {
+      if (startsPathAt(searched, index, spelling.length)) return true;
+      index = searched.indexOf(spelling, index + 1);
+    }
+  }
+  return false;
+}
+
+// The foreignRoots entry a text names (a path, a word, a code string), else null.
+function foreignRootIn(text) {
+  // every spelling and join holds one of these; most words of a command hold none
+  if (!MAY_NAME_A_ROOT.test(text)) return null;
+  const searched = comparable(text);
+  const texts = searched.includes('/.') ? [searched, withoutDotSegments(searched)] : [searched];
+  for (const root of foreignRoots()) {
+    for (const candidate of texts) {
+      if (spellingIn(candidate, root)) return root.entry;
+      if (root.join && candidate.includes(root.joinName) && root.join.test(candidate)) return root.entry;
+    }
+  }
+  return null;
+}
+
+// How a glob treats names that start with a dot: bash matches them only by a pattern that starts with a dot;
+// PowerShell, cmd and the Glob and Grep tools match them like any other name.
+const DOT_NAMES_HIDDEN = { dotNamesHidden: true };
+
+// A glob segment (*, ?, [abc], [!abc]) against one folder name.
+function globMatches(pattern, name, options) {
+  if (options.dotNamesHidden && name.startsWith('.') && !pattern.startsWith('.')) return false;
+  let source = '';
+  for (let index = 0; index < pattern.length; index++) {
+    const character = pattern[index];
+    const classEnd = character === '[' ? pattern.indexOf(']', index + 2) : -1;
+    if (character === '*') {
+      source += '.*';
+    } else if (character === '?') {
+      source += '.';
+    } else if (classEnd > 0) {
+      const body = pattern.slice(index + 1, classEnd).replace(/^!/, '^').replace(/\\/g, '\\\\');
+      source += `[${body}]`;
+      index = classEnd;
+    } else {
+      source += spellings.escapeRegExp(character);
+    }
+  }
+  try {
+    return new RegExp(`^${source}$`).test(name);
+  } catch {
+    return false;
+  }
+}
+
+// An 8.3 short name (CLAUDE~1) against the long name it may stand for (.claude): its first letters, dots dropped.
+function shortNameMatches(segment, name) {
+  const short = SHORT_NAME.exec(segment);
+  if (!short) return false;
+  return name.replace(/^\.+/, '').replace(/[.\s]/g, '').startsWith(short[1]);
+}
+
+function segmentMatches(segment, name, options) {
+  if (segment === name) return true;
+  if (GLOB_CHARACTER.test(segment)) return globMatches(segment, name, options);
+  return shortNameMatches(segment, name);
+}
+
+function startsWithSegments(candidate, rootSegments, options) {
+  if (candidate.length < rootSegments.length) return false;
+  return rootSegments.every((name, index) => segmentMatches(candidate[index], name, options));
+}
+
+// The entry of the root an absolute path (c:/x/y, already comparable and normalized) lies in, else null.
+function rootOfNormalized(normalized, options = DOT_NAMES_HIDDEN) {
+  const loose = GLOB_CHARACTER.test(normalized) || SHORT_NAME_IN_PATH.test(normalized);
+  const candidate = normalized.replace(/\/$/, '').split('/');
+  for (const root of foreignRoots()) {
+    if (!loose && !root.lastNames.some(name => normalized.includes(name))) continue;
+    if (root.segments.some(segments => startsWithSegments(candidate, segments, options))) return root.entry;
+  }
+  return null;
+}
+
+// The foreignRoots entry an absolute path lies in, else null. `resolve` also compares its existing part resolved
+// (8.3 short names, junctions, links) with the roots resolved the same way.
+function foreignRootOfAbsolute(absolute, resolve, options = DOT_NAMES_HIDDEN) {
+  const normalized = path.posix.normalize(comparable(absolute));
+  const found = rootOfNormalized(normalized, options);
+  if (found || !resolve) return found;
+  const resolved = path.posix.normalize(comparable(canonical(absolute)));
+  const candidate = resolved.replace(/\/$/, '').split('/');
+  const root = foreignRoots().find(entry => [...entry.segments, ...canonicalSegmentsOf(entry)]
+    .some(segments => startsWithSegments(candidate, segments, options)));
+  return root ? root.entry : null;
+}
+
+// The foreignRoots entry an absolute path lies in, else null: pre-edit-write's and pre-read's file, with a \\?\ or
+// \\.\ prefix removed and its existing part resolved.
+function foreignRootOfPath(filePath) {
+  const plain = String(filePath).replace(/^[\\/]{2}[?.][\\/]/, '');
+  return foreignRootOfAbsolute(path.resolve(plain), true);
+}
+
+// The value of a variable a word names; the home and temp folders also when the shell's own variable is unset.
+function variableValue(name) {
+  const upper = name.toUpperCase();
+  if (process.env[name] !== undefined) return process.env[name];
+  if (upper === 'HOME' || upper === 'USERPROFILE') return os.homedir();
+  if (upper === 'TEMP' || upper === 'TMP' || upper === 'TMPDIR') return os.tmpdir();
+  return undefined;
+}
+
+// A word as the absolute or relative path a shell would make of it (forward slashes), or null when it holds a
+// variable that is not set here.
+function expandWord(word) {
+  let unknown = false;
+  let text = word.replace(VARIABLE_REFERENCE, (match, ...groups) => {
+    const value = variableValue(groups.slice(0, 5).find(Boolean));
+    if (value === undefined) {
+      unknown = true;
+      return match;
+    }
+    return value;
+  });
+  if (unknown) return null;
+  text = text.replace(/\\/g, '/');
+  const home = os.homedir().replace(/\\/g, '/');
+  const user = path.basename(os.homedir()).toLowerCase();
+  text = text.replace(/^~([^/]*)(?=\/|$)/, (match, name) => (name === '' || name.toLowerCase() === user ? home : match));
+  if (/^\/tmp(?:\/|$)/i.test(text)) text = os.tmpdir().replace(/\\/g, '/') + text.slice('/tmp'.length);
+  return text.replace(/^\/([a-z])(?=\/|$)/i, '$1:');
+}
+
+// The value part of an option word (--file=x, if=x); null for a plain flag.
+function optionValue(word) {
+  const equals = word.indexOf('=');
+  return equals > 0 ? word.slice(equals + 1) : null;
+}
+
+const directoryRoots = new Map();
+
+// True when a working directory itself lies in a foreign root (the session was started there): relative words are
+// not resolved against it, or every word would be refused.
+function insideForeignRoot(directory) {
+  if (!directoryRoots.has(directory)) directoryRoots.set(directory, rootOfNormalized(path.posix.normalize(directory)));
+  return directoryRoots.get(directory) !== null;
+}
+
+// The foreignRoots entry one word of a command names as a path, else null. `directories` are the working directories
+// the command may run in (comparable absolute paths); a relative word is resolved against each. `options.dotNamesHidden`
+// (the default) is bash's glob rule; PowerShell, cmd and the file tools pass false.
+function foreignRootOfWord(word, directories, options = DOT_NAMES_HIDDEN) {
+  if (word.length > MAX_PATH_WORD || word.includes('\n') || word.includes('://')) return null;
+  // --file=x and NAME=x name the path x
+  const value = word.startsWith('-') || ASSIGNMENT_WORD.test(word) ? optionValue(word) : word;
+  if (!value) return null;
+  if (PLAIN_NAME.test(value) && !rootNames().has(value.toLowerCase())) return null;
+  const expanded = expandWord(value);
+  if (expanded === null || expanded === '') return null;
+  const lowered = comparable(expanded);
+  let candidates;
+  if (DRIVE_PATH.test(lowered)) candidates = [lowered];
+  else if (lowered.startsWith('/')) candidates = [];
+  else candidates = directories.filter(directory => !insideForeignRoot(directory)).map(directory => `${directory}/${lowered}`);
+  for (const candidate of candidates) {
+    const normalized = path.posix.normalize(candidate);
+    const found = rootOfNormalized(normalized, options);
+    if (found) return found;
+    if (SHORT_NAME_IN_PATH.test(normalized)) {
+      const resolved = foreignRootOfAbsolute(normalized, true, options);
+      if (resolved) return resolved;
+    }
+  }
+  return null;
+}
+
+// The foreignRoots entry whose folder lies inside `folder` (a search of a root's parent folder reads the root), else
+// null. The home folder itself is left out: every home root lies in it, and a search there is the user's own.
+function foreignRootBelow(folder) {
+  const plain = path.resolve(String(folder).replace(/^[\\/]{2}[?.][\\/]/, ''));
+  const home = comparable(path.resolve(os.homedir())).replace(/\/$/, '');
+  const folders = unique([plain, canonical(plain)]);
+  if (folders.some(candidate => comparable(candidate).replace(/\/$/, '') === home)) return null;
+  const root = foreignRoots().find(entry => [...entry.absolutes, ...entry.absolutes.map(canonical)]
+    .some(absolute => folders.some(candidate => isWithin(absolute, candidate))));
+  return root ? root.entry : null;
+}
+
+// A working directory in the form foreignRootOfWord takes, or null when the word is no directory the hook can resolve.
+function directoryOf(word, directories) {
+  const expanded = expandWord(word);
+  if (expanded === null) return null;
+  const lowered = comparable(expanded === '' ? os.homedir() : expanded);
+  if (DRIVE_PATH.test(lowered)) return path.posix.normalize(lowered).replace(/\/$/, '');
+  if (lowered.startsWith('/') || directories.length === 0) return null;
+  return path.posix.normalize(`${directories[directories.length - 1]}/${lowered}`).replace(/\/$/, '');
+}
+
+// The replacement a refusal names: this client's own config dir and temp folder.
+function ownCopyHint() {
+  return `this client's own config dir (${ownConfigDir()}) or temp folder (${paths.TEMP_DIR})`;
+}
+
+module.exports = { comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath, foreignRootOfWord,
+  ownCopyHint };

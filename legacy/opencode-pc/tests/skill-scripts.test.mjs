@@ -1,7 +1,7 @@
 // Checks the helper scripts of the skills that can run without a browser or a network: the browser launch options
 // (TEMP/TMP of the browser only), the page-compare comparison, text_health.py, gdrive_tree.py's title sanitizing,
 // verdict.sh's 0-test failure and repeat_run.sh's stop of noise copies with their children. Scratch folders live in
-// <tmp>/claude/h5/run-<random>. Tests that need python or a POSIX bash skip with a reason when it is missing.
+// <tmp>/opencode/h5/run-<random>. Tests that need python or a POSIX bash skip with a reason when it is missing.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -52,7 +52,7 @@ function makeFolder(name) {
 }
 
 before(() => {
-  const parent = path.join(os.tmpdir(), 'claude', 'h5');
+  const parent = path.join(os.tmpdir(), 'opencode', 'h5');
   fs.mkdirSync(parent, { recursive: true });
   scratchDir = fs.mkdtempSync(path.join(parent, 'run-'));
   bashPath = findBash();
@@ -72,7 +72,7 @@ for (const scriptsDir of [SAFE_DEPLOY_SCRIPTS, QUALITY_AUDIT_SCRIPTS]) {
     const { browserLaunchOptions } = await import(pathToFileURL(path.join(scriptsDir, 'browser.mjs')).href);
     const parentTemp = process.env.TEMP;
     const options = browserLaunchOptions({ ...process.env, CHROME_PATH: 'fake-chrome', TEMP: 'C:/somewhere/else' });
-    const expected = path.join(os.tmpdir(), 'claude', 'browser-profiles');
+    const expected = path.join(os.tmpdir(), 'opencode', 'browser-profiles');
     assert.equal(options.env.TEMP, expected);
     assert.equal(options.env.TMP, expected);
     assert.ok(fs.statSync(expected).isDirectory(), 'the profiles folder is created');

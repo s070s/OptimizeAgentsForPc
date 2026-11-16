@@ -1,6 +1,6 @@
 // Runs bootstrap.ps1 and sync.ps1 against a scratch config dir, and PSScriptAnalyzer on the repo's scripts.
 // With -SkipToolkit -SkipCli (the old name of -SkipOpenCode, still accepted) bootstrap.ps1 writes only below -ConfigDir,
-// plus %TEMP%\claude\browser-profiles;
+// plus %TEMP%\opencode\browser-profiles;
 // TEMP/TMP point into the scratch dir, so nothing outside it is written. The real OpenCode config dir is never read.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +26,7 @@ let configDir;
 let tempDir;
 
 before(() => {
-  scratchDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  scratchDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   configDir = path.join(scratchDir, 'config');
   tempDir = path.join(scratchDir, 'tmp');
   fs.mkdirSync(configDir, { recursive: true });
@@ -167,7 +167,7 @@ test('bootstrap removes the rules an earlier version of the repo wrote and no lo
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(targetConfigDir, 'opencode.json'));
   assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'the old top-level edit allow would let the plan agent edit');
-  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/claude/*', '*/.config/opencode/*', 'D:/mine/*']);
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', 'D:/mine/*']);
   assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['allow'], 'a rule the repo still defines is the repo\'s');
   // the same retired rules written in the OpenCode 2 shape go too
   const native = newConfigDir('retired-rules-v2-config');

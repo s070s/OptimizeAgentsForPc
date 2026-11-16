@@ -1,6 +1,6 @@
 // Checks the overall deadline of the two CI watchers: gated-ship's ci-check.mjs and gate-and-ci-verdict's ci_watch.sh.
 // A fake gh stands in for the real one (a Node script named by GH_BIN for ci-check, a shell script first on PATH for
-// ci_watch), so no network or sign-in is used. Scratch files live in <tmp>/claude/ci-<random>.
+// ci_watch), so no network or sign-in is used. Scratch files live in <tmp>/opencode/ci-<random>.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -29,7 +29,7 @@ function findBash() {
 }
 
 before(() => {
-  scratchDir = path.join(os.tmpdir(), 'claude', `ci-${crypto.randomBytes(6).toString('hex')}`);
+  scratchDir = path.join(os.tmpdir(), 'opencode', `ci-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(scratchDir, { recursive: true });
   bash = findBash();
 });

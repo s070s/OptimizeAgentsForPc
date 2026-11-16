@@ -1,4 +1,4 @@
-// Runs sync.ps1 from a scratch live config dir into a scratch repo, both in <tmp>/claude/test-<random>; the real
+// Runs sync.ps1 from a scratch live config dir into a scratch repo, both in <tmp>/opencode/test-<random>; the real
 // OpenCode config dir and this repo's opencode/ folder are never read or written.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ let tempDir;
 let caseNumber = 0;
 
 before(() => {
-  scratchDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  scratchDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   tempDir = path.join(scratchDir, 'tmp');
   fs.mkdirSync(tempDir, { recursive: true });
 });

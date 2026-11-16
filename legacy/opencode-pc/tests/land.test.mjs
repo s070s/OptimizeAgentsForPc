@@ -1,5 +1,5 @@
 // Checks opencode/scripts/land.mjs on throwaway repos: a bare origin, a main checkout and a worktree branch, all under
-// <tmp>/claude/test-land-<random>. Each case prints one JSON line; the repo state after a failure is checked too.
+// <tmp>/opencode/test-land-<random>. Each case prints one JSON line; the repo state after a failure is checked too.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -26,7 +26,7 @@ let gateFail;
 let gateMarker;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-land-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-land-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(testDir, { recursive: true });
   // A gate that records the folder it ran in, so a test can see where the gate ran.
   gateMarker = path.join(testDir, 'gate-scripts', 'marker.mjs');

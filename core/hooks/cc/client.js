@@ -9,10 +9,16 @@ const path = require('path');
 const CLIENT_FILE = path.join(__dirname, 'client.json');
 const STRING_FIELDS = ['id', 'configDirEnv', 'tempName', 'instructionFile', 'localInstructionFile', 'shellDialect',
   'compactNote'];
-const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots'];
+const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots',
+  'ownedPaths'];
 const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint'];
 const SHELL_DIALECTS = new Set(['tool-name', 'posix', 'powershell']);
-const STRING_LIST_FIELDS = ['configDirDefault', 'attributionPatterns', 'gitBashEnv', 'foreignRoots'];
+const STRING_LIST_FIELDS = ['configDirDefault', 'attributionPatterns', 'gitBashEnv', 'foreignRoots', 'ownedPaths'];
+// foreignRoots entries (the other clients' folders and files) and ownedPaths entries (this client's folders and files
+// besides its config dir and temp folder, which every other client lists in its foreignRoots): ~/<path>,
+// <temp>/<path> or $NAME[/<path>] (foreign.js resolves them)
+const ROOT_ENTRY = /^(~\/.+|<temp>\/.+|\$[A-Za-z_][A-Za-z0-9_]*(\/.+)?)$/;
+const ROOT_ENTRY_FIELDS = ['foreignRoots', 'ownedPaths'];
 // object field -> the string fields it must hold
 const OBJECT_STRING_FIELDS = { toolNames: ['edit', 'read'], devServerHint: ['rule', 'use'] };
 
@@ -53,6 +59,14 @@ function invalidInnerFields(client) {
       if (isText(item) && !isPattern(item)) invalid.push(`attributionPatterns[${index}]`);
     });
   }
+  for (const name of ROOT_ENTRY_FIELDS) {
+    if (!Array.isArray(client[name])) continue;
+    client[name].forEach((item, index) => {
+      if (isText(item) && !ROOT_ENTRY.test(item)) invalid.push(`${name}[${index}]`);
+    });
+  }
+  // an empty list would switch the foreign-root refusal off without a word
+  if (Array.isArray(client.foreignRoots) && client.foreignRoots.length === 0) invalid.push('foreignRoots');
   if (Array.isArray(client.questionTools)) {
     client.questionTools.forEach((tool, index) => {
       if (!isQuestionTool(tool)) invalid.push(`questionTools[${index}]`);

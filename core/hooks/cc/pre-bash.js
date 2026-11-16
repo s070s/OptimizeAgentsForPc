@@ -6,6 +6,7 @@ const path = require('path');
 
 const HOOK = 'pre-bash';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
+const foreign = lib.foreign;
 // The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
 // rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
 // command is checked; a missing, unreadable or malformed file is logged and every command then needs confirmation,
@@ -137,9 +138,11 @@ const XARGS_VALUE_FLAGS =['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
-const TEMP_PREFIXES = ['/tmp/claude/', '$tmpc/', '${tmpc}/', '$temp/claude/', '${temp}/claude/', '$env:temp/claude',
-  '$tmp/claude/', '${tmp}/claude/', '$env:tmp/claude'];
-// The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/claude/), lowercase.
+// The client's temp folder name (client.json tempName), lower case as the prefixes are compared.
+const TEMP_NAME = lib.client.tempName.toLowerCase();
+const TEMP_PREFIXES = [`/tmp/${TEMP_NAME}/`, '$tmpc/', '${tmpc}/', `$temp/${TEMP_NAME}/`, `\${temp}/${TEMP_NAME}/`,
+  `$env:temp/${TEMP_NAME}`, `$tmp/${TEMP_NAME}/`, `\${tmp}/${TEMP_NAME}/`, `$env:tmp/${TEMP_NAME}`];
+// The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/<temp name>/), lowercase.
 const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
 const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content']);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
@@ -290,6 +293,39 @@ const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
 // Commands whose arguments are search patterns, text or messages: a quoted "--watch" there is no watch mode.
 const TEXT_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'git', 'echo', 'printf', 'sed', 'awk', 'gawk',
   'ast-grep', 'sg', 'fd', 'write-output', 'write-host']);
+// Searches whose first positional (or -e value) is a pattern, not a path (checkForeignRoots).
+const SEARCH_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep']);
+// The short flags of a search that take a value (alone, or as the last letter of a group like -nm 1).
+const SEARCH_VALUE_LETTERS = { rg: 'efgtTmMCABjdrE', grep: 'efmABCdD' };
+const GREP_LONG_VALUE_FLAGS = new Set(['--regexp', '--file', '--max-count', '--after-context', '--before-context',
+  '--context', '--include', '--exclude', '--exclude-dir', '--exclude-from', '--label', '--devices', '--directories',
+  '--binary-files', '--group-separator']);
+// rg modes without a pattern: every positional is a path.
+const SEARCH_WITHOUT_PATTERN = new Set(['--files', '--type-list']);
+// Flags whose value is text (a message, a search, a title, a code pattern), never a path: the value word follows, or
+// is glued on (-mtext, --grep=text). git also takes -m as the last letter of a group (-am "text").
+const TEXT_VALUE_FLAGS = new Map([
+  ['git', { separate: new Set(['-m', '--message', '--grep', '-S', '-G', '--author', '--committer']),
+    glued: /^(?:-[a-z]*m.|--message=|--grep=|-S.|-G.|--author=|--committer=)/, group: /^-[a-z]*m$/ }],
+  ['gh', { separate: new Set(['-t', '--title', '-b', '--body', '--subject']), glued: /^(?:--title=|--body=|--subject=)/ }],
+  ['ast-grep', { separate: new Set(['-p', '--pattern', '-r', '--rewrite']), glued: /^(?:--pattern=|--rewrite=)/ }],
+  ['sg', { separate: new Set(['-p', '--pattern', '-r', '--rewrite']), glued: /^(?:--pattern=|--rewrite=)/ }],
+]);
+// Programs that run a heredoc or here-string as code: its text is searched for another client's folders.
+const CODE_INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'deno', 'bun', 'ruby', 'perl', 'php', 'pwsh',
+  'powershell', 'tsx', 'ts-node']);
+// Commands that change the working directory, and those that run in the folder of their -C value.
+const DIRECTORY_COMMANDS = new Set(['cd', 'chdir', 'set-location', 'sl', 'pushd', 'push-location']);
+const DIRECTORY_FLAG_COMMANDS = new Set(['git', 'tar', 'make']);
+const POWERSHELL_PATH_PARAMETERS = new Set(['-path', '-literalpath']);
+// The links that start a command inside an unquoted $( ) or <( ) group.
+const SUBSTITUTION_OPENERS = new Set(['$(', '<(']);
+// The links between the commands of one PowerShell expression split at its parentheses, and the longest text such a
+// chain is followed for (a path expression is short; a long chain is a script).
+const GROUP_LINKS = new Set(['(', ')']);
+const MAX_CONCATENATION = 4096;
+// How much of a word naming another client's folder the refusal quotes (a code string can be long).
+const FOREIGN_WORD_SHOWN = 120;
 // git flags whose value is the next word (a message, file, author, ...): -m "-n is blocked" is no -n.
 const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C', '-c', '--reuse-message',
   '--reedit-message', '--author', '--date', '--template', '-t', '--fixup', '--squash', '--trailer', '--cleanup']);
@@ -1112,10 +1148,10 @@ function searchRoots(name, args) {
 function isUnderTemp(target, cwd) {
   const lowered = lib.normalizeSlashes(target).toLowerCase();
   if (NULL_TARGETS.has(lowered)) return true;
-  // resolve `..` before the prefix test, so /tmp/claude/../../x does not count as temp
+  // resolve `..` before the prefix test, so /tmp/<temp name>/../../x does not count as temp
   const normalized = path.posix.normalize(lowered);
   if (TEMP_PREFIXES.some(prefix => normalized.startsWith(prefix))) return true;
-  // only the real temp folder counts (C:/..., /c/..., ~/...), never a temp/claude folder elsewhere
+  // only the real temp folder counts (C:/..., /c/..., ~/...), never a temp/<temp name> folder elsewhere
   if (lib.normalizeSlashes(toWindowsPath(normalized)).toLowerCase().startsWith(TEMP_DIR_PREFIX)) return true;
   const isRelative = !/^([a-z]:|\/|~|\$|%)/i.test(lowered);
   if (!isRelative || !cwd) return false;
@@ -1138,7 +1174,7 @@ function checkReservedName(target) {
 }
 
 // Both readings must be safe: a backslash is a path separator for Windows tools and an escape for bash,
-// where /tmp/claude/\.\./x means /tmp/claude/../x.
+// where /tmp/<temp name>/\.\./x means /tmp/<temp name>/../x.
 function checkWriteTarget(target, cwd) {
   const bashTarget = target.replace(/\\(.)/g, '$1');
   checkReservedName(target);
@@ -1628,11 +1664,11 @@ function codeStringsOf(name, argTokens) {
 function stopGitBashTmp(dialect) {
   if (dialect === 'powershell') {
     stop('a /tmp path inside the code string of node -e, python -c or pwsh -Command resolves to C:\\tmp there',
-      'a plain argument (node -e "...process.argv[1]" $env:TEMP\\claude\\x), or process.env.TEMP / os.environ["TEMP"] in the code');
+      `a plain argument (node -e "...process.argv[1]" $env:TEMP\\${lib.client.tempName}\\x), or process.env.TEMP / os.environ["TEMP"] in the code`);
   }
   stop('a Git Bash /tmp path inside the code string of node -e, python -c or pwsh -Command resolves to C:\\tmp there',
-    'a plain argument (node -e "...process.argv[1]" /tmp/claude/x; Git Bash converts it), process.env.TEMP or '
-    + 'os.environ["TEMP"] in the code, or "$(cygpath -m /tmp/claude/x)" (forward slashes; backslashes break JS and Python strings)');
+    `a plain argument (node -e "...process.argv[1]" /tmp/${lib.client.tempName}/x; Git Bash converts it), process.env.TEMP or `
+    + `os.environ["TEMP"] in the code, or "$(cygpath -m /tmp/${lib.client.tempName}/x)" (forward slashes; backslashes break JS and Python strings)`);
 }
 
 function checkCommand(name, args, context, argTokens = []) {
@@ -1742,29 +1778,36 @@ function shellDialect(shell) {
 // bash -c '...', bash -lc '...', cmd /c ..., pwsh -Command ..., "$SHELL" -c ... : the rest after a shell word and
 // its flag is a command of its own, in that shell's syntax. A variable as the command word is taken for a POSIX shell.
 function analyzeNestedShell(words, context, depth) {
-  const start = commandStart(words, null, context.dialect);
+  const nested = nestedShellCommand(words, context.dialect);
+  if (!nested) return;
+  if (nested.encoded) {
+    if (nested.commandIndex < words.length) analyzeEncodedCommand(words[nested.commandIndex], context, depth);
+    return;
+  }
+  if (nested.commandIndex < words.length) {
+    analyzeText(words.slice(nested.commandIndex).join(' '), context, depth + 1, shellDialect(nested.shell));
+  }
+}
+
+// The first shell word with a command flag: { shell, commandIndex (the first word of its command text), encoded },
+// or null.
+function nestedShellCommand(words, dialect) {
+  const start = commandStart(words, null, dialect);
   for (let shellIndex = 0; shellIndex < words.length; shellIndex++) {
     const shell = shellIndex === start && VARIABLE_WORD.test(words[shellIndex]) ? 'sh' : commandName(words[shellIndex]);
     if (!SHELL_PROGRAMS.has(shell)) continue;
     const isPowershell = shell === 'pwsh' || shell === 'powershell';
-    let flagIndex = -1;
-    let encoded = false;
     for (let index = shellIndex + 1; index < words.length; index++) {
       const powershellFlag = isPowershell ? powershellCommandFlag(words[index]) : null;
-      if (powershellFlag === 'encoded') { flagIndex = index; encoded = true; break; }
-      if (powershellFlag === 'command' || isNestedCommandFlag(shell, words[index])) { flagIndex = index; break; }
+      if (powershellFlag === 'encoded') return { shell, commandIndex: index + 1, encoded: true };
+      if (powershellFlag === 'command' || isNestedCommandFlag(shell, words[index])) {
+        // bash -c -- 'git stash': a -- ends the options, so the command is the word after it, not the -- itself.
+        const commandIndex = words[index + 1] === '--' ? index + 2 : index + 1;
+        return { shell, commandIndex, encoded: false };
+      }
     }
-    if (flagIndex < 0) continue;
-    if (encoded) {
-      if (flagIndex + 1 < words.length) analyzeEncodedCommand(words[flagIndex + 1], context, depth);
-      return;
-    }
-    // bash -c -- 'git stash': a -- ends the options, so the command is the word after it, not the -- itself.
-    let commandIndex = flagIndex + 1;
-    if (words[commandIndex] === '--') commandIndex++;
-    if (commandIndex < words.length) analyzeText(words.slice(commandIndex).join(' '), context, depth + 1, shellDialect(shell));
-    return;
   }
+  return null;
 }
 
 // A heredoc body or here-string is data, unless a shell reads it or (heredoc with unquoted delimiter) it contains
@@ -1841,14 +1884,227 @@ function isCmdNullDevice(target, dialect) {
   return dialect === 'cmd' && target.toLowerCase() === CMD_NULL_DEVICE;
 }
 
+// The pattern indexes of an rg or grep argument list: the first positional, or each -e/--regexp value (alone, glued,
+// or ending a short-flag group: -ne x). With -f/--file (the patterns come from a file, which is checked as a path) or
+// rg --files there is no pattern word.
+function searchPatternIndexes(name, args) {
+  const program = name === 'rg' ? 'rg' : 'grep';
+  const letters = SEARCH_VALUE_LETTERS[program];
+  const longValueFlags = program === 'rg' ? new Set([...RG_VALUE_FLAGS].filter(flag => flag.startsWith('--')))
+    : GREP_LONG_VALUE_FLAGS;
+  const patterns = new Set();
+  const values = new Set();
+  let explicitPattern = false;
+  for (let index = 0; index < args.length && args[index] !== '--'; index++) {
+    const arg = args[index];
+    if (SEARCH_WITHOUT_PATTERN.has(arg)) {
+      explicitPattern = true;
+    } else if (arg.startsWith('--')) {
+      const [flag, glued] = arg.split(/=(.*)/s);
+      if (flag === '--regexp' || flag === '--file') explicitPattern = true;
+      if (flag === '--regexp' && glued !== undefined) patterns.add(index);
+      if (glued !== undefined || !longValueFlags.has(flag)) continue;
+      values.add(index + 1);
+      if (flag === '--regexp') patterns.add(index + 1);
+      index++;
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      const position = [...arg].findIndex((letter, at) => at > 0 && letters.includes(letter));
+      if (position < 0) continue;
+      const letter = arg[position];
+      const glued = position < arg.length - 1;
+      if (letter === 'e' || letter === 'f') explicitPattern = true;
+      if (letter === 'e') patterns.add(glued ? index : index + 1);
+      if (glued) continue;
+      values.add(index + 1);
+      index++;
+    }
+  }
+  if (explicitPattern) return patterns;
+  let afterSeparator = false;
+  for (let index = 0; index < args.length; index++) {
+    if (!afterSeparator && args[index] === '--') {
+      afterSeparator = true;
+    } else if ((afterSeparator || !args[index].startsWith('-')) && !values.has(index)) {
+      patterns.add(index);
+      break;
+    }
+  }
+  return patterns;
+}
+
+// The script indexes of a sed argument list: each -e/--expression value, else the first positional (-f files are
+// paths and checked).
+function sedScriptIndexes(args) {
+  const scripts = new Set();
+  let explicitScript = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (/^-[a-z]*e$/i.test(arg) || arg === '--expression') {
+      explicitScript = true;
+      scripts.add(++index);
+    } else if (/^(-e.|--expression=)/.test(arg)) {
+      explicitScript = true;
+      scripts.add(index);
+    } else if (/^-[a-z]*f$/i.test(arg) || arg === '--file') {
+      explicitScript = true;
+      index++;
+    } else if (arg.startsWith('--file=')) {
+      explicitScript = true;
+    }
+  }
+  if (explicitScript) return scripts;
+  const first = args.findIndex(arg => !arg.startsWith('-'));
+  if (first >= 0) scripts.add(first);
+  return scripts;
+}
+
+// The argument indexes a program reads as text, never as a path: everything echo and printf print (but an unquoted
+// glob, which bash expands into the folder's names: echo ~/.x/*), a search pattern, a sed script, and the values of the
+// TEXT_VALUE_FLAGS (git messages and searches, gh titles and bodies, ast-grep patterns).
+function textOnlyIndexes(name, args, tokens, dialect) {
+  if (SHELL_TEXT_PRODUCERS.has(name)) {
+    const expands = index => dialect === 'posix' && !tokens[index].quoted && /[*?[]/.test(args[index]);
+    return new Set([...args.keys()].filter(index => !expands(index)));
+  }
+  if (SEARCH_COMMANDS.has(name)) return searchPatternIndexes(name, args);
+  if (name === 'sed') return sedScriptIndexes(args);
+  const indexes = new Set();
+  const flags = TEXT_VALUE_FLAGS.get(name);
+  if (!flags) return indexes;
+  args.forEach((arg, index) => {
+    if (flags.separate.has(arg) || (flags.group && flags.group.test(arg))) indexes.add(index + 1);
+    else if (flags.glued.test(arg)) indexes.add(index);
+  });
+  return indexes;
+}
+
+// The word indexes the analyzer reads again as a script of their own (bash -c '<text>', eval, Invoke-Expression,
+// heavy.mjs -- '<text>'): their commands are checked there, word by word, so their text is not checked here as one
+// word (a pattern inside bash -c 'rg -n "~/.x" src' stays a pattern).
+function nestedScriptIndexes(words, start, wrapped, dialect) {
+  const indexes = new Set();
+  const name = start < words.length ? commandName(words[start]) : null;
+  if (name === 'eval' || INVOKE_EXPRESSION_COMMANDS.has(name)) {
+    for (let index = start + 1; index < words.length; index++) indexes.add(index);
+  }
+  if (wrapped.text !== null && words[start] === wrapped.text) indexes.add(start);
+  const nested = name ? nestedShellCommand(words, dialect) : null;
+  if (nested && !nested.encoded) {
+    for (let index = nested.commandIndex; index < words.length; index++) indexes.add(index);
+  }
+  return indexes;
+}
+
+// The folders a command's relative words are resolved against: the working directories the command line may be in,
+// plus a -C <dir> of git, tar and make.
+function commandDirectories(name, args, context) {
+  const directories = [...context.pathDirectories];
+  if (!DIRECTORY_FLAG_COMMANDS.has(name)) return directories;
+  args.forEach((arg, index) => {
+    const value = arg === '-C' ? args[index + 1] : (/^--directory=(.+)$/.exec(arg) || [])[1];
+    const directory = value === undefined ? null : foreign.directoryOf(value, context.pathDirectories);
+    if (directory) directories.push(directory);
+  });
+  return directories;
+}
+
+// Join-Path's folder and child names as one path (Join-Path $HOME .x/y -> $HOME/.x/y); null for any other command.
+function joinPathText(name, args) {
+  if (name !== 'join-path') return null;
+  // positional names and the values of -Path, -ChildPath and -AdditionalChildPath, in order
+  const parts = args.filter(arg => !arg.startsWith('-'));
+  return parts.length > 1 ? parts.join('/') : null;
+}
+
+// A path PowerShell builds with + reaches the checks split at its ( and ): ([IO.Path]::GetTempPath() + 'x\y') is three
+// commands. The checked words of commands linked by ( or ) are put back together, once with the quotes of quoted
+// words restored (GetTempPath() + 'x') and once without them (GetFolderPath('UserProfile') loses its inner quotes);
+// both texts are returned once a lone + is among them, or a word ending in a comma after an opening ( (the arguments
+// of [IO.Path]::Combine; a plain list such as Get-ChildItem $HOME, .x stays separate words), none before.
+function concatenatedTexts(command, isChecked, context) {
+  const tokens = command.words.filter((token, index) => isChecked(index));
+  const previous = GROUP_LINKS.has(command.before) ? context.concatenation : null;
+  const link = previous ? command.before : '';
+  const current = {
+    quoted: (previous ? previous.quoted : '') + link
+      + tokens.map(token => (token.quoted ? `'${token.value}'` : token.value)).join(' '),
+    plain: (previous ? previous.plain : '') + link + tokens.map(token => token.value).join(' '),
+    plus: Boolean(previous && previous.plus) || tokens.some(token => token.value === '+' || (previous && token.value.endsWith(','))),
+  };
+  const continues = GROUP_LINKS.has(command.after) && current.quoted.length <= MAX_CONCATENATION;
+  context.concatenation = continues ? current : null;
+  return current.plus ? [current.quoted, current.plain] : [];
+}
+
+function refuseForeign(text) {
+  const shown = text.length > FOREIGN_WORD_SHOWN ? `${text.slice(0, FOREIGN_WORD_SHOWN)}...` : text;
+  stop(`${shown} belongs to another agent client`, foreign.ownCopyHint());
+}
+
+// Another client's folders (client.json foreignRoots) are neither read nor written: every redirect, input and word of
+// the command is checked as text (code strings included) and as a path resolved against the working directories,
+// except the text-only arguments and the words read again as a script; so is the code a heredoc or here-string feeds
+// to an interpreter.
+function checkForeignRoots(command, words, start, wrapped, context) {
+  const name = start < words.length ? commandName(words[start]) : null;
+  const args = words.slice(start + 1);
+  // what echo prints into a $( ) or <( ) becomes a word of the outer command (cat $(echo ~/.x)/y), and what it prints
+  // into a pipe the next command may read as paths (echo ~/.x | xargs cat): a path again
+  const feedsWord = SUBSTITUTION_OPENERS.has(command.before) || command.after === '|' || command.after === '|&';
+  const textOnly = name && !(feedsWord && SHELL_TEXT_PRODUCERS.has(name))
+    ? textOnlyIndexes(name, args, command.words.slice(start + 1), context.dialect) : new Set();
+  const nested = nestedScriptIndexes(words, start, wrapped, context.dialect);
+  const isChecked = index => !textOnly.has(index - start - 1) && !nested.has(index);
+  const checkedWords = words.filter((word, index) => isChecked(index));
+  const directories = commandDirectories(name, args, context);
+  const joinedPath = joinPathText(name, args);
+  const candidates = [...command.redirectTargets, ...command.inputs, ...checkedWords, ...(joinedPath ? [joinedPath] : [])];
+  const options = { dotNamesHidden: context.dialect === 'posix' };
+  for (const candidate of candidates) {
+    if (foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options)) {
+      refuseForeign(candidate);
+    }
+  }
+  for (const concatenated of concatenatedTexts(command, isChecked, context)) {
+    if (foreign.foreignRootIn(concatenated)) refuseForeign(concatenated);
+  }
+  if (!CODE_INTERPRETERS.has(name)) return;
+  for (const code of [...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings]) {
+    if (foreign.foreignRootIn(code)) refuseForeign(code);
+  }
+}
+
+// After cd, Set-Location or pushd, relative words are resolved against the new folder and the start folder (the cd
+// may have failed or run in a subshell); kept for the rest of the command line, nested shells included.
+function recordDirectoryChange(command, context) {
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words, null, context.dialect);
+  const name = start < words.length ? commandName(words[start]) : null;
+  if (!DIRECTORY_COMMANDS.has(name)) return;
+  // cmd's cd /d <dir> also changes the drive: /d is a switch, not the target (a lone cd /d is Git Bash's D: drive)
+  const allArgs = words.slice(start + 1);
+  const args = allArgs.length > 1 ? allArgs.filter(arg => arg.toLowerCase() !== '/d') : allArgs;
+  const parameter = args.findIndex(arg => POWERSHELL_PATH_PARAMETERS.has(arg.toLowerCase()));
+  const target = parameter >= 0 ? args[parameter + 1] : args.find(arg => !arg.startsWith('-'));
+  // a bare cd goes home; cd - and an unreadable target leave the folders as they are
+  if (target === undefined && args.length > 0) return;
+  const latest = context.pathDirectories.slice(-1);
+  const directory = foreign.directoryOf(target === undefined ? '' : target, latest);
+  if (!directory) return;
+  const startDirectory = context.pathDirectories[0];
+  context.pathDirectories = [...new Set([startDirectory, directory].filter(Boolean))];
+}
+
 function analyzeCommand(command, runsAsScript, context, depth) {
+  const words = command.words.map(token => token.value);
+  const wrapped = { text: null, dialect: null };
+  const start = commandStart(words, wrapped, context.dialect);
+  // first, so a write into another client's folder names that folder rather than the write
+  checkForeignRoots(command, words, start, wrapped, context);
   command.redirectTargets.filter(target => !isCmdNullDevice(target, context.dialect))
     .forEach(target => checkWriteTarget(target, context.cwd));
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
-  const words = command.words.map(token => token.value);
-  const wrapped = { text: null, dialect: null };
-  const start = commandStart(words, wrapped, context.dialect);
   if (start < words.length) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
@@ -2102,6 +2358,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     const runsAsScript = inputsRunAsScript || insideScriptGroup || feedsShellAt[index];
     analyzeCommand(command, runsAsScript, context, depth);
     recordStatementAssignments(command, context);
+    recordDirectoryChange(command, context);
     for (let close = 0; dialect === 'posix' && close < command.closesAfter && subshellProfileVariables.length > 0; close++) {
       context.profileVariables = subshellProfileVariables.pop();
     }
@@ -2154,8 +2411,11 @@ lib.main(HOOK, input => {
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
   // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder
+  // pathDirectories: every folder the command line may be in (the start folder and each cd target), for
+  // checkForeignRoots
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
-    dialect: null, depth: 0, profileVariables: new Set() };
+    dialect: null, depth: 0, profileVariables: new Set(),
+    pathDirectories: [foreign.directoryOf(path.resolve(startDirectory), [])].filter(Boolean) };
   const dialect = inputDialect(lib.field(input, 'tool_name'));
   askEntriesByCommand();
   analyzeText(command, context, 0, dialect);

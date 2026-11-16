@@ -10,6 +10,8 @@ const proc = require('./proc');
 const fsutil = require('./fsutil');
 const git = require('./git');
 const timefmt = require('./timefmt');
+// here, so boot.js turns a missing foreign.js into a refusal like any other missing module
+const foreign = require('./foreign');
 
 module.exports = {
   BUSY_ORPHANS_FILE: paths.BUSY_ORPHANS_FILE,
@@ -23,6 +25,7 @@ module.exports = {
   dirtySignatures: git.dirtySignatures,
   ensureTempDir: paths.ensureTempDir,
   field: proc.field,
+  foreign,
   formatDuration: timefmt.formatDuration,
   localIso: timefmt.localIso,
   log: proc.log,

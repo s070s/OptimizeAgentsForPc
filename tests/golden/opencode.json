@@ -6,16 +6,16 @@
       "reason": "one body for both clients: names go through Claude's Get-PluginName, which returns an id without \"@\" unchanged"
     },
     "skills/fresh-pc-setup/scripts/setup.ps1": {
-      "sha256": "c2bda01422e347439393493cd4edb7c40ff8a41f6d7c24464bc3750a2a541785",
-      "reason": "one body for both clients: the known names go through Get-PluginName, as in the Claude copy"
+      "sha256": "acb200728214494f1f32e53af187b7955733cb2d108b9a84207e2344cb27e10b",
+      "reason": "one body for both clients: the known names go through Get-PluginName, as in the Claude copy; OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "skills/optimize-performance/scripts/plan.mjs": {
-      "sha256": "e0bd6a0f7a83c935eb91a5a13f533f596aa9f99ecc6200e74a5be107ef16e65c",
-      "reason": "one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has"
+      "sha256": "deb600f9d9bf53f8d340461b37396e3f7ca58d14bc609f7851d5a3fee9a2f999",
+      "reason": "one body for both clients: the inventory lookup reads tools, plugins and mcp, whichever the inventory has; OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "AGENTS.md": {
-      "sha256": "edbb1f7fbe0b0c1d1f204000c4d61a9c28f1aa113c47a725aa1cd5fea3f89768",
-      "reason": "Settings names /workflow and the precedence of workflow files over the Settings line for ci and flow"
+      "sha256": "68c7a952a6178d69ead1c4d78259778db41d5b1f89d207af8c642ed34920a919",
+      "reason": "Settings names /workflow and the precedence of workflow files over the Settings line for ci and flow; OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "skills/fresh-pc-setup/inventory.json": {
       "sha256": "26885f491b663b2249961b005d659f46304a349772427eb44b358fbe2dbd6bbf",
@@ -94,12 +94,12 @@
       "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
     },
     "skills/windows-agent-traps/SKILL.md": {
-      "sha256": "32c6d7cfe11a9895fbcd7937b60946c7cf9595cd5feba92e74bb945edac68f6b",
-      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+      "sha256": "85dbf3719bef3b957c7f1fb7f41bb75271c7b65337f4c12a5c9810db3c05c085",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills; OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "skills/windows-dev-env/SKILL.md": {
-      "sha256": "277f26e8b702b76cbc2c6d48d35deb1416271977518a7a4a63567060bf8fe14c",
-      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+      "sha256": "436b555a322f29f1315f410600642a75636f7eedb9e75379bce3a99350ab76e1",
+      "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills; OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
     },
     "skills/wired-one-end-hunter/SKILL.md": {
       "sha256": "4cb23bc95e7bd22bf6c43371e3f1750aaba5ba0ff10e647f58cfbd0ba4bcbe49",
@@ -108,6 +108,70 @@
     "skills/worktree-item-pipeline/SKILL.md": {
       "sha256": "d713dfc60cc8a9b8a2ca1ad1840cc02926e5bc9ab988da6edfeadbf5f3eec637",
       "reason": "shorter description: the skill descriptions stay within the 8000-character budget with the new skills"
+    },
+    "opencode.json": {
+      "sha256": "c66f540f91904e9bd505dce3e958e6e1e03252b6c408e7e3c4c4f1d06555c5ac",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+    },
+    "scripts/browser-gate.mjs": {
+      "sha256": "43a5209c2d78abc521e7c1ebcf4ae0d9758afd1858495deb9b1705b4da57b533",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+    },
+    "scripts/land.mjs": {
+      "sha256": "55628ab2dcd9093eb597346d8e76f72edb6727471eb28ec15bd33d09d1fee6a9",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+    },
+    "skills/windows-dev-env/reference.md": {
+      "sha256": "bec873b4b0c1f8b0dbe10694dfe9a4880ef089e48cef570d43dc24b9cc91d138",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+    },
+    "skills/visual-safe-deploy/scripts/browser.mjs": {
+      "sha256": "ca89ffd52466d95621e3f5920241e38652b4625c549a03d5ea29b168dc9f2956",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+    },
+    "skills/web-quality-audit/scripts/browser.mjs": {
+      "sha256": "ca89ffd52466d95621e3f5920241e38652b4625c549a03d5ea29b168dc9f2956",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation), no longer Claude's %TEMP%\\claude"
+    },
+    "scripts/heavy.mjs": {
+      "sha256": "5b93c03e18203b6dc1b8e9a64a1f6d2ae15b71d2085704c53f07ffe5c4716462",
+      "reason": "OpenCode's own temp folder %TEMP%\\opencode (T7 isolation); Git Bash found through client.json gitBashEnv (AGENT_GIT_BASH_PATH, OPENCODE_GIT_BASH_PATH), never Claude's variable"
+    },
+    "skills/SKILLS-INDEX.md": {
+      "sha256": "41445a0edc5e5b909533afd6dd3409d949e51c13363b9872be2af1cb00bc8e0c",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/audit-swarm-to-fix-batches/adapters/cyberjank.md": {
+      "sha256": "b27503d784ba3390488700c1d7d3c1d25580158d0561e0f908eca8a5e51c1d63",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/licensed-asset-sourcing/adapters/cyberjank.md": {
+      "sha256": "bf6605472b9f7bfdf0ce5a646480a1464889e0a274775ed04fa6060468c4f5f3",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/program-ledger/adapters/cyberjank.md": {
+      "sha256": "c9da2358d1173b58dda3274429de0ec4855feb10217e94db2a8fb88a3301c51d",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/program-ledger/adapters/mixcraft10mcp.md": {
+      "sha256": "e43815524b12b032b2051da7327834b243f737d244963565a3a230544666c6d5",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/program-ledger/evals/evals.json": {
+      "sha256": "b16a31d2e79761341642c49372e5f0f587a29c0ce10b71db61ccc8c62166ab42",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/worktree-item-pipeline/adapters/cyberjank.md": {
+      "sha256": "cfd765a1af8b3b47474e1391cb7133286ad5be159dcadae87adea3ad700cbab7",
+      "reason": "plans and memory paths name OpenCode's own config dir, never ~/.claude (T7 isolation)"
+    },
+    "skills/parallel-helpers/evals/evals.json": {
+      "sha256": "9e9d1ff321be9147bdc724d583e05a7ff9b3693b084748f45df8d86d620f5e56",
+      "reason": "the follow-up to a helper names OpenCode's way (a new subagent in the same worktree), not Claude's SendMessage tool"
+    },
+    "plugins/guards.js": {
+      "sha256": "2809969ac6bd268852875c4c4b3000e63ec14c5d15663eeb104f37d93b2ff2fc",
+      "reason": "T7 review: the plugin also runs pre-read.js for OpenCode's read tools"
     }
   },
   "addedPaths": [
