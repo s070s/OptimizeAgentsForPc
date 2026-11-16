@@ -159,7 +159,8 @@ function Add-DisabledHookIssue($Settings) {
     if ($Settings.Contains('disableAllHooks') -and $Settings['disableAllHooks'] -eq $true) {
         $Issues.Add('settings.json has "disableAllHooks": true, so Copilot runs no hook and none of the guards in hooks/optimize-agents.json: set it to false')
     }
-    $disabledHooks = if ($Settings.Contains('disabledHooks')) { @($Settings['disabledHooks'] | Where-Object { $_ }) } else { @() }
+    $disabledHooks = @()
+    if ($Settings.Contains('disabledHooks')) { $disabledHooks = @($Settings['disabledHooks'] | Where-Object { $_ }) }
     if ($disabledHooks.Count -gt 0) {
         $Issues.Add("settings.json lists $($disabledHooks.Count) hook(s) in ""disabledHooks"": if one of them is hooks/optimize-agents.json, its guards do not run (/env in copilot lists the hooks that load); remove that entry")
     }
