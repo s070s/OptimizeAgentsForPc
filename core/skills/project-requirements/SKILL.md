@@ -1,0 +1,28 @@
+---
+name: project-requirements
+description: "Record numbered requirements (FR, NFR, BR, edge cases). Use when scoping a feature."
+---
+
+# Project requirements
+
+Turns a request into testable requirements in `.agents/project/REQUIREMENTS.md`, so tasks and reviews can point at IDs.
+
+## Gather
+- Read the request, the existing docs (README, specs, issues) and the code paths it touches (current behaviour).
+- Clarifying questions: one batch, only where the answer changes a requirement. Everything else becomes a stated assumption.
+
+## REQUIREMENTS.md
+1. **Context:** goal, users, in scope, out of scope.
+2. **Functional** - `| ID | Requirement | Source | Verification |`, IDs `FR-001`, `FR-002`, ...: one observable behaviour per row ("When X, the app shows Y").
+3. **Non-functional** - `| ID | Category | Requirement | Target | Verification |`, IDs `NFR-###`. Category: performance, security, reliability, scalability, maintainability, compatibility, observability, accessibility, usability. Target is measurable (number and unit, or a named standard such as WCAG 2.2 AA); no target yet → open question.
+4. **Business rules** - `| ID | Rule | Source | Verification |`, IDs `BR-###`: domain rules that must always hold.
+5. **Edge cases** - `| ID | Case | Expected behaviour | Guards | Verification |`, IDs `EC-###`; Guards names the FR it protects. Walk through: empty and missing input, limits (0, 1, max, max + 1), invalid input, duplicates, concurrency, dates and time zones, timeouts and offline, permissions, non-ASCII text and paths with spaces.
+6. **Assumptions** (`A-###`) and **Open questions** (`Q-###`: the question, why it matters, who answers).
+
+Verification methods: `unit_test`, `integration_test`, `e2e_test`, `benchmark`, `security_scan`, `source_inspection`, `manual_verification`.
+
+## Rules
+- Source column: the owner (with date), a doc path, or `path:line` in the code.
+- Requirements are atomic and testable: no "fast" or "easy" without a target.
+- IDs are never reused or renumbered. A dropped requirement keeps its row, marked `dropped: <reason>`.
+- Skill project-tasks turns these IDs into task files.
