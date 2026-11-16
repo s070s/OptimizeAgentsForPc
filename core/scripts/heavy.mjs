@@ -1,6 +1,6 @@
 // Runs one CPU-heavy job (build, test suite, browser, benchmark) the way the rules ask, with no reasoning needed:
 // waits for a free heavy slot and a calm PC, runs at below-normal priority, writes the full output to a log in
-// <temp>/claude/logs and prints only a short summary. Usage:
+// <temp>/{{agents:temp-name}}/logs and prints only a short summary. Usage:
 //   node {{agents:config-dir}}/scripts/heavy.mjs [--pwsh] -- <command>
 // --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
 // slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
@@ -251,7 +251,8 @@ async function takeSlot(lockPath, limits) {
 function shellFor(usePwsh, command, gitBash) {
   if (usePwsh) return { program: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', command] };
   // a bare `bash` can resolve to WSL's bash.exe in System32, so prefer a known Git Bash path
-  const candidates = [gitBash, {{agents:git-bash-env}}, DEFAULT_GIT_BASH];
+  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
+  const candidates = [gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
   const bash = candidates.find(candidate => candidate && fs.existsSync(candidate)) || 'bash';
   return { program: bash, args: ['-c', command] };
 }

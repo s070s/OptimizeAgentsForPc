@@ -1,6 +1,6 @@
 // Checks opencode/hooks/cc/stop.js against temp git repos and transcripts. Everything lives in
-// <tmp>/claude/test-<random>: the hook gets TEMP/TMP (session start and snapshot files) and OPENCODE_GUARDS_CONFIG_DIR
-// (wip memory) pointing there, so the real OpenCode config dir and %TEMP%\claude are never touched.
+// <tmp>/opencode/test-<random>: the hook gets TEMP/TMP (session start and snapshot files) and OPENCODE_GUARDS_CONFIG_DIR
+// (wip memory) pointing there, so the real OpenCode config dir and %TEMP%\opencode are never touched.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -22,10 +22,10 @@ let tempDir;
 let configDir;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   tempDir = path.join(testDir, 'tmp');
   configDir = path.join(testDir, 'config');
-  fs.mkdirSync(path.join(tempDir, 'claude'), { recursive: true });
+  fs.mkdirSync(path.join(tempDir, 'opencode'), { recursive: true });
   fs.mkdirSync(configDir, { recursive: true });
 });
 
@@ -61,7 +61,7 @@ function writeTranscript(name, assistantText, extraEntries = []) {
 }
 
 function sessionFile(sessionId, extension) {
-  return path.join(tempDir, 'claude', `session-${sessionId}.${extension}`);
+  return path.join(tempDir, 'opencode', `session-${sessionId}.${extension}`);
 }
 
 function writeSnapshot(sessionId, repo) {

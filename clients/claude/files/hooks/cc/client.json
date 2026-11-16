@@ -15,7 +15,7 @@
     "Claude-Session:",
     "claude\\.ai\\/code\\/session"
   ],
-  "gitBashEnv": ["CLAUDE_CODE_GIT_BASH_PATH"],
+  "gitBashEnv": ["AGENT_GIT_BASH_PATH", "CLAUDE_CODE_GIT_BASH_PATH"],
   "hookBudgetsMs": {
     "session-start.js": 20000,
     "sweep.js --report": 30000,
@@ -36,5 +36,8 @@
     "use": ".claude/launch.json or preview tools"
   },
   "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
-  "foreignRoots": []
+  "foreignRoots": [
+    "~/.config/opencode", "$XDG_CONFIG_HOME/opencode", "~/.copilot", "$COPILOT_HOME", "~/.codex", "$CODEX_HOME",
+    "~/.agents/skills", "<temp>/opencode", "<temp>/copilot", "<temp>/codex"
+  ]
 }

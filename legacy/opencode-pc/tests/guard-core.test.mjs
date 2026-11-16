@@ -2,7 +2,7 @@
 // guard scripts of hooks/cc/ and what comes back. The hooks get a fake plugin context with the shape OpenCode 2 passes
 // (location, tool, permission, shell, session, event; probed against OpenCode 2.0.29, docs/OPENCODE-FACTS.md). The
 // scripts run for real, in a scratch config dir that holds a copy of hooks/ and env.json, with TEMP/TMP, the sweep (dry,
-// no child) and a temp git repo all inside <tmp>/claude/test-<random>, so the real OpenCode config dir, %TEMP%\claude
+// no child) and a temp git repo all inside <tmp>/opencode/test-<random>, so the real OpenCode config dir, %TEMP%\opencode
 // and every real process stay untouched.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fillPlaceholders, loadCases, placeholderValues } from '../../../tests/core/pre-bash-cases.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_DIR = path.join(REPO_DIR, 'opencode');
@@ -21,18 +22,18 @@ const TS_SILENCER = '// @ts-' + 'ignore';
 const FOCUSED_TEST = 'it.' + 'only("x", () => {})';
 const LINT_SILENCER = '// eslint-' + 'disable-next-line';
 
-const testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+const testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
 const configDir = path.join(testDir, 'config');
 const tempDir = path.join(testDir, 'tmp');
 const projectDir = path.join(testDir, 'project');
-fs.mkdirSync(path.join(tempDir, 'claude'), { recursive: true });
+fs.mkdirSync(path.join(tempDir, 'opencode'), { recursive: true });
 fs.mkdirSync(configDir, { recursive: true });
 fs.mkdirSync(projectDir, { recursive: true });
 fs.cpSync(path.join(SOURCE_DIR, 'hooks'), path.join(configDir, 'hooks'), { recursive: true });
 fs.copyFileSync(path.join(SOURCE_DIR, 'env.json'), path.join(configDir, 'env.json'));
 fs.copyFileSync(path.join(SOURCE_DIR, 'opencode.json'), path.join(configDir, 'opencode.json'));
 // the child scripts and the module itself read TEMP at start: set it before the module is imported
-Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, CLAUDE_SWEEP_DRY: '1', CLAUDE_SWEEP_NO_CHILD: '1' });
+Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1' });
 const core = await import(pathToFileURL(path.join(configDir, 'hooks', 'guard-core.mjs')).href);
 const plugin = await import(pathToFileURL(path.join(SOURCE_DIR, 'plugins', 'guards.js')).href);
 
@@ -203,8 +204,11 @@ test('the plan agent gets the plan-mode refusal for ask-first commands; other ag
 // OpenCode 2 lets the plugin raise a call's permission to "ask", so every form pre-bash asks about gets the dialog: the
 // wrapped forms (bash -c, xargs, env prefixes) that no pattern of opencode.json can see through included.
 test('every ask case of pre-bash.cases.json becomes OpenCode\'s permission dialog, never a silent run', async () => {
-  const cases = JSON.parse(fs.readFileSync(path.join(REPO_DIR, '..', '..', 'tests', 'core', 'pre-bash.cases.json'), 'utf8'))
-    .filter(testCase => testCase.expect === 'ask' && !testCase.cwd && !/@@[A-Z_]+@@/.test(testCase.command));
+  const values = placeholderValues(SOURCE_DIR, REPO_DIR);
+  const cases = loadCases()
+    .filter(testCase => testCase.expect === 'ask' && !testCase.cwd)
+    .map(testCase => ({ ...testCase, command: fillPlaceholders(testCase.command, values) }))
+    .filter(testCase => testCase.command !== null);
   assert.ok(cases.length >= 30, `${cases.length} ask cases`);
   const guards = await newGuards();
   try {
@@ -352,7 +356,7 @@ test('a finished turn with uncommitted work since the session started gets one f
     // the turn that answers the follow-up is the stop_hook_active run: no second message
     await finishTurn(guards, 'idle-session', 'Still here.');
     assert.equal(guards.ctx.synthetic.length, 1);
-    assert.deepEqual(fs.readdirSync(path.join(tempDir, 'claude')).filter(name => name.startsWith('opencode-transcript-')), []);
+    assert.deepEqual(fs.readdirSync(path.join(tempDir, 'opencode')).filter(name => name.startsWith('opencode-transcript-')), []);
   } finally {
     fs.rmSync(path.join(projectDir, 'new-work.txt'), { force: true });
   }

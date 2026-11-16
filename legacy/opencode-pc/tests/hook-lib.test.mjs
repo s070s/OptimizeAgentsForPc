@@ -76,7 +76,7 @@ function withBusyRename(failures, action) {
 }
 
 test('writeFileAtomic retries a rename the target briefly refuses and leaves no temp file either way', () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-atomic-'));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-atomic-'));
   try {
     const file = path.join(folder, 'queue.json');
     withBusyRename(2, () => lib.writeFileAtomic(file, 'saved'));
@@ -92,9 +92,9 @@ test('writeFileAtomic retries a rename the target briefly refuses and leaves no 
 const HOOKS_DIR = path.dirname(LIB);
 const loadModule = createRequire(import.meta.url);
 
-// A copy of the hooks folder in <tmp>/claude/test-<random>, handed to `check` and removed afterwards.
+// A copy of the hooks folder in <tmp>/opencode/test-<random>, handed to `check` and removed afterwards.
 function withHooksCopy(check) {
-  const folder = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  const folder = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   fs.cpSync(HOOKS_DIR, folder, { recursive: true });
   try {
     return check(folder);
@@ -143,6 +143,8 @@ const CLIENT_FIELD_BREAKS = [
   ['attributionPatterns[0]', client => { client.attributionPatterns[0] = 1; }],
   ['attributionPatterns[1]', client => { client.attributionPatterns[1] = '(unclosed'; }],
   ['gitBashEnv[0]', client => { client.gitBashEnv[0] = null; }],
+  ['foreignRoots[0]', client => { client.foreignRoots[0] = 'relative/folder'; }],
+  ['foreignRoots[1]', client => { client.foreignRoots[1] = '~/'; }],
   ['configDirDefault[0]', client => { client.configDirDefault[0] = ''; }],
   ['configDirDefault', client => { client.configDirDefault = []; }],
   ['configDirDefault', client => { client.configDirDefault = ['$UNSET_VARIABLE/x']; }],

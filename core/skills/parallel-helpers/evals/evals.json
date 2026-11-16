@@ -31,11 +31,11 @@
   {
    "id": 3,
    "prompt": "Two helpers are done but the merge of the second has 40 conflicting lines in the ui-text catalogue.",
-   "expected_output": "Aborts the merge, asks that helper (SendMessage) to merge main into its branch keeping both sides, reruns the chain, then merges --no-ff again.",
+   "expected_output": "Aborts the merge, asks that helper ({{agents:helper-message-tool}}) to merge main into its branch keeping both sides, reruns the chain, then merges --no-ff again.",
    "files": [],
    "assertions": [
     "Aborts the conflicted merge instead of hand-resolving 40 lines",
-    "Sends the helper (SendMessage) to merge main into its branch keeping both sides",
+    "Sends the helper ({{agents:helper-message-tool}}) to merge main into its branch keeping both sides",
     "The check chain is rerun before the merge is completed",
     "Merges the helper branch again with --no-ff",
     "Keeps both sides' keys (no lost entries)"

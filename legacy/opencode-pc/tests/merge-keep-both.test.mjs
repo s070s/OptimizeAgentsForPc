@@ -1,5 +1,5 @@
 // Checks opencode/scripts/merge-keep-both.mjs: diff3 conflict blocks of append-only files are resolved by keeping both
-// sides; anything else is refused and the file stays byte for byte as it was. Files live in <tmp>/claude/test-<random>.
+// sides; anything else is refused and the file stays byte for byte as it was. Files live in <tmp>/opencode/test-<random>.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -19,7 +19,7 @@ const BOM = '﻿';
 let testDir;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(testDir, { recursive: true });
 });
 

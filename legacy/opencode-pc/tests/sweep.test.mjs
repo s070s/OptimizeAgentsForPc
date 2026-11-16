@@ -1,7 +1,7 @@
 // Checks which processes opencode/hooks/cc/sweep.js stops or reports, the prompt notice of user-prompt-submit.js,
-// and the throttle of the sweep's --quick mode. It runs dry (CLAUDE_SWEEP_DRY) on a fixed Windows process list
-// (CLAUDE_SWEEP_STATE_FILE) and Git Bash process table (CLAUDE_SWEEP_MSYS_FILE) with TEMP in
-// <tmp>/claude/test-<random>, so no real process is stopped and the real %TEMP%\claude is never touched.
+// and the throttle of the sweep's --quick mode. It runs dry (AGENT_SWEEP_DRY) on a fixed Windows process list
+// (AGENT_SWEEP_STATE_FILE) and Git Bash process table (AGENT_SWEEP_MSYS_FILE) with TEMP in
+// <tmp>/opencode/test-<random>, so no real process is stopped and the real %TEMP%\opencode is never touched.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -27,8 +27,8 @@ let stateFile;
 let msysFile;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
-  fs.mkdirSync(path.join(testDir, 'claude'), { recursive: true });
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
+  fs.mkdirSync(path.join(testDir, 'opencode'), { recursive: true });
   stateFile = path.join(testDir, 'state.json');
   msysFile = path.join(testDir, 'msys.txt');
 });
@@ -37,8 +37,8 @@ after(() => {
   fs.rmSync(testDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
 });
 
-function claudeFile(name) {
-  return path.join(testDir, 'claude', name);
+function clientTempFile(name) {
+  return path.join(testDir, 'opencode', name);
 }
 
 function testEnvironment() {
@@ -46,10 +46,10 @@ function testEnvironment() {
     ...process.env,
     TEMP: testDir,
     TMP: testDir,
-    CLAUDE_SWEEP_DRY: '1',
-    CLAUDE_SWEEP_NO_CHILD: '1',
-    CLAUDE_SWEEP_STATE_FILE: stateFile,
-    CLAUDE_SWEEP_MSYS_FILE: msysFile,
+    AGENT_SWEEP_DRY: '1',
+    AGENT_SWEEP_NO_CHILD: '1',
+    AGENT_SWEEP_STATE_FILE: stateFile,
+    AGENT_SWEEP_MSYS_FILE: msysFile,
   };
 }
 
@@ -79,8 +79,8 @@ function stoppedIds(stdout) {
 }
 
 function resetReports() {
-  fs.rmSync(claudeFile('busy-orphans.json'), { force: true });
-  fs.rmSync(claudeFile('busy-orphans.seen'), { force: true });
+  fs.rmSync(clientTempFile('busy-orphans.json'), { force: true });
+  fs.rmSync(clientTempFile('busy-orphans.seen'), { force: true });
 }
 
 test('sweep: stops an orphaned Git find.exe, never Windows\' own or another find, nor one with a live parent', () => {
@@ -109,14 +109,14 @@ test('sweep: stops an orphaned lighthouse of this tooling (browser-profiles), on
   const lighthouse = 'node C:\\x\\node_modules\\lighthouse\\cli\\index.js https://a.test';
   writeState([
     processInfo(601, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
-    processInfo(602, 601, 'chrome.exe', MINUTE_MS, { c: 'chrome.exe --user-data-dir=C:\\t\\claude\\browser-profiles\\lighthouse.1 --remote-debugging-port=9222' }),
-    processInfo(603, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=C:/t/claude/browser-profiles/lh` }),
+    processInfo(602, 601, 'chrome.exe', MINUTE_MS, { c: 'chrome.exe --user-data-dir=C:\\t\\opencode\\browser-profiles\\lighthouse.1 --remote-debugging-port=9222' }),
+    processInfo(603, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `${lighthouse} --chrome-flags=--user-data-dir=C:/t/opencode/browser-profiles/lh` }),
     processInfo(604, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: lighthouse }),
   ]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(stoppedIds(result.stdout), [601, 603]);
-  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8'));
   assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [604]);
 });
 
@@ -167,7 +167,7 @@ test('sweep: judges Git Bash programs by Git Bash\'s table, not by their exited 
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(stoppedIds(result.stdout), [403, 406, 407, 409, 410]);
-  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8'));
   assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [414]);
 });
 
@@ -214,16 +214,16 @@ test('sweep: stops busy Git tools a killed shell left behind, reports other busy
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(stoppedIds(result.stdout), [201, 212, 216]);
-  const queued = JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8'));
+  const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8'));
   assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [202, 203, 204, 205, 210, 211, 214]);
 
   runHook(SWEEP, ['--orphans']);
-  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 7, 'a second run queues nothing new');
+  assert.equal(JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8')).length, 7, 'a second run queues nothing new');
 
   const prompt = runHook(USER_PROMPT_SUBMIT, []);
   assert.equal(prompt.status, 0, prompt.stderr);
   assert.match(prompt.stdout, /busy orphaned processes left running .*204 game\.exe \d+ % of a core/);
-  assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')), 'the prompt hook shows the queue once');
+  assert.ok(!fs.existsSync(clientTempFile('busy-orphans.json')), 'the prompt hook shows the queue once');
 });
 
 test('sweep: the session-start line names busy orphans instead of queueing them', () => {
@@ -233,7 +233,7 @@ test('sweep: the session-start line names busy orphans instead of queueing them'
   const result = runHook(SWEEP, ['--report']);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^load: .*\| busy orphaned processes left running .*204 game\.exe/);
-  assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')));
+  assert.ok(!fs.existsSync(clientTempFile('busy-orphans.json')));
 });
 
 test('sweep: hooks.log names a busy orphan by its path with secrets in its command line masked', () => {
@@ -250,7 +250,7 @@ test('sweep: hooks.log names a busy orphan by its path with secrets in its comma
   ]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
-  const logLines = fs.readFileSync(claudeFile('hooks.log'), 'utf8').split('\n');
+  const logLines = fs.readFileSync(clientTempFile('hooks.log'), 'utf8').split('\n');
   const logLine = logLines.filter(line => line.includes('204 tool.exe')).pop();
   const otherLine = logLines.filter(line => line.includes('205 other.exe')).pop();
   assert.match(logLine, /C:\\Tools\\tool\.exe/);
@@ -265,64 +265,64 @@ test('sweep: hooks.log names a busy orphan by its path with secrets in its comma
 test('sweep: replaces the busy-orphan files instead of rewriting them in place, so a reader never sees half a file', () => {
   resetReports();
   const age = 5 * MINUTE_MS;
-  fs.writeFileSync(claudeFile('busy-orphans.seen'), 'old');
-  fs.writeFileSync(claudeFile('busy-orphans.json'), '["old"]');
+  fs.writeFileSync(clientTempFile('busy-orphans.seen'), 'old');
+  fs.writeFileSync(clientTempFile('busy-orphans.json'), '["old"]');
   // a hard link keeps the old file's content once the name points at a new file; an in-place write changes both
-  const seenLink = claudeFile('seen.link');
-  const queueLink = claudeFile('queue.link');
+  const seenLink = clientTempFile('seen.link');
+  const queueLink = clientTempFile('queue.link');
   for (const link of [seenLink, queueLink]) fs.rmSync(link, { force: true });
-  fs.linkSync(claudeFile('busy-orphans.seen'), seenLink);
-  fs.linkSync(claudeFile('busy-orphans.json'), queueLink);
+  fs.linkSync(clientTempFile('busy-orphans.seen'), seenLink);
+  fs.linkSync(clientTempFile('busy-orphans.json'), queueLink);
   writeState([processInfo(204, MISSING_PARENT, 'game.exe', age, { p: 'C:\\Games\\game.exe', ...busyFor(age) })]);
   const result = runHook(SWEEP, ['--orphans']);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(fs.readFileSync(claudeFile('busy-orphans.seen'), 'utf8'), /^204:/);
+  assert.match(fs.readFileSync(clientTempFile('busy-orphans.seen'), 'utf8'), /^204:/);
   assert.equal(fs.readFileSync(seenLink, 'utf8'), 'old');
-  assert.equal(JSON.parse(fs.readFileSync(claudeFile('busy-orphans.json'), 'utf8')).length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8')).length, 2);
   assert.equal(fs.readFileSync(queueLink, 'utf8'), '["old"]');
-  assert.deepEqual(fs.readdirSync(path.join(testDir, 'claude')).filter(name => name.endsWith('.tmp')), []);
+  assert.deepEqual(fs.readdirSync(path.join(testDir, 'opencode')).filter(name => name.endsWith('.tmp')), []);
 });
 
 test('sweep: the 7-day cleanup keeps the files of a session that is still in use', () => {
   const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
   const names = ['session-live.start', 'session-live.snapshot', 'session-gone.start', 'session-gone.snapshot'];
   for (const name of names) {
-    fs.writeFileSync(claudeFile(name), name.endsWith('.start') ? '1700000000' : '{}');
-    fs.utimesSync(claudeFile(name), eightDaysAgo, eightDaysAgo);
+    fs.writeFileSync(clientTempFile(name), name.endsWith('.start') ? '1700000000' : '{}');
+    fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
   }
   writeState([]);
   const prompt = runHook(USER_PROMPT_SUBMIT, [], { session_id: 'live' });
   assert.equal(prompt.status, 0, prompt.stderr);
   const end = runHook(SWEEP, []);
   assert.equal(end.status, 0, end.stderr);
-  assert.deepEqual(names.map(name => fs.existsSync(claudeFile(name))), [true, true, false, false]);
-  assert.equal(fs.readFileSync(claudeFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
+  assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, true, false, false]);
+  assert.equal(fs.readFileSync(clientTempFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
 });
 
 test('sweep: the 7-day cleanup deletes the temp files a killed save of the busy-orphan files left, not those files', () => {
   const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
   const leftovers = ['busy-orphans.json.123.tmp', 'busy-orphans.seen.456.tmp'];
   for (const name of [...leftovers, 'busy-orphans.json']) {
-    fs.writeFileSync(claudeFile(name), '[]');
-    fs.utimesSync(claudeFile(name), eightDaysAgo, eightDaysAgo);
+    fs.writeFileSync(clientTempFile(name), '[]');
+    fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
   }
   writeState([]);
   const end = runHook(SWEEP, []);
   assert.equal(end.status, 0, end.stderr);
-  assert.deepEqual(leftovers.map(name => fs.existsSync(claudeFile(name))), [false, false]);
-  assert.ok(fs.existsSync(claudeFile('busy-orphans.json')));
+  assert.deepEqual(leftovers.map(name => fs.existsSync(clientTempFile(name))), [false, false]);
+  assert.ok(fs.existsSync(clientTempFile('busy-orphans.json')));
 });
 
 test('prompt: a queue too old to show is dropped, and its processes can be reported again', () => {
-  fs.writeFileSync(claudeFile('busy-orphans.json'), JSON.stringify(['204 game.exe 90 % of a core (C:\\Games\\game.exe)']));
-  fs.writeFileSync(claudeFile('busy-orphans.seen'), '204:1');
+  fs.writeFileSync(clientTempFile('busy-orphans.json'), JSON.stringify(['204 game.exe 90 % of a core (C:\\Games\\game.exe)']));
+  fs.writeFileSync(clientTempFile('busy-orphans.seen'), '204:1');
   const twoHoursAgo = new Date(Date.now() - 120 * MINUTE_MS);
-  fs.utimesSync(claudeFile('busy-orphans.json'), twoHoursAgo, twoHoursAgo);
+  fs.utimesSync(clientTempFile('busy-orphans.json'), twoHoursAgo, twoHoursAgo);
   const prompt = runHook(USER_PROMPT_SUBMIT, []);
   assert.equal(prompt.status, 0, prompt.stderr);
   assert.doesNotMatch(prompt.stdout, /busy orphaned/);
-  assert.ok(!fs.existsSync(claudeFile('busy-orphans.json')));
-  assert.ok(!fs.existsSync(claudeFile('busy-orphans.seen')));
+  assert.ok(!fs.existsSync(clientTempFile('busy-orphans.json')));
+  assert.ok(!fs.existsSync(clientTempFile('busy-orphans.seen')));
 });
 
 function startTime(pid) {
@@ -342,7 +342,7 @@ test('sweep: stops a real target only while its start time still matches (a reus
       processInfo(kept.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(kept.pid) - 5000 }),
       processInfo(stopped.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(stopped.pid) }),
     ]);
-    const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), CLAUDE_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
     assert.equal(result.status, 0, result.stderr);
     // ping would end by itself only after about 30 s
     const ended = await Promise.race([stoppedDone.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), STOP_WAIT_MS))]);
@@ -357,7 +357,7 @@ test('sweep: stops a real target only while its start time still matches (a reus
 
 test('sweep: --quick starts at most one run per interval', () => {
   writeState([]);
-  const marker = claudeFile('sweep.last');
+  const marker = clientTempFile('sweep.last');
   fs.rmSync(marker, { force: true });
   const first = runHook(SWEEP, ['--quick']);
   assert.equal(first.status, 0, first.stderr);

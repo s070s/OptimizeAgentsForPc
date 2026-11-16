@@ -32,7 +32,7 @@ const SKIPPED_FOLDERS = new Set([
 const LOCAL_BIN_FOLDERS = [path.join('node_modules', '.bin'), path.join('.venv', 'Scripts'), path.join('.venv', 'bin')];
 const UNITY_HUB_EDITORS = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Unity', 'Hub', 'Editor');
 // <temp> in commands: the perf output folder, with forward slashes so the same path works in pwsh and Git Bash.
-const PERF_DIR = path.join(os.tmpdir(), 'claude', 'perf').split(path.sep).join('/');
+const PERF_DIR = path.join(os.tmpdir(), '{{agents:temp-name}}', 'perf').split(path.sep).join('/');
 // The Microsoft Store's python.exe and python3.exe aliases point here when no Python is installed.
 const PYTHON_STORE_STUB = 'appinstallerpythonredirector.exe';
 

@@ -83,7 +83,7 @@ function heavySlotsText() {
 
 function readSystemState() {
   // tests pass a fixed process list instead of this PC's
-  if (process.env.CLAUDE_SWEEP_STATE_FILE) return JSON.parse(fs.readFileSync(process.env.CLAUDE_SWEEP_STATE_FILE, 'utf8'));
+  if (process.env.AGENT_SWEEP_STATE_FILE) return JSON.parse(fs.readFileSync(process.env.AGENT_SWEEP_STATE_FILE, 'utf8'));
   for (const shell of ['pwsh', 'powershell.exe']) {
     const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', PROCESS_QUERY], { timeout: QUERY_TIMEOUT_MS });
     if (result.status === 0 && result.stdout.trim() !== '') return JSON.parse(result.stdout);
@@ -116,7 +116,7 @@ function parseMsysTable(text) {
 
 // null when it cannot be read; then no Git Bash program counts as orphaned.
 function readMsysTable() {
-  if (process.env.CLAUDE_SWEEP_MSYS_FILE) return parseMsysTable(fs.readFileSync(process.env.CLAUDE_SWEEP_MSYS_FILE, 'utf8'));
+  if (process.env.AGENT_SWEEP_MSYS_FILE) return parseMsysTable(fs.readFileSync(process.env.AGENT_SWEEP_MSYS_FILE, 'utf8'));
   const bash = gitBashPath();
   if (!bash) return null;
   const result = lib.run(bash, ['--noprofile', '--norc', '-c', MSYS_TABLE_SCRIPT], { timeout: QUERY_TIMEOUT_MS });
@@ -388,7 +388,7 @@ function stopStaleProcesses(processes, dryRun) {
 }
 
 function profileFolders() {
-  const profileRoot = process.env.CLAUDE_SWEEP_ROOT || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
+  const profileRoot = process.env.AGENT_SWEEP_ROOT || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
   const folders = [];
   const addChildren = (root, filter) => {
     try {
@@ -425,7 +425,7 @@ function deleteOldFiles(folder, pattern, label) {
 
 // Session start/snapshot files and the logs of scripts/heavy.mjs.
 function deleteOldSessionFiles() {
-  deleteOldFiles(process.env.CLAUDE_SWEEP_SESSION_DIR || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
+  deleteOldFiles(process.env.AGENT_SWEEP_SESSION_DIR || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
   deleteOldFiles(path.join(lib.TEMP_DIR, 'logs'), HEAVY_LOG_PATTERN, 'heavy log');
 }
 
@@ -496,7 +496,7 @@ function busyText(reports) {
 function startQuickSweep() {
   if (!claimQuickRun()) return;
   // tests check the throttle without a detached run that could outlive their temp folder
-  if (process.env.CLAUDE_SWEEP_NO_CHILD === '1') return;
+  if (process.env.AGENT_SWEEP_NO_CHILD === '1') return;
   const child = childProcess.spawn(process.execPath, [__filename, '--orphans'], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
 }
@@ -517,7 +517,7 @@ lib.main(HOOK, () => {
   let profiles = { deleted: 0, locked: 0 };
   // without a process list nothing is provably orphaned or unused: do nothing
   if (processes) {
-    swept = stopStaleProcesses(processes, process.env.CLAUDE_SWEEP_DRY === '1');
+    swept = stopStaleProcesses(processes, process.env.AGENT_SWEEP_DRY === '1');
     if (!orphansOnly) profiles = deleteStaleProfiles(processes, deadline);
   }
   if (!report) {

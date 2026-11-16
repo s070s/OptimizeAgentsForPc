@@ -1,6 +1,6 @@
 // Checks which processes claude/hooks/cc/sweep.js stops or reports, the prompt notice of user-prompt-submit.js,
-// and the throttle of the sweep's --quick mode. It runs dry (CLAUDE_SWEEP_DRY) on a fixed Windows process list
-// (CLAUDE_SWEEP_STATE_FILE) and Git Bash process table (CLAUDE_SWEEP_MSYS_FILE) with TEMP in
+// and the throttle of the sweep's --quick mode. It runs dry (AGENT_SWEEP_DRY) on a fixed Windows process list
+// (AGENT_SWEEP_STATE_FILE) and Git Bash process table (AGENT_SWEEP_MSYS_FILE) with TEMP in
 // <tmp>/claude/test-<random>, so no real process is stopped and the real %TEMP%\claude is never touched.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,10 +46,10 @@ function testEnvironment() {
     ...process.env,
     TEMP: testDir,
     TMP: testDir,
-    CLAUDE_SWEEP_DRY: '1',
-    CLAUDE_SWEEP_NO_CHILD: '1',
-    CLAUDE_SWEEP_STATE_FILE: stateFile,
-    CLAUDE_SWEEP_MSYS_FILE: msysFile,
+    AGENT_SWEEP_DRY: '1',
+    AGENT_SWEEP_NO_CHILD: '1',
+    AGENT_SWEEP_STATE_FILE: stateFile,
+    AGENT_SWEEP_MSYS_FILE: msysFile,
   };
 }
 
@@ -342,7 +342,7 @@ test('sweep: stops a real target only while its start time still matches (a reus
       processInfo(kept.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(kept.pid) - 5000 }),
       processInfo(stopped.pid, MISSING_PARENT, 'node.exe', 0, { ...mcpHelper, t: startTime(stopped.pid) }),
     ]);
-    const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), CLAUDE_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
     assert.equal(result.status, 0, result.stderr);
     // ping would end by itself only after about 30 s
     const ended = await Promise.race([stoppedDone.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), STOP_WAIT_MS))]);

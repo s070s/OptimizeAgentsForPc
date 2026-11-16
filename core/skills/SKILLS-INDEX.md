@@ -31,7 +31,7 @@ Memory dir = `{{agents:config-dir}}/projects/<project-folder-slug>/memory/`{{age
 | flake-triage | `feedback_diraccess_order_is_platform_dependent.md`, `feedback_tests_that_depend_on_the_bug.md` | `reference_cyberjank_headless_tests.md` (flake know-how), `reference_cyberjank_debugging_catalog_map.md` ("method not in the docs"), `feedback_los_self_occlusion.md` (why it reads as flaky) |
 | wired-one-end-hunter | `feedback_arming_dead_systems_checklist.md` | keep `project_cyberjank_enemy_hacking.md`, `project_cyberjank_interactables.md`, `project_cyberjank_identity_loadout_2026-09-04.md` as worked examples |
 | gate-and-ci-verdict | - | `reference_cyberjank_headless_tests.md` (verdict + CI traps), `reference_cyberjank_windows_traps.md` (gh api bullet), `project_cyberjank_gd_skills_merge_2026-09-28.md` (inverted-verdict trap) |
-| licensed-asset-sourcing | - | `project_cyberjank_program_state.md` (CC0 owner decisions); `~/.claude/plans/cyberjank-f7-sourcing.md` stays as the CyberJank research record |
+| licensed-asset-sourcing | - | `project_cyberjank_program_state.md` (CC0 owner decisions); `{{agents:config-dir}}/plans/cyberjank-f7-sourcing.md` stays as the CyberJank research record |
 | windows-agent-traps | `reference_cyberjank_windows_traps.md`, `feedback_gitignored_dirs_need_plain_grep.md` | - |
 
 Repo docs stay authoritative for CyberJank specifics and are referenced by the adapters, not copied: `docs/engineering_debugging.md` (section 1.14, BC catalog, section 7), `docs/engineering_things-to-avoid.md`, `docs/project_setup.md` (gate G1-G6). gd-test-flakiness remains the CJ_STALL recipe skill; flake-triage calls it.

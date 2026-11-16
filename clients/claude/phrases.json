@@ -1,6 +1,7 @@
 {
   "temp": "$env:TEMP\\claude",
   "temp-git-bash": "/tmp/claude",
+  "temp-name": "claude",
   "project-profile": "`.claude/project-profile.md`",
   "skills-dir": "$HOME/.claude/skills",
   "config-dir-home": "$HOME/.claude",
@@ -8,7 +9,6 @@
   "instruction-file": "CLAUDE.md",
   "pre-bash-hook": "pre-bash hook",
   "sweep-hook": "sweep hook",
-  "git-bash-env": "process.env.CLAUDE_CODE_GIT_BASH_PATH",
   "agent-implementer-frontmatter": [
     "name: implementer",
     "description: \"Sonnet+medium: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews.\"",
@@ -112,6 +112,7 @@
     "   artifact page (Artifact tool; load the artifact-design skill first: it comes from the Claude app, not this repo) and keep a copy in the plan folder; the chat",
     "   message gives the link plus the top 3 items. Before publishing, remove account IDs, emails, phone numbers, keys,"
   ],
+  "helper-message-tool": "SendMessage",
   "helper-follow-up": "SendMessages the helper",
   "parallel-helpers-1": "Agent tool, `run_in_background` default",
   "parallel-helpers-2": "Do not pass the Agent tool's `isolation: \"worktree\"`: it creates",

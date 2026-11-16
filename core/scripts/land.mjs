@@ -210,7 +210,7 @@ function removeStaleLock(lockDir) {
 
 function acquireLock(repo) {
   const key = crypto.createHash('sha1').update(path.resolve(repo).toLowerCase()).digest('hex').slice(0, 12);
-  const lockDir = path.join(os.tmpdir(), 'claude', `land-${key}.lock`);
+  const lockDir = path.join(os.tmpdir(), '{{agents:temp-name}}', `land-${key}.lock`);
   fs.mkdirSync(path.dirname(lockDir), { recursive: true });
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (Date.now() < deadline) {

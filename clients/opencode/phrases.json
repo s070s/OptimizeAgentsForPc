@@ -1,6 +1,7 @@
 {
-  "temp": "$env:TEMP\\claude",
-  "temp-git-bash": "/tmp/claude",
+  "temp": "$env:TEMP\\opencode",
+  "temp-git-bash": "/tmp/opencode",
+  "temp-name": "opencode",
   "project-profile": "`.opencode/project-profile.md` (else `.claude/project-profile.md`)",
   "skills-dir": "$HOME/.config/opencode/skills",
   "config-dir-home": "$HOME/.config/opencode",
@@ -8,7 +9,6 @@
   "instruction-file": "AGENTS.md",
   "pre-bash-hook": "pre-bash guard",
   "sweep-hook": "sweep guard",
-  "git-bash-env": "process.env.OPENCODE_GIT_BASH_PATH, process.env.CLAUDE_CODE_GIT_BASH_PATH",
   "agent-implementer-frontmatter": [
     "description: \"Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews.\"",
     "mode: subagent",
@@ -75,6 +75,7 @@
   "optimize-performance-2": "{{agents:skills-dir}}/optimize-performance",
   "owner-report-1": "question tool (else a plain message)",
   "owner-report-2": "6. **Longer packs** (more than 5 decisions, a handover, an audit, anything longer than one screen): write a Markdown pack into the plan folder (OpenCode cannot publish pages); the chat message gives its path plus the top 3 items. Before publishing, remove account IDs, emails, phone numbers, keys,",
+  "helper-message-tool": "via a new subagent in the same worktree",
   "helper-follow-up": "asks the helper (a fresh helper in the same worktree)",
   "parallel-helpers-1": "`subagent` calls in one message run in parallel",
   "parallel-helpers-2": "The `subagent` tool has no worktree isolation of its own (an isolation option elsewhere would create",
@@ -136,7 +137,7 @@
     "5. Do: efficiency first — reuse context: never re-read what is already in context or re-run a check whose inputs did not change; skip unneeded reasoning, tool calls, subagents; smallest complete solution, nothing outside the task; same error twice → stop retrying: find the root cause, change approach or ask; stop when done. Bug or failing check → skill debug-protocol. Every issue found while working, caused by the task or not, is fixed and re-checked in this session (an unrelated fix in its own commit, one line under Changes), never handed back for later. Task over ~30 min or spanning sessions: memory file `wip.md` in this project's OpenCode memory folder `{{agents:config-dir}}/projects/<project slug>/memory/` (the slug is the project's Windows path with every non-alphanumeric character as `-`; OpenCode has no memory of its own, this folder is the convention) (done / next / blockers / decisions / step times; never committed), updated at each step boundary — survives compaction and restarts. Its in-flight state is a table edited in place, every agent's id recorded at launch, not an appended log (format: skill program-ledger, \"In-flight table\").",
     "6. Finish → skill finish-checklist (every part of the request done; checks run in this session; processes stopped; committed; `wip` deleted; report). A closing question skips the stop guard's wip and uncommitted checks."
   ],
-  "global-3": "hardware; `opencode.json` `instructions` loads it). The shell tool and POSIX scripts run in Git Bash. Always quote paths (many contain spaces). `<temp>` = `{{agents:temp}}` (Git Bash `{{agents:temp-git-bash}}`; the folder keeps the name `claude` so Claude Code and OpenCode on one PC share one heavy-job budget and one sweep;",
+  "global-3": "hardware; `opencode.json` `instructions` loads it). The shell tool and POSIX scripts run in Git Bash. Always quote paths (many contain spaces). `<temp>` = `{{agents:temp}}` (Git Bash `{{agents:temp-git-bash}}`; OpenCode's own folder, shared with no other agent client;",
   "global-4": [
     "- Repo files: create/change them with the edit/write tools, in-place tools (`yq -i`, formatters, codemods) or the project's own generator; never pwsh `Set-Content`/`Out-File` or shell redirection into the repo (CRLF/BOM/encoding drift).",
     "- Every command non-interactive (`--yes`, `CI=true`, `--no-input`; no pagers, prompts, colors, TTY; `env.json` already sets CI, PAGER, GIT_PAGER, GH_PAGER, NO_COLOR, FORCE_COLOR, GIT_TERMINAL_PROMPT for every shell-tool call), with a `timeout` argument matching its measured duration (unmeasured → treat as long and record the time); over ~2 min → keep the call short by running it through `heavy.mjs` with output in a log file and poll the log with `sleep` folded into the check at intervals ≥ ¼ of the measured duration, never a tight loop (the shell tool waits for its command).",

@@ -722,7 +722,7 @@ Install-PcFile
 Install-OpenCodeConfig
 Add-MissingSecretStep
 Add-McpTokenStep
-$profilesDir = Join-Path $env:TEMP 'claude\browser-profiles'
+$profilesDir = Join-Path $env:TEMP 'opencode\browser-profiles'
 if (-not $DryRun) { New-Item -ItemType Directory -Force $profilesDir | Out-Null }
 
 Write-Output "--- summary: $($Counts.created) created, $($Counts.replaced) replaced (backed up as *.bak-$Timestamp), $($Counts.unchanged) unchanged"
@@ -733,7 +733,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 $ManualSteps.Add('quit OpenCode completely (the desktop app from its tray icon, and every terminal running opencode) and start it again, so the new config, plugin and skills load; OpenCode reads its config only at start')
 $ManualSteps.Add('sign in to a model provider in OpenCode Desktop (or `opencode auth login` with the 2.x CLI), then choose the model; the sign-in is stored in OpenCode''s own data folder, never in this repo')
 $ManualSteps.Add('`gh auth login` then `gh auth setup-git` (so git push uses that login)')
-$ManualSteps.Add("optional antivirus exclusion for $env:TEMP\claude (holds browser-profiles) and the toolchain folders")
+$ManualSteps.Add("optional antivirus exclusion for $env:TEMP\opencode (holds browser-profiles) and the toolchain folders")
 Write-Output '--- steps only you can do'
 foreach ($step in $ManualSteps) { Write-Output "- $step" }
 if ($Issues.Count -gt 0) { exit 1 }

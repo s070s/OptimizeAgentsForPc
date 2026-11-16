@@ -13,6 +13,8 @@ const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns',
 const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint'];
 const SHELL_DIALECTS = new Set(['tool-name', 'posix', 'powershell']);
 const STRING_LIST_FIELDS = ['configDirDefault', 'attributionPatterns', 'gitBashEnv', 'foreignRoots'];
+// foreignRoots entries: ~/<path>, <temp>/<path> or $NAME[/<path>] (foreign.js resolves them)
+const FOREIGN_ROOT = /^(~\/.+|<temp>\/.+|\$[A-Za-z_][A-Za-z0-9_]*(\/.+)?)$/;
 // object field -> the string fields it must hold
 const OBJECT_STRING_FIELDS = { toolNames: ['edit', 'read'], devServerHint: ['rule', 'use'] };
 
@@ -51,6 +53,11 @@ function invalidInnerFields(client) {
   if (Array.isArray(client.attributionPatterns)) {
     client.attributionPatterns.forEach((item, index) => {
       if (isText(item) && !isPattern(item)) invalid.push(`attributionPatterns[${index}]`);
+    });
+  }
+  if (Array.isArray(client.foreignRoots)) {
+    client.foreignRoots.forEach((item, index) => {
+      if (isText(item) && !FOREIGN_ROOT.test(item)) invalid.push(`foreignRoots[${index}]`);
     });
   }
   if (Array.isArray(client.questionTools)) {

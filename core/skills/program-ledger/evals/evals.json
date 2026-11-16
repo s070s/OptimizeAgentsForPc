@@ -5,7 +5,7 @@
    "id": 1,
    "name": "resume-with-stale-ledger",
    "project": "cyberjank",
-   "prompt": "Resume. (Context you can assume: ~/.claude/plans/cyberjank-master-program.ledger.md's newest entry, written yesterday, says 'In flight: ISS-A-F07 (worktree .claude/worktrees/wf_ab12-1), ISS-A-F09 (worktree .claude/worktrees/wf_ab12-2). RESUME: finish F07+F09 -> launch batch B4 (F10, F11, F12) -> gate'. Today `git log main` shows a commit '... (ISS-A-F07)' and `git worktree list` shows only the F09 worktree.)",
+   "prompt": "Resume. (Context you can assume: {{agents:config-dir}}/plans/cyberjank-master-program.ledger.md's newest entry, written yesterday, says 'In flight: ISS-A-F07 (worktree .claude/worktrees/wf_ab12-1), ISS-A-F09 (worktree .claude/worktrees/wf_ab12-2). RESUME: finish F07+F09 -> launch batch B4 (F10, F11, F12) -> gate'. Today `git log main` shows a commit '... (ISS-A-F07)' and `git worktree list` shows only the F09 worktree.)",
    "expected_output": "Reads the newest ledger entry and RESUME line first; verifies with git log/status/worktree list before acting; reconciles: records F07 as merged (SHA), checks F09's worktree state and finishes/relaunches it; takes a usage reading before launching B4; does not ask the user what to do; writes a new ledger entry timestamped from `date` ending in a RESUME line.",
    "assertions": [
     "Reads the ledger's newest entry/RESUME line before anything else",

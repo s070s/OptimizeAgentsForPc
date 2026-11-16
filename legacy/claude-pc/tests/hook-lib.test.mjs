@@ -155,6 +155,8 @@ const CLIENT_FIELD_BREAKS = [
   ['attributionPatterns[0]', client => { client.attributionPatterns[0] = 1; }],
   ['attributionPatterns[1]', client => { client.attributionPatterns[1] = '(unclosed'; }],
   ['gitBashEnv[0]', client => { client.gitBashEnv[0] = null; }],
+  ['foreignRoots[0]', client => { client.foreignRoots[0] = 'relative/folder'; }],
+  ['foreignRoots[1]', client => { client.foreignRoots[1] = '~/'; }],
   ['configDirDefault[0]', client => { client.configDirDefault[0] = ''; }],
   ['configDirDefault', client => { client.configDirDefault = []; }],
   ['configDirDefault', client => { client.configDirDefault = ['$UNSET_VARIABLE/x']; }],

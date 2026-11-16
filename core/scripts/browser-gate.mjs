@@ -8,7 +8,7 @@
 // they do not fail the gate: the self-test result decides.
 // The browser always closes in finally (also on timeout, Ctrl+C and SIGTERM); a close that takes longer than 10 s is
 // followed by killing that browser process (the one this script started, by its handle). TEMP/TMP point to
-// <temp>/claude/browser-profiles, created first, so Chromium's profile folders never land anywhere else; a TEMP that
+// <temp>/{{agents:temp-name}}/browser-profiles, created first, so Chromium's profile folders never land anywhere else; a TEMP that
 // already ends in browser-profiles is used as it is.
 // Playwright is not a dependency of this repo: it is found, in order, at $PLAYWRIGHT_CORE_DIR (the playwright-core
 // folder; used alone when set), from the current folder, in `npm root -g`, then in the npx cache. A candidate counts only
@@ -187,7 +187,7 @@ async function main() {
     const options = parseArgs(process.argv.slice(2));
     const chromium = loadChromium();
     // Chromium's profile folders go to os.tmpdir(): keep them in the browser-profiles folder, created first.
-    const profilesDir = path.basename(os.tmpdir()) === PROFILES_FOLDER_NAME ? os.tmpdir() : path.join(os.tmpdir(), 'claude', PROFILES_FOLDER_NAME);
+    const profilesDir = path.basename(os.tmpdir()) === PROFILES_FOLDER_NAME ? os.tmpdir() : path.join(os.tmpdir(), '{{agents:temp-name}}', PROFILES_FOLDER_NAME);
     fs.mkdirSync(profilesDir, { recursive: true });
     process.env.TEMP = profilesDir;
     process.env.TMP = profilesDir;

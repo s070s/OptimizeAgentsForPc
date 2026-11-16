@@ -6,6 +6,8 @@ const path = require('path');
 
 const HOOK = 'pre-bash';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
+// loaded after boot.js, which turns a missing or invalid client.json into a refusal
+const foreign = require('./foreign');
 // The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
 // rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
 // command is checked; a missing, unreadable or malformed file is logged and every command then needs confirmation,
@@ -137,9 +139,11 @@ const XARGS_VALUE_FLAGS =['-a', '-I', '-d', '-E', '-n', '-L', '-P', '-s', '--arg
 const RESERVED_NAME = /^(nul|con|prn|aux|com[1-9]|lpt[1-9])(\..*)?$/i;
 const BAD_SEARCH_ROOT = /^(\/|\/[a-z]\/?|[a-z]:[\\/]?|~[\\/]?|\$home[\\/]?|\$\{home\}[\\/]?|\$env:userprofile[\\/]?|\$userprofile[\\/]?|%userprofile%[\\/]?)$/i;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
-const TEMP_PREFIXES = ['/tmp/claude/', '$tmpc/', '${tmpc}/', '$temp/claude/', '${temp}/claude/', '$env:temp/claude',
-  '$tmp/claude/', '${tmp}/claude/', '$env:tmp/claude'];
-// The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/claude/), lowercase.
+// The client's temp folder name (client.json tempName), lower case as the prefixes are compared.
+const TEMP_NAME = lib.client.tempName.toLowerCase();
+const TEMP_PREFIXES = [`/tmp/${TEMP_NAME}/`, '$tmpc/', '${tmpc}/', `$temp/${TEMP_NAME}/`, `\${temp}/${TEMP_NAME}/`,
+  `$env:temp/${TEMP_NAME}`, `$tmp/${TEMP_NAME}/`, `\${tmp}/${TEMP_NAME}/`, `$env:tmp/${TEMP_NAME}`];
+// The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/<temp name>/), lowercase.
 const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
 const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content']);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
@@ -291,6 +295,10 @@ const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
 const TEXT_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'git', 'echo', 'printf', 'sed', 'awk', 'gawk',
   'ast-grep', 'sg', 'fd', 'write-output', 'write-host']);
 // git flags whose value is the next word (a message, file, author, ...): -m "-n is blocked" is no -n.
+// Searches whose first positional (or -e value) is a pattern, not a path (checkForeignRoots).
+const SEARCH_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep']);
+// How much of a word naming another client's folder the refusal quotes (a code string can be long).
+const FOREIGN_WORD_SHOWN = 120;
 const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C', '-c', '--reuse-message',
   '--reedit-message', '--author', '--date', '--template', '-t', '--fixup', '--squash', '--trailer', '--cleanup']);
 
@@ -1112,10 +1120,10 @@ function searchRoots(name, args) {
 function isUnderTemp(target, cwd) {
   const lowered = lib.normalizeSlashes(target).toLowerCase();
   if (NULL_TARGETS.has(lowered)) return true;
-  // resolve `..` before the prefix test, so /tmp/claude/../../x does not count as temp
+  // resolve `..` before the prefix test, so /tmp/<temp name>/../../x does not count as temp
   const normalized = path.posix.normalize(lowered);
   if (TEMP_PREFIXES.some(prefix => normalized.startsWith(prefix))) return true;
-  // only the real temp folder counts (C:/..., /c/..., ~/...), never a temp/claude folder elsewhere
+  // only the real temp folder counts (C:/..., /c/..., ~/...), never a temp/<temp name> folder elsewhere
   if (lib.normalizeSlashes(toWindowsPath(normalized)).toLowerCase().startsWith(TEMP_DIR_PREFIX)) return true;
   const isRelative = !/^([a-z]:|\/|~|\$|%)/i.test(lowered);
   if (!isRelative || !cwd) return false;
@@ -1138,7 +1146,7 @@ function checkReservedName(target) {
 }
 
 // Both readings must be safe: a backslash is a path separator for Windows tools and an escape for bash,
-// where /tmp/claude/\.\./x means /tmp/claude/../x.
+// where /tmp/<temp name>/\.\./x means /tmp/<temp name>/../x.
 function checkWriteTarget(target, cwd) {
   const bashTarget = target.replace(/\\(.)/g, '$1');
   checkReservedName(target);
@@ -1628,11 +1636,11 @@ function codeStringsOf(name, argTokens) {
 function stopGitBashTmp(dialect) {
   if (dialect === 'powershell') {
     stop('a /tmp path inside the code string of node -e, python -c or pwsh -Command resolves to C:\\tmp there',
-      'a plain argument (node -e "...process.argv[1]" $env:TEMP\\claude\\x), or process.env.TEMP / os.environ["TEMP"] in the code');
+      `a plain argument (node -e "...process.argv[1]" $env:TEMP\\${lib.client.tempName}\\x), or process.env.TEMP / os.environ["TEMP"] in the code`);
   }
   stop('a Git Bash /tmp path inside the code string of node -e, python -c or pwsh -Command resolves to C:\\tmp there',
-    'a plain argument (node -e "...process.argv[1]" /tmp/claude/x; Git Bash converts it), process.env.TEMP or '
-    + 'os.environ["TEMP"] in the code, or "$(cygpath -m /tmp/claude/x)" (forward slashes; backslashes break JS and Python strings)');
+    `a plain argument (node -e "...process.argv[1]" /tmp/${lib.client.tempName}/x; Git Bash converts it), process.env.TEMP or `
+    + `os.environ["TEMP"] in the code, or "$(cygpath -m /tmp/${lib.client.tempName}/x)" (forward slashes; backslashes break JS and Python strings)`);
 }
 
 function checkCommand(name, args, context, argTokens = []) {
@@ -1841,14 +1849,59 @@ function isCmdNullDevice(target, dialect) {
   return dialect === 'cmd' && target.toLowerCase() === CMD_NULL_DEVICE;
 }
 
+// The argument indexes a program reads as text, never as a path: a git commit message (-m x, -mx, --message=x) and
+// the pattern of a search (rg, grep: the first positional, or each -e/--regexp value).
+function textOnlyIndexes(name, args) {
+  const indexes = new Set();
+  if (name === 'git') {
+    args.forEach((arg, index) => {
+      if (arg === '-m' || arg === '--message') indexes.add(index + 1);
+      else if (/^(-m.|--message=)/.test(arg)) indexes.add(index);
+    });
+    return indexes;
+  }
+  if (!SEARCH_COMMANDS.has(name)) return indexes;
+  const valueFlags = name === 'rg' ? RG_VALUE_FLAGS : new Set();
+  let explicitPattern = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '-e' || arg === '--regexp') {
+      explicitPattern = true;
+      indexes.add(++index);
+    } else if (/^(-e.|--regexp=)/.test(arg)) {
+      explicitPattern = true;
+      indexes.add(index);
+    } else if (valueFlags.has(arg)) index++;
+  }
+  if (explicitPattern) return indexes;
+  const first = args.findIndex((arg, index) => !arg.startsWith('-') && !valueFlags.has(args[index - 1]));
+  if (first >= 0) indexes.add(first);
+  return indexes;
+}
+
+// Another client's config dir or temp folder (client.json foreignRoots) is neither read nor written: every redirect,
+// input and word of the command (code strings included) is checked, except the text-only arguments above.
+function checkForeignRoots(command, words, start) {
+  const name = start < words.length ? commandName(words[start]) : null;
+  const textOnly = name ? textOnlyIndexes(name, words.slice(start + 1)) : new Set();
+  const checkedWords = words.filter((word, index) => !textOnly.has(index - start - 1));
+  for (const candidate of [...command.redirectTargets, ...command.inputs, ...checkedWords]) {
+    if (!foreign.foreignRootIn(candidate)) continue;
+    const shown = candidate.length > FOREIGN_WORD_SHOWN ? `${candidate.slice(0, FOREIGN_WORD_SHOWN)}...` : candidate;
+    stop(`${shown} belongs to another agent client`, foreign.ownCopyHint());
+  }
+}
+
 function analyzeCommand(command, runsAsScript, context, depth) {
+  const words = command.words.map(token => token.value);
+  const wrapped = { text: null, dialect: null };
+  const start = commandStart(words, wrapped, context.dialect);
+  // first, so a write into another client's folder names that folder rather than the write
+  checkForeignRoots(command, words, start);
   command.redirectTargets.filter(target => !isCmdNullDevice(target, context.dialect))
     .forEach(target => checkWriteTarget(target, context.cwd));
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
-  const words = command.words.map(token => token.value);
-  const wrapped = { text: null, dialect: null };
-  const start = commandStart(words, wrapped, context.dialect);
   if (start < words.length) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash

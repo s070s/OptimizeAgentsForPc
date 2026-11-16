@@ -1,5 +1,5 @@
 // Checks the Bypass line of user-prompt-submit.js (shown only in bypassPermissions mode) and the repo's OpenCode 2
-// permission rules. TEMP/TMP point to <tmp>/claude/test-<random>, so hooks.log and session files stay there.
+// permission rules. TEMP/TMP point to <tmp>/opencode/test-<random>, so hooks.log and session files stay there.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -17,8 +17,8 @@ const BYPASS_LINE = /^mode bypassPermissions: ask-first items are approved$/m;
 let testDir;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
-  fs.mkdirSync(path.join(testDir, 'claude'), { recursive: true });
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
+  fs.mkdirSync(path.join(testDir, 'opencode'), { recursive: true });
 });
 
 after(() => {
@@ -64,7 +64,7 @@ test('wildcardMatches: backslashes count as slashes, * is any text, a trailing "
   assert.ok(wildcardMatches('git push origin', 'git push *'));
   assert.ok(!wildcardMatches('git pusher', 'git push *'));
   assert.ok(wildcardMatches('GIT PUSH x', 'git push *'));
-  assert.ok(wildcardMatches('C:\\Users\\x\\Temp\\claude\\a', '*/Temp/claude/*'));
+  assert.ok(wildcardMatches('C:\\Users\\x\\Temp\\opencode\\a', '*/Temp/opencode/*'));
   assert.ok(wildcardMatches('a.b', 'a.b') && !wildcardMatches('axb', 'a.b'), 'a dot in a pattern is a dot');
   assert.equal(effectOf([{ action: 'x', resource: '*', effect: 'allow' }, { action: 'x', resource: 'y', effect: 'deny' }], 'x', 'y'), 'deny', 'the last match wins');
 });

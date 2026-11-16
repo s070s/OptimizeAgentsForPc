@@ -1,6 +1,6 @@
 // Checks opencode/scripts/heavy.mjs and the hardware notice of opencode/hooks/cc/session-start.js. Everything lives in
-// <tmp>/claude/test-<random>: TEMP/TMP (locks, logs, durations) and OPENCODE_GUARDS_CONFIG_DIR (pc-profile.json) point
-// there, so the real OpenCode config dir and %TEMP%\claude are never touched.
+// <tmp>/opencode/test-<random>: TEMP/TMP (locks, logs, durations) and OPENCODE_GUARDS_CONFIG_DIR (pc-profile.json) point
+// there, so the real OpenCode config dir and %TEMP%\opencode are never touched.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -26,10 +26,10 @@ let tempDir;
 let configDir;
 
 before(() => {
-  testDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  testDir = path.join(os.tmpdir(), 'opencode', `test-${crypto.randomBytes(6).toString('hex')}`);
   tempDir = path.join(testDir, 'tmp');
   configDir = path.join(testDir, 'config');
-  fs.mkdirSync(path.join(tempDir, 'claude'), { recursive: true });
+  fs.mkdirSync(path.join(tempDir, 'opencode'), { recursive: true });
   fs.mkdirSync(configDir, { recursive: true });
 });
 
@@ -60,7 +60,7 @@ function runHeavy(args, extra) {
 }
 
 function lockDir() {
-  return path.join(tempDir, 'claude', 'heavy');
+  return path.join(tempDir, 'opencode', 'heavy');
 }
 
 test('heavy: passes the exit code through and prints only the tail', () => {
@@ -72,7 +72,7 @@ test('heavy: passes the exit code through and prints only the tail', () => {
   assert.doesNotMatch(result.stdout, /line10\b/);
   const logPath = result.stdout.match(/log (.+\.log)/)[1];
   assert.match(fs.readFileSync(logPath, 'utf8'), /line1\b/);
-  const durations = fs.readFileSync(path.join(tempDir, 'claude', 'durations.jsonl'), 'utf8').trim().split('\n');
+  const durations = fs.readFileSync(path.join(tempDir, 'opencode', 'durations.jsonl'), 'utf8').trim().split('\n');
   assert.equal(JSON.parse(durations.at(-1)).exitCode, 3);
 });
 
@@ -152,7 +152,7 @@ test('heavy: a lock whose owner started up slowly (antivirus) still holds the sl
 
 test('heavy: a durations lock a killed job left is cleared, and the run is still recorded', () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
-  const durationsPath = path.join(tempDir, 'claude', 'durations.jsonl');
+  const durationsPath = path.join(tempDir, 'opencode', 'durations.jsonl');
   const durationsLock = `${durationsPath}.lock`;
   fs.writeFileSync(durationsLock, '');
   const longAgo = new Date(Date.now() - HOUR_MS);
@@ -260,7 +260,7 @@ test('heavy: a shell that cannot start gives exit 127 and says why', () => {
 
 test('heavy: durations.jsonl keeps the last lines and no command line', () => {
   writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
-  const durationsPath = path.join(tempDir, 'claude', 'durations.jsonl');
+  const durationsPath = path.join(tempDir, 'opencode', 'durations.jsonl');
   // lines as an older heavy.mjs wrote them, with the whole command line
   const olderLine = JSON.stringify({ at: '2026-01-01T00:00:00.000Z', command: 'deploy --token=older-secret-value', seconds: 1, exitCode: 0 });
   fs.writeFileSync(durationsPath, `${olderLine}\n`.repeat(MAX_DURATION_LINES + 5));

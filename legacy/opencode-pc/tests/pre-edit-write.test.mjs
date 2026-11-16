@@ -7,9 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readClient } from '../../../tests/core/pre-bash-cases.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = path.join(REPO_DIR, 'opencode', 'hooks', 'cc', 'pre-edit-write.js');
+// this client's temp folder name and the first config dir and temp folder of another client (client.json foreignRoots)
+const CLIENT = readClient(path.join(REPO_DIR, 'opencode'));
+const FOREIGN_CONFIG = CLIENT.foreignRoots.find(root => root.startsWith('~/')).slice(2);
+const FOREIGN_TEMP = CLIENT.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length);
 // A code file in the repo that is never created: its current content reads as empty.
 const CODE_FILE = path.join(REPO_DIR, 'tests', 'never-created.example.js').replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
@@ -118,7 +123,10 @@ const PATH_CASES = [
   ['generated Designer.cs file', path.join(REPO_DIR, 'tests', 'Form.Designer.cs'), 2],
   ['generated marker in the first lines', MARKED_FILE, 2],
   ['ordinary file', path.join(REPO_DIR, 'tests', 'never-created.example.md'), 0],
-  ['exempt temp claude/new folder holds even a lockfile', path.join(os.tmpdir(), 'claude', 'new', 'package-lock.json'), 0],
+  ['exempt temp <temp name>/new folder holds even a lockfile', path.join(os.tmpdir(), CLIENT.tempName, 'new', 'package-lock.json'), 0],
+  ["another client's config dir", path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md'), 2],
+  ["another client's temp folder", path.join(os.tmpdir(), FOREIGN_TEMP, 'notes.md'), 2],
+  ["another client's temp folder, its new/ folder too", path.join(os.tmpdir(), FOREIGN_TEMP, 'new', 'notes.md'), 2],
 ];
 
 function runHook(toolInput) {
@@ -148,6 +156,13 @@ for (const [name, filePath, expect] of PATH_CASES) {
     assert.equal(result.status, expect, result.stderr || '(no stderr)');
   });
 }
+
+test("an edit in another client's folder names the own copy to use instead", () => {
+  const result = runHook({ file_path: path.join(os.tmpdir(), FOREIGN_TEMP, 'notes.md'), content: 'x\n' });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /belongs to another agent client\. Use: this client's own config dir \(.+\) or temp folder \(.+\)/);
+  assert.ok(result.stderr.includes(path.join(os.tmpdir(), CLIENT.tempName)), result.stderr);
+});
 
 after(() => fs.rmSync(TEMP_ROOT, { recursive: true, force: true }));
 
