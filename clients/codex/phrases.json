@@ -9,6 +9,7 @@
   "instruction-file": "AGENTS.md",
   "pre-bash-hook": "pre-bash guard",
   "sweep-hook": "sweep guard",
+  "global-frontmatter": "",
   "skills-index-1": " (a convention of this setup, separate from Codex's own memories)",
   "automation-pacing-1": "I drive it myself, with my own sign-ins)",
   "code-health-1": "{{agents:skills-dir}}/code-health",
