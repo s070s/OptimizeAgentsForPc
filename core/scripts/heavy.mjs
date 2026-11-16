@@ -496,7 +496,8 @@ async function takeSlot(lockPath, limits) {
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
     reason = await waitReason(limits);
   }
-  writeLock(lockPath, { ...lock, running: true });
+  ownLock = { ...lock, running: true };
+  writeLock(lockPath, ownLock);
   return null;
 }
 
