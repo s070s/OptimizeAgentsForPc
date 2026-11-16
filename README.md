@@ -22,20 +22,25 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    winget install -e --id Git.Git
    winget install -e --id Microsoft.PowerShell
    winget install -e --id GitHub.cli
-   gh auth login
-   gh repo clone s070s/OptimizeAgentsForPc
    ```
-2. In the clone, from PowerShell 7 (3 or later):
+   Then open a new PowerShell 7 window (the one that ran `winget` does not see `gh` and `git` yet):
+   ```powershell
+   gh auth login
+   gh auth setup-git
+   gh repo clone s070s/OptimizeAgentsForPc
+   cd OptimizeAgentsForPc
+   ```
+2. In the clone, from PowerShell 7.3 or later:
    ```powershell
    pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Clients claude,codex
    ```
    - `-Clients` takes `claude`, `opencode`, `copilot`, `codex` or `all`. Left out in an interactive console, a menu asks.
    - `-DryRun` lists what would be created, replaced or merged, and which live files differ. It writes nothing.
-   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them the PC's last choice is used, else the essentials only.
+   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console; otherwise the PC's last choice is used, else the essentials only.
    - `-SkipToolkit` installs only the client set-ups, no tools.
-   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (OpenCode Desktop or Copilot CLI check and install), `-Model` and `-AgentModel` (OpenCode models).
+   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (the OpenCode Desktop, Copilot CLI or Codex CLI check and install), `-Model` and `-AgentModel` (OpenCode models).
 
-The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop and Copilot CLI via winget, Codex CLI via `mise`; Claude Code is not installed by the script, it is listed as a manual step when missing), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
+The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop and Copilot CLI via winget, Codex CLI via `mise`; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
 
 ## Install over an existing set-up
 
@@ -44,7 +49,7 @@ Running `install.ps1` again, or over a set-up made by hand, is safe:
 - Files that exist only on the PC are never deleted. A file an earlier run installed and the repo has since removed is moved to such a backup, unless it changed on the PC.
 - Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys, hooks, servers and text stay.
 - A config file with comments or that is not plain JSON or TOML is left alone and reported.
-- Secrets are never written. When a needed secret value is not set, the installer asks for it without printing it, or lists it as a manual step.
+- Secrets are never written. When a needed secret value is not set, the installer lists it as a step only you can do; it never prints or writes the value.
 - An old Claude or OpenCode set-up's toolkit choice is taken over into `selection.json`.
 
 ## One client or a selection
@@ -83,20 +88,22 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 
 - Sign in: Claude Code (`claude`, then `/login`), Copilot CLI (`copilot`, then `/login`; needs a Copilot plan), Codex CLI (ChatGPT sign-in), and an OpenCode model provider (then choose the model).
 - Codex: start `codex`, run `/hooks` once and approve the installed hooks. Until then no guard runs.
+- GitHub: `gh auth login`, then `gh auth setup-git`, so `git push` uses that login.
 - Restart each client after its install, so it loads the new set-up.
 - Set any secret value the installer lists.
+- Optional: an antivirus exclusion for each client's temp folder (it holds the browser profiles) and the toolchain folders, which the installer names.
 
 ## Verified
 
-Automated checks run on every test run, against scratch homes and scratch renders. Live checks with the real clients on this PC are planned in task T17.
+Automated checks run on every test run, against scratch homes and scratch renders. Live checks were made with the real clients on the owner's PC (Windows 11) after `install.ps1 -Clients all` on 2026-11-16.
 
 ### Claude Code
 
 | Check | Status |
 |---|---|
 | Render, isolation (static and dynamic), guards (all pre-bash cases), hooks, scripts, skills | tested automatically |
-| Install, re-install over an existing set-up, sync | tested automatically |
-| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+| Install, re-install over an existing set-up, sync | tested automatically; live install over the existing set-up (37 new, 39 replaced with backups) |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | verified 2026-11-16, Claude Code 2.1.302 |
 
 ### OpenCode 2
 

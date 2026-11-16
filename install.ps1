@@ -30,8 +30,8 @@ param(
     [switch]$DryRun,
     # Claude Code: no `claude plugin` calls.
     [switch]$SkipPlugins,
-    # OpenCode and Copilot: no check or install of OpenCode Desktop or the Copilot CLI (-SkipCli and -SkipOpenCode
-    # are the old bootstrap names).
+    # OpenCode, Copilot and Codex: no check or install of OpenCode Desktop, the Copilot CLI or the Codex CLI
+    # (-SkipCli and -SkipOpenCode are the old bootstrap names).
     [Alias('SkipOpenCode', 'SkipCli')]
     [switch]$SkipApp,
     # OpenCode: the model (provider/model-id, optionally #variant) and per-agent models (searcher=provider/model,...).
