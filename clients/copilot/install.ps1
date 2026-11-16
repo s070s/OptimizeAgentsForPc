@@ -149,6 +149,20 @@ function Install-CopilotSetting {
     if (-not $live) { return }
     $merged = Merge-CopilotSetting -Existing $live.document -Incoming $incoming -NewlyDisabledServers @($NewlyDisabledServers)
     Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label 'settings.json'
+    Add-DisabledHookIssue $merged
+}
+
+# The PC's own settings that keep Copilot from running this repo's hooks (and with them every guard): those are
+# this PC's choice, so they are reported, not changed. disabledHooks holds content-hash keys, which do not say which
+# hook file they disable.
+function Add-DisabledHookIssue($Settings) {
+    if ($Settings.Contains('disableAllHooks') -and $Settings['disableAllHooks'] -eq $true) {
+        $Issues.Add('settings.json has "disableAllHooks": true, so Copilot runs no hook and none of the guards in hooks/optimize-agents.json: set it to false')
+    }
+    $disabledHooks = if ($Settings.Contains('disabledHooks')) { @($Settings['disabledHooks'] | Where-Object { $_ }) } else { @() }
+    if ($disabledHooks.Count -gt 0) {
+        $Issues.Add("settings.json lists $($disabledHooks.Count) hook(s) in ""disabledHooks"": if one of them is hooks/optimize-agents.json, its guards do not run (/env in copilot lists the hooks that load); remove that entry")
+    }
 }
 
 # hooks/optimize-agents.json: the tree's hook template with this PC's config dir. Only this file is the repo's; every

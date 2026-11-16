@@ -144,6 +144,18 @@ test('install copilot with an optional MCP server chosen adds it disabled; dropp
   assert.deepEqual(readJson(copilotFile(layout, 'settings.json')).disabledMcpServers, ['playwright']);
 });
 
+test('install copilot reports settings that keep Copilot from running the repo\'s hooks and leaves them as they are', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'hooks-disabled');
+  writeJson(copilotFile(layout, 'settings.json'), { disableAllHooks: true, disabledHooks: ['sha256:abc'] });
+  const result = installCopilot(layout);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /issue: settings\.json has "disableAllHooks": true, so Copilot runs no hook/);
+  assert.match(result.output, /issue: settings\.json lists 1 hook\(s\) in "disabledHooks"/);
+  const settings = readJson(copilotFile(layout, 'settings.json'));
+  assert.equal(settings.disableAllHooks, true);
+  assert.deepEqual(settings.disabledHooks, ['sha256:abc']);
+});
+
 test('install copilot reports a settings.json that is not plain JSON and leaves it alone', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'jsonc-settings');
   const text = '{\n  // mine\n  "model": "x",\n}\n';
