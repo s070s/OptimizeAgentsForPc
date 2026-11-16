@@ -4,6 +4,8 @@
   "layers": ["core", "clients/claude/files"],
   "phrases": "clients/claude/phrases.json",
   "exclude": [],
+  "clientOnlyNames": ["CLAUDE_SKILL_DIR", "preview_start", "SendMessage", "TodoWrite", "ExitPlanMode", "mcp__ccd_",
+    "claude mcp add", "claude plugin"],
   "targets": {
     "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "CLAUDE.md"
