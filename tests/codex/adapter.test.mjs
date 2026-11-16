@@ -115,19 +115,12 @@ test('verdictOf reads exit 2, deny and ask, lets exit 0 pass and refuses a guard
   assert.equal(adapter.verdictOf({ status: 1, stdout: '', stderr: 'boom\n' }).kind, 'deny');
 });
 
-test('shellTextOf reads write_stdin chars as command text and refuses control keys; startsBareInteractive spots bare shells', () => {
+test('shellTextOf reads write_stdin chars as command text and refuses control keys', () => {
   assert.equal(adapter.shellTextOf('write_stdin', { chars: 'git status\r\nls\n' }), 'git status\nls\n');
   assert.equal(adapter.shellTextOf('write_stdin', { session_id: 1 }), '');
   assert.equal(adapter.shellTextOf('write_stdin', { chars: '\u0003' }), null);
   assert.equal(adapter.shellTextOf('write_stdin', { chars: 'ab\tc' }), null);
   assert.equal(adapter.shellTextOf('exec_command', { cmd: 'git status' }), 'git status');
-  for (const bare of ['pwsh', 'powershell -NoLogo', 'cmd', 'bash -i', 'node', 'python3', 'wsl', 'cd x; pwsh', '& pwsh', 'C:\\Windows\\System32\\cmd.exe',
-    'pwsh -ExecutionPolicy Bypass', 'python -X utf8']) {
-    assert.equal(adapter.startsBareInteractive(bare), true, bare);
-  }
-  for (const other of ['pwsh -Command "ls"', 'node script.js', 'python -c "print(1)"', 'cmd /c dir', 'git status', 'bash -c ls', 'pwsh -File a.ps1']) {
-    assert.equal(adapter.startsBareInteractive(other), false, other);
-  }
 });
 
 test('the adapter\'s pre-tool deadline follows the hooks template\'s timeout', () => {
@@ -223,11 +216,14 @@ test('pre-tool refuses a patch that deletes a file and points to Remove-Item as 
   assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${deletion}EOF` }), 'deleting');
 });
 
-test('pre-tool refuses a tty call that starts a bare shell, and checks or refuses write_stdin input', () => {
-  assertDenied(preTool('exec_command', { cmd: 'pwsh', tty: true }), 'run each command as its own call');
-  assertDenied(preTool('exec_command', { cmd: 'node', tty: true }), 'interactive shell or REPL');
+test('pre-tool refuses every tty call, and checks or refuses write_stdin input', () => {
+  for (const cmd of ['pwsh', 'node', 'pwsh -NoExit -Command echo', 'cmd /c pwsh', '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe"', 'ssh host', 'node script.js']) {
+    assertDenied(preTool('exec_command', { cmd, tty: true }), 'run the command without tty');
+  }
   assertAllowed(preTool('exec_command', { cmd: 'pwsh', tty: false }));
-  assertAllowed(preTool('exec_command', { cmd: 'node script.js', tty: true }));
+  // Codex applies no prompt rule to write_stdin text: an ask is refused even where a rule covers the plain command
+  assertDenied(preTool('write_stdin', { session_id: 1, chars: 'git push --force\n' }), 'hook pre-bash');
+  assertDenied(preTool('write_stdin', { session_id: 1, chars: 'git pu' }), 'does not end with a line break');
   assertDenied(preTool('write_stdin', { session_id: 1, chars: 'Get-ChildItem -Recurse\n' }), 'Use: fd');
   assertDenied(preTool('write_stdin', { session_id: 1, chars: 'git status\nGet-ChildItem -Recurse\n' }), 'Use: fd');
   assertDenied(preTool('write_stdin', { session_id: 1, chars: '\u0003' }), 'control key');

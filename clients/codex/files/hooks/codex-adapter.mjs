@@ -12,8 +12,8 @@
 //                  (a module that cannot load, an edit with no file path, a shell call with no command text), and
 //                  hooks.json's pre-tool command prints a refusal itself when node fails to run this file. A guard that is
 //                  missing, crashes or is not run because the event's time (the hook timeout minus a margin) ran out refuses
-//                  too; so does a patch that deletes a file, and a tty shell call that starts a bare interactive shell or
-//                  REPL (its later write_stdin keystrokes would skip the guards); write_stdin text is checked like a command.
+//                  too; so does a patch that deletes a file and every tty shell call (its later write_stdin text would
+//                  get no prompt rule); write_stdin text is checked like a command, whole lines only, and every ask refused.
 //   post-tool      PostToolUse of apply_patch: post-edit-write.js; its report goes back as additionalContext.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
 //                  workflow line; a startup also starts sweep.js --report in a process of its own.
@@ -81,10 +81,6 @@ const SHELL_TOOLS = new Set(['bash', 'shell', 'local_shell', 'exec_command', 'un
 // write_stdin types its chars into a running tty session: only plain text and line breaks can be checked as a command
 const STDIN_TOOL = 'write_stdin';
 const UNCHECKABLE_INPUT = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
-// a program that opens an interactive shell or REPL when it gets no script or command
-const INTERACTIVE_PROGRAM = /^(?:.*[\\/])?(pwsh|powershell|cmd|bash|sh|node|python|python3|wsl)(?:\.exe)?$/i;
-const COMMAND_FLAG = /^[-/](c|command|commandwithargs|cwa|f|file|e|ec|encodedcommand|eval|p|print|m|r)$/i;
-const SCRIPT_FILE = /^[^-/].*\.[a-z0-9]{1,5}$/i;
 const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
 const READ_TOOLS = new Set(['view_image']);
 // a turn without its prompt: stop.js only needs the closing text of the last answer
@@ -162,16 +158,6 @@ export function shellTextOf(toolName, toolInput) {
 }
 
 const isListCommand = toolInput => Boolean(toolInput) && typeof toolInput === 'object' && Array.isArray(toolInput.command ?? toolInput.cmd);
-
-// True when a script starts a bare interactive shell or REPL: no command flag and no script file argument. A flag's
-// value (pwsh -ExecutionPolicy Bypass) is no script, so only a word with a file extension counts as one.
-export function startsBareInteractive(script) {
-  return String(script).split(/;|&&|\|\||\||\n/).some(part => {
-    const words = part.trim().replace(/^&\s*/, '').split(/\s+/).map(word => word.replace(/^["']|["']$/g, ''));
-    if (!INTERACTIVE_PROGRAM.test(words[0])) return false;
-    return !words.slice(1).some(word => COMMAND_FLAG.test(word) || SCRIPT_FILE.test(word));
-  });
-}
 
 // The deadline of the event's guards (Date.now() milliseconds); handleEvent sets it for pre-tool.
 let eventDeadline = Infinity;
@@ -259,8 +245,12 @@ export function askAnswer(command, reason, prefixes) {
 
 const UNREADABLE_EDIT = 'the Codex guard adapter found no file path in this edit (no "*** Add/Update/Delete File:" line '
   + 'and no file_path), so it was not run: write the patch with one such header line per file';
-const TTY_SHELL_REFUSAL = 'hook codex-adapter: this tty call starts an interactive shell or REPL, whose later input (write_stdin) '
-  + 'the guards could not check, so it was not run. Use: run each command as its own call, without a bare shell';
+// Any tty program can read later write_stdin text (a shell, a REPL, ssh, a script that runs its input), and Codex
+// applies no prompt rule to that text, so every tty call is refused until write_stdin's hook is probed.
+const TTY_SHELL_REFUSAL = 'hook codex-adapter: a tty call takes later input (write_stdin) that Codex runs without asking, '
+  + 'so it was not run. Use: run the command without tty, each command as its own call';
+const PARTIAL_LINE_REFUSAL = 'hook codex-adapter: this input does not end with a line break, so the line it starts could not be '
+  + 'checked whole, and it was not sent. Use: send whole lines, each ending with a line break';
 const UNCHECKABLE_INPUT_REFUSAL = 'hook codex-adapter: this input holds a control key (Ctrl-C, Tab, Escape ...), so the text the '
   + 'shell would run is unknown and it was not sent. Use: plain text and line breaks only';
 const UNREADABLE_SHELL = 'the Codex guard adapter found no command text in this shell call (tool_input.command or cmd), '
@@ -293,8 +283,9 @@ function preShell(payload, base) {
   const command = shellTextOf(payload.tool_name, payload.tool_input);
   if (command === null) return deny(UNCHECKABLE_INPUT_REFUSAL);
   const isStdin = String(payload.tool_name).toLowerCase() === STDIN_TOOL;
+  if (!isStdin && payload.tool_input && payload.tool_input.tty === true) return deny(TTY_SHELL_REFUSAL);
   if (command.trim() === '') return hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null;
-  if (payload.tool_input.tty === true && startsBareInteractive(command)) return deny(TTY_SHELL_REFUSAL);
+  if (isStdin && !command.endsWith('\n')) return deny(PARTIAL_LINE_REFUSAL);
   // a patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool; a patch text that
   // only appears in another command (rg "*** Begin Patch") is left to pre-bash
   if (patch.hasPatch(command)) {
@@ -306,8 +297,8 @@ function preShell(payload, base) {
   const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd), 'pre-bash.js');
   if (verdict.kind === 'deny') return deny(verdict.reason);
   if (verdict.kind === 'ask') {
-    // Codex matches no prompt rule for an argv list, so no rule covers it
-    const prefixes = isListCommand(payload.tool_input) ? [] : asks.installedPrefixes(CONFIG_DIR);
+    // Codex matches no prompt rule for an argv list or for write_stdin text, so no rule covers them
+    const prefixes = isStdin || isListCommand(payload.tool_input) ? [] : asks.installedPrefixes(CONFIG_DIR);
     const answer = askAnswer(command, verdict.reason, prefixes);
     if (answer) return answer;
   }
