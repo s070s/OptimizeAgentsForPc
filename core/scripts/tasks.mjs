@@ -834,7 +834,7 @@ function removeMarkedBlock(filePath) {
   const wasJoined = lines[index].trimEnd() === IGNORE_MARKER_JOINED;
   const wasAtEnd = index + 2 === lines.length;
   lines.splice(index, 2);
-  if (wasJoined && wasAtEnd) lines[index - 1] = lines[index - 1].replace(/\r?\n$/, "");
+  if (wasJoined && wasAtEnd && index > 0) lines[index - 1] = lines[index - 1].replace(/\r?\n$/, "");
   fs.writeFileSync(filePath, lines.join(""), "utf8");
   return true;
 }
@@ -894,7 +894,8 @@ function noteTrackedFiles(root, mode) {
 function commandGitMode(paths, mode) {
   if (!GIT_MODES.includes(mode)) fail(`git mode must be one of ${GIT_MODES.join(", ")}`);
   const config = loadConfig(paths);
-  const changed = applyGitMode(paths.root, mode, config.git);
+  // An explicit run is a repair: a non-local mode always removes the shared exclude line, even when config already says so.
+  const changed = applyGitMode(paths.root, mode, mode === "local" ? config.git : "local");
   if (config.git !== mode) {
     config.git = mode;
     writeText(paths.config, toJsonText(config));
@@ -913,9 +914,16 @@ function scaffold(paths, newConfig, options) {
   if (existing && options.git && existing.git !== options.git) {
     fail(`config.json says git mode ${existing.git}: use git-mode ${options.git} to switch`);
   }
+  const sharedExcludeHasLine = hasMarkedBlock(excludeFile(paths.root));
+  if (!existing && options.git && options.git !== "local" && sharedExcludeHasLine) {
+    fail("the shared .git/info/exclude keeps .agents/project/ out of git (another worktree uses local mode): use --git local");
+  }
   // A new project in a repo whose shared exclude file already holds the local line (the main repo or another worktree
-  // uses local mode) defaults to local too; a "tracked" default would make init strip that line.
-  const joinsLocalMode = !existing && !options.git && hasMarkedBlock(excludeFile(paths.root));
+  // uses local mode) defaults to local too, when the project root is the git top-level folder; a "tracked" default would
+  // make init strip that line.
+  const topLevel = runGit(paths.root, ["rev-parse", "--show-toplevel"]);
+  const rootIsTopLevel = path.relative(path.resolve(topLevel ?? ""), paths.root) === "";
+  const joinsLocalMode = !existing && !options.git && sharedExcludeHasLine && rootIsTopLevel;
   const config = existing ?? (joinsLocalMode ? { ...newConfig, git: "local" } : newConfig);
   // Refuse an impossible git mode before writing anything.
   if (config.git === "local") requireLocalModeRoot(paths.root);

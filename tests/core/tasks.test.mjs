@@ -618,6 +618,45 @@ test("init in a linked worktree keeps the main repo's local mode", () => {
   });
 });
 
+test("init --git tracked is refused while the shared exclude hides the project", () => {
+  withTempDir((dir) => {
+    const main = makeGitRepo(path.join(dir, "main"));
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    assert.equal(run(main, "init", "--root", main, "--git", "local").code, 0);
+    const worktree = path.join(dir, "linked");
+    git(main, "worktree", "add", "-q", worktree, "-b", "side");
+
+    const refused = run(worktree, "init", "--root", worktree, "--git", "tracked");
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.out, /use --git local/);
+    assert.equal(fs.existsSync(projectFile(worktree, "config.json")), false);
+    assert.ok(fs.readFileSync(path.join(main, ".git", "info", "exclude"), "utf8").includes(IGNORE_PATTERN));
+  });
+});
+
+test("git-mode tracked repairs a worktree whose config says tracked while the shared exclude hides it", () => {
+  withTempDir((dir) => {
+    const main = makeGitRepo(path.join(dir, "main"));
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    const worktree = path.join(dir, "linked");
+    git(main, "worktree", "add", "-q", worktree, "-b", "side");
+    assert.equal(run(worktree, "init", "--root", worktree, "--git", "tracked").code, 0);
+    assert.equal(run(main, "init", "--root", main, "--git", "local").code, 0);
+    const sharedExclude = path.join(main, ".git", "info", "exclude");
+    assert.notEqual(run(worktree, "check", "--root", worktree).code, 0);
+
+    // Re-running init keeps the config's own mode as the previous one and leaves the shared line alone.
+    assert.equal(run(worktree, "init", "--root", worktree).code, 0);
+    assert.ok(fs.readFileSync(sharedExclude, "utf8").includes(IGNORE_PATTERN));
+
+    const repaired = run(worktree, "git-mode", "--root", worktree, "tracked");
+    assert.equal(repaired.code, 0, repaired.out);
+    assert.match(repaired.out, /other worktrees/);
+    assert.equal(fs.readFileSync(sharedExclude, "utf8").includes(IGNORE_PATTERN), false);
+    assert.equal(run(worktree, "check", "--root", worktree).code, 0);
+  });
+});
+
 test("set blocked_owner needs the three human details and then passes check", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
@@ -684,7 +723,7 @@ test("adopt rejects a duplicate task_id and sets the repository root", () => {
     assert.equal(fs.existsSync(projectFile(root, "config.json")), false);
 
     fs.rmSync(path.join(folder, "tasks", "DM-003-copy.json"));
-    task.context.repository_root = "C:\demo";
+    task.context.repository_root = "C:\\demo";
     writeJsonFile(taskPath, task);
     assert.equal(run(root, "adopt", "--root", root, folder).code, 0);
     assert.equal(readJsonFile(projectFile(root, "tasks", "DM-003.json")).context.repository_root, ".");
