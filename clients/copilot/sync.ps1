@@ -1,14 +1,15 @@
 # GitHub Copilot CLI part of sync.ps1 (dot-sourced by it): settings.json, mcp-config.json and copilot.meta.json
 # rebuilt from the live config. Never read: config.json (the CLI's own state: sign-in, trusted folders) and
 # permissions-config.json (this PC's saved approvals). Left out: the per-PC keys (model, effortLevel, the enabled and
-# disabled MCP server lists, each subagent's model) and secret-looking values. Uses sync.ps1's helpers and state:
+# disabled MCP server lists, each subagent's model, inline hooks) and secret-looking values. Uses sync.ps1's helpers and state:
 # $ConfigDir, ConvertTo-PortableNode, Clear-TokenValue, Get-SecretName, Read-RepoLayout, Format-LayoutJson,
 # Read-SyncInventory, ConvertTo-ExportRecord. Both files keep the repo copy's layout, so a sync that changes nothing
 # leaves them byte for byte as they were.
 
 # Per-PC keys of settings.json: the model and effort follow this PC's subscription; which MCP servers run is this PC's
-# choice (install.ps1 writes disabledMcpServers for the inventory servers it adds).
-$NonPortableSettingKeys = @('model', 'effortLevel', 'disabledMcpServers', 'enabledMcpServers', 'trustedFolders')
+# choice (install.ps1 writes disabledMcpServers for the inventory servers it adds). Inline hooks are this PC's own:
+# the repo's hooks are edited in clients/copilot/files/ and installed as hooks/optimize-agents.json.
+$NonPortableSettingKeys = @('model', 'effortLevel', 'disabledMcpServers', 'enabledMcpServers', 'trustedFolders', 'hooks')
 $NonPortableSubagentKeys = @('model')
 # The name -> value maps of an MCP server entry that may hold a token.
 $ServerSecretMaps = @('headers', 'env')
