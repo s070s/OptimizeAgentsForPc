@@ -21,6 +21,7 @@ Checked on 2026-11-15 against **OpenCode 2.0.29**, the version OpenCode Desktop 
 | Fact | Source |
 |---|---|
 | Global config dir: `%USERPROFILE%\.config\opencode`; data `.local\share\opencode`, cache `.cache\opencode`, state `.local\state\opencode`, temp `%TEMP%\opencode`. `XDG_*` move them (`opencode debug paths`). | probe |
+| `OPENCODE_CONFIG` (a custom config file path) and `OPENCODE_CONFIG_DIR` (a custom config directory) move OpenCode's config; both are in `ownedPaths`, so the other clients refuse them. | docs (https://opencode.ai/docs/config/); not probed on 2.3 |
 | The config is read at start; the desktop app and the background service keep the old config until restarted. | docs; probe |
 | OpenCode 2 writes `service.json` (the background server's password) into the config dir. | probe |
 

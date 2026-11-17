@@ -30,6 +30,8 @@ const TEMP_SPELLINGS = `(?:${alternation([...spellings.TEMP_PREFIXES, ...spellin
 // join, or a whitespace-separated argument (Join-Path $HOME .x).
 const JOINER = spellings.JOINER;
 const END = String.raw`(?![\w-])`;
+// the folder below %USERPROFILE%\AppData that each variable names
+const APP_DATA_FOLDERS = { appdata: 'roaming', localappdata: 'local' };
 const ALLOWED = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'isolation', 'allowed.json'), 'utf8'));
 
 function clientNames() {
@@ -48,8 +50,12 @@ function rootPattern(entry) {
   const variable = /^\$([A-Za-z_][A-Za-z0-9_]*)(?:\/(.+))?$/.exec(entry);
   if (variable) {
     if (!variable[2]) return null;
-    const bases = alternation(spellings.variableSpellings(variable[1].toLowerCase()));
-    return `(?:${bases})${JOINER}${namesPattern(variable[2])}${END}`;
+    const name = variable[1].toLowerCase();
+    const bases = [alternation(spellings.variableSpellings(name))];
+    // %APPDATA% and %LOCALAPPDATA% are also spelled as the folder below the home folder or below C:/Users/<name>
+    const appDataFolder = APP_DATA_FOLDERS[name];
+    if (appDataFolder) bases.push(`${HOME_SPELLINGS}/appdata/${appDataFolder}`, `[a-z]:/users/[^/]+/appdata/${appDataFolder}`);
+    return `(?:${bases.join('|')})${JOINER}${namesPattern(variable[2])}${END}`;
   }
   const temp = /^<temp>\/(.+)$/.exec(entry);
   if (temp) return `${TEMP_SPELLINGS}${JOINER}${namesPattern(temp[1])}${END}`;
@@ -162,6 +168,17 @@ test('isolation patterns: config dir and temp folder spellings', () => {
   for (const text of ['~/.config/opencode', "join(homedir(), '.config', 'opencode')"]) assert.match(text, nested, text);
   const xdg = new RegExp(rootPattern('$XDG_CONFIG_HOME/opencode'));
   for (const text of ['$xdg_config_home/opencode/x', 'process.env.xdg_config_home + \'/opencode\'']) assert.match(text, xdg, text);
+  const appData = new RegExp(rootPattern('$APPDATA/Claude'));
+  const appDataTexts = ['$appdata/claude/x', '$env:appdata/claude', '%appdata%/claude', '~/appdata/roaming/claude',
+    '$home/appdata/roaming/claude/x', 'c:/users/someone/appdata/roaming/claude', '${env:userprofile}/appdata/roaming/claude'];
+  for (const text of appDataTexts) assert.match(text, appData, text);
+  for (const text of ['~/appdata/local/claude', '~/appdata/roaming/claude-old', 'c:/users/someone/appdata/roaming/claudex']) {
+    assert.doesNotMatch(text, appData, text);
+  }
+  const localAppData = new RegExp(rootPattern('$LOCALAPPDATA/copilot'));
+  for (const text of ['~/appdata/local/copilot/x', 'c:/users/someone/appdata/local/copilot', '$localappdata/copilot']) {
+    assert.match(text, localAppData, text);
+  }
   const temp = new RegExp(rootPattern('<temp>/claude'));
   const tempTexts = ['/tmp/claude/x', '$env:temp/claude', '%temp%/claude', 'appdata/local/temp/claude', "tmpdir(), 'claude'",
     'join(tmpdir(), "claude", "x")', "process.env.temp,'claude'", '`${os.tmpdir()}/claude`', "tmpdir() + '/claude'",

@@ -41,7 +41,9 @@
     "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",
     "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode",
     "$XDG_STATE_HOME/opencode", "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "~/.codex", "$CODEX_HOME",
-    "~/.agents/skills", "<temp>/claude", "<temp>/opencode", "<temp>/codex"
+    "~/.agents/skills", "<temp>/claude", "<temp>/opencode", "<temp>/codex",
+    "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
+    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME"]
 }

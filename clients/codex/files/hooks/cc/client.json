@@ -28,7 +28,7 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "powershell",
-  "toolNames": { "edit": "apply_patch", "read": "shell (Get-Content, rg)" },
+  "toolNames": { "edit": "apply_patch", "read": "Get-Content or rg shell" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell (the shell tool waits for the process)",
     "use": "the project's build or test command, or ask the user to start the server in their own terminal"
@@ -38,7 +38,9 @@
     "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",
     "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode",
     "$XDG_STATE_HOME/opencode", "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "~/.copilot", "$COPILOT_HOME",
-    "$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME", "<temp>/claude", "<temp>/opencode", "<temp>/copilot"
+    "$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME", "<temp>/claude", "<temp>/opencode", "<temp>/copilot",
+    "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
+    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["~/.agents/skills"]
 }

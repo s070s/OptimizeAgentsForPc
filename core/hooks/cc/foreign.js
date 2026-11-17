@@ -45,10 +45,40 @@ const MAX_BRACE_ALTERNATIVES = 64;
 // Longer texts are code, not one command line: their braces are blocks and object literals, not bash expansions.
 const MAX_BRACE_TEXT = 4096;
 
-// Lower case, forward slashes, no doubled slashes: the form every spelling and text is compared in.
-function comparable(text) {
-  return String(text).toLowerCase().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+// The administrative share of a local drive (\\localhost\c$, \\127.0.0.1\c$, \\[::1]\c$, \\<this PC>\c$, and the
+// \\?\UNC\ forms of those) is the drive itself. Worked out on the slashed text, before doubled slashes are joined.
+const LOCAL_HOST_NAMES = String.raw`localhost|127(?:\.\d{1,3}){1,3}|\[::1\]|0--1\.ipv6-literal\.net`;
+let cachedLocalShare = null;
+
+function localShare() {
+  if (!cachedLocalShare) {
+    const computerNames = unique([process.env.COMPUTERNAME, os.hostname()].filter(Boolean).map(name => name.toLowerCase()));
+    const hosts = [LOCAL_HOST_NAMES, ...computerNames.map(spellings.escapeRegExp)].join('|');
+    cachedLocalShare = new RegExp(String.raw`(^|[^\w.$%~:/-])//(?:\?/unc/)?(?:${hosts})/([a-z])\$(?=/|$)`, 'g');
+  }
+  return cachedLocalShare;
 }
+
+// Windows drops the dots and spaces that end a folder name (.codex./x is .codex/x); a name of dots only stays.
+const TRAILING_DOTS_OR_SPACES = /([^/. ])[. ]+(?=\/|$)/g;
+// In a text (a command, code) a space before a / is a word break, so only the dots are dropped there.
+const TRAILING_DOTS = /([^/. ])\.+(?=\/|$)/g;
+
+// A Windows device path (\\.\C:\x, \\?\GLOBALROOT\Device\..., \\?\Volume{GUID}\...) names any file under a name no
+// check can compare; \\.\pipe\ names a pipe, not a file.
+const DEVICE_PATH = /(?<![\w.:\\/])[\\/]{2}(?:\.[\\/](?!pipe[\\/])|\?[\\/](?:globalroot(?!\w)|volume\{))/i;
+const DEVICE_ENTRY = 'a Windows device path (\\\\.\\ or \\\\?\\GLOBALROOT)';
+
+// Lower case, forward slashes, no doubled slashes, a local drive share as the drive: the form every spelling and text
+// is compared in.
+function comparable(text) {
+  const slashed = String(text).toLowerCase().replace(/\\/g, '/');
+  const withDrive = slashed.includes('$') ? slashed.replace(localShare(), '$1$2:') : slashed;
+  return withDrive.replace(/\/{2,}/g, '/');
+}
+
+// A path in comparable form without the dots and spaces that end a folder name.
+const withoutTrailingDotsOrSpaces = text => text.replace(TRAILING_DOTS_OR_SPACES, '$1');
 
 // The alternatives of the first {a,b,...} group in a text (nested and later groups too), each as a whole text: bash
 // makes ~/.{x,y}/f into ~/.x/f and ~/.y/f without checking that they exist. A group without a comma (${NAME}) stays.
@@ -305,9 +335,22 @@ function foreignRootIn(text) {
   return null;
 }
 
+// A command substitution that only prints the home folder ($(cygpath -u ~), $(Resolve-Path ~), $(echo $HOME)).
+const HOME_SUBSTITUTION = /\$\((?:resolve-path|convert-path|cygpath(?: -[uwm])?|realpath|echo) ['"]?(?:~|\$home|\$env:userprofile|\$userprofile)['"]?\)/gi;
+// The same substitution split into words at its spaces, as an unquoted bash $( ) is: the word that holds its end ("~)/x").
+const HOME_SUBSTITUTION_END = /(?<![\w$~])(?:~|\$home|\$env:userprofile|\$userprofile)['"]?\)(?=[\\/])/gi;
+
+// A text with each such substitution written as ~, so the folder it names is compared as a home path.
+function withoutHomeSubstitution(text) {
+  return text.includes(')') ? text.replace(HOME_SUBSTITUTION, '~').replace(HOME_SUBSTITUTION_END, '~') : text;
+}
+
 function foreignRootInText(text) {
-  const searched = comparable(text);
-  const texts = searched.includes('/.') ? [searched, withoutDotSegments(searched)] : [searched];
+  if (DEVICE_PATH.test(text)) return DEVICE_ENTRY;
+  const searched = comparable(withoutHomeSubstitution(text));
+  const variants = [searched];
+  if (searched.includes('./') || searched.endsWith('.')) variants.push(searched.replace(TRAILING_DOTS, '$1'));
+  const texts = searched.includes('/.') ? [...variants, withoutDotSegments(searched)] : variants;
   for (const root of foreignRoots()) {
     for (const candidate of texts) {
       if (spellingIn(candidate, root)) return root.entry;
@@ -379,10 +422,10 @@ function rootOfNormalized(normalized, options = DOT_NAMES_HIDDEN) {
 // The foreignRoots entry an absolute path lies in, else null. `resolve` also compares its existing part resolved
 // (8.3 short names, junctions, links) with the roots resolved the same way.
 function foreignRootOfAbsolute(absolute, resolve, options = DOT_NAMES_HIDDEN) {
-  const normalized = path.posix.normalize(comparable(absolute));
+  const normalized = path.posix.normalize(withoutTrailingDotsOrSpaces(comparable(absolute)));
   const found = rootOfNormalized(normalized, options);
   if (found || !resolve) return found;
-  const resolved = path.posix.normalize(comparable(canonical(absolute)));
+  const resolved = path.posix.normalize(withoutTrailingDotsOrSpaces(comparable(canonical(absolute))));
   const candidate = resolved.replace(/\/$/, '').split('/');
   const root = foreignRoots().find(entry => [...entry.segments, ...canonicalSegmentsOf(entry)]
     .some(segments => startsWithSegments(candidate, segments, options)));
@@ -392,7 +435,9 @@ function foreignRootOfAbsolute(absolute, resolve, options = DOT_NAMES_HIDDEN) {
 // The foreignRoots entry an absolute path lies in, else null: pre-edit-write's and pre-read's file, with a \\?\ or
 // \\.\ prefix removed and its existing part resolved.
 function foreignRootOfPath(filePath) {
-  const plain = String(filePath).replace(/^[\\/]{2}[?.][\\/]/, '');
+  const raw = String(filePath);
+  if (DEVICE_PATH.test(raw)) return DEVICE_ENTRY;
+  const plain = raw.replace(/^[\\/]{2}\?[\\/]unc[\\/]/i, '//').replace(/^[\\/]{2}[?.][\\/]/, '');
   return foreignRootOfAbsolute(path.resolve(plain), true);
 }
 
@@ -456,14 +501,15 @@ function foreignRootOfWord(word, directories, options = DOT_NAMES_HIDDEN) {
   return null;
 }
 
-function foreignRootOfOneWord(word, directories, options) {
+function foreignRootOfOneWord(rawWord, directories, options) {
+  const word = withoutHomeSubstitution(rawWord);
   // --file=x and NAME=x name the path x
   const value = word.startsWith('-') || ASSIGNMENT_WORD.test(word) ? optionValue(word) : word;
   if (!value) return null;
-  if (PLAIN_NAME.test(value) && !rootNames().has(value.toLowerCase())) return null;
+  if (PLAIN_NAME.test(value) && !rootNames().has(value.toLowerCase().replace(/[. ]+$/, ''))) return null;
   const expanded = expandWord(value);
   if (expanded === null || expanded === '') return null;
-  const lowered = comparable(expanded);
+  const lowered = withoutTrailingDotsOrSpaces(comparable(expanded));
   let candidates;
   if (DRIVE_PATH.test(lowered)) candidates = [lowered];
   else if (lowered.startsWith('/')) candidates = [];
@@ -472,7 +518,8 @@ function foreignRootOfOneWord(word, directories, options) {
     const normalized = path.posix.normalize(candidate);
     const found = rootOfNormalized(normalized, options);
     if (found) return found;
-    if (SHORT_NAME_IN_PATH.test(normalized)) {
+    // an absolute drive path may run through a junction (C:\Documents and Settings is C:\Users): resolve its existing part
+    if (SHORT_NAME_IN_PATH.test(normalized) || DRIVE_PATH.test(lowered)) {
       const resolved = foreignRootOfAbsolute(normalized, true, options);
       if (resolved) return resolved;
     }

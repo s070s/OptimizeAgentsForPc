@@ -11,7 +11,10 @@
 //   @@FOREIGN_CONFIG_SHORT@@  that path with its first name as an 8.3 short name (.config -> CONFIG~1)
 //   @@TEMP_WIN@@, @@TEMP_GITBASH@@, @@TEMP_HOME@@  the client's temp folder under the hook's TEMP (tempRoot), in each spelling the hook accepts
 //   @@HOME_WIN@@, @@HOME_USER@@  the home folder with forward slashes, and its last name (for ~user)
-//   @@REPO_GITBASH@@       the given repo folder in Git Bash form
+//   @@HOME_DRIVE@@, @@HOME_NO_DRIVE@@  the home folder's drive letter (lower case) and its path below the drive root
+//   @@COMPUTER_NAME@@      this PC's name (\\<name>\c$ is the local drive)
+//   @@FOREIGN_APPDATA@@    the folder below %APPDATA% of the first foreignRoots entry $APPDATA/<folder>
+//   @@REPO_GITBASH@@      the given repo folder in Git Bash form
 // foreignRootCases() adds generated cases for every foreignRoots entry of the client.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -69,6 +72,8 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
   const client = readClient(treeDir);
   const tempDir = path.join(tempRoot, client.tempName);
   const foreignConfig = homeRelative(client.foreignRoots);
+  const foreignAppDataEntry = client.foreignRoots.find(candidate => candidate.startsWith('$APPDATA/'));
+  const foreignAppData = foreignAppDataEntry ? foreignAppDataEntry.slice('$APPDATA/'.length) : undefined;
   const values = {
     '@@TEMP_NAME@@': client.tempName,
     '@@CONFIG_REL@@': homeRelative(client.configDirDefault),
@@ -79,6 +84,10 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
     '@@TEMP_GITBASH@@': toGitBashPath(tempDir),
     '@@HOME_WIN@@': toForwardSlashes(os.homedir()),
     '@@HOME_USER@@': path.basename(os.homedir()),
+    '@@HOME_DRIVE@@': toForwardSlashes(os.homedir())[0].toLowerCase(),
+    '@@HOME_NO_DRIVE@@': toForwardSlashes(os.homedir()).slice(3),
+    '@@COMPUTER_NAME@@': os.hostname(),
+    '@@FOREIGN_APPDATA@@': foreignAppData,
     '@@REPO_GITBASH@@': toGitBashPath(repoDir),
   };
   // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)

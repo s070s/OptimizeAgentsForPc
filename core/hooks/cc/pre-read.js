@@ -13,6 +13,8 @@ const foreign = lib.foreign;
 const TEXT_FIELDS = { grep: new Set(['pattern']) };
 // the input fields that name the folder a tool reads in (Glob's and Grep's path)
 const FOLDER_FIELDS = ['path', 'directory', 'cwd'];
+// the tools that search or list a folder (Grep, Glob, OpenCode's list): they read the working directory without a path
+const SEARCH_TOOL = /grep|glob|search|list/;
 const GLOB_CHARACTER = /[*?[]/;
 // the file tools' globs match names that start with a dot too (*/settings.json finds .client/settings.json)
 const TOOL_GLOBS = { dotNamesHidden: false };
@@ -59,6 +61,10 @@ lib.main(HOOK, input => {
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const textFields = TEXT_FIELDS[toolName] || new Set();
   const directories = readDirectories(toolInput, cwd);
+  // a search with no folder field reads the working directory: refused when that folder holds another client's folder
+  const namesFolder = FOLDER_FIELDS.some(name => typeof toolInput[name] === 'string' && toolInput[name] !== '');
+  const cwdRoot = namesFolder || !SEARCH_TOOL.test(toolName) ? null : foreign.foreignRootBelow(cwd);
+  if (cwdRoot) stop(`${cwd} holds another agent client's folder (${cwdRoot}); give the search a path`, foreign.ownCopyHint());
   for (const [name, fieldValue] of Object.entries(toolInput)) {
     if (textFields.has(name)) continue;
     for (const value of textsOf(fieldValue, 0, [])) {

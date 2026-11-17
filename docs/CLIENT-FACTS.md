@@ -26,6 +26,8 @@ Version: the installed release on the owner's PC (not re-probed for this file; f
 | Shell on Windows | Git Bash (path in env `CLAUDE_CODE_GIT_BASH_PATH`); the `PowerShell` tool is separate | `legacy/claude-pc/bootstrap.ps1:491`; `.agents/project/DESIGN.md:6` | run |
 | Sandbox default | none; permission modes `default`, plan, bypassPermissions | `legacy/claude-pc/claude/hooks/cc/pre-bash.js:2083-2095` | run |
 | Native config we merge | `settings.json` (`env`, `hooks`, permissions, plugins), `plugins.json` | `legacy/claude-pc/bootstrap.ps1:392-580`; `.agents/project/DESIGN.md:38` | run |
+| Data outside `~/.claude` | folders `%APPDATA%\Claude` (exists) and `%LOCALAPPDATA%\claude-cli-nodejs` (exists); `~/.local/share/claude` and `~/.local/state/claude` (absent here, listed as the XDG-style spellings); existence only, contents not read. The other clients list them in `foreignRoots`, Claude's `ownedPaths` | probe of this PC, 2026-11-17 | run |
+| Claude desktop app package | folder `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc` (exists; the MSIX package of the Claude desktop app); existence only. Listed in Claude's `ownedPaths` and the other clients' `foreignRoots` | probe of this PC, 2026-11-17 | run |
 
 ### Gaps and workarounds (Claude Code)
 - Size cap of `CLAUDE.md` and the opt-out of foreign skill folders are not recorded: none are needed (Claude reads only its own tree).
@@ -52,6 +54,8 @@ Version: 2.0.29 (OpenCode Desktop's bundled `opencode-cli.exe`; plugin types `@o
 | Shell on Windows | Windows PowerShell 5.1 by default; root key `shell` (string) switches it, e.g. Git Bash | OPENCODE-FACTS.md:32 | run |
 | Permissions | `permissions` list of `{action, resource, effect}`, effect `allow\|ask\|deny`, last match wins; `opencode run --auto` approves all not denied | OPENCODE-FACTS.md:43,46 | doc + run |
 | Native config we merge | `opencode.json`: `shell`, `model`, `permissions`, `agents`, `instructions`, `mcp.servers`, `experimental.todo`, `skills`, `plugins` | OPENCODE-FACTS.md:31-36; https://opencode.ai/config.json | doc |
+| Desktop app data | folder `%APPDATA%\ai.opencode.desktop` (exists); existence only. Listed in OpenCode's `ownedPaths` and the other clients' `foreignRoots` | probe of this PC, 2026-11-17 | run |
+| Config overrides | `OPENCODE_CONFIG` (a custom config file path) and `OPENCODE_CONFIG_DIR` (a custom config directory) move the config; both are in OpenCode's `ownedPaths` | OPENCODE-FACTS.md:24 | doc; not probed on 2.3 |
 | OpenCode 1 | 1.x configs are converted in memory by 2.x; 1.x rejects 2.x configs; repo targets 2 only | OPENCODE-FACTS.md:15-16 | run |
 
 ### Gaps and workarounds (OpenCode 2)

@@ -16,11 +16,15 @@ describeEachClient(ALL_CLIENTS, target => {
   const HOOK = path.join(TREE_DIR, 'hooks', 'cc', 'pre-read.js');
   const CLIENT = readClient(TREE_DIR);
   const HOOK_TIMEOUT_MS = 10000;
-  const REFUSAL = /^hook pre-read: .* belongs to another agent client\. Use: this client's own config dir/;
+  // a path inside a foreign root "belongs to" it; a search folder that only contains one "holds" it
+  const REFUSAL = /^hook pre-read: .* (?:belongs to another agent client|holds another agent client's folder \(.*\); give the search a path)\. Use: this client's own config dir/;
   // another client's config dir below the home folder and its temp folder (the first such foreignRoots entries)
   const FOREIGN_CONFIG = path.join(os.homedir(), ...CLIENT.foreignRoots.find(root => root.startsWith('~/')).slice(2).split('/'));
   const FOREIGN_TEMP = path.join(TEMP_ROOT, CLIENT.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length));
   const forward = text => text.replace(/\\/g, '/');
+  // that config dir below its drive root (Users/<user>/.claude), and the drive letter, for \\localhost\<drive>$ spellings
+  const DRIVE = FOREIGN_CONFIG[0].toLowerCase();
+  const FOREIGN_FROM_DRIVE = forward(FOREIGN_CONFIG).slice(3);
   // that config dir with its first name as * (.claude -> *, .config/opencode -> */opencode): the file tools' globs match
   // dot-names
   const FOREIGN_CONFIG_FIRST_GLOB = ['*', ...path.relative(os.homedir(), FOREIGN_CONFIG).split(path.sep).slice(1)].join('/');
@@ -59,6 +63,26 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep in the home folder (a home-wide search is allowed)', 'Grep', { pattern: 'x', path: os.homedir() }, null, 0],
     ['Grep in the own temp folder', 'Grep', { pattern: 'x', path: path.join(TEMP_ROOT, CLIENT.tempName) }, null, 0],
     ['Glob of project files one folder down', 'Glob', { pattern: '*/*.md', path: REPO_DIR }, null, 0],
+    // a search with no path field reads the working directory: refused when that folder holds another client's folder
+    ['Grep without a path in a folder that holds another client\'s temp folder', 'Grep', { pattern: 'x' }, TEMP_ROOT, 2],
+    ['Glob without a path in a folder that holds another client\'s temp folder', 'Glob', { pattern: '*.json' }, TEMP_ROOT, 2],
+    ['Grep without a path in the project folder', 'Grep', { pattern: 'x' }, REPO_DIR, 0],
+    // the same disk folder through the loopback administrative share (\\localhost\c$, \\127.0.0.1\c$, \\?\UNC\...)
+    ['Read through the \\\\localhost\\c$ share', 'Read', { file_path: `//localhost/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
+    ['Read through the \\\\127.0.0.1\\c$ share with backslashes', 'Read', { file_path: `\\\\127.0.0.1\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
+    ['Read through the \\\\?\\UNC\\localhost share', 'Read', { file_path: `\\\\?\\UNC\\localhost\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
+    ['Read through the \\\\<computer name> share', 'Read', { file_path: `//${os.hostname()}/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
+    ['Read of a project file through the loopback share', 'Read', { file_path: `//localhost/${DRIVE}$/${forward(REPO_DIR).slice(3)}/README.md` }, null, 0],
+    // Windows drops a trailing dot or space of a folder name
+    ['Read with a trailing dot after the folder name', 'Read', { file_path: `${FOREIGN_CONFIG}.${path.sep}settings.json` }, null, 2],
+    ['Read with a trailing space after the folder name', 'Read', { file_path: `${FOREIGN_CONFIG} /settings.json` }, null, 2],
+    // device paths reach any file under another name: refused outright
+    ['Read of a \\\\?\\GLOBALROOT device path', 'Read', { file_path: '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x.txt' }, null, 2],
+    ['Read of a \\\\?\\Volume{GUID} device path', 'Read', { file_path: '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\x.txt' }, null, 2],
+    ['Read of a loopback share spelled \\\\127.1\\', 'Read', { file_path: `//127.1/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
+    ['Read of a named pipe', 'Read', { file_path: '\\\\.\\pipe\\x' }, null, 0],
+    ['Read of a \\\\.\\ device path to a project file', 'Read', { file_path: `\\\\.\\${path.join(REPO_DIR, 'README.md')}` }, null, 2],
+    ['Read of a \\\\?\\ path to a project file', 'Read', { file_path: `\\\\?\\${path.join(REPO_DIR, 'README.md')}` }, null, 0],
   ];
 
   for (const [name, tool, toolInput, cwd, expect] of CASES) {
