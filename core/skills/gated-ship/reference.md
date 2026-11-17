@@ -8,12 +8,12 @@
   the script — PowerShell `$env:BASE_URL = "http://127.0.0.1:3200"`, Git Bash `export BASE_URL=…` — they pass through.
 - Refusals, exit 2 (nothing run): no `--chain`/`--step` (a push with zero checks would push untested code); `--runs`
   not an integer ≥ 1; HEAD on a branch other than `--branch` (merge first; a detached temp merge worktree is allowed);
-  a flag without a value.
-- Stops, exit 1, with `reason` in the SUMMARY: tracked changes before the checks; a failed step; e2e passed < N;
+  a flag without a value; `--step-timeout` not a positive number.
+- Stops, exit 1, with `reason` in the SUMMARY: tracked changes before the checks; a failed step; a step or e2e run over `--step-timeout` (minutes, default 30; its whole process tree is killed, reason `step timed out` or `(a run timed out)`); e2e passed < N;
   HEAD moved or tracked files changed during the checks; the push refused or timed out (3 min,
   `GIT_TERMINAL_PROMPT=0`: a credential prompt fails instead of hanging the background job).
 - `--from-log <file>`: pushes without running checks only when the file's last `SUMMARY` is a passed `--dry-run` of the
-  commit HEAD is on now, with at least one step. Anything else → refused.
+  commit HEAD is on now and of the same `--branch`, with at least one step. Anything else → refused.
 - Untracked files are not checked (`--untracked-files=no`). Before the gate, list them; delete only the files a
   helper or this job created (name each one in the report), and ask about the rest — never `git clean`.
 - An e2e command that repeats itself runs with `--runs 1`; report it as the gate counts it plus the inner runs, e.g.

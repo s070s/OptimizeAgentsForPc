@@ -277,6 +277,98 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(lockDir), false, 'the lock is released after the merge');
   });
 
+  test('a commit pushed to the branch during the gate is not merged: nothing lands, main is untouched', () => {
+    const fixture = makeFixture();
+    const committer = path.join(fixture.root, 'commit-on-branch.mjs');
+    fs.writeFileSync(committer, [
+      'import { spawnSync } from "node:child_process";',
+      `const cwd = ${JSON.stringify(fixture.worktree)};`,
+      'spawnSync("git", ["commit", "-q", "--allow-empty", "-m", "added after the gate started"], { cwd });',
+    ].join('\n'));
+    const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+    const { status, json } = land(fixture, ['--gate', `node "${slash(committer)}"`]);
+    assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+    assert.equal(json.failedStep, 'merge');
+    assert.match(json.detail, /moved during the gate/);
+    assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+    assert.equal(fs.existsSync(fixture.worktree), true);
+    assert.equal(branchExists(fixture.main, BRANCH), true);
+  });
+
+  function isAlive(pid) {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
+    }
+  }
+
+  test('--timeout kills the whole gate tree: a grandchild of the gate is gone afterwards', async () => {
+    const fixture = makeFixture();
+    const pidFile = path.join(fixture.root, 'grandchild.pid');
+    const sleeper = path.join(fixture.root, 'spawn-sleeper.mjs');
+    fs.writeFileSync(sleeper, [
+      'import { spawn } from "node:child_process";',
+      'import fs from "node:fs";',
+      // longer than the run limit of this test, so a surviving grandchild cannot look like a dead one
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { stdio: "ignore" });',
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+      'setInterval(() => {}, 1000);',
+    ].join('\n'));
+    let grandchildPid = null;
+    try {
+      const { status, json } = land(fixture, ['--gate', `node "${slash(sleeper)}"`, '--timeout', '0.1']);
+      grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+      assert.equal(json.failedStep, 'gate');
+      assert.equal(json.gateExit, 124);
+      for (let attempt = 0; attempt < 20 && isAlive(grandchildPid); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      assert.equal(isAlive(grandchildPid), false, 'the gate grandchild still runs after the timeout');
+    } finally {
+      if (grandchildPid && isAlive(grandchildPid)) process.kill(grandchildPid);
+    }
+  });
+
+  test('a lock whose owner process is dead is taken over at once; one whose owner lives is kept even when old', () => {
+    const fixture = makeFixture();
+    const lockDir = path.join(fixture.main, '.git', 'land.lock');
+    let deadPid = null;
+    // a just-ended process's pid may be reused at once: spawn again while it is alive
+    for (let attempt = 0; attempt < 3 && (deadPid === null || isAlive(Number(deadPid))); attempt++) {
+      deadPid = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+    }
+    assert.equal(isAlive(Number(deadPid)), false, 'the spawned pid must be dead for this test');
+    const writeOwner = (pid, startedAt = new Date()) => fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid, startedAt: startedAt.toISOString() }));
+
+    fs.mkdirSync(lockDir);
+    writeOwner(process.pid);
+    const longAgo = new Date(Date.now() - 20 * 60 * 1000);
+    fs.utimesSync(lockDir, longAgo, longAgo);
+    const held = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '1500' } });
+    assert.equal(held.status, FAILED_EXIT_CODE, JSON.stringify(held.json));
+    assert.equal(held.json.failedStep, 'merge');
+    assert.equal(fs.existsSync(lockDir), true, 'a lock with a live owner is left alone');
+
+    writeOwner(Number(deadPid));
+    const landed = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '5000' } });
+    assert.equal(landed.status, 0, JSON.stringify(landed.json));
+    assert.equal(fs.existsSync(lockDir), false);
+  });
+
+  test('a lock whose owner pid is alive but started over 30 minutes ago (pid reuse) is taken over', () => {
+    const fixture = makeFixture();
+    const lockDir = path.join(fixture.main, '.git', 'land.lock');
+    fs.mkdirSync(lockDir);
+    const thirtyOneMinutesAgo = new Date(Date.now() - 31 * 60 * 1000);
+    fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: thirtyOneMinutesAgo.toISOString() }));
+    const landed = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '5000' } });
+    assert.equal(landed.status, 0, JSON.stringify(landed.json));
+    assert.equal(fs.existsSync(lockDir), false);
+  });
+
   test('main checkout switched to another branch during the gate: nothing is merged into it', () => {
     const fixture = makeFixture();
     const switcher = path.join(fixture.root, 'switch-branch.mjs');

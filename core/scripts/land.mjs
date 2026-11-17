@@ -3,18 +3,19 @@
 //     [--message <text>] [--push-helper gh:<user>] [--no-push] [--base main] [--remote origin] [--timeout <minutes>]
 // Steps, stopping at the first failure: (1) merge the base branch into the branch, in its worktree; a conflict goes to
 // merge-keep-both.mjs and, when that refuses, the merge is aborted; (2) run --gate in the worktree; (3) merge --no-ff
-// into the base branch of --repo under a short lock (<git common dir>/land.lock), only when the branch still contains
-// the base (else exit 12: main moved, redo the merge and the gate); (4) push, never forced; (5) run --post in --repo;
+// into the base branch of --repo under a short lock (<git common dir>/land.lock, holding the owner's pid; a dead owner's
+// lock is taken over), exactly the commit the gate ran on (a branch that moved during the gate stops the landing), only
+// when that commit still contains the base (else exit 12: main moved, redo the merge and the gate); (4) push, never forced; (5) run --post in --repo;
 // (6) remove the worktree from a cwd outside it and delete a leftover folder; (7) delete the branch locally and, when it exists on the remote and
 // the push worked and its tip is already merged, there (a lease on that tip, never a force). --gate and --post run through
-// bash (Git Bash on Windows) with a timeout, so $HOME, ~ and single quotes work. Run this script from a folder outside the
+// bash (Git Bash on Windows) with a timeout (the whole process tree is killed on expiry), so $HOME, ~ and single quotes work. Run this script from a folder outside the
 // worktree: a parent process whose cwd is inside it keeps Windows from deleting it; the script then reports the exact
 // command to run instead of crashing.
 // --push-helper gh:<user> pushes with `gh auth token -u <user>` as the password (the helper list is reset first).
 // JSON fields: ok, failedStep, state (what the repo looks like now), detail, mergeSha, gateExit, pushOk (null = not
 // attempted), postExit (null = not run), cleanupOk (null = not reached). Exit: 0 landed, 1 refused or failed, 2 usage,
 // 12 main moved before the merge.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,10 +28,15 @@ const PUSH_TIMEOUT_MS = 300000;
 const DEFAULT_COMMAND_TIMEOUT_MINUTES = 30;
 // Overridable so tests need not wait a minute for a held lock.
 const LOCK_WAIT_MS = Number(process.env.LAND_LOCK_WAIT_MS) > 0 ? Number(process.env.LAND_LOCK_WAIT_MS) : 60000;
-const LOCK_STALE_MS = 600000;
+const LOCK_STALE_MS = 600000; // only for a lock folder with no readable owner file
+const LOCK_OWNER_MAX_HOLD_MS = 30 * 60000; // above the most git calls held under the lock (about 11 × GIT_TIMEOUT_MS)
+const TAKEOVER_GUARD_STALE_MS = 60000; // a takeover guard folder older than this was left by a crashed taker
+const LOCK_OWNER_FILE = 'owner.json';
+const TIMED_OUT_STATUS = 124;
+const KILL_GRACE_MS = 5000;
+const COMMAND_MAX_OUTPUT_CHARS = 64 * 1024; // only the tail is reported
 const LOCK_POLL_MS = 500;
 const DETAIL_MAX_CHARS = 600;
-const COMMAND_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 const IS_WINDOWS = process.platform === 'win32';
 const HELPER_USER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 const KEEP_BOTH_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'merge-keep-both.mjs');
@@ -188,23 +194,105 @@ function findBash() {
   return gitBash && fs.existsSync(gitBash) ? gitBash : 'bash';
 }
 
-// Runs a bash command (gate, post) with a timeout; returns { status, output }.
-function runShell(command, cwd, timeoutMinutes) {
-  const run = spawnSync(findBash(), ['-c', command], {
-    cwd, encoding: 'utf8', timeout: timeoutMinutes * 60000, maxBuffer: COMMAND_MAX_BUFFER_BYTES,
-  });
-  const timedOut = run.error?.code === 'ETIMEDOUT';
-  const status = run.status ?? (timedOut ? 124 : -1);
-  return { status, output: tail(`${run.stdout || ''}\n${run.stderr || ''}${run.error ? `\n${run.error.message}` : ''}`) };
+// Kills a process and everything it started: Windows has no process groups, so taskkill walks the tree; elsewhere the
+// command was started as its own group leader (detached) and the group gets the signal.
+function killProcessTree(pid) {
+  if (IS_WINDOWS) {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', timeout: GIT_TIMEOUT_MS });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // the group is already gone
+  }
 }
 
-// Best effort: a stale lock that cannot be removed keeps the next try waiting until the wait ends.
-function removeStaleLock(lockDir) {
+// Runs a bash command (gate, post) with a timeout; resolves { status, output }. On timeout the whole process tree is
+// killed, so no gate grandchild keeps running (and holding the heavy slot) after the landing stopped.
+function runShell(command, cwd, timeoutMinutes) {
+  return new Promise(resolve => {
+    const child = spawn(findBash(), ['-c', command], { cwd, detached: !IS_WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] });
+    let collected = '';
+    let timedOut = false;
+    let finished = false;
+    const collect = chunk => {
+      collected = (collected + chunk.toString('utf8')).slice(-COMMAND_MAX_OUTPUT_CHARS);
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    const finish = (status, extra = '') => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({ status, output: tail(`${collected}${extra}`) });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      // a pipe held open by a process that survived the kill must not hang the landing
+      setTimeout(() => finish(TIMED_OUT_STATUS, `\ntimed out after ${timeoutMinutes} minutes; process tree killed`), KILL_GRACE_MS).unref();
+    }, timeoutMinutes * 60000);
+    child.on('error', error => finish(-1, `\n${error.message}`));
+    child.on('close', code => finish(timedOut ? TIMED_OUT_STATUS : code ?? -1, timedOut ? `\ntimed out after ${timeoutMinutes} minutes; process tree killed` : ''));
+  });
+}
+
+function isProcessAlive(pid) {
   try {
-    fs.rmSync(lockDir, { recursive: true, force: true });
-  } catch {
-    // the wait loop reports the held lock when its time is up
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
   }
+}
+
+// { pid, startedAt } written inside the lock folder, or null when missing or unreadable.
+function readLockOwner(lockDir) {
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(lockDir, LOCK_OWNER_FILE), 'utf8'));
+    return Number.isInteger(owner.pid) ? owner : null;
+  } catch {
+    return null;
+  }
+}
+
+// A lock is stale when its owner process is dead or the owner is older than LOCK_OWNER_MAX_HOLD_MS (the pid may have
+// been reused by an unrelated process). A lock without a readable owner (a landing that died between mkdir
+// and the owner file, or an older land.mjs) is stale only after LOCK_STALE_MS.
+function lockIsStale(lockDir) {
+  const owner = readLockOwner(lockDir);
+  if (owner) return !isProcessAlive(owner.pid) || !(Date.now() - Date.parse(owner.startedAt) < LOCK_OWNER_MAX_HOLD_MS);
+  const ageMs = Date.now() - (fs.statSync(lockDir, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+  return ageMs > LOCK_STALE_MS;
+}
+
+// Takes a stale lock over race-safely: takeovers are serialized by a second mkdir lock (the guard), the stale verdict
+// is checked under it, and the folder is renamed, never deleted in place. Best effort: a failure keeps the wait loop going.
+function removeStaleLock(lockDir) {
+  const guard = `${lockDir}.takeover`;
+  try {
+    fs.mkdirSync(guard);
+  } catch {
+    return; // another landing is taking over
+  }
+  try {
+    if (!lockIsStale(lockDir)) return;
+    const graveyard = `${lockDir}.stale-${process.pid}-${Date.now()}`;
+    fs.renameSync(lockDir, graveyard);
+    fs.rmSync(graveyard, { recursive: true, force: true });
+  } catch {
+    // the folder is gone or busy: the wait loop tries again
+  } finally {
+    fs.rmSync(guard, { recursive: true, force: true });
+  }
+}
+
+// A guard folder left by a taker that crashed would block every takeover: remove it once it is old.
+function removeOldTakeoverGuard(lockDir) {
+  const guard = `${lockDir}.takeover`;
+  const ageMs = Date.now() - (fs.statSync(guard, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+  if (ageMs > TAKEOVER_GUARD_STALE_MS) fs.rmSync(guard, { recursive: true, force: true });
 }
 
 // The lock lives in the repo's own git folder (shared by all its worktrees), so every agent client's land.mjs, each
@@ -220,18 +308,24 @@ function acquireLock(repo) {
   while (Date.now() < deadline) {
     try {
       fs.mkdirSync(lockDir);
+      try {
+        fs.writeFileSync(path.join(lockDir, LOCK_OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+      } catch (ownerError) {
+        fs.rmSync(lockDir, { recursive: true, force: true });
+        throw ownerError;
+      }
       return () => {
         try {
           fs.rmSync(lockDir, { recursive: true, force: true });
         } catch (error) {
-          // a stale lock is cleared by the next run after LOCK_STALE_MS
+          // the owner pid is dead after this run ends, so the next run takes the lock over
           result.warnings = [...(result.warnings || []), `lock folder ${lockDir} not removed: ${error.code || error.message}`];
         }
       };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const ageMs = Date.now() - fs.statSync(lockDir, { throwIfNoEntry: false })?.mtimeMs;
-      if (ageMs > LOCK_STALE_MS) removeStaleLock(lockDir);
+      removeOldTakeoverGuard(lockDir);
+      removeStaleLock(lockDir);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
     }
   }
@@ -241,7 +335,8 @@ function acquireLock(repo) {
 // Step 3: optimistic merge under a short lock: the branch must already contain the base (merge_item.sh protocol).
 // The lock is this script's own, so the base's tip is read under it and the new merge commit must have that tip as its
 // first parent: a landing that skipped the lock shows up as exit 12 instead of a silent mix.
-function mergeIntoBase(options) {
+// Only the commit the gate ran on (gatedSha) is merged: a branch that moved during the gate stops the landing.
+function mergeIntoBase(options, gatedSha) {
   const { repo, branch, baseBranch, message } = options;
   const release = acquireLock(repo);
   try {
@@ -250,8 +345,12 @@ function mergeIntoBase(options) {
     if (current !== baseBranch) {
       throw new Stop('merge', null, `the main checkout switched to ${current} while the gate ran, not ${baseBranch}: nothing merged`);
     }
+    const branchTip = git(repo, ['rev-parse', `refs/heads/${branch}`]).out;
+    if (branchTip !== gatedSha) {
+      throw new Stop('merge', null, `${branch} moved during the gate (gated ${gatedSha.slice(0, 8)}, now ${branchTip.slice(0, 8)}): nothing merged; run the gate on the new tip and land again`);
+    }
     const baseTip = git(repo, ['rev-parse', 'HEAD']).out;
-    const contains = git(repo, ['merge-base', '--is-ancestor', baseTip, branch]).status;
+    const contains = git(repo, ['merge-base', '--is-ancestor', baseTip, gatedSha]).status;
     if (contains === 1) {
       throw new Stop('merge', `main moved: ${baseBranch} has new commits, nothing merged; redo the merge into ${branch} and the gate`, `${baseBranch} moved after ${branch} was prepared`, MAIN_MOVED_EXIT_CODE);
     }
@@ -259,7 +358,7 @@ function mergeIntoBase(options) {
     if (git(repo, ['status', '--porcelain', '--untracked-files=no']).out !== '') {
       throw new Stop('merge', null, `${baseBranch} got uncommitted changes while the gate ran`);
     }
-    const merge = git(repo, ['merge', '--no-ff', '-m', message, branch]);
+    const merge = git(repo, ['merge', '--no-ff', '-m', message, gatedSha]);
     if (merge.status !== 0) throw failedMergeStop(options, baseTip, merge.err);
     if (git(repo, ['rev-parse', 'HEAD^1']).out !== baseTip) {
       // A merge commit already sits on the base, so this is not "nothing merged" (exit 12): say how to undo it.
@@ -350,23 +449,24 @@ function cleanUp(options, worktree) {
   }
 }
 
-function land(options) {
+async function land(options) {
   const worktree = runChecks(options);
   result.state = 'nothing changed';
   mergeBaseIntoBranch(options, worktree);
 
   result.state = `main unchanged; ${options.branch} has ${options.baseBranch} merged in; worktree kept`;
-  const gate = runShell(options.gate, worktree, options.timeoutMinutes);
+  const gatedSha = gitOrStop('gate', result.state, worktree, ['rev-parse', 'HEAD']);
+  const gate = await runShell(options.gate, worktree, options.timeoutMinutes);
   result.gateExit = gate.status;
   if (gate.status !== 0) throw new Stop('gate', result.state, `gate exited ${gate.status}: ${gate.output}`);
 
-  result.mergeSha = mergeIntoBase(options);
+  result.mergeSha = mergeIntoBase(options, gatedSha);
   result.state = `merged locally, not pushed: ${options.baseBranch} holds the merge ${result.mergeSha}`;
   if (!options.noPush) pushBase(options, worktree);
 
   if (options.post) {
     result.state = `merged${options.noPush ? ' locally' : ' and pushed'}; the post command failed; worktree and branches kept; a rerun stops at "not ahead", so run by hand: ${remainingCommands(options, worktree, { post: true })}`;
-    const post = runShell(options.post, options.repo, options.timeoutMinutes);
+    const post = await runShell(options.post, options.repo, options.timeoutMinutes);
     result.postExit = post.status;
     if (post.status !== 0) throw new Stop('post', result.state, `post exited ${post.status}: ${post.output}`);
   }
@@ -375,10 +475,10 @@ function land(options) {
   result.state = `landed${options.noPush ? ' locally (--no-push)' : ' and pushed'}; worktree and branch removed`;
 }
 
-function main() {
+async function main() {
   let exitCode = FAILED_EXIT_CODE;
   try {
-    land(parseArgs(process.argv.slice(2)));
+    await land(parseArgs(process.argv.slice(2)));
     exitCode = 0;
   } catch (error) {
     if (error instanceof Stop) {
@@ -399,5 +499,5 @@ function main() {
 
 // Importing the file (for its helper builder, in tests) must not start a landing.
 if (path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1] || '').toLowerCase()) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }

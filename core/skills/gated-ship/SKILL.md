@@ -38,11 +38,11 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    exists nowhere else. Land branches with
    `git merge --no-ff` (busy main checkout: a detached temp worktree, parallel-helpers step 4.2). Don't run a build in
    a checkout whose dev server is running. A reviewed worktree branch lands in one call with
-   `node "{{agents:config-dir-home}}/scripts/land.mjs" --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] [--push-helper gh:<user>] [--no-push]`:
+   `node "{{agents:config-dir-home}}/scripts/land.mjs" --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] [--push-helper gh:<user>] [--no-push] [--timeout <minutes>]`:
    it merges main in (append-only conflicts via merge-keep-both.mjs, anything else aborts), runs the gate in the
-   worktree, merges `--no-ff` under a lock (exit 12 = main moved: rerun), pushes without force, runs `--post`, removes
+   worktree, merges exactly the commit the gate ran on `--no-ff` under a lock (exit 12 = main moved: rerun; a commit added to the branch during the gate stops it with "moved during the gate": land again), pushes without force, runs `--post`, removes
    the worktree and deletes the branch locally and on origin (only when origin's tip is already merged). `--gate` and
-   `--post` run through bash (Git Bash on Windows), so `$HOME`, `~` and single quotes work there. Run it from a folder
+   `--post` run through bash (Git Bash on Windows), so `$HOME`, `~` and single quotes work there. `--timeout` (default 30 minutes) kills the gate's or post's whole process tree; `gateExit`/`postExit` is then 124. Run it from a folder
    outside the worktree: a parent shell whose cwd is inside it keeps Windows from deleting it, and the script then
    reports `failedStep: "cleanup"` with the exact command to run. After a failed push or post a rerun stops at "not
    ahead": `state` lists the commands to finish by hand. It prints one JSON line (`ok`, `failedStep`, `state`,

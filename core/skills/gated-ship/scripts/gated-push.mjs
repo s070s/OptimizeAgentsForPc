@@ -2,19 +2,21 @@
 // step exited 0, the working tree stayed clean and HEAD is still the tested SHA. Prints pass/fail counts.
 // Usage:
 //   node gated-push.mjs --repo <path> --chain "<cmd1> && <cmd2> && ..." [--step "<cmd>"]... [--e2e "<cmd>" --runs 2]
-//                       [--remote origin] [--branch main] [--dry-run] [--log <file>]
+//                       [--remote origin] [--branch main] [--dry-run] [--log <file>] [--step-timeout <minutes, default 30>]
 //   node gated-push.mjs --repo <path> --from-log <file> [--remote origin] [--branch main]
 // --chain is split on "&&" outside quotes so each command is reported separately; --step adds more commands after it.
 // At least one check is required: with none the script refuses (exit 2) instead of pushing an untested commit.
 // Commands run through the platform shell (cmd.exe on Windows, /bin/sh elsewhere); environment variables pass through.
 // --dry-run runs every check but does not push. --from-log pushes without rerunning the checks, only when that log's
-// last SUMMARY is a passed dry run of the commit HEAD is on now.
+// last SUMMARY is a passed dry run of the commit HEAD is on now and of this run's branch.
+// A step (or e2e run) that exceeds --step-timeout is killed with its whole process tree and counts as failed.
 // HEAD must be on --branch (or detached, e.g. a temp merge worktree): a feature checkout is never pushed onto main.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 // A credential prompt or dead network must not hang a background gate forever. GATED_PUSH_TIMEOUT_MS: tests only.
 const PUSH_TIMEOUT_MS = Number(process.env.GATED_PUSH_TIMEOUT_MS ?? 180_000);
+const DEFAULT_STEP_TIMEOUT_MINUTES = 30;
 
 function readArguments(argv) {
   const options = { step: [] };
@@ -54,13 +56,37 @@ function log(options, line) {
   if (options.log) appendFileSync(options.log, line + "\n");
 }
 
+// Kills a process and everything it started: taskkill walks the tree on Windows; elsewhere the step runs as its own
+// process group (detached) and the group gets the signal.
+function killProcessTree(pid) {
+  if (process.platform === "win32") { spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", timeout: 30_000 }); return; }
+  try { process.kill(-pid, "SIGKILL"); } catch { /* the group is already gone */ }
+}
+
+// Runs one step with a timeout; resolves { passed, timedOut }. On timeout the whole process tree is killed.
 function runCommand(options, command) {
-  const started = Date.now();
-  const result = spawnSync(command, { cwd: options.repo, shell: true, stdio: "inherit", env: process.env });
-  const seconds = Math.round((Date.now() - started) / 1000);
-  const exitCode = result.status ?? 1;
-  log(options, `${exitCode === 0 ? "PASS" : "FAIL"}  exit=${exitCode}  ${seconds}s  ${command}`);
-  return exitCode === 0;
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const child = spawn(command, { cwd: options.repo, shell: true, stdio: "inherit", env: process.env, detached: process.platform !== "win32" });
+    let timedOut = false;
+    let settled = false;
+    const settle = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const seconds = Math.round((Date.now() - started) / 1000);
+      const label = timedOut ? `TIMEOUT  limit=${stepTimeoutMs / 1000}s` : `${exitCode === 0 ? "PASS" : "FAIL"}  exit=${exitCode}`;
+      log(options, `${label}  ${seconds}s  ${command}`);
+      resolve({ passed: !timedOut && exitCode === 0, timedOut });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      setTimeout(() => settle(1), 5_000).unref(); // a survivor holding the handle must not hang the gate
+    }, stepTimeoutMs);
+    child.on("error", () => settle(1));
+    child.on("close", (code) => settle(code ?? 1));
+  });
 }
 
 function stateProblem(repo, testedSha) {
@@ -77,12 +103,13 @@ function finish(options, summary, exitCode) {
 }
 
 // The last SUMMARY of a --dry-run log counts as "tested" only when everything passed on this exact commit.
-function dryRunProblem(file, testedSha) {
+function dryRunProblem(file, testedSha, branch) {
   if (!existsSync(file)) return `log not found: ${file}`;
   const line = readFileSync(file, "utf8").split(/\r?\n/).filter((text) => text.startsWith("SUMMARY ")).pop();
   if (!line) return "no SUMMARY line in the log";
   let previous; try { previous = JSON.parse(line.slice("SUMMARY ".length)); } catch { return "unreadable SUMMARY line"; }
   if (previous.testedSha !== testedSha) return `the log tested ${previous.testedSha}, HEAD is ${testedSha}`;
+  if (previous.branch !== branch) return `the log tested branch ${previous.branch}, this run pushes ${branch}`;
   const allPassed = previous.stepsTotal > 0 && previous.stepsPassed === previous.stepsTotal && previous.e2ePassed === previous.e2eTotal;
   if (!allPassed || !String(previous.reason ?? "").startsWith("dry run")) return "the log is not a fully passed dry run";
   return null;
@@ -94,6 +121,9 @@ const steps = [...splitChain(options.chain ?? ""), ...options.step];
 const e2eRuns = options.e2e ? Number(options.runs ?? 1) : 0;
 if (!options["from-log"] && !steps.length) { console.error("no checks given (--chain/--step); refusing to push an untested commit"); process.exit(2); }
 if (options.e2e && !(Number.isInteger(e2eRuns) && e2eRuns >= 1)) { console.error("--runs must be an integer >= 1"); process.exit(2); }
+const stepTimeoutMinutes = Number(options["step-timeout"] ?? DEFAULT_STEP_TIMEOUT_MINUTES);
+if (!(stepTimeoutMinutes > 0)) { console.error("--step-timeout must be a positive number of minutes"); process.exit(2); }
+const stepTimeoutMs = stepTimeoutMinutes * 60_000;
 const remote = options.remote ?? "origin";
 const current = git(options.repo, ["branch", "--show-current"]).output;
 const branch = options.branch ?? current;
@@ -107,19 +137,23 @@ if (startProblem) { summary.reason = "uncommitted changes before the checks"; fi
 if (!branch) { summary.reason = "detached HEAD and no --branch given"; finish(options, summary, 1); }
 
 if (options["from-log"]) {
-  const problem = dryRunProblem(options["from-log"], testedSha);
+  const problem = dryRunProblem(options["from-log"], testedSha, branch);
   if (problem) { summary.reason = `--from-log refused: ${problem}`; finish(options, summary, 1); }
   summary.fromLog = options["from-log"];
 } else {
   log(options, `gated-push ${testedSha} → ${remote}/${branch} (${steps.length} steps, e2e ×${e2eRuns})`);
   for (const step of steps) {
-    if (!runCommand(options, step)) { summary.reason = `step failed: ${step}`; finish(options, summary, 1); }
+    const outcome = await runCommand(options, step);
+    if (!outcome.passed) { summary.reason = `${outcome.timedOut ? "step timed out" : "step failed"}: ${step}`; finish(options, summary, 1); }
     summary.stepsPassed++;
   }
+  let e2eTimedOut = false;
   for (let run = 1; run <= e2eRuns; run++) {
-    if (runCommand(options, options.e2e)) summary.e2ePassed++;
+    const outcome = await runCommand(options, options.e2e);
+    if (outcome.passed) summary.e2ePassed++;
+    e2eTimedOut ||= outcome.timedOut;
   }
-  if (summary.e2ePassed !== e2eRuns) { summary.reason = `e2e passed ${summary.e2ePassed}/${e2eRuns}`; finish(options, summary, 1); }
+  if (summary.e2ePassed !== e2eRuns) { summary.reason = `e2e passed ${summary.e2ePassed}/${e2eRuns}${e2eTimedOut ? " (a run timed out)" : ""}`; finish(options, summary, 1); }
 }
 
 const problem = stateProblem(options.repo, testedSha);
