@@ -74,7 +74,7 @@ function Get-PathPattern([string[]]$Forms, [string]$Separator) {
 }
 $ForwardConfigDirPattern = Get-PathPattern $ConfigDirForms '/'
 $BackslashConfigDirPattern = Get-PathPattern $ConfigDirForms '\'
-# The home dir is tokenized only for the clients listed here (OpenCode and Codex keep their own path handling), after
+# The home dir is tokenized only for the clients listed here (Codex keeps its own path handling), after
 # the config dir (which usually lies inside it). A drive root as home is never replaced.
 $TokenizeHome = $Client -in @('claude', 'copilot', 'opencode')
 $HomeForms = @(@($HOME, [IO.Path]::GetFullPath($HOME)) | ForEach-Object { $_.TrimEnd('\', '/') } | Where-Object { $_.Length -gt 3 } | Select-Object -Unique)

@@ -530,7 +530,11 @@ function Install-ClientTree {
         $pathsByRoot[$root.dir].Add($relativePath)
         Copy-TreeFile -SourcePath $file.FullName -TargetPath (Join-Path $root.dir $relativePath) -Label $installedPath
     }
-    foreach ($root in $roots) { Move-RetiredRepoFile -TargetDir $root.dir -RepoPaths $pathsByRoot[$root.dir] }
+    foreach ($root in $roots) {
+        # A merged file (written by the client's own merge step) is never retired, even if an older record lists it.
+        $keptPaths = if ($root.prefix -eq '') { $mergedFiles } else { @() }
+        Move-RetiredRepoFile -TargetDir $root.dir -RepoPaths $pathsByRoot[$root.dir] -KeepPaths $keptPaths
+    }
 }
 
 function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label) {
@@ -548,7 +552,7 @@ function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label)
 # Each target folder's repo-files.json records each repo file installed there with its hash, so a later run touches
 # only its own files. A file the repo has since removed goes too (as a backup copy), unless it was changed on this
 # PC; files that never came from the repo are never touched.
-function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths) {
+function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths, [string[]]$KeepPaths = @()) {
     $manifestPath = Join-Path $TargetDir $OwnManifestName
     $previous = Read-JsonFile $manifestPath
     $manifest = [ordered]@{}
@@ -557,7 +561,7 @@ function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths) {
         $manifest[$relativePath] = if (Test-Path -LiteralPath $targetPath) { (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash } else { '' }
     }
     if ($previous) {
-        foreach ($relativePath in @($previous.Keys | Where-Object { $_ -notin $RepoPaths })) {
+        foreach ($relativePath in @($previous.Keys | Where-Object { $_ -notin $RepoPaths -and $_ -notin $KeepPaths })) {
             $targetPath = Join-Path $TargetDir $relativePath
             if (-not (Test-Path -LiteralPath $targetPath)) { continue }
             if ((Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash -ne $previous[$relativePath]) {

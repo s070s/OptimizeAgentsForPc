@@ -208,6 +208,23 @@ test('install opencode moves an unchanged file the repo no longer has to a .bak-
   assert.equal(backups.length, 1, result.output);
 });
 
+test('install opencode never retires a merged file (env.json) that an older repo-files.json still lists', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'merged-file-record');
+  const first = installOpenCode(layout);
+  assert.equal(first.status, 0, first.output);
+  const manifestPath = path.join(layout.opencode, 'repo-files.json');
+  const envPath = path.join(layout.opencode, 'env.json');
+  const manifest = readJson(manifestPath);
+  // an install from before env.json became a merged file recorded it with the live file's hash
+  manifest['env.json'] = crypto.createHash('sha256').update(fs.readFileSync(envPath)).digest('hex').toUpperCase();
+  writeJson(manifestPath, manifest);
+  const result = installOpenCode(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.ok(fs.existsSync(envPath));
+  assert.deepEqual(fs.readdirSync(layout.opencode).filter(name => name.startsWith('env.json.bak-')), [], result.output);
+  assert.doesNotMatch(result.output, /removed \(backed up\)\s+env\.json|env\.json was removed from the repo/);
+});
+
 test('install opencode keeps a file of the repo that this PC changed, as a .bak-* copy of the old one', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'changed-file');
   assert.equal(installOpenCode(layout).status, 0);
