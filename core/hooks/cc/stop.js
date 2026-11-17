@@ -14,16 +14,26 @@ const COMMIT_ADVICE = 'commit the task\'s files, or state in the report that you
 const ASK_BEFORE_COMMIT_ADVICE = 'ask me before committing the task\'s files, or state in the report that you are waiting for my answer; this check runs once';
 // Markdown and brackets that may follow the final '?' of a closing question.
 const TRAILING_MARKUP = /[\s*_)\]"'`>]+$/;
-// A line that only offers answers: a list item ("- a", "1. a", "a)") or "(y/n)".
-const OPTION_LINE = /^\s*(?:[-*+]\s|\d+[.)]\s|[A-Za-z][.)]\s|\[[ xX]?\]\s|\(?(?:y\/n|yes\/no)\)?\s*$)/i;
-// A single word, optionally bold or backticked, such as "yes" or "**no**".
-const SINGLE_WORD_LINE = /^\s*(?:\*\*|`)?[\p{L}\p{N}_/-]+(?:\*\*|`)?\s*$/u;
+// A list item ("- a", "1. a", "a)", "[ ] a"); its text is captured.
+const LIST_ITEM_LINE = /^\s*(?:[-*+]|\d+[.)]|[A-Za-z][.)]|\[[ xX]?\])\s+(.*)$/;
+// A list item offers an answer only when it is short and has no "x: y" explanation (a report's bullets do).
+const MAX_OPTION_TEXT_LENGTH = 40;
+// "(y/n)" on a line of its own.
+const YES_NO_LINE = /^\s*\(?(?:y\/n|yes\/no)\)?\s*$/i;
+// A single word, optionally bold or backticked, counts as an option only when it is a usual answer.
+const SINGLE_WORD_LINE = /^\s*(?:\*\*|`)?([\p{L}\p{N}_/-]+)(?:\*\*|`)?\s*$/u;
+const ANSWER_WORDS = new Set(['yes', 'no', 'y', 'n', 'ok', 'okay', 'skip', 'later', 'now', 'both', 'neither', 'continue', 'stop', 'cancel']);
+// Options on the question's own line: "Commit? (y/n)", "Push now or later? (now/later)".
+const INLINE_OPTIONS = /\s*\((?:y\/n|yes\/no|[\w ]{1,20}(?:\/[\w ]{1,20})+)\)\s*$/i;
 // A markdown heading or a wholly bold line.
 const HEADING_OR_BOLD_LINE = /^\s*(?:#{1,6}\s|\*\*.*\*\*\s*$)/;
 const MAX_OPTION_LINES = 10;
 const MAX_SESSION_COMMITS = 200;
+// The HEAD reflog entries read to tell this worktree's commits from other worktrees' (twice the commit cap: amends,
+// resets and checkouts add entries too).
+const MAX_REFLOG_ENTRIES = 400;
+// Fields of one commit record; records end with NUL (git log -z), which a commit message cannot contain.
 const FIELD_SEPARATOR = '\x1f';
-const RECORD_SEPARATOR = '\x1e';
 // ASCII, Greek (U+037E) and fullwidth (U+FF1F) question marks, as code points so the file stays plain ASCII.
 const QUESTION_MARKS = [0x3f, 0x37e, 0xff1f].map(code => String.fromCharCode(code));
 // client.json attributionPatterns: regular expression texts, any of which marks a commit message as AI-attributed
@@ -42,21 +52,28 @@ function wipExists(directories) {
   return directories.some(directory => fs.existsSync(path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md')));
 }
 
-// Shas of the user's commits made since the session started whose message carries AI attribution.
+// Shas of the user's commits made since the session started whose message carries AI attribution. Only commits this
+// worktree's HEAD has pointed at count: a parallel session's commit in another worktree is not this session's to fix.
 function attributedSessionCommits(cwd, startFile) {
   const startSeconds = lib.readStartSeconds(startFile);
   if (startSeconds === null) return [];
   const userEmail = lib.run('git', ['-C', cwd, 'config', 'user.email']).stdout.trim().toLowerCase();
-  const log = lib.run('git', ['-C', cwd, 'log', '--branches', 'HEAD', `-n${MAX_SESSION_COMMITS}`, `--format=%H${FIELD_SEPARATOR}%ae${FIELD_SEPARATOR}%ct${FIELD_SEPARATOR}%B${RECORD_SEPARATOR}`]);
+  const log = lib.run('git', ['-C', cwd, 'log', '-z', '--branches', 'HEAD', `-n${MAX_SESSION_COMMITS}`, `--format=%H${FIELD_SEPARATOR}%ae${FIELD_SEPARATOR}%ct${FIELD_SEPARATOR}%B`]);
   if (log.status !== 0 || userEmail === '') return [];
+  const ownShas = headReflogShas(cwd);
   const shas = [];
-  for (const record of log.stdout.split(RECORD_SEPARATOR)) {
-    const [sha, authorEmail, committerTime, message] = record.trim().split(FIELD_SEPARATOR);
-    if (!sha || (authorEmail || '').toLowerCase() !== userEmail) continue;
+  for (const record of log.stdout.split('\0')) {
+    const [sha, authorEmail, committerTime, ...messageParts] = record.trim().split(FIELD_SEPARATOR);
+    if (!sha || !ownShas.has(sha) || (authorEmail || '').toLowerCase() !== userEmail) continue;
     if (Number(committerTime) < startSeconds) continue;
-    if (ATTRIBUTION.test(message || '')) shas.push(sha);
+    if (ATTRIBUTION.test(messageParts.join(FIELD_SEPARATOR))) shas.push(sha);
   }
   return shas;
+}
+
+function headReflogShas(cwd) {
+  const reflog = lib.run('git', ['-C', cwd, 'log', '-g', 'HEAD', `-n${MAX_REFLOG_ENTRIES}`, '--format=%H']);
+  return new Set(reflog.status === 0 ? reflog.stdout.split(/\r?\n/).filter(Boolean) : []);
 }
 
 // Shas already reported live in a small file beside the session's start file, so each commit blocks at most once.
@@ -123,7 +140,11 @@ function isQuestionCall(block) {
 }
 
 function isOptionLine(line) {
-  return OPTION_LINE.test(line) || SINGLE_WORD_LINE.test(line);
+  const listItem = LIST_ITEM_LINE.exec(line);
+  if (listItem) return listItem[1].length <= MAX_OPTION_TEXT_LENGTH && !listItem[1].includes(':');
+  const word = SINGLE_WORD_LINE.exec(line);
+  if (word) return ANSWER_WORDS.has(word[1].toLowerCase());
+  return YES_NO_LINE.test(line);
 }
 
 // True when the text ends with a question, optionally followed only by answer options (a list, "(y/n)", single words).
@@ -141,7 +162,7 @@ function endsWithQuestion(text) {
 }
 
 function endsWithQuestionMark(line) {
-  const closing = line.replace(TRAILING_MARKUP, '');
+  const closing = line.replace(INLINE_OPTIONS, '').replace(TRAILING_MARKUP, '');
   return QUESTION_MARKS.some(mark => closing.endsWith(mark));
 }
 

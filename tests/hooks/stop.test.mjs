@@ -154,6 +154,11 @@ describeEachClient(ALL_CLIENTS, target => {
     ['a question followed by a short statement line', 'Should I commit these files?\n\nAll tests pass', 2],
     ['a question followed by a code block', 'Run this to check?\n```\nnpm test\n```', 2],
     ['a short question followed by a short answer line', 'Is it ok?\nYes it is', 2],
+    ['a question heading a report list with explanations', 'What changed?\n- core/hooks/cc/stop.js: every session commit is checked once per sha\n- tests: 12 new cases', 2],
+    ['a question heading a list of long reasons', 'Why did it fail?\n- the cache key ignored the cwd, so two trees shared one pass', 2],
+    ['a question with (y/n) on its own line', 'Should I commit these files? (y/n)', 0],
+    ['a question with its options in brackets', 'Push now or later? (now/later)', 0],
+    ['a question followed by a sign-off word', 'Should I also update the README?\n\nThanks', 2],
   ];
   for (const [label, text, expected] of closingQuestionCases) {
     test(`closing text: ${label} plus uncommitted changes -> ${expected}`, () => {
@@ -227,6 +232,26 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runStop({ cwd: repo, session_id: 'other-branch', transcript_path: writeTranscript('other-branch', 'Done.') });
     assert.equal(result.status, 2, result.stderr);
     assert.ok(result.stderr.includes(sha.slice(0, 8)), result.stderr);
+  });
+
+  test('an attributed commit made in another worktree of the repo (a parallel session) -> 0', () => {
+    const repo = makeRepo('other-worktree');
+    fs.writeFileSync(sessionFile('other-worktree', 'start'), String(Math.floor(Date.now() / 1000) - 60));
+    const worktree = path.join(testDir, 'other-worktree-wt');
+    git(repo, ['worktree', 'add', '-q', '-b', 'parallel', worktree]);
+    commitWithTrailer(worktree, 'b', true);
+    const result = runStop({ cwd: repo, session_id: 'other-worktree', transcript_path: writeTranscript('other-worktree', 'Done.') });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('an attributed commit whose message holds the field separator character -> 2', () => {
+    const repo = makeRepo('separator-message');
+    fs.writeFileSync(sessionFile('separator-message', 'start'), String(Math.floor(Date.now() / 1000) - 60));
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'b');
+    git(repo, ['commit', '-q', '-am', `change\x1f\x1e b\n\n${ATTRIBUTION_TRAILER}`]);
+    const result = runStop({ cwd: repo, session_id: 'separator-message', transcript_path: writeTranscript('separator-message', 'Done.') });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /attribution/);
   });
 
   test('an attributed commit from before the session start -> 0', () => {
