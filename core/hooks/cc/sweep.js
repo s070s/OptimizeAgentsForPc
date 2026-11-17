@@ -26,6 +26,8 @@ const STALE_AFTER_MS = 60 * 60 * 1000;
 const QUICK_INTERVAL_MS = 5 * 60 * 1000;
 const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
 const LOGGED_COMMAND_CHARS = 200;
+// masking rarely lengthens a command line, so the first 1000 characters hold the 200 that are logged
+const REDACTED_INPUT_CHARS = 1000;
 // the value after a flag naming a password, token, secret, key or credential (--access-token, --client-secret,
 // --private-key …) or after an Authorization header
 const SECRET_VALUE_PATTERN = /((?:^|\s)--?[\w-]*(?:password|passwd|pass|token|secret|key|credential)s?(?:=|\s+)|authorization[:=]\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|\S+)/gi;
@@ -33,6 +35,20 @@ const SECRET_VALUE_PATTERN = /((?:^|\s)--?[\w-]*(?:password|passwd|pass|token|se
 const ATTACHED_PASSWORD_PATTERN = /((?:^|\s)-p)(?=[^\s-])(\S+)/g;
 // the password of a user:password@host URL (the lookbehind, unlike \b, keeps long dotted words fast)
 const URL_PASSWORD_PATTERN = /((?<![\w+.-])[a-z][\w+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/gi;
+// NAME=value (PGPASSWORD=..., set API_KEY=..., /p:Password=...) where NAME holds a secret-like word
+const ASSIGNED_SECRET_PATTERN = /((?:^|[\s&|;:"'?])[\w.-]*(?:password|passwd|pwd|token|secret|(?:api|access|private|client|secret|account|subscription|ssh)[_.-]?key|credential)[\w.-]*=)("[^"]*"|'[^']*'|[^\s&|;"']+)/gi;
+// a header value after a header name ending in key, token, auth or cookie (X-Api-Key: ..., X-Auth-Token: ..., Cookie: ...)
+const HEADER_SECRET_PATTERN = /((?:^|[\s"'=])[\w-]*(?:(?:api|access|private|client|secret|account|subscription|ssh)[_.-]?key|key-id|token|auth|cookie):\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|[^\s"']+)/gi;
+// a Cookie header holds several name=value pairs: everything up to the closing quote or the line end goes
+const COOKIE_HEADER_PATTERN = /((?:^|[\s"'=])cookie:\s*)[^"'\r\n]+/gi;
+// curl's -u user:password and --user user:password (a URL after -u is not one)
+const USER_PASSWORD_PATTERN = /((?:^|\s)(?:-u\s*|--user(?:=|\s+))[^\s:]+:)(?!\/\/)("[^"]*"|'[^']*'|\S+)/g;
+// sqlcmd and bcp: -P VALUE
+const SQL_PASSWORD_PATTERN = /(\b(?:sqlcmd|bcp)\b[^|&;]*?\s-P\s*)("[^"]*"|'[^']*'|\S+)/gi;
+// az, docker, npm, gh ... login -p VALUE / --password VALUE (not login.js or --login)
+const LOGIN_PASSWORD_PATTERN = /((?<![\w.-])login(?![\w.-])[^|&;]*?\s(?:-p|--password)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi;
+// raw control characters other than tab, line feed and carriage return, which make JSON.parse throw
+const CONTROL_CHARACTER_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
 const LONG_WORD_PATTERN = /[A-Za-z0-9+=_-]{32,}/g;
 const MASK = '***';
 // busy = at least a minute of CPU time, averaging a quarter of one core or more since it started
@@ -60,7 +76,7 @@ const PERSISTENT_FOLDER = 'persistent';
 const PROFILE_ROOT_NAME = 'browser-profiles';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind, also next to the busy-orphan files
-const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp)$/;
+const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot|attributed)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp)$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
@@ -86,12 +102,22 @@ function heavySlotsText() {
   return `${FALLBACK_HEAVY_SLOTS} (no pc-profile.json: run install.ps1)`;
 }
 
+// null (one log line) when the text is not JSON even without its control characters: only the process part is skipped.
+function parseSystemState(text) {
+  try {
+    return JSON.parse(text.replace(CONTROL_CHARACTER_PATTERN, ' '));
+  } catch (error) {
+    lib.log(HOOK, `process list unreadable, skipping the process part: ${error.message}`);
+    return null;
+  }
+}
+
 function readSystemState() {
   // tests pass a fixed process list instead of this PC's
-  if (process.env.AGENT_SWEEP_STATE_FILE) return JSON.parse(fs.readFileSync(process.env.AGENT_SWEEP_STATE_FILE, 'utf8'));
+  if (process.env.AGENT_SWEEP_STATE_FILE) return parseSystemState(fs.readFileSync(process.env.AGENT_SWEEP_STATE_FILE, 'utf8'));
   for (const shell of ['pwsh', 'powershell.exe']) {
     const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', PROCESS_QUERY], { timeout: QUERY_TIMEOUT_MS });
-    if (result.status === 0 && result.stdout.trim() !== '') return JSON.parse(result.stdout);
+    if (result.status === 0 && result.stdout.trim() !== '') return parseSystemState(result.stdout);
   }
   return null;
 }
@@ -147,6 +173,26 @@ function tempScope() {
   }
   const ownTemps = [...temps].map(temp => comparablePath(`${temp}${lib.client.tempName}`));
   return { temps: [...temps], ownTemps };
+}
+
+// A path override from the environment, only when it lies inside this client's own temp folder: a leftover variable
+// must not make every client delete stale folders in one shared place. Else null, with one log line.
+function ownTempOverride(variableName) {
+  const value = process.env[variableName];
+  if (!value) return null;
+  const resolved = path.resolve(value);
+  const ownTemps = [lib.TEMP_DIR];
+  try {
+    ownTemps.push(fs.realpathSync.native(lib.TEMP_DIR));
+  } catch {
+    // keep the given form
+  }
+  // strictly below the temp folder: the folder itself would make the sweep delete its other contents
+  const comparable = comparablePath(resolved);
+  const comparableTemps = ownTemps.map(comparablePath);
+  if (isUnderAny(comparable, comparableTemps) && !comparableTemps.includes(comparable)) return resolved;
+  lib.log(HOOK, `${variableName} ignored: ${value} is outside ${lib.TEMP_DIR}`);
+  return null;
 }
 
 function isUnderAny(comparable, prefixes) {
@@ -283,12 +329,19 @@ function isSweepTarget(processInfo, scope, processesById) {
   return false;
 }
 
-// hooks.log stays on disk: the value after a password or token flag or an Authorization header is masked, and so is
-// any long word mixing letters and digits (a token, key or hash).
+// hooks.log stays on disk: the value after a password or token flag, a NAME=value secret, a key/token/Authorization
+// header, curl's -u user:password or a login command's -p is masked, and so is any long word mixing letters and digits (a token, key or hash).
 function redactCommandLine(commandLine) {
-  return commandLine.replace(/\s+/g, ' ')
+  // cut before masking: the patterns must not run over a 32k-character word, and the log keeps only the first 200
+  return commandLine.replace(/\s+/g, ' ').slice(0, REDACTED_INPUT_CHARS)
     .replace(SECRET_VALUE_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(ATTACHED_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(ASSIGNED_SECRET_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(COOKIE_HEADER_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(HEADER_SECRET_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(USER_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(SQL_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(LOGIN_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(URL_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}@`)
     .replace(LONG_WORD_PATTERN, word => (/\d/.test(word) && /[A-Za-z]/.test(word) ? MASK : word));
 }
@@ -442,7 +495,7 @@ function childFolders(root, filter) {
 // This client's own profile folders; browser-profiles/persistent/<project>-<purpose> holds the profiles the global
 // rules say to reuse.
 function ownProfileFolders() {
-  const profileRoot = process.env.AGENT_SWEEP_ROOT || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
+  const profileRoot = ownTempOverride('AGENT_SWEEP_ROOT') || path.join(lib.TEMP_DIR, PROFILE_ROOT_NAME);
   return childFolders(profileRoot, name => name.toLowerCase() !== PERSISTENT_FOLDER);
 }
 
@@ -483,7 +536,7 @@ function deleteOldFiles(folder, pattern, label) {
 
 // Session start/snapshot files and the logs of scripts/heavy.mjs.
 function deleteOldSessionFiles() {
-  deleteOldFiles(process.env.AGENT_SWEEP_SESSION_DIR || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
+  deleteOldFiles(ownTempOverride('AGENT_SWEEP_SESSION_DIR') || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
   deleteOldFiles(path.join(lib.TEMP_DIR, 'logs'), HEAVY_LOG_PATTERN, 'heavy log');
 }
 

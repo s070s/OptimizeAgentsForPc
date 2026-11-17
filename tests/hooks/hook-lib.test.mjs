@@ -171,6 +171,19 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   }
 
+  test('touchSessionFiles also refreshes an existing session-<id>.attributed file', () => {
+    const sessionFolder = path.join(HOOK_TEMP, target.tempName);
+    fs.mkdirSync(sessionFolder, { recursive: true });
+    const attributed = path.join(sessionFolder, 'session-touch1.attributed');
+    fs.writeFileSync(attributed, '1');
+    const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(attributed, old, old);
+    const script = `require(${JSON.stringify(LIB)}).touchSessionFiles('touch1')`;
+    const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Date.now() - fs.statSync(attributed).mtimeMs < 60 * 1000, 'touched');
+  });
+
   test('writeFileAtomic retries a rename the target briefly refuses and leaves no temp file either way', () => {
     const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'atomic-'));
     try {
@@ -262,10 +275,15 @@ describeEachClient(ALL_CLIENTS, target => {
     ['questionTools[1]', client => { client.questionTools[1] = { name: 'question', inputField: 1 }; }],
     ['attributionPatterns[0]', client => { client.attributionPatterns[0] = 1; }],
     ['attributionPatterns[1]', client => { client.attributionPatterns[1] = '(unclosed'; }],
+    ['attributionPatterns[0]', client => { client.attributionPatterns[0] = ''; }],
+    // a pattern that matches the empty string flags every commit as well
+    ['attributionPatterns[1]', client => { client.attributionPatterns[1] = 'x*'; }],
     ['gitBashEnv[0]', client => { client.gitBashEnv[0] = null; }],
     ['foreignRoots[0]', client => { client.foreignRoots[0] = 'relative/folder'; }],
     ['foreignRoots[1]', client => { client.foreignRoots[1] = '~/'; }],
     ['foreignRoots', client => { client.foreignRoots = []; }],
+    // an empty list would let every attributed commit through
+    ['attributionPatterns', client => { client.attributionPatterns = []; }],
     ['ownedPaths[0]', client => { client.ownedPaths = ['relative/folder']; }],
     ['configDirDefault[0]', client => { client.configDirDefault[0] = ''; }],
     ['configDirDefault', client => { client.configDirDefault = []; }],

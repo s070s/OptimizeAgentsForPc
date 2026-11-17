@@ -6,7 +6,11 @@ const os = require('os');
 const path = require('path');
 const lib = require('./boot').loadLib('session-start', 'context');
 
-const MAX_LINES = 60;
+// Lines per section (its `$ command` header included), so a long git status or task list cannot push out the git log:
+// the four context lines above the sections plus these stay within 60 lines.
+const STATUS_MAX_LINES = 20;
+const LOG_MAX_LINES = 11;
+const TASK_LIST_MAX_LINES = 12;
 // workflow.mjs runs before the git commands; a stall must not use up the time they need
 const WORKFLOW_TIMEOUT_MS = 5000;
 const COMPACT_NOTE = lib.client.compactNote;
@@ -49,6 +53,12 @@ function workflowLine(cwd) {
   return line === '' ? null : line;
 }
 
+// The section's lines, cut to maxLines with a marker saying how many were left out.
+function cappedSection(lines, maxLines) {
+  if (lines.length <= maxLines) return lines;
+  return [...lines.slice(0, maxLines - 1), `... (+${lines.length - maxLines + 1} more)`];
+}
+
 lib.main('session-start', input => {
   const source = lib.field(input, 'source');
   const cwdField = lib.field(input, 'cwd');
@@ -74,17 +84,18 @@ lib.main('session-start', input => {
     if (source !== 'compact' && snapshotFile && !fs.existsSync(snapshotFile)) {
       lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, topLevel.stdout.trim())));
     }
-    lines.push('$ git status -sb', ...outputLines(lib.run('git', ['-C', cwd, '-c', 'color.ui=never', 'status', '-sb'])));
-    lines.push('$ git log --oneline -n 10', ...outputLines(lib.run('git', ['-C', cwd, 'log', '--oneline', '-n', '10'])));
+    const statusLines = ['$ git status -sb', ...outputLines(lib.run('git', ['-C', cwd, '-c', 'color.ui=never', 'status', '-sb']))];
+    lines.push(...cappedSection(statusLines, STATUS_MAX_LINES));
+    lines.push(...cappedSection(['$ git log --oneline -n 10', ...outputLines(lib.run('git', ['-C', cwd, 'log', '--oneline', '-n', '10']))], LOG_MAX_LINES));
     const just = lib.resolveCommand('just');
     if (just && hasAnyFile(cwd, JUSTFILE_NAMES)) {
-      lines.push('$ just --list', ...outputLines(lib.run(just, ['--list'], { cwd })));
+      lines.push(...cappedSection(['$ just --list', ...outputLines(lib.run(just, ['--list'], { cwd }))], TASK_LIST_MAX_LINES));
     }
     const mise = lib.resolveCommand('mise');
     if (mise && hasAnyFile(cwd, MISE_FILE_NAMES)) {
-      lines.push('$ mise tasks', ...outputLines(lib.run(mise, ['tasks'], { cwd })));
+      lines.push(...cappedSection(['$ mise tasks', ...outputLines(lib.run(mise, ['tasks'], { cwd }))], TASK_LIST_MAX_LINES));
     }
   }
 
-  lib.writeOut(lines.slice(0, MAX_LINES).join('\n') + '\n');
+  lib.writeOut(lines.join('\n') + '\n');
 });

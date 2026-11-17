@@ -12,11 +12,56 @@ const ESLINT_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.vue', '.svelt
 const POWERSHELL_EXTENSIONS = new Set(['.ps1', '.psm1', '.psd1']);
 const MAX_REPORT_LINES = 20;
 const TOOL_TIMEOUT_MS = 50000;
+const PRETTIER_CONFIGS = [/^\.prettierrc/, /^prettier\.config\./];
+const ESLINT_CONFIGS = [/^eslint\.config\./, /^\.eslintrc/];
+const BIOME_CONFIGS = [/^biome\.jsonc?$/];
 
 function localBin(root, name) {
   const base = path.join(root, 'node_modules', '.bin', name);
   const candidates = process.platform === 'win32' ? [`${base}.cmd`, `${base}.exe`] : [base];
   return candidates.find(candidate => fs.existsSync(candidate)) || null;
+}
+
+// Per tool: the config file names, and the package.json key that also configures it (null for none).
+const TOOL_CONFIGS = {
+  prettier: { names: PRETTIER_CONFIGS, packageJsonKey: 'prettier' },
+  eslint: { names: ESLINT_CONFIGS, packageJsonKey: 'eslintConfig' },
+  biome: { names: BIOME_CONFIGS, packageJsonKey: null },
+};
+
+// path.relative compares case-insensitively on Windows (a lower-case drive letter from the client meets git's C:/...
+// root) and says whether the folder is still inside the repo.
+function isInside(root, folder) {
+  const relative = path.relative(root, folder);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+// The tools (names of TOOL_CONFIGS) the project has a config for in the file's folder or any folder above it up to the
+// repo root, each folder listed once: a hoisted tool without a project config would reformat the file by its own
+// defaults.
+function configuredTools(root, filePath) {
+  const stop = path.resolve(root);
+  const found = new Set();
+  let folder = path.resolve(path.dirname(filePath));
+  while (isInside(stop, folder)) {
+    const entries = fs.existsSync(folder) ? fs.readdirSync(folder) : [];
+    const packageKeys = packageJsonKeys(path.join(folder, 'package.json'));
+    for (const [tool, { names, packageJsonKey }] of Object.entries(TOOL_CONFIGS)) {
+      if (entries.some(entry => names.some(pattern => pattern.test(entry))) || (packageJsonKey && packageKeys.includes(packageJsonKey))) found.add(tool);
+    }
+    const parent = path.dirname(folder);
+    if (parent === folder) break;
+    folder = parent;
+  }
+  return found;
+}
+
+function packageJsonKeys(file) {
+  try {
+    return Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')));
+  } catch {
+    return [];
+  }
 }
 
 function ruffPath(root) {
@@ -28,13 +73,14 @@ function ruffPath(root) {
 function plannedSteps(root, filePath) {
   const extension = path.extname(filePath).toLowerCase();
   const steps = [];
+  const configured = PRETTIER_EXTENSIONS.has(extension) || ESLINT_EXTENSIONS.has(extension) ? configuredTools(root, filePath) : new Set();
   if (PRETTIER_EXTENSIONS.has(extension)) {
     const prettier = localBin(root, 'prettier');
-    if (prettier) steps.push([prettier, ['--write', filePath]]);
+    if (prettier && configured.has('prettier')) steps.push([prettier, ['--write', filePath]]);
   }
   if (ESLINT_EXTENSIONS.has(extension)) {
-    const eslint = localBin(root, 'eslint');
-    const biome = localBin(root, 'biome');
+    const eslint = configured.has('eslint') ? localBin(root, 'eslint') : null;
+    const biome = configured.has('biome') ? localBin(root, 'biome') : null;
     if (eslint) steps.push([eslint, ['--fix', filePath]]);
     else if (biome) steps.push([biome, ['check', '--write', filePath]]);
   }

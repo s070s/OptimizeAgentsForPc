@@ -30,11 +30,11 @@ function readClientFile() {
   return JSON.parse(text);
 }
 
-// A regular expression text that compiles (stop.js joins the attribution patterns into one expression).
+// A regular expression text that compiles and does not match the empty string, which would flag every commit (stop.js
+// joins the attribution patterns into one expression).
 function isPattern(text) {
   try {
-    new RegExp(text);
-    return true;
+    return !new RegExp(text).test('');
   } catch {
     return false;
   }
@@ -67,6 +67,8 @@ function invalidInnerFields(client) {
   }
   // an empty list would switch the foreign-root refusal off without a word
   if (Array.isArray(client.foreignRoots) && client.foreignRoots.length === 0) invalid.push('foreignRoots');
+  // likewise: no pattern would let every attributed commit through
+  if (Array.isArray(client.attributionPatterns) && client.attributionPatterns.length === 0) invalid.push('attributionPatterns');
   if (Array.isArray(client.questionTools)) {
     client.questionTools.forEach((tool, index) => {
       if (!isQuestionTool(tool)) invalid.push(`questionTools[${index}]`);

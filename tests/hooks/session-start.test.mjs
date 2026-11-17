@@ -16,10 +16,17 @@ describeEachClient(ALL_CLIENTS, target => {
 
   // session-start.js in a new git repository (workflow.mjs finds the project through git), with the render as the
   // client's config dir.
-  function runSessionStart(projectFiles = {}) {
+  function runSessionStart(projectFiles = {}, { seedCommit = false } = {}) {
     const projectDir = fs.mkdtempSync(path.join(HOOK_TEMP, 'project-'));
     const init = spawnSync('git', ['init', '-q', projectDir], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
     assert.equal(init.status, 0, init.stderr);
+    if (seedCommit) {
+      fs.writeFileSync(path.join(projectDir, 'seed.txt'), 'seed\n');
+      const commit = spawnSync('git', ['-C', projectDir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', 'add', '-A'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(commit.status, 0, commit.stderr);
+      const made = spawnSync('git', ['-C', projectDir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed commit subject'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(made.status, 0, made.stderr);
+    }
     for (const [name, text] of Object.entries(projectFiles)) {
       fs.mkdirSync(path.dirname(path.join(projectDir, name)), { recursive: true });
       fs.writeFileSync(path.join(projectDir, name), text);
@@ -28,6 +35,16 @@ describeEachClient(ALL_CLIENTS, target => {
     const environment = hookEnvironment(HOOK_TEMP, { [target.configDirEnv]: target.treeDir });
     return spawnSync(process.execPath, [SESSION_START], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: environment });
   }
+
+  test('session-start keeps its git log lines when the git status is very long', () => {
+    const manyFiles = Object.fromEntries(Array.from({ length: 120 }, (unused, index) => [`untracked-${index}.txt`, 'x']));
+    const result = runSessionStart(manyFiles, { seedCommit: true });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^\$ git log --oneline -n 10$/m);
+    assert.match(result.stdout, /seed commit subject/);
+    assert.match(result.stdout, /\(\+\d+ more\)/);
+    assert.ok(result.stdout.split('\n').length <= 61, 'the output stays short');
+  });
 
   test('session-start prints the workflow line', () => {
     const result = runSessionStart();

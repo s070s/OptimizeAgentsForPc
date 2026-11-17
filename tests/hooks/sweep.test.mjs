@@ -404,6 +404,145 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
+  test('sweep: masks the secret forms of a command line a plain flag pattern misses, and leaves a normal command alone', () => {
+    resetReports();
+    const age = 5 * MINUTE_MS;
+    const secretForms = [
+      ['PGPASSWORD=hunter2 psql -h db', 'hunter2'],
+      ['cmd /c set API_KEY=sk-short1 && run', 'sk-short1'],
+      ['curl -H "X-Api-Key: abcdefSECRET" https://a.test', 'abcdefSECRET'],
+      ['curl -H "X-Auth-Token: tokvalue9" https://a.test', 'tokvalue9'],
+      ['msbuild /p:Password=hunter3 /p:Configuration=Release', 'hunter3'],
+      ['az login -p hunter4', 'hunter4'],
+      ['docker login --password hunter5 reg.test', 'hunter5'],
+      ['curl -u user:hunter6 https://a.test', 'hunter6'],
+      ['curl --user user:hunter7 https://a.test', 'hunter7'],
+      ['curl -uuser:hunter8 https://a.test', 'hunter8'],
+      ['sqlcmd -S h -U sa -P hunter9', 'hunter9'],
+      ['curl "https://a.test?api_key=hunter15&x=1"', 'hunter15'],
+      ['curl --header=X-Api-Key:hunter16 https://a.test', 'hunter16'],
+      ['curl -H "Cookie: session=hunter17" https://a.test', 'hunter17'],
+      ['curl -u "user:hunter18 x" https://a.test', 'hunter18'],
+      ['curl -H "Cookie: a=1; session=hunter19" https://a.test', 'hunter19'],
+    ];
+    // none of these has a secret: they must stay as they are
+    const normals = [
+      'dotnet build /p:Configuration=Release --verbosity quiet -u root',
+      'docker run -e MONKEY=1 img',
+      'ssh -o StrictHostKeyChecking=no host',
+      'set KEY_PATH=C:/x',
+      'echo monkey: banana',
+      'node login.js -p 3000',
+      'playwright test --login -p 8080',
+    ];
+    writeState([
+      ...secretForms.map(([commandLine], index) => processInfo(710 + index, MISSING_PARENT, 'form.exe', age, { p: 'C:\Tools\form.exe', c: commandLine, ...busyFor(age) })),
+      ...normals.map((commandLine, index) => processInfo(730 + index, MISSING_PARENT, 'plain.exe', age, { p: 'C:\Tools\plain.exe', c: commandLine, ...busyFor(age) })),
+    ]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const logLines = fs.readFileSync(clientTempFile('hooks.log'), 'utf8').split('\n');
+    secretForms.forEach(([commandLine, secret], index) => {
+      const line = logLines.filter(entry => entry.includes(`${710 + index} form.exe`)).pop();
+      assert.ok(line, commandLine);
+      assert.ok(!line.includes(secret), `${secret} in: ${line}`);
+      assert.match(line, /\*\*\*/);
+    });
+    normals.forEach((commandLine, index) => {
+      const plainLine = logLines.filter(entry => entry.includes(`${730 + index} plain.exe`)).pop();
+      assert.ok(plainLine && plainLine.endsWith(commandLine), plainLine);
+    });
+  });
+
+  test('sweep: masks a very long command line quickly, from its first 1000 characters', () => {
+    resetReports();
+    const age = 5 * MINUTE_MS;
+    writeState([processInfo(750, MISSING_PARENT, 'long.exe', age, { p: 'C:\Tools\long.exe', c: `long.exe --password hunter19 ${'a1'.repeat(16000)}`, ...busyFor(age) })]);
+    const started = Date.now();
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Date.now() - started < RUN_TIMEOUT_MS);
+    const line = fs.readFileSync(clientTempFile('hooks.log'), 'utf8').split('\n').filter(entry => entry.includes('750 long.exe')).pop();
+    assert.ok(line && !line.includes('hunter19') && line.length < 400, line);
+  });
+
+  test('sweep: a process list with a raw control character still parses; an unreadable one skips only the process part', () => {
+    resetReports();
+    const orphan = JSON.stringify({ procs: [gitTool(105, 'find.exe', MINUTE_MS, { c: 'find.exe MARK' })], cpu: 5, freeKB: 1 });
+    fs.writeFileSync(stateFile, orphan.replace('MARK', 'a\u0001b'));
+    fs.writeFileSync(msysFile, '40 105 1 40');
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(stoppedIds(result.stdout), [105]);
+    const sessionFile = clientTempFile('session-parse.start');
+    fs.writeFileSync(sessionFile, '1');
+    const old = new Date(Date.now() - 10 * 24 * 60 * MINUTE_MS);
+    fs.utimesSync(sessionFile, old, old);
+    fs.writeFileSync(stateFile, '{"procs": [oops');
+    const broken = runHook(SWEEP, ['--report']);
+    assert.equal(broken.status, 0, broken.stderr);
+    assert.ok(!fs.existsSync(sessionFile), 'the file part of the sweep still ran');
+    assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: .*process list.*unreadable/);
+  });
+
+  function agedFolder(folder, days) {
+    fs.mkdirSync(folder, { recursive: true });
+    const old = new Date(Date.now() - days * 24 * 60 * MINUTE_MS);
+    fs.utimesSync(folder, old, old);
+  }
+
+  test('sweep: AGENT_SWEEP_ROOT and AGENT_SWEEP_SESSION_DIR count only inside this client\'s own temp folder', () => {
+    writeState([]);
+    const outsideRoot = path.join(testDir, 'shared-root');
+    const insideRoot = clientTempFile('custom-root');
+    const outsideSessions = path.join(testDir, 'shared-sessions');
+    agedFolder(path.join(outsideRoot, 'stale'), 1);
+    agedFolder(path.join(insideRoot, 'stale'), 1);
+    fs.mkdirSync(outsideSessions, { recursive: true });
+    const outsideFile = path.join(outsideSessions, 'session-x.start');
+    fs.writeFileSync(outsideFile, '1');
+    const old = new Date(Date.now() - 10 * 24 * 60 * MINUTE_MS);
+    fs.utimesSync(outsideFile, old, old);
+    const ignored = spawnSync(process.execPath, [SWEEP, '--report'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_ROOT: outsideRoot, AGENT_SWEEP_SESSION_DIR: outsideSessions }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(ignored.status, 0, ignored.stderr);
+    assert.ok(fs.existsSync(path.join(outsideRoot, 'stale')), 'a folder outside is kept');
+    assert.ok(fs.existsSync(outsideFile), 'a session file outside is kept');
+    assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: AGENT_SWEEP_ROOT ignored/);
+    const honoured = spawnSync(process.execPath, [SWEEP, '--report'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_ROOT: insideRoot }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(honoured.status, 0, honoured.stderr);
+    assert.ok(!fs.existsSync(path.join(insideRoot, 'stale')), 'a stale folder inside is deleted');
+  });
+
+  test('sweep: AGENT_SWEEP_ROOT equal to this client\'s own temp folder is ignored; a different-case spelling of a folder below it counts', () => {
+    writeState([]);
+    const ownTemp = path.join(testDir, target.tempName);
+    agedFolder(path.join(ownTemp, 'stale-direct'), 1);
+    const same = spawnSync(process.execPath, [SWEEP, '--report'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_ROOT: ownTemp }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(same.status, 0, same.stderr);
+    assert.ok(fs.existsSync(path.join(ownTemp, 'stale-direct')), 'a folder directly in the temp folder is kept');
+    assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: AGENT_SWEEP_ROOT ignored/);
+    const spelled = path.join(testDir, target.tempName.toUpperCase(), 'Case-Root');
+    agedFolder(path.join(clientTempFile('case-root'), 'stale'), 1);
+    const honoured = spawnSync(process.execPath, [SWEEP, '--report'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_ROOT: spelled }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(honoured.status, 0, honoured.stderr);
+    assert.ok(!fs.existsSync(path.join(clientTempFile('case-root'), 'stale')), 'a stale folder below a different-case spelling is deleted');
+  });
+
+  test('sweep: deletes old session-<id>.attributed files (and their temp files) like the start and snapshot files', () => {
+    writeState([]);
+    const old = new Date(Date.now() - 10 * 24 * 60 * MINUTE_MS);
+    const names = ['session-att.attributed', 'session-att.attributed.123.tmp'];
+    for (const name of names) {
+      fs.writeFileSync(clientTempFile(name), '1');
+      fs.utimesSync(clientTempFile(name), old, old);
+    }
+    fs.writeFileSync(clientTempFile('session-new.attributed'), '1');
+    const result = runHook(SWEEP, ['--report']);
+    assert.equal(result.status, 0, result.stderr);
+    for (const name of names) assert.ok(!fs.existsSync(clientTempFile(name)), name);
+    assert.ok(fs.existsSync(clientTempFile('session-new.attributed')));
+  });
+
   test('sweep: --quick starts at most one run per interval', () => {
     writeState([]);
     const marker = clientTempFile('sweep.last');

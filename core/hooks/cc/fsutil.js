@@ -32,10 +32,12 @@ function writeFileAtomic(file, text) {
   }
 }
 
-// Marks a live session's start and snapshot files as in use: the sweep deletes them only after 7 days untouched.
+// Marks a live session's start, snapshot and attributed files as in use: the sweep deletes them only after 7 days untouched.
 function touchSessionFiles(sessionId) {
   const now = new Date();
-  for (const file of [paths.startFilePath(sessionId), paths.snapshotFilePath(sessionId)]) {
+  const startFile = paths.startFilePath(sessionId);
+  const attributedFile = startFile ? startFile.replace(/\.start$/, '.attributed') : null;
+  for (const file of [startFile, paths.snapshotFilePath(sessionId), attributedFile]) {
     try {
       if (file) fs.utimesSync(file, now, now);
     } catch {

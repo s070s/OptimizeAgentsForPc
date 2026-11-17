@@ -292,6 +292,8 @@ test('post-tool hands an edited file to post-edit-write and returns its report a
   // a project formatter that always fails: post-edit-write reports it (exit 2), the adapter passes the report on
   fs.writeFileSync(path.join(binDir, 'prettier.cmd'), '@echo prettier found a fake problem\r\n@exit /b 1\r\n');
   fs.writeFileSync(path.join(binDir, 'prettier'), '#!/bin/sh\necho prettier found a fake problem\nexit 1\n', { mode: 0o755 });
+  // post-edit-write runs a formatter only in a project that has its config
+  fs.writeFileSync(path.join(project, '.prettierrc'), '{}\n');
   fs.writeFileSync(path.join(project, 'a.md'), '# a\n');
   fs.writeFileSync(path.join(project, 'b.txt'), 'b\n');
   const postTool = (toolName, toolInput) => runAdapter('post-tool', {
