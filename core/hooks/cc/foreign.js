@@ -47,8 +47,9 @@ const MAX_BRACE_TEXT = 4096;
 
 // The administrative share of a local drive (\\localhost\c$, \\127.0.0.1\c$, \\[::1]\c$, \\<this PC>\c$, and the
 // \\?\UNC\ forms of those) is the drive itself. Worked out on the slashed text, before doubled slashes are joined.
-// IPv6 loopback in every spelling Windows takes: ::1, [::1], 0::1, 0:0:0:0:0:0:0:1 and the ipv6-literal.net name.
-const LOCAL_HOST_NAMES = String.raw`localhost|127(?:\.\d{1,3}){1,3}|\[?(?:0{0,4}:){2,7}0{0,3}1\]?|(?:0{0,4}-){2,7}0{0,3}1\.ipv6-literal\.net`;
+// IPv6 loopback in every spelling Windows takes: ::1, [::1], 0::1, ::0:0:0:0:0:0:1, 0:0:0:0:0:0:0:1, a dotted tail
+// (::0.0.0.1) and the ipv6-literal.net name.
+const LOCAL_HOST_NAMES = String.raw`localhost|127(?:\.\d{1,3}){1,3}|\[?(?:0{0,4}:){2,8}(?:0{0,3}1|0{1,3}\.0{1,3}\.0{1,3}\.0{0,2}1)\]?|(?:0{0,4}-){2,8}0{0,3}1\.ipv6-literal\.net`;
 let cachedLocalShare = null;
 
 function localShare() {
@@ -70,6 +71,9 @@ const TRAILING_DOTS = /([^/. ])\.+(?=\/|$)/g;
 // path) and \\.\pipe\ (a pipe, not a file) unless a '..' segment climbs out of it.
 const DEVICE_PATH = /(?<![\w.:\\/])[\\/]{2}(?:\.[\\/](?!pipe[\\/](?!(?:[^'"\r\n]*[\\/])?\.\.(?:[\\/]|$)))|\?[\\/](?![a-z]:(?:[\\/]|$)|unc[\\/]))/i;
 const DEVICE_ENTRY = 'a Windows device path (\\\\.\\ or \\\\?\\ not followed by a drive)';
+// In one path or one word a quote or a line break is an ordinary character, and Windows drops '..' by text alone:
+// a \\.\pipe\ path with a '..' segment anywhere after it climbs out.
+const PIPE_CLIMB = /(?<![\w.:\\/])[\\/]{2}\.[\\/]pipe[\\/](?:[\s\S]*[\\/])?\.\.(?:[\\/]|$)/i;
 
 // Lower case, forward slashes, no doubled slashes, a local drive share as the drive: the form every spelling and text
 // is compared in.
@@ -438,7 +442,7 @@ function foreignRootOfAbsolute(absolute, resolve, options = DOT_NAMES_HIDDEN) {
 // \\.\ prefix removed and its existing part resolved.
 function foreignRootOfPath(filePath) {
   const raw = String(filePath);
-  if (DEVICE_PATH.test(raw)) return DEVICE_ENTRY;
+  if (DEVICE_PATH.test(raw) || PIPE_CLIMB.test(raw)) return DEVICE_ENTRY;
   const plain = raw.replace(/^[\\/]{2}\?[\\/]unc[\\/]/i, '//').replace(/^[\\/]{2}[?.][\\/]/, '');
   return foreignRootOfAbsolute(path.resolve(plain), true);
 }
@@ -492,6 +496,7 @@ function insideForeignRoot(directory) {
 // the command may run in (comparable absolute paths); a relative word is resolved against each. `options.dotNamesHidden`
 // (the default) is bash's glob rule; PowerShell, cmd and the file tools pass false. Each brace alternative counts.
 function foreignRootOfWord(word, directories, options = DOT_NAMES_HIDDEN) {
+  if (PIPE_CLIMB.test(word)) return DEVICE_ENTRY;
   if (word.length > MAX_PATH_WORD || word.includes('\n') || word.includes('://')) return null;
   const alternatives = braceAlternatives(word);
   // the alternatives past the cap are not checked, so the word is refused as if it named a root

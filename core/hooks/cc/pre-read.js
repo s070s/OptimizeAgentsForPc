@@ -46,13 +46,15 @@ function textsOf(value, depth, found) {
 // The refusal for a text that names a foreign root as a path or a code string, or a folder holding one (Grep in
 // ~/.config); null when it names none.
 function refusalOf(value, directories) {
+  // control characters (a line break inside a path) are shown escaped so the refusal stays one line
+  const shown = value.replace(/[\u0000-\u001f\u007f]/g, character => JSON.stringify(character).slice(1, -1));
   const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS)
     || (!GLOB_CHARACTER.test(value) && path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null);
-  if (found) return `${value} belongs to another agent client`;
+  if (found) return `${shown} belongs to another agent client`;
   if (GLOB_CHARACTER.test(value)) return null;
   const folder = foreign.directoryOf(value, directories);
   const below = folder ? foreign.foreignRootBelow(folder) : null;
-  return below ? `${value} holds another agent client's folder (${below}); search a folder below it` : null;
+  return below ? `${shown} holds another agent client's folder (${below}); search a folder below it` : null;
 }
 
 lib.main(HOOK, input => {
