@@ -22,8 +22,11 @@ const USAGE_EXIT_CODE = 2;
 const RENAME_ATTEMPTS = 5;
 const RENAME_RETRY_DELAY_MS = 50;
 const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
-const LOCK_ATTEMPTS = 5;
+// About 2 s of waiting: longer than a writer holds the lock (its rename retries included).
+const LOCK_ATTEMPTS = 40;
 const LOCK_RETRY_DELAY_MS = 50;
+// A lock older than this was left by a killed writer and is taken over.
+const STALE_LOCK_MS = 10000;
 const GIT_TIMEOUT_MS = 30000;
 // `line` runs at every session start: a stalled git must not hold the session back.
 const LINE_GIT_TIMEOUT_MS = 3000;
@@ -274,15 +277,20 @@ function targetFilePath(parsed) {
   return parsed.project ? projectFileLookup(parsed, true).filePath : userFilePath(parsed);
 }
 
+// Only the valid pairs of a settings object, as the lenient reader would keep them.
+function validPairs(settings) {
+  return Object.fromEntries(Object.entries(settings).filter(([key, value]) => pairProblem(key, value) === null));
+}
+
 // Refuses a write of tests or test_writing whose merged result would be tests=tdd with test_writing=off: tdd needs
-// tests to be written. A write of other keys is never refused for a pair it does not touch.
-function checkCombination(parsed, changes) {
+// tests to be written. A write of other keys is never refused for a pair it does not touch. newTarget is the target
+// file's content after the write, read under the lock, so two concurrent writers cannot both pass.
+function checkCombination(parsed, changes, newTarget) {
   if (!Object.hasOwn(changes, 'tests') && !Object.hasOwn(changes, 'test_writing')) return;
   const quiet = { quiet: true };
-  let user = readSettingsFile(userFilePath(parsed), quiet);
-  let project = readSettingsFile(projectFileLookup(parsed, parsed.project).filePath, quiet);
-  if (parsed.project) project = { ...project, ...changes };
-  else user = { ...user, ...changes };
+  const target = validPairs(newTarget);
+  const user = parsed.project ? readSettingsFile(userFilePath(parsed), quiet) : target;
+  const project = parsed.project ? target : readSettingsFile(projectFileLookup(parsed, false).filePath, quiet);
   const { values } = mergeLayers(user, project);
   if (values.tests === 'tdd' && values.test_writing === 'off') {
     throw new FailedError('refused: tests=tdd needs test_writing=on (the merged settings would have tests=tdd and test_writing=off); nothing written');
@@ -297,6 +305,11 @@ function acquireLock(lockPath) {
       return;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
+      const lockStat = fs.statSync(lockPath, { throwIfNoEntry: false });
+      if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
+        fs.rmSync(lockPath, { force: true });
+        continue;
+      }
       if (attempt >= LOCK_ATTEMPTS) throw new FailedError(`settings file is locked (${lockPath}); remove it if no workflow command is running`);
       sleepMilliseconds(LOCK_RETRY_DELAY_MS);
     }
@@ -314,18 +327,25 @@ function failureOnFileError(filePath, operation) {
   }
 }
 
+// A symlinked settings file keeps its link: writes go to the file it points at, even when that file does not exist yet.
+function linkTargetPath(filePath) {
+  const linkStat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!linkStat?.isSymbolicLink()) return filePath;
+  if (fs.existsSync(filePath)) return fs.realpathSync(filePath);
+  return path.resolve(path.dirname(filePath), fs.readlinkSync(filePath));
+}
+
 function applyChanges(parsed, changes) {
   const filePath = targetFilePath(parsed);
-  checkCombination(parsed, changes);
   return failureOnFileError(filePath, () => {
-    // A symlinked settings file keeps its link: the rename goes to the real file.
-    const isLink = fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink();
-    const realPath = isLink ? fs.realpathSync(filePath) : filePath;
+    const realPath = linkTargetPath(filePath);
     fs.mkdirSync(path.dirname(realPath), { recursive: true });
     const lockPath = `${realPath}.lock`;
     acquireLock(lockPath);
     try {
-      writeSettingsFile(realPath, { ...readSettingsFileStrict(realPath), ...changes });
+      const newSettings = { ...readSettingsFileStrict(realPath), ...changes };
+      checkCombination(parsed, changes, newSettings);
+      writeSettingsFile(realPath, newSettings);
     } finally {
       fs.rmSync(lockPath, { force: true });
     }

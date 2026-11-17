@@ -376,6 +376,30 @@ test('a lock file makes set fail with a clear message and write nothing', withSa
   assert.equal(fs.existsSync(lockFile), false, 'its own lock is removed');
 }));
 
+test('a lock left by a killed writer (older than 10 s) is taken over', withSandbox(({ run, userFile }) => {
+  const lockFile = `${userFile}.lock`;
+  fs.writeFileSync(lockFile, '');
+  const oneMinuteAgo = new Date(Date.now() - 60000);
+  fs.utimesSync(lockFile, oneMinuteAgo, oneMinuteAgo);
+  assert.equal(run('set', 'docs=off').status, 0);
+  assert.deepEqual(readJson(userFile), { docs: 'off' });
+  assert.equal(fs.existsSync(lockFile), false);
+}));
+
+test('a symlinked settings file whose target does not exist yet keeps its link', withSandbox(({ run, userFile, sandboxDir }) => {
+  const realFile = path.join(sandboxDir, 'real-workflow.json');
+  try {
+    fs.symlinkSync(realFile, userFile, 'file');
+  } catch (error) {
+    // Windows without Developer Mode cannot create symlinks; nothing to check then.
+    if (error.code === 'EPERM') return;
+    throw error;
+  }
+  assert.equal(run('set', 'docs=off').status, 0);
+  assert.equal(fs.lstatSync(userFile).isSymbolicLink(), true);
+  assert.deepEqual(readJson(realFile), { docs: 'off' });
+}));
+
 test('a --root that does not exist is refused and not created', withSandbox(({ configDir, sandboxDir }) => {
   const missing = path.join(sandboxDir, 'nowhere');
   const result = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--project', '--config-dir', configDir, '--root', missing], { encoding: 'utf8', cwd: sandboxDir });

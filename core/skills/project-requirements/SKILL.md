@@ -24,5 +24,5 @@ Verification methods: `unit_test`, `integration_test`, `e2e_test`, `benchmark`, 
 ## Rules
 - Source column: the owner (with date), a doc path, or `path:line` in the code.
 - Requirements are atomic and testable: no "fast" or "easy" without a target.
-- IDs are never reused or renumbered. A dropped requirement keeps its row, marked `dropped: <reason>`.
+- IDs are never reused or renumbered. A dropped requirement keeps its row; its Verification cell is replaced by `dropped: <reason>` (the cell must start with `dropped:`, so `tasks.mjs coverage` skips it).
 - Skill project-tasks turns these IDs into task files.

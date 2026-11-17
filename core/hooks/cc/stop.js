@@ -153,9 +153,12 @@ lib.main(HOOK, input => {
 
   // a closing question waits for the user: wip and uncommitted files are expected then, attribution is not
   // workflow commit=off: the user commits themselves, so uncommitted files are expected; commit=ask: the agent asks first
-  const commitSetting = waitingForAnswer ? null : workflowCommitValue(cwd);
-  if (!waitingForAnswer && commitSetting !== 'off' && hasChangesSinceSnapshot(cwd, topLevel.stdout.trim(), sessionId)) {
-    lib.block(HOOK, 'uncommitted changes', commitSetting === 'ask' ? ASK_BEFORE_COMMIT_ADVICE : COMMIT_ADVICE);
+  // The setting is read only when there is something to commit, so a clean stop starts no extra process.
+  if (!waitingForAnswer && hasChangesSinceSnapshot(cwd, topLevel.stdout.trim(), sessionId)) {
+    const commitSetting = workflowCommitValue(cwd);
+    if (commitSetting !== 'off') {
+      lib.block(HOOK, 'uncommitted changes', commitSetting === 'ask' ? ASK_BEFORE_COMMIT_ADVICE : COMMIT_ADVICE);
+    }
   }
 
   const startFile = lib.startFilePath(sessionId);
