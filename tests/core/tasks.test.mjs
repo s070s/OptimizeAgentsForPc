@@ -907,3 +907,64 @@ test("usage errors exit 1 with a one-line reason", () => {
     assert.match(badStatus.out, /status must be one of todo, doing, blocked, blocked_owner, done/);
   });
 });
+
+test("check ignores CRLF line endings in the generated files but still catches a content change", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    run(root, "import", "--root", root, writeRows(dir, [{ id: "DM-001", title: "First", objective: "x" }]));
+    for (const generated of [projectFile(root, "TASKS.md"), projectFile(root, "tasks", "index.json")]) {
+      const text = fs.readFileSync(generated, "utf8");
+      fs.writeFileSync(generated, text.replace(/\n/g, "\r\n"));
+    }
+    const crlf = run(root, "check", "--root", root);
+    assert.equal(crlf.code, 0, crlf.out);
+
+    fs.appendFileSync(projectFile(root, "TASKS.md"), "extra line\r\n");
+    const changed = run(root, "check", "--root", root);
+    assert.equal(changed.code, 1);
+    assert.match(changed.out, /out of date/);
+  });
+});
+
+test("set leaving blocked_owner clears owner_required", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    run(root, "import", "--root", root, writeRows(dir, [{ id: "DM-001", title: "Owner step", objective: "x" }]));
+    const filePath = projectFile(root, "tasks", "DM-001.json");
+    const blocked = run(root, "set", "--root", root, "DM-001", "blocked_owner", "--reason", "r", "--action", "a", "--resume", "c");
+    assert.equal(blocked.code, 0, blocked.out);
+
+    const back = run(root, "set", "--root", root, "DM-001", "todo");
+    assert.equal(back.code, 0, back.out);
+    const tracking = readJsonFile(filePath).tracking;
+    assert.equal(tracking.owner_required, false);
+    assert.equal(tracking.human_intervention.required, false);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("writes leave no temporary files behind", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    run(root, "import", "--root", root, writeRows(dir, [{ id: "DM-001", title: "First", objective: "x" }]));
+    const result = run(root, "set", "--root", root, "DM-001", "doing");
+    assert.equal(result.code, 0, result.out);
+    const leftovers = Object.keys(snapshot(projectFile(root))).filter((name) => /\.tmp/.test(name));
+    assert.deepEqual(leftovers, []);
+  });
+});
+
+test("a failed rename removes its temporary file", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    run(root, "import", "--root", root, writeRows(dir, [{ id: "DM-001", title: "First", objective: "x" }]));
+    // A directory in place of TASKS.md makes the rename onto it fail.
+    const targetPath = projectFile(root, "TASKS.md");
+    fs.rmSync(targetPath, { force: true });
+    fs.mkdirSync(targetPath);
+    const result = run(root, "set", "--root", root, "DM-001", "doing");
+    assert.notEqual(result.code, 0, result.out);
+    const leftovers = fs.readdirSync(projectFile(root)).filter((name) => /\.tmp$/.test(name));
+    assert.deepEqual(leftovers, []);
+  });
+});

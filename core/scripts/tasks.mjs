@@ -87,9 +87,42 @@ function toJsonText(value) {
   return JSON.stringify(value, null, 2) + "\n";
 }
 
+// Line endings do not count when generated text is compared with the file on disk (core.autocrlf checks out CRLF).
+function normalizeLineEndings(text) {
+  return text.replace(/\r\n/g, "\n");
+}
+
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const RENAME_ATTEMPTS = 10;
+const RENAME_WAIT_MS = 50;
+
+function sleepSync(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+// Windows can refuse a rename for a moment while a scanner or reader holds the target, so retry before giving up.
+function renameWithRetry(fromPath, toPath) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(fromPath, toPath);
+      return;
+    } catch (error) {
+      if (!RENAME_RETRY_CODES.has(error.code) || attempt >= RENAME_ATTEMPTS) throw error;
+      sleepSync(RENAME_WAIT_MS);
+    }
+  }
+}
+
+// Writes to a temp file in the same folder, then renames it over the target, so a crash never leaves a half-written file.
 function writeText(filePath, text) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, text.replace(/\r\n/g, "\n"), "utf8");
+  const tempPath = `${filePath}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, normalizeLineEndings(text), "utf8");
+    renameWithRetry(tempPath, filePath);
+  } finally {
+    fs.rmSync(tempPath, { force: true });
+  }
 }
 
 // Writes the file only when it does not exist yet; records what it created.
@@ -642,6 +675,8 @@ function commandSet(paths, taskId, status, options) {
   if (task.schema_version !== TASK_SCHEMA) fail(`${taskId}: schema_version ${task.schema_version} is not ${TASK_SCHEMA}`);
   const tracking = task.tracking;
   const timestamp = nowIso();
+  // Leaving blocked_owner always releases owner_required, including a flag set at import.
+  if (tracking.status === "blocked_owner" && status !== "blocked_owner") tracking.owner_required = false;
   tracking.status = status;
   tracking.timestamps.updated_at = timestamp;
   if (status === "doing") {
@@ -783,7 +818,7 @@ function checkConfig(paths, config, problems) {
 function checkGeneratedFiles(paths, config, tasks, problems) {
   const markdown = renderTasksMarkdown(config, tasks);
   if ((markdown.match(/▶ RESUME HERE/g) ?? []).length !== 1) problems.push("TASKS.md needs exactly one resume marker");
-  const stale = generatedFiles(paths, config).find((item) => !fs.existsSync(item.file) || fs.readFileSync(item.file, "utf8") !== item.text);
+  const stale = generatedFiles(paths, config).find((item) => !fs.existsSync(item.file) || normalizeLineEndings(fs.readFileSync(item.file, "utf8")) !== normalizeLineEndings(item.text));
   if (stale) problems.push("TASKS.md or tasks/index.json is out of date (run build)");
 }
 
