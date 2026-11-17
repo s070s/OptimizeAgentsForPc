@@ -11,6 +11,9 @@
 # the repo's hooks are edited in clients/copilot/files/ and installed as hooks/optimize-agents.json.
 $NonPortableSettingKeys = @('model', 'effortLevel', 'disabledMcpServers', 'enabledMcpServers', 'trustedFolders', 'hooks', 'disableAllHooks', 'disabledHooks')
 $NonPortableSubagentKeys = @('model')
+# The home dir becomes <HOME> and <HOMEW> (sync.ps1; installer/common.ps1 expands them), and in the ignored skill
+# locations of settings.json it becomes ~, which Copilot expands itself (docs/CLIENT-FACTS.md).
+$HomeRelativeSettingKeys = @('ignoredSkillsLocations')
 # The name -> value maps of an MCP server entry that may hold a token.
 $ServerSecretMaps = @('headers', 'env')
 $LiveSettingPath = Join-Path $ConfigDir 'settings.json'
@@ -20,6 +23,16 @@ function Get-InventoryMcpId {
     $inventory = Read-SyncInventory
     if (-not $inventory -or -not $inventory.Contains('mcp')) { return @() }
     return @($inventory['mcp'] | ForEach-Object { $_['id'] })
+}
+
+# A list of paths after ConvertTo-PortableNode: a path under the home dir (<HOME>/x or <HOMEW>\x) as ~/x.
+function ConvertTo-HomeRelativeList($Paths) {
+    $converted = [System.Collections.Generic.List[object]]::new()
+    foreach ($path in $Paths) {
+        if ($path -is [string] -and $path -match '^<HOMEW?>') { $path = ($path -replace '^<HOMEW?>', '~').Replace('\', '/') }
+        if (-not $converted.Contains($path)) { $converted.Add($path) }
+    }
+    return , $converted
 }
 
 # The settings.json text sync writes and the dotted paths of the values it left out; $null without a live file.
@@ -38,6 +51,9 @@ function Get-PortableSetting {
     $secretPaths = [System.Collections.Generic.List[string]]::new()
     Clear-TokenValue -Node $settings -Path '' -Removed $secretPaths
     $portable = ConvertTo-PortableNode $settings
+    foreach ($key in $HomeRelativeSettingKeys) {
+        if ($portable.Contains($key) -and $portable[$key] -is [System.Collections.IList]) { $portable[$key] = ConvertTo-HomeRelativeList $portable[$key] }
+    }
     return [ordered]@{ text = Format-LayoutJson -Document $portable -Template (Read-RepoLayout 'settings.json'); secretPaths = @($secretPaths | Sort-Object -Unique) }
 }
 
@@ -91,7 +107,7 @@ function Get-ClientExport {
     $meta = [ordered]@{
         secretSettingKeys = @(if ($settings) { $settings.secretPaths })
         secretConfigKeys  = @(if ($mcpConfig) { $mcpConfig.secretPaths })
-        tokens            = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes' }
+        tokens            = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' }
     }
     ConvertTo-ExportRecord 'copilot.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
 }

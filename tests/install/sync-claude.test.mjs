@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO_DIR, SCRIPT_TIMEOUT_MS, SYNC, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
+import { REPO_DIR, SCRIPT_TIMEOUT_MS, SYNC, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
 
 const NOTICE_LINE = 'Update available: claude 9.9.9 (run claude update)';
 const FAKE_PLUGINS = [{ id: 'tool-a@market', scope: 'user', enabled: true }];
@@ -99,9 +99,40 @@ test('sync claude: replaces the config dir by tokens only as a whole path, not i
   assert.equal(settings.env.OWN_HOOK, '<CFG>/hooks/x.js');
   assert.equal(settings.env.OWN_DIR, '<CFGW>');
   assert.equal(settings.env.OWN_LONG, '<CFG>/rules');
-  assert.equal(settings.env.SIBLING, `${forward}-other/x.js`);
-  assert.equal(settings.env.SIBLING_FILE, `${backslash}.json`);
+  // a sibling of the config dir is no config-dir path, but it still lies under the home dir
+  const homeForward = scratch.layout.home.replace(/\\/g, '/');
+  const homeBackslash = scratch.layout.home.replace(/\//g, '\\');
+  assert.equal(settings.env.SIBLING, `<HOME>${forward.slice(homeForward.length)}-other/x.js`);
+  assert.equal(settings.env.SIBLING_FILE, `<HOMEW>${backslash.slice(homeBackslash.length)}.json`);
   assert.equal(settings.hooks.Stop[0].hooks[0].command, 'node "<CFG>/hooks/stop.js"');
+});
+
+test('sync claude: replaces the home dir by <HOME> and <HOMEW> (own hooks, statusLine), and install expands them again', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const homeForward = scratch.layout.home.replace(/\\/g, '/');
+  const homeBackslash = scratch.layout.home.replace(/\//g, '\\');
+  writeLiveSettings(scratch, {
+    env: { WORK_DIR: `${homeForward}/work`, OTHER_HOME: 'C:/Users/someone/projects' },
+    statusLine: { type: 'command', command: `node "${homeBackslash}\\bin\\status.js"` },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${homeForward}/own/stop.js"` }] }] },
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(scratch.repoFiles, 'settings.json'));
+  assert.equal(settings.env.WORK_DIR, '<HOME>/work');
+  assert.equal(settings.env.OTHER_HOME, 'C:/Users/someone/projects');
+  assert.equal(settings.statusLine.command, 'node "<HOMEW>\\bin\\status.js"');
+  assert.equal(settings.hooks.Stop[0].hooks[0].command, 'node "<HOME>/own/stop.js"');
+  const text = fs.readFileSync(path.join(scratch.repoFiles, 'settings.json'), 'utf8');
+  assert.ok(!text.includes(homeForward) && !text.includes(homeBackslash.replace(/\\/g, '\\\\')), 'no PC path reaches the repo');
+  // install from that repo copy restores the same absolute paths
+  fs.rmSync(path.join(scratch.configDir, 'settings.json'));
+  const install = runInstall(scratch.layout, ['-Clients', 'claude', '-Set', 'Essentials', '-TreeDir', scratch.repoFiles]);
+  assert.equal(install.status, 0, install.output);
+  const restored = readJson(path.join(scratch.configDir, 'settings.json'));
+  assert.equal(restored.env.WORK_DIR, `${homeForward}/work`);
+  assert.equal(restored.statusLine.command, `node "${homeBackslash}\\bin\\status.js"`);
+  assert.equal(restored.hooks.Stop[0].hooks[0].command, `node "${homeForward}/own/stop.js"`);
 });
 
 // A repo copy edited after the live copy (pulled, not installed yet), for a file sync rebuilds.

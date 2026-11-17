@@ -31,6 +31,17 @@ function Install-ClientApp {
 
 function Merge-ClientConfig {
     Install-OpenCodeConfig
+    Install-EnvConfig
+}
+
+# env.json is not copied with the tree (manifest mergedFiles): sync.ps1 may have put <CFG>, <HOME> tokens in its
+# values, so this is its only writer, with this PC's paths; unchanged text is left alone (no backup).
+function Install-EnvConfig {
+    $incomingPath = Join-Path $ClientTree 'env.json'
+    if (-not (Test-Path -LiteralPath $incomingPath)) { return }
+    $incoming = Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 5
+    $expanded = ConvertFrom-PortableNode $incoming
+    Install-GeneratedFile -Path (Join-Path $ConfigDir 'env.json') -Text (($expanded | ConvertTo-Json -Depth 5) + "`n") -Label 'env.json'
 }
 
 function Complete-ClientInstall {

@@ -3,6 +3,8 @@
   "secretConfigKeys": [],
   "tokens": {
     "<CFG>": "config dir with forward slashes",
-    "<CFGW>": "config dir with backslashes"
+    "<CFGW>": "config dir with backslashes",
+    "<HOME>": "home dir with forward slashes",
+    "<HOMEW>": "home dir with backslashes"
   }
 }

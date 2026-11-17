@@ -146,7 +146,28 @@ test('sync opencode: replaces the config dir by tokens only as a whole path, not
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(scratch.repoFiles, 'opencode.json'));
-  assert.deepEqual(config.instructions, ['<CFG>/rules/machine.md', '<CFGW>', `${forward}-other/x.md`, `${backslash}.json`, '<CFG>/rules/more.md']);
+  const homeForward = scratch.layout.home.replace(/\\/g, '/');
+  const homeBackslash = scratch.layout.home.replace(/\//g, '\\');
+  assert.deepEqual(config.instructions, ['<CFG>/rules/machine.md', '<CFGW>', `<HOME>${forward.slice(homeForward.length)}-other/x.md`, `<HOMEW>${backslash.slice(homeBackslash.length)}.json`, '<CFG>/rules/more.md']);
+});
+
+test('sync opencode writes this PC\'s home as <HOME> in env.json too, and install expands the tokens again', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const homeForward = scratch.layout.home.replace(/\\/g, '/');
+  const homeBackslash = scratch.layout.home.replace(/\//g, '\\');
+  writeLive(scratch, 'env.json', { WORK_DIR: `${homeForward}/work`, TOOL_DIR: `${homeBackslash}\\tool`, CI: 'true' });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const exported = readJson(path.join(scratch.repoFiles, 'env.json'));
+  assert.deepEqual(exported, { WORK_DIR: '<HOME>/work', TOOL_DIR: '<HOMEW>\\tool', CI: 'true' });
+  // install restores the same absolute paths from that repo copy
+  const tree = path.join(scratch.layout.home, 'tree');
+  fs.cpSync(TEMPLATE_DIR, tree, { recursive: true });
+  fs.writeFileSync(path.join(tree, 'opencode.json'), renderShellAsks(fs.readFileSync(path.join(TEMPLATE_DIR, 'opencode.json'), 'utf8')));
+  fs.copyFileSync(path.join(scratch.repoFiles, 'env.json'), path.join(tree, 'env.json'));
+  const install = runInstall(scratch.layout, ['-Clients', 'opencode', '-Set', 'Essentials', '-TreeDir', tree]);
+  assert.equal(install.status, 0, install.output);
+  assert.deepEqual(readJson(path.join(scratch.configDir, 'env.json')), { WORK_DIR: `${homeForward}/work`, TOOL_DIR: `${homeBackslash}\\tool`, CI: 'true' });
 });
 
 // A repo copy edited after the live copy (pulled, not installed yet), for a file sync rebuilds.

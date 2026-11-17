@@ -70,7 +70,19 @@ function Get-InventoryServer {
     return $servers
 }
 
-# The repo's server definitions replace this PC's; its own servers stay. An inventory server left out of this PC's
+# One server: the repo wins per key it sets (command, args, type); the PC's other keys stay, and so do its headers and
+# env entries (they hold its tokens, which sync.ps1 keeps out of the repo).
+function Merge-CopilotServer($Existing, $Incoming) {
+    $merged = Merge-Dictionary $Existing $Incoming
+    foreach ($mapName in @('headers', 'env')) {
+        $existingMap = if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains($mapName)) { $Existing[$mapName] } else { $null }
+        if ($existingMap -isnot [System.Collections.IDictionary] -or -not $Incoming.Contains($mapName)) { continue }
+        $merged[$mapName] = Merge-Dictionary $existingMap $Incoming[$mapName]
+    }
+    return $merged
+}
+
+# The repo's server definitions replace this PC's per key (Merge-CopilotServer); its own servers stay. An inventory server left out of this PC's
 # choice goes, even if an earlier run added it. Returns the merged document and the inventory servers that are new on
 # this PC and start disabled (the inventory's "disabled").
 function Merge-CopilotMcpConfig($Existing, $Incoming) {
@@ -84,7 +96,8 @@ function Merge-CopilotMcpConfig($Existing, $Incoming) {
         if (-not $chosen) { continue }
         $startsDisabled = $inventoryServers.ContainsKey($name) -and $inventoryServers[$name].Contains('disabled') -and $inventoryServers[$name]['disabled']
         if (-not $servers.Contains($name) -and $startsDisabled) { $newlyDisabled.Add($name) }
-        $servers[$name] = $incomingServers[$name]
+        $existingServer = if ($servers.Contains($name)) { $servers[$name] } else { $null }
+        $servers[$name] = Merge-CopilotServer $existingServer $incomingServers[$name]
     }
     foreach ($name in @($servers.Keys)) {
         if ($inventoryServers.ContainsKey($name) -and $name -notin $Selection.mcpIds) { $servers.Remove($name) }

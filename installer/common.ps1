@@ -23,6 +23,9 @@ $RenderedMarkerName = '.rendered'
 $ToolkitFolder = 'skills\fresh-pc-setup'
 $ForwardToken = '<CFG>'
 $BackslashToken = '<CFGW>'
+# This PC's home dir (sync.ps1 writes them for clients that opt in, where the config holds paths under the home dir).
+$HomeForwardToken = '<HOME>'
+$HomeBackslashToken = '<HOMEW>'
 $PhraseMarkerStart = '{{agents:'
 $PhraseMarkerPattern = '\{\{agents:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}'
 # render.mjs allows the same nesting depth for slot values that hold markers of their own.
@@ -575,7 +578,9 @@ function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths) {
 
 # Puts this PC's config-dir path back where sync.ps1 wrote tokens (in values and in object keys).
 function ConvertFrom-PortableNode($Node) {
-    if ($Node -is [string]) { return $Node.Replace($ForwardToken, $ConfigDir.Replace('\', '/')).Replace($BackslashToken, $ConfigDir.Replace('/', '\')) }
+    if ($Node -is [string]) {
+        return $Node.Replace($ForwardToken, $ConfigDir.Replace('\', '/')).Replace($BackslashToken, $ConfigDir.Replace('/', '\')).Replace($HomeForwardToken, $HOME.Replace('\', '/')).Replace($HomeBackslashToken, $HOME.Replace('/', '\'))
+    }
     if ($Node -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
         foreach ($key in @($Node.Keys)) { $copy[(ConvertFrom-PortableNode $key)] = ConvertFrom-PortableNode $Node[$key] }

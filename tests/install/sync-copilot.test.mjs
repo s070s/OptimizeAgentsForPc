@@ -85,6 +85,53 @@ test('sync copilot right after an install of this repo gives back settings.json,
   }
 });
 
+test('sync copilot after an install over live server secrets keeps them out of the repo copy', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeJson(path.join(scratch.configDir, 'mcp-config.json'), {
+    mcpServers: { playwright: { type: 'local', command: 'old', env: { MY_API_KEY: FAKE_TOKEN }, headers: { Authorization: `Bearer ${FAKE_TOKEN}` } } },
+  });
+  const install = runInstall(scratch.layout, ['-Clients', 'copilot', '-Set', 'Essentials']);
+  assert.equal(install.status, 0, install.output);
+  assert.match(fs.readFileSync(path.join(scratch.configDir, 'mcp-config.json'), 'utf8'), new RegExp(FAKE_TOKEN), 'the install kept the live secret');
+  for (const name of EXPORTED_FILES) fs.copyFileSync(path.join(TEMPLATE_DIR, name), path.join(scratch.repoFiles, name));
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'mcp-config.json'), 'utf8'), fs.readFileSync(path.join(TEMPLATE_DIR, 'mcp-config.json'), 'utf8'));
+  assert.ok(!fs.readFileSync(path.join(scratch.repoFiles, 'copilot.meta.json'), 'utf8').includes(FAKE_TOKEN));
+});
+
+test('sync copilot writes this PC\'s home as ~ in the skill location lists and as <HOME> tokens elsewhere, and install expands the tokens again', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const homeForward = scratch.layout.home.replace(/\\/g, '/');
+  const homeBackslash = scratch.layout.home.replace(/\//g, '\\');
+  writeJson(path.join(scratch.configDir, 'settings.json'), {
+    ignoredSkillsLocations: [`${homeBackslash}\\skills`, `${homeForward}/more`, '~/.agents/skills', 'D:/elsewhere'],
+    skillDirectories: [`${homeForward}/dirs`],
+    ownPath: `${homeForward}/proj`,
+    ownCommand: `node "${homeBackslash}\\tool.js"`,
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(scratch.repoFiles, 'settings.json'));
+  assert.deepEqual(settings.ignoredSkillsLocations, ['~/skills', '~/more', '~/.agents/skills', 'D:/elsewhere']);
+  assert.deepEqual(settings.skillDirectories, ['<HOME>/dirs']);
+  assert.equal(settings.ownPath, '<HOME>/proj');
+  assert.equal(settings.ownCommand, 'node "<HOMEW>\\tool.js"');
+  const text = fs.readFileSync(path.join(scratch.repoFiles, 'settings.json'), 'utf8');
+  assert.ok(!text.includes(homeForward) && !text.includes(scratch.layout.home.replace(/\\/g, '\\\\')), 'no PC path reaches the repo');
+  // install restores the same absolute paths from that repo copy
+  fs.rmSync(path.join(scratch.configDir, 'settings.json'));
+  fs.copyFileSync(path.join(TEMPLATE_DIR, 'mcp-config.json'), path.join(scratch.repoFiles, 'mcp-config.json'));
+  fs.copyFileSync(path.join(TEMPLATE_DIR, 'copilot.meta.json'), path.join(scratch.repoFiles, 'copilot.meta.json'));
+  const tree = path.join(scratch.layout.home, 'tree');
+  fs.cpSync(scratch.repoFiles, tree, { recursive: true });
+  const install = runInstall(scratch.layout, ['-Clients', 'copilot', '-Set', 'Essentials', '-TreeDir', tree]);
+  assert.equal(install.status, 0, install.output);
+  const restored = readJson(path.join(scratch.configDir, 'settings.json'));
+  assert.equal(restored.ownPath, `${homeForward}/proj`);
+  assert.equal(restored.ownCommand, `node "${homeBackslash}\\tool.js"`);
+});
+
 test('sync copilot: -DryRun lists what it would write and writes nothing', { skip: noPwsh }, () => {
   const scratch = newCase();
   writeJson(path.join(scratch.configDir, 'settings.json'), { includeCoAuthoredBy: false });

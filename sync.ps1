@@ -9,7 +9,7 @@ mcp-config.json; each with its .meta.json):
 skills, hooks, scripts and rules are edited in the repo and installed with install.ps1 (`install.ps1 -DryRun` lists
 live files that differ).
 No secret reaches the repo: values whose name or value looks secret are left out (their names go to the client's
-.meta.json file), per-PC keys are left out, and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>.
+.meta.json file), per-PC keys are left out, and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>, and for Claude Code, Copilot and OpenCode this PC's home dir by <HOME> and <HOMEW>.
 .EXAMPLE
 pwsh -NoProfile -NonInteractive -File .\sync.ps1 -Client claude -DryRun
 #>
@@ -68,22 +68,30 @@ $WholePathEnd = '(?=$|[\\/\s"''`;,|()<>\[\]{}*?:])'
 # GetFullPath expands an 8.3 short name (C:\Users\RUNNER~1), while the config may hold the form the caller gave: both count.
 $ConfigDirForms = @(@($ConfigDir, $ConfigDirAsGiven) | Where-Object { [IO.Path]::IsPathRooted($_) } | Select-Object -Unique)
 
-function Get-ConfigDirPattern([string]$Separator) {
-    $alternatives = @($ConfigDirForms | ForEach-Object { [regex]::Escape($_.Replace('\', '/').Replace('/', $Separator)) })
+function Get-PathPattern([string[]]$Forms, [string]$Separator) {
+    $alternatives = @($Forms | ForEach-Object { [regex]::Escape($_.Replace('\', '/').Replace('/', $Separator)) })
     return '(?i)(?:' + ($alternatives -join '|') + ')' + $WholePathEnd
 }
-$ForwardConfigDirPattern = Get-ConfigDirPattern '/'
-$BackslashConfigDirPattern = Get-ConfigDirPattern '\'
+$ForwardConfigDirPattern = Get-PathPattern $ConfigDirForms '/'
+$BackslashConfigDirPattern = Get-PathPattern $ConfigDirForms '\'
+# The home dir is tokenized only for the clients listed here (OpenCode and Codex keep their own path handling), after
+# the config dir (which usually lies inside it). A drive root as home is never replaced.
+$TokenizeHome = $Client -in @('claude', 'copilot', 'opencode')
+$HomeForms = @(@($HOME, [IO.Path]::GetFullPath($HOME)) | ForEach-Object { $_.TrimEnd('\', '/') } | Where-Object { $_.Length -gt 3 } | Select-Object -Unique)
+$ForwardHomePattern = if ($HomeForms) { Get-PathPattern $HomeForms '/' }
+$BackslashHomePattern = if ($HomeForms) { Get-PathPattern $HomeForms '\' }
 
 function Write-ExportFile([string]$Path, [string]$Text) {
     if ($DryRun) { Write-Output "dry-run: write $Path"; return }
     Write-Utf8LfFile $Path $Text
 }
 
-# Replaces this PC's config-dir path by tokens in every string of a parsed JSON tree, object keys included.
+# Replaces this PC's config-dir path (and, for the clients in $TokenizeHome, its home dir) by tokens in every string of a parsed JSON tree, object keys included.
 function ConvertTo-PortableNode($Node) {
     if ($Node -is [string]) {
-        return [regex]::Replace([regex]::Replace($Node, $ForwardConfigDirPattern, $ForwardToken), $BackslashConfigDirPattern, $BackslashToken)
+        $text = [regex]::Replace([regex]::Replace($Node, $ForwardConfigDirPattern, $ForwardToken), $BackslashConfigDirPattern, $BackslashToken)
+        if (-not $TokenizeHome -or -not $HomeForms) { return $text }
+        return [regex]::Replace([regex]::Replace($text, $ForwardHomePattern, $HomeForwardToken), $BackslashHomePattern, $HomeBackslashToken)
     }
     if ($Node -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}

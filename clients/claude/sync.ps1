@@ -112,7 +112,7 @@ function Get-ClientExport {
     $setting = Get-PortableSetting
     if ($setting) {
         ConvertTo-ExportRecord 'settings.json' $setting.text @($LiveSettingsPath) $true "settings.json exported ($($setting.secretNames.Count) secret env key(s) left out)"
-        $meta = [ordered]@{ secretEnvKeys = @($setting.secretNames); tokens = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes' } }
+        $meta = [ordered]@{ secretEnvKeys = @($setting.secretNames); tokens = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' } }
         ConvertTo-ExportRecord 'settings.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
     }
     else { ConvertTo-ExportRecord 'settings.json' $null @() $false 'absent: settings.json' }

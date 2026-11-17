@@ -63,6 +63,39 @@ test('install copilot installs the tree, the merged settings.json and mcp-config
   assert.deepEqual(sortedEntries(path.join(layout.temp, 'copilot')), ['browser-profiles']);
 });
 
+test('install copilot alone leaves no other client\'s config dir, skills folder or temp folder in the scratch home', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'alone');
+  const result = installCopilot(layout);
+  assert.equal(result.status, 0, result.output);
+  for (const foreign of [layout.claude, layout.opencode, layout.codex, layout.agentsSkills, path.join(layout.home, '.config')]) {
+    assert.ok(!fs.existsSync(foreign), `${foreign} must not exist`);
+  }
+  for (const otherTempName of ['claude', 'opencode', 'codex']) {
+    assert.ok(!fs.existsSync(path.join(layout.temp, otherTempName)), `${otherTempName} temp folder must not exist`);
+  }
+});
+
+// A fake token, built from parts so no file holds a token-shaped literal.
+const FAKE_TOKEN = `ghp${'_'}${'c'.repeat(36)}`;
+
+test('install copilot keeps the live headers, env and extra keys of a server the repo also defines, and the repo wins command, args and type', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'server-secrets');
+  writeJson(copilotFile(layout, 'mcp-config.json'), {
+    mcpServers: {
+      playwright: { type: 'stdio', command: 'old-cmd', args: ['old'], tools: ['*'], timeout: 5, env: { MY_API_KEY: FAKE_TOKEN, LEVEL: 'debug' }, headers: { Authorization: `Bearer ${FAKE_TOKEN}` } },
+    },
+  });
+  const result = installCopilot(layout);
+  assert.equal(result.status, 0, result.output);
+  const server = readJson(copilotFile(layout, 'mcp-config.json')).mcpServers.playwright;
+  assert.deepEqual(server.env, { MY_API_KEY: FAKE_TOKEN, LEVEL: 'debug' });
+  assert.deepEqual(server.headers, { Authorization: `Bearer ${FAKE_TOKEN}` });
+  assert.equal(server.timeout, 5);
+  assert.equal(server.type, 'local');
+  assert.equal(server.command, 'npx');
+  assert.deepEqual(server.args, ['-y', '@playwright/mcp@latest', '--headless', '--isolated']);
+});
+
 // A Copilot set-up that already has the PC's own settings, MCP servers, hooks, instructions and CLI state.
 function writePrefilledCopilot(layout) {
   writeJson(copilotFile(layout, 'settings.json'), {

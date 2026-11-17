@@ -190,6 +190,7 @@ function Get-PortableEnv {
     $environment = Get-Content -LiteralPath $LiveEnvPath -Raw | ConvertFrom-Json -AsHashtable -Depth 5
     $secretNames = @(Get-SecretName $environment)
     foreach ($name in $secretNames) { $environment.Remove($name) }
+    $environment = ConvertTo-PortableNode $environment
     $text = (($environment | ConvertTo-Json -Depth 5) + "`n") -replace "`r`n", "`n"
     return [ordered]@{ text = $text; secretNames = $secretNames }
 }
@@ -204,7 +205,7 @@ function Get-ClientExport {
     $meta = [ordered]@{
         secretEnvKeys    = @(if ($environment) { $environment.secretNames })
         secretConfigKeys = @(if ($config) { $config.secretPaths })
-        tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes' }
+        tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' }
     }
     ConvertTo-ExportRecord 'opencode.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
 }
