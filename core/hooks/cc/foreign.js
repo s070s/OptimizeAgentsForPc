@@ -47,7 +47,8 @@ const MAX_BRACE_TEXT = 4096;
 
 // The administrative share of a local drive (\\localhost\c$, \\127.0.0.1\c$, \\[::1]\c$, \\<this PC>\c$, and the
 // \\?\UNC\ forms of those) is the drive itself. Worked out on the slashed text, before doubled slashes are joined.
-const LOCAL_HOST_NAMES = String.raw`localhost|127(?:\.\d{1,3}){1,3}|\[::1\]|0--1\.ipv6-literal\.net`;
+// IPv6 loopback in every spelling Windows takes: ::1, [::1], 0::1, 0:0:0:0:0:0:0:1 and the ipv6-literal.net name.
+const LOCAL_HOST_NAMES = String.raw`localhost|127(?:\.\d{1,3}){1,3}|\[?(?:0{0,4}:){2,7}0{0,3}1\]?|(?:0{0,4}-){2,7}0{0,3}1\.ipv6-literal\.net`;
 let cachedLocalShare = null;
 
 function localShare() {
@@ -67,7 +68,7 @@ const TRAILING_DOTS = /([^/. ])\.+(?=\/|$)/g;
 // A Windows device path (\\.\C:\x, \\?\GLOBALROOT\Device\..., \\?\Volume{GUID}\..., \\?\BootPartition\...) names any
 // file under a name no check can compare. Allowed: \\?\ before a drive letter or UNC\ (resolved and checked like any
 // path) and \\.\pipe\ (a pipe, not a file) unless a '..' segment climbs out of it.
-const DEVICE_PATH = /(?<![\w.:\\/])[\\/]{2}(?:\.[\\/](?!pipe[\\/](?!(?:[^\s'"]*[\\/])?\.\.(?:[\\/]|$)))|\?[\\/](?![a-z]:(?:[\\/]|$)|unc[\\/]))/i;
+const DEVICE_PATH = /(?<![\w.:\\/])[\\/]{2}(?:\.[\\/](?!pipe[\\/](?!(?:[^'"\r\n]*[\\/])?\.\.(?:[\\/]|$)))|\?[\\/](?![a-z]:(?:[\\/]|$)|unc[\\/]))/i;
 const DEVICE_ENTRY = 'a Windows device path (\\\\.\\ or \\\\?\\ not followed by a drive)';
 
 // Lower case, forward slashes, no doubled slashes, a local drive share as the drive: the form every spelling and text
