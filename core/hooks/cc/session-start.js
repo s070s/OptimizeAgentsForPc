@@ -7,6 +7,8 @@ const path = require('path');
 const lib = require('./boot').loadLib('session-start', 'context');
 
 const MAX_LINES = 60;
+// workflow.mjs runs before the git commands; a stall must not use up the time they need
+const WORKFLOW_TIMEOUT_MS = 5000;
 const COMPACT_NOTE = lib.client.compactNote;
 const JUSTFILE_NAMES = ['justfile', 'Justfile', '.justfile'];
 const MISE_FILE_NAMES = ['mise.toml', '.mise.toml'];
@@ -42,7 +44,7 @@ function workflowLine(cwd) {
   const configDir = lib.configDir();
   const script = path.join(configDir, 'scripts', 'workflow.mjs');
   if (!fs.existsSync(script) || !fs.existsSync(cwd)) return null;
-  const result = lib.run(process.execPath, [script, 'line', '--config-dir', configDir], { cwd });
+  const result = lib.run(process.execPath, [script, 'line', '--config-dir', configDir], { cwd, timeout: WORKFLOW_TIMEOUT_MS });
   const line = result.status === 0 ? result.stdout.trim() : '';
   return line === '' ? null : line;
 }

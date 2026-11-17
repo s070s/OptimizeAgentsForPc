@@ -29,7 +29,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return spawnSync(process.execPath, [SESSION_START], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: environment });
   }
 
-  test('session-start prints the workflow line right after the time line', () => {
+  test('session-start prints the workflow line', () => {
     const result = runSessionStart();
     assert.equal(result.status, 0, result.stderr);
     const lines = result.stdout.split('\n');
@@ -45,9 +45,11 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /^workflow: .*\breview=strict\b.*\(project overrides: review\)$/m);
   });
 
-  test('session-start still succeeds when the project settings file is broken', () => {
+  test('session-start still prints the workflow line, without overrides, when the project settings file is broken', () => {
     const result = runSessionStart({ '.agents/project/workflow.json': '{not json' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^now \d{4}-\d\d-\d\d/);
+    assert.match(result.stdout, /^workflow: clarify=\w+/m);
+    assert.doesNotMatch(result.stdout, /project overrides/);
   });
 });
