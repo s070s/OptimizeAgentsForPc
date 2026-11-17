@@ -9,6 +9,7 @@
 //                                         [--error text] [--note text] [--date YYYY-MM-DD]
 //                                         blocked_owner also needs --reason, --action and --resume (unless the file has them)
 //   node tasks.mjs check                                validate everything; exit 1 on any problem
+//   node tasks.mjs coverage                             every live REQUIREMENTS.md ID is named by a task; exit 1 if not
 //   node tasks.mjs template                             write task-template.json from the commented template
 //   node tasks.mjs adopt <handoffs project folder> [--git mode] [--force]   copy a handoffs project in (source kept)
 //
@@ -51,7 +52,11 @@ const GIT_TIMEOUT_MS = 15000;
 const FREE_FORM_KEYS = new Set(["context.runtime_versions"]);
 const VALUE_OPTIONS = new Set(["root", "title", "prefix", "git", "base", "branch", "commit", "error", "note", "date", "reason", "action", "resume"]);
 const FLAG_OPTIONS = new Set(["force"]);
-const USAGE = "usage: tasks.mjs init | git-mode | import | build | set | check | template | adopt (see the header of tasks.mjs)";
+const USAGE = "usage: tasks.mjs init | git-mode | import | build | set | check | coverage | template | adopt (see the header of tasks.mjs)";
+// Requirement IDs of REQUIREMENTS.md (skill project-requirements): functional, non-functional, business rule, edge case.
+const REQUIREMENTS_FILE = "REQUIREMENTS.md";
+const REQUIREMENT_ID = /^(FR|NFR|BR|EC)-\d+$/;
+const REQUIREMENT_ID_IN_TEXT = /\b(?:FR|NFR|BR|EC)-\d+\b/g;
 
 // ---------- small helpers ----------
 
@@ -796,6 +801,61 @@ function commandCheck(paths) {
   console.log(`ok: ${entries.length} task(s) checked`);
 }
 
+// ---------- coverage ----------
+
+// The live requirement IDs of REQUIREMENTS.md: the first cell of each table row; rows marked "dropped:" do not count.
+function requirementIdsOf(markdown) {
+  const ids = new Set();
+  for (const line of markdown.split(/\r?\n/)) {
+    const firstCell = line.match(/^\|\s*([A-Z]+-\d+)\s*\|/);
+    if (!firstCell || !REQUIREMENT_ID.test(firstCell[1])) continue;
+    if (/\bdropped:/i.test(line)) continue;
+    ids.add(firstCell[1]);
+  }
+  return ids;
+}
+
+// Every requirement ID a task names: its requirement lists, its acceptance criteria's requirement_ids, and IDs cited
+// in their descriptions (edge cases are cited there).
+function referencedIdsOf(task) {
+  const requirements = task.requirements ?? {};
+  const texts = [
+    ...asList(requirements.functional).map((item) => item?.id),
+    ...asList(requirements.non_functional).map((item) => item?.id),
+    ...asList(requirements.business_rules).map((item) => item?.id),
+    ...asList(task.acceptance_criteria).flatMap((item) => [...asList(item?.requirement_ids), item?.description]),
+  ];
+  const ids = new Set();
+  for (const text of texts) {
+    if (typeof text !== "string") continue;
+    for (const match of text.matchAll(REQUIREMENT_ID_IN_TEXT)) ids.add(match[0]);
+  }
+  return ids;
+}
+
+function commandCoverage(paths) {
+  const requirementsPath = path.join(paths.dir, REQUIREMENTS_FILE);
+  if (!fs.existsSync(requirementsPath)) fail(`${REQUIREMENTS_FILE} not found in ${paths.dir} (skill project-requirements)`);
+  const required = requirementIdsOf(fs.readFileSync(requirementsPath, "utf8"));
+  const entries = loadTaskEntries(paths.tasks);
+  const covered = new Set();
+  const problems = [];
+  for (const entry of entries) {
+    for (const id of referencedIdsOf(entry.data)) {
+      covered.add(id);
+      if (!required.has(id)) problems.push(`tasks/${entry.file}: names ${id}, which ${REQUIREMENTS_FILE} does not list (or lists as dropped)`);
+    }
+  }
+  const uncovered = [...required].filter((id) => !covered.has(id)).sort();
+  uncovered.forEach((id) => problems.push(`${id}: no task covers it`));
+  if (problems.length > 0) {
+    problems.forEach((problem) => console.error(problem));
+    console.error(`${problems.length} problem(s)`);
+    process.exit(1);
+  }
+  console.log(`ok: ${required.size} requirement(s) covered by ${entries.length} task(s)`);
+}
+
 // ---------- git modes ----------
 
 function splitLines(text) {
@@ -1058,6 +1118,7 @@ function main() {
     build: () => requireCount(positional, 0, "build"),
     set: () => requireCount(positional, 2, "set <task_id> <status> [options]"),
     check: () => requireCount(positional, 0, "check"),
+    coverage: () => requireCount(positional, 0, "coverage"),
     template: () => requireCount(positional, 0, "template"),
     adopt: () => requireCount(positional, 1, "adopt <handoffs project folder> [--git mode] [--force]"),
   };
@@ -1070,6 +1131,7 @@ function main() {
   if (command === "build") return commandBuild(paths);
   if (command === "set") return commandSet(paths, positional[0], positional[1], options);
   if (command === "check") return commandCheck(paths);
+  if (command === "coverage") return commandCoverage(paths);
   if (command === "template") return commandTemplate(paths);
   return commandAdopt(paths, positional[0], options);
 }

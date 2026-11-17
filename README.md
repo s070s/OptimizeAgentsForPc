@@ -23,7 +23,7 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    winget install -e --id Microsoft.PowerShell
    winget install -e --id GitHub.cli
    ```
-   Then open a new PowerShell 7 window (the one that ran `winget` does not see `gh` and `git` yet):
+   Then open a new PowerShell 7 window (the one that ran `winget` does not see `gh` and `git` yet). Use a normal Windows Terminal or PowerShell window for every step here, not a shell inside an agent's desktop app: the Claude desktop app is a packaged app, so whatever its shell installs under `%LOCALAPPDATA%` (mise tools, the Codex CLI) lands in the app's private copy and the rest of the PC never sees it.
    ```powershell
    gh auth login
    gh auth setup-git
@@ -40,7 +40,7 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    - `-SkipToolkit` installs only the client set-ups, no tools.
    - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (the OpenCode Desktop, Copilot CLI or Codex CLI check and install), `-Model` and `-AgentModel` (OpenCode models).
 
-The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop and Copilot CLI via winget, Codex CLI via `mise`; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
+The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop, Copilot CLI and Codex CLI via winget; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
 
 ## Install over an existing set-up
 
@@ -62,12 +62,17 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 
 ## What you get
 
-- `/workflow`: shows or sets how much the agent asks, plans, tests, reviews, commits and pushes (presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo).
+- `/workflow` (Codex: `$workflow`): shows or sets how much the agent asks, plans, tests, reviews, commits and pushes, including when the full test suite and the review run (for example `/workflow set tests=scoped full_suite=push`: scoped tests while working, the full suite before every push). Presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo.
 - Project set-up skills, writing into the project's `.agents/project/` folder, which `project-init` makes `tracked` (committed), `ignored` (via `.gitignore`) or `local` (via `.git/info/exclude`):
   - `project-init`: `AGENTS.md`, a one-line `CLAUDE.md`, `STACK.md` and the folder.
   - `project-conventions`: the repo's conventions and architecture from its code.
   - `project-requirements`: numbered requirements with a verification method each.
   - `project-tasks`: one task file per task, `TASKS.md` and the resume point.
+  - `project-spec`: a development specification (flows, data, interfaces, errors, edge cases, acceptance) on top of the requirements.
+  - `project-task-list`: the complete task list from the spec; `tasks.mjs coverage` proves every requirement has a task.
+- Work skills:
+  - `refactor-modular`: refactor for DRY, single responsibility and reusable modules, behaviour unchanged, tests first.
+  - `task-decompose`: split a task into small self-contained subtasks with exact briefs, repeated until a cheaper model can do each one.
 - Reverse-engineering skills (scope and guardrails first; no DRM removal, game cheats or antivirus evasion):
   - `re-start`: scope, permission, guardrails and routing.
   - `re-triage`: identify a file or app (format, packer, framework, engine).
@@ -87,7 +92,7 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 ## Steps only the owner can do
 
 - Sign in: Claude Code (`claude`, then `/login`), Copilot CLI (`copilot`, then `/login`; needs a Copilot plan), Codex CLI (ChatGPT sign-in), and an OpenCode model provider (then choose the model).
-- Codex: start `codex`, run `/hooks` once and approve the installed hooks. Until then no guard runs.
+- Codex: start `codex`, run `/hooks` once and approve the installed hooks. Until then no guard runs. Codex's own Windows sandbox may also ask for a one-time set-up (a Windows prompt) the first time it writes a file.
 - GitHub: `gh auth login`, then `gh auth setup-git`, so `git push` uses that login.
 - Restart each client after its install, so it loads the new set-up.
 - Set any secret value the installer lists.
@@ -95,7 +100,7 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 
 ## Verified
 
-Automated checks run on every test run, against scratch homes and scratch renders. Live checks were made with the real clients on the owner's PC (Windows 11) after `install.ps1 -Clients all` on 2026-11-16.
+Automated checks run on every test run, against scratch homes and scratch renders. Live checks were made with the real clients on the owner's PC (Windows 11) after `install.ps1 -Clients all` on 2026-11-16 (Claude Code) and 2026-11-17 (the other three, each in a scratch git repo: a read of another client's folder, a session start, and a file left uncommitted).
 
 ### Claude Code
 
@@ -110,24 +115,24 @@ Automated checks run on every test run, against scratch homes and scratch render
 | Check | Status |
 |---|---|
 | Render, isolation, guards (all pre-bash cases), plugin (guard-core), hooks, scripts, skills | tested automatically |
-| Install (including the OpenCode 1 conversion), re-install, sync | tested automatically |
-| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+| Install (including the OpenCode 1 conversion), re-install, sync | tested automatically; live re-install over the existing set-up |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | verified 2026-11-17, OpenCode Desktop 2.3.0 (`opencode-cli run`, free model; the stop check's follow-up turn runs in OpenCode's background service and shows in the saved session) |
 
 ### GitHub Copilot CLI
 
 | Check | Status |
 |---|---|
 | Render, isolation, hook adapter, PowerShell guard cases, every ask refused with a hint, hooks, scripts, skills | tested automatically |
-| Install, re-install, sync | tested automatically |
-| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+| Install, re-install, sync | tested automatically; live re-install over the existing set-up |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | verified 2026-11-17, Copilot CLI 1.0.112 (`copilot -p`) |
 
 ### OpenAI Codex CLI
 
 | Check | Status |
 |---|---|
 | Render, isolation, hook adapter, prompt rules for every ask, TOML merge, instruction size budget, hooks, scripts, skills | tested automatically |
-| Install, re-install, sync | tested automatically |
-| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | not yet verified |
+| Install, re-install, sync | tested automatically; live re-install over the existing set-up |
+| Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | verified 2026-11-17, Codex CLI 0.168.0 from winget (`codex exec`, after `/hooks` approval) |
 
 ## Running the tests
 

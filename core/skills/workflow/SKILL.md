@@ -5,7 +5,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 # Workflow
 
-Thirteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
+Sixteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
 The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file, then the defaults (`ci=off`, `flow=per-task`).
 
@@ -15,13 +15,13 @@ The `workflow:` line printed at session start is authoritative for the session. 
 |---|---|
 | `/workflow` | show effective values and where each comes from |
 | `/workflow <preset>` | write a preset (`strict`, `balanced`, `fast`, `prototype`) |
-| `/workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask` |
+| `/workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set tests=scoped full_suite=push` (scoped tests while working, the full suite must pass before every push) |
 | `/workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
 
 Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. A bad key or value exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
-Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, review strict, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, review self, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, review off, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
+Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, full_suite commit, test_writing on, review strict, review_at task, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, full_suite push, test_writing on, review self, review_at end, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, full_suite never, test_writing off, review off, review_at auto, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
 
 ## What each level means
 
@@ -46,10 +46,21 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 | | scoped | run the tests for the changed code and its dependents |
 | | full | scoped tests plus the full suite once at the end |
 | | tdd | failing test first, then the code; plus the full suite once at the end |
+| full_suite | auto | as `tests` says (scoped: never; full and tdd: once at the end) |
+| | never | never run the full suite; scoped tests only |
+| | end | once at the end of the work, on the committed tree |
+| | commit | the full suite passes before every commit |
+| | push | scoped tests while working; the full suite must pass on the exact tree before every push, and nothing is pushed while it fails |
+| test_writing | on | add or update tests for every changed behaviour (in the project's existing test setup; a new setup is ask-first) |
+| | off | write no new tests; run the existing ones as `tests` says |
 | review | off | no review |
 | | self | review your own diff |
 | | agent | `reviewer` pass, fix every finding; re-review only after a Critical/High/Medium fix (global Agents rules) |
 | | strict | same, plus a re-review after every fix round, at most 2, then the main session |
+| review_at | auto | as `flow` says (per-task: after each task; batch: once over the whole diff) |
+| | task | after each task, before its commit |
+| | end | once over the whole diff, after the last task |
+| | push | once over everything not yet pushed, before the push |
 | commit | off | never commit; leave changes uncommitted |
 | | ask | ask before each commit |
 | | auto | commit at each working boundary |

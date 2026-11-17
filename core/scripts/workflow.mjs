@@ -32,7 +32,10 @@ const ALLOWED_VALUES = {
   tasks: ['off', 'list', 'files'],
   implement: ['on', 'off'],
   tests: ['off', 'scoped', 'full', 'tdd'],
+  full_suite: ['auto', 'never', 'end', 'commit', 'push'],
+  test_writing: ['on', 'off'],
   review: ['off', 'self', 'agent', 'strict'],
+  review_at: ['auto', 'task', 'end', 'push'],
   commit: ['off', 'ask', 'auto'],
   push: ['never', 'ask', 'auto'],
   docs: ['off', 'on'],
@@ -45,23 +48,27 @@ const KEYS = Object.keys(ALLOWED_VALUES);
 const PROJECT_ONLY_KEYS = ['ci', 'flow'];
 const DEFAULTS = {
   clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
-  review: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
+  full_suite: 'auto', test_writing: 'on', review: 'agent', review_at: 'auto', commit: 'auto', push: 'ask', docs: 'on',
+  report: 'brief', ci: 'off', flow: 'per-task',
 };
-// Every preset names all 11 ceremony keys and never ci or flow (those describe the project, not the leniency).
+// Every preset names all 14 ceremony keys and never ci or flow (those describe the project, not the leniency).
 const BALANCED = Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => !PROJECT_ONLY_KEYS.includes(key)));
 const PRESETS = {
   strict: {
     clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
-    review: 'strict', commit: 'ask', push: 'ask', docs: 'on', report: 'full',
+    full_suite: 'commit', test_writing: 'on', review: 'strict', review_at: 'task', commit: 'ask', push: 'ask',
+    docs: 'on', report: 'full',
   },
   balanced: BALANCED,
   fast: {
     clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
-    review: 'self', commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+    full_suite: 'push', test_writing: 'on', review: 'self', review_at: 'end', commit: 'auto', push: 'ask',
+    docs: 'off', report: 'brief',
   },
   prototype: {
     clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
-    review: 'off', commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+    full_suite: 'never', test_writing: 'off', review: 'off', review_at: 'auto', commit: 'auto', push: 'never',
+    docs: 'off', report: 'brief',
   },
 };
 // Flags each command accepts besides --config-dir and --root.

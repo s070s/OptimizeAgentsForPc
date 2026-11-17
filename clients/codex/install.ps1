@@ -5,7 +5,9 @@
 # and AGENTS.md text stay. Skills go to ~/.agents/skills through the manifest's roots. Reads the shared state that
 # common.ps1 describes: $ConfigDir, $ClientTree, $Inventory, $Selection, $PcProfile, $ClientOptions, $StagingDir.
 
-$CodexMisePackage = 'npm:@openai/codex'
+$CodexPackageId = 'OpenAI.Codex'
+# winget exit codes that mean "nothing to do": already installed, no applicable update
+$WingetNothingToDoCodes = @(-1978335135, -1978335189)
 $ConfigTemplateName = 'config.toml'
 $HookTemplateName = 'codex-hooks.json'
 $HookFileName = 'hooks.json'
@@ -45,20 +47,20 @@ function Complete-ClientInstall {
     $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
 }
 
-# The Codex CLI from mise (npm package); a copy on PATH counts as present.
+# The Codex CLI from winget; a copy on PATH counts as present.
 function Install-CodexApp {
     Write-Output '--- OpenAI Codex CLI'
     $onPath = Get-Command codex -ErrorAction SilentlyContinue
     if ($onPath) { Write-Output "present: codex ($($onPath.Source))"; return }
-    if ($DryRun) { Write-Output "dry-run: mise use -g $CodexMisePackage"; return }
-    if (-not (Get-Command mise -ErrorAction SilentlyContinue)) {
-        $ManualSteps.Add("install the Codex CLI (mise use -g $CodexMisePackage once mise and Node are installed)")
+    if ($DryRun) { Write-Output "dry-run: winget install -e --id $CodexPackageId"; return }
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        $ManualSteps.Add("install the Codex CLI (winget install -e --id $CodexPackageId once winget is available)")
         return
     }
     Assert-NotTestInstall 'the Codex CLI step'
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = & mise use -g $CodexMisePackage 2>&1
-    if ($LASTEXITCODE -eq 0) { Write-Output "done: mise use -g $CodexMisePackage"; return }
+    $output = & winget install -e --id $CodexPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
+    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -in $WingetNothingToDoCodes) { Write-Output "done: winget install $CodexPackageId"; return }
     $text = ($output -join ' ')
     $Issues.Add("Codex CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
 }

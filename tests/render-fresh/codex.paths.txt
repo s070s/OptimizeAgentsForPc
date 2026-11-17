@@ -106,6 +106,8 @@ skills/program-ledger/evals/evals.json
 skills/project-conventions/SKILL.md
 skills/project-init/SKILL.md
 skills/project-requirements/SKILL.md
+skills/project-spec/SKILL.md
+skills/project-task-list/SKILL.md
 skills/project-tasks/SKILL.md
 skills/re-dynamic/SKILL.md
 skills/re-game/SKILL.md
@@ -122,6 +124,7 @@ skills/re-triage/scripts/app_inspect.py
 skills/re-triage/scripts/check_tools.py
 skills/re-triage/scripts/extract_endpoints.py
 skills/re-triage/scripts/triage.py
+skills/refactor-modular/SKILL.md
 skills/repomix/SKILL.md
 skills/rules-csharp/SKILL.md
 skills/rules-justfile/SKILL.md
@@ -131,6 +134,7 @@ skills/security-audit/SKILL.md
 skills/session-closeout/SKILL.md
 skills/session-closeout/evals/evals.json
 skills/session-closeout/scripts/leftovers.mjs
+skills/task-decompose/SKILL.md
 skills/tasks-runtimes/SKILL.md
 skills/tech-guides/SKILL.md
 skills/tech-guides/command-line/bash.md

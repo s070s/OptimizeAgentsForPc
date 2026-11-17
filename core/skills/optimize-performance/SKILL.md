@@ -1,6 +1,6 @@
 ---
 name: optimize-performance
-description: "Profile and speed up an app with its stack's tools (.NET, Python, Node/web, Rust, C/C++, Godot, Unity, shells, SQL): baseline, hotspots, one measured change at a time. Use to profile or find why an app is slow."
+description: "Profile and speed up an app with its stack's tools: baseline, hotspots, one measured change at a time. Use to profile or find why an app is slow."
 ---
 
 Every build, test, profile and benchmark run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>` (it

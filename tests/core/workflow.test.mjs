@@ -12,21 +12,25 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'core', 'scripts', 'workflow.mjs');
 const DEFAULTS = {
   clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
-  review: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
+  full_suite: 'auto', test_writing: 'on', review: 'agent', review_at: 'auto', commit: 'auto', push: 'ask', docs: 'on',
+  report: 'brief', ci: 'off', flow: 'per-task',
 };
 const PRESET_VALUES = {
   strict: {
     clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
-    review: 'strict', commit: 'ask', push: 'ask', docs: 'on', report: 'full',
+    full_suite: 'commit', test_writing: 'on', review: 'strict', review_at: 'task', commit: 'ask', push: 'ask',
+    docs: 'on', report: 'full',
   },
   balanced: Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => key !== 'ci' && key !== 'flow')),
   fast: {
     clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
-    review: 'self', commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+    full_suite: 'push', test_writing: 'on', review: 'self', review_at: 'end', commit: 'auto', push: 'ask',
+    docs: 'off', report: 'brief',
   },
   prototype: {
     clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
-    review: 'off', commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+    full_suite: 'never', test_writing: 'off', review: 'off', review_at: 'auto', commit: 'auto', push: 'never',
+    docs: 'off', report: 'brief',
   },
 };
 
@@ -115,6 +119,14 @@ test('set is atomic: one bad pair writes nothing and lists the allowed values', 
   assert.equal(fs.existsSync(userFile), false);
 }));
 
+test('set takes the test and review gates: full suite before push, review at the end', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'tests=scoped', 'full_suite=push', 'review_at=end', 'test_writing=off').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'scoped', full_suite: 'push', review_at: 'end', test_writing: 'off' });
+  const bad = run('set', 'full_suite=sometimes');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /full_suite: auto|never|end|commit|push/);
+}));
+
 test('set without a pair is a usage error', withSandbox(({ run }) => {
   assert.equal(run('set').status, 2);
   assert.equal(run('frobnicate').status, 2);
@@ -140,7 +152,7 @@ test('precedence: default, then user, then project', withSandbox(({ run, project
 test('show prints every key with its source in plain text', withSandbox(({ run }) => {
   run('set', 'docs=off');
   const lines = run('show').stdout.trim().split('\n');
-  assert.equal(lines.length, 13);
+  assert.equal(lines.length, 16);
   assert.ok(lines.includes('docs=off (user)'));
   assert.ok(lines.includes('flow=per-task (default)'));
 }));
@@ -149,13 +161,14 @@ test('line is one compact line and names the project overrides', withSandbox(({ 
   const plain = run('line').stdout;
   assert.equal(
     plain,
-    'workflow: clarify=normal plan=brief requirements=light tasks=list implement=on tests=scoped review=agent '
-      + 'commit=auto push=ask docs=on report=brief\n',
+    'workflow: clarify=normal plan=brief requirements=light tasks=list implement=on tests=scoped full_suite=auto '
+      + 'test_writing=on review=agent review_at=auto commit=auto push=ask docs=on report=brief\n',
   );
   run('set', 'tests=tdd', 'review=strict', '--project');
   const withOverrides = run('line').stdout;
   assert.ok(withOverrides.startsWith('workflow: clarify=normal'));
-  assert.ok(withOverrides.includes('tests=tdd review=strict'));
+  assert.ok(withOverrides.includes(' tests=tdd '));
+  assert.ok(withOverrides.includes(' review=strict '));
   assert.ok(withOverrides.endsWith(' (project overrides: tests, review)\n'));
   assert.equal(withOverrides.trim().split('\n').length, 1);
 }));

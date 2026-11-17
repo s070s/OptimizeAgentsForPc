@@ -505,6 +505,71 @@ test("import keeps requirement IDs from REQUIREMENTS.md and check rejects duplic
   });
 });
 
+const COVERAGE_REQUIREMENTS = [
+  "# Requirements",
+  "| ID | Requirement | Source | Verification |",
+  "|---|---|---|---|",
+  "| FR-001 | Shows the list. | owner | unit_test |",
+  "| FR-002 | Sorts the list. | owner | unit_test |",
+  "| FR-003 | Exports the list. | owner | dropped: not needed |",
+  "| ID | Category | Requirement | Target | Verification |",
+  "| NFR-001 | performance | Renders fast. | <= 200 ms | benchmark |",
+  "| ID | Case | Expected behaviour | Guards | Verification |",
+  "| EC-001 | Empty list | Shows a hint | FR-001 | unit_test |",
+  "",
+].join("\n");
+
+test("coverage passes when every live requirement is named by a task, and lists the gaps otherwise", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    const missing = run(root, "coverage", "--root", root);
+    assert.equal(missing.code, 1);
+    assert.match(missing.out, /REQUIREMENTS\.md not found/);
+
+    fs.writeFileSync(projectFile(root, "REQUIREMENTS.md"), COVERAGE_REQUIREMENTS);
+    const rows = [
+      {
+        id: "DM-001",
+        title: "Show the list",
+        objective: "x",
+        fr: [{ id: "FR-001", description: "Shows the list." }],
+        ac: [{ description: "An empty list shows a hint (EC-001).", verification_method: "unit_test", requirement_ids: ["FR-001"] }],
+      },
+    ];
+    assert.equal(run(root, "import", "--root", root, writeRows(dir, rows)).code, 0);
+    const gaps = run(root, "coverage", "--root", root);
+    assert.equal(gaps.code, 1);
+    assert.match(gaps.out, /FR-002: no task covers it/);
+    assert.match(gaps.out, /NFR-001: no task covers it/);
+    assert.doesNotMatch(gaps.out, /\bFR-003\b|\bEC-001\b|\bFR-001:/);
+
+    const more = [
+      {
+        id: "DM-002",
+        title: "Sort fast",
+        objective: "x",
+        fr: [{ id: "FR-002", description: "Sorts the list." }],
+        nfr: [{ id: "NFR-001", category: "performance", description: "Renders fast.", target: "<= 200 ms", verification_method: "benchmark" }],
+        ac: [{ description: "Sorted within 200 ms.", verification_method: "benchmark", requirement_ids: ["FR-002", "NFR-001"] }],
+      },
+    ];
+    const morePath = path.join(dir, "more.json");
+    fs.writeFileSync(morePath, JSON.stringify(more));
+    assert.equal(run(root, "import", "--root", root, morePath).code, 0);
+    const covered = run(root, "coverage", "--root", root);
+    assert.equal(covered.code, 0, covered.out);
+    assert.match(covered.out, /ok: 4 requirement\(s\) covered by 2 task\(s\)/);
+
+    const taskPath = projectFile(root, "tasks", "DM-002.json");
+    const task = readJsonFile(taskPath);
+    task.acceptance_criteria[0].requirement_ids.push("FR-003");
+    writeJsonFile(taskPath, task);
+    const unknown = run(root, "coverage", "--root", root);
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.out, /DM-002\.json: names FR-003, which REQUIREMENTS\.md does not list \(or lists as dropped\)/);
+  });
+});
+
 // ---------- adopt ----------
 
 function assertAdopts(dir, originalFolder, label) {

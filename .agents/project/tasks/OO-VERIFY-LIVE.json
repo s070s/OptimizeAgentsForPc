@@ -4,14 +4,14 @@
   "tracking": {
     "project_id": "OptimizeAgentsForPc",
     "execution_order": 20,
-    "status": "blocked_owner",
+    "status": "done",
     "owner_required": true,
     "depends_on": [
       "OO-PORT-01"
     ],
     "blocked_by": [],
     "human_intervention": {
-      "required": true,
+      "required": false,
       "reason": "Live checks of OpenCode Desktop, Copilot CLI and Codex CLI need the owner: sign-ins, the Codex /hooks trust, and each client's guards refuse driving another client (isolation).",
       "action_required": "Restart each client and do README.md 'Steps only the owner can do'. In each client ask it to read a file in another client's config dir; it must be refused with 'belongs to another agent client'. Also check that the session-start note arrives and that the stop check continues a turn.",
       "resume_condition": "Record each result with client version and date in README.md's Verified section, then set this task done."
@@ -21,7 +21,7 @@
       "max_attempts": 3,
       "last_attempt_at": null,
       "last_error": null,
-      "resume_note": "Claude Code 2.1.302 verified live 2026-11-16 (README Verified)."
+      "resume_note": "All four clients verified live: Claude Code 2.1.302 (2026-11-16), OpenCode Desktop 2.3.0, Copilot CLI 1.0.112, Codex CLI 0.168.0 (2026-11-17); see README Verified"
     },
     "git": {
       "base_commit": null,
@@ -30,10 +30,10 @@
     },
     "timestamps": {
       "created_at": "2026-11-15T15:25:44Z",
-      "updated_at": "2026-11-16T21:19:12Z",
-      "completed_at": null
+      "updated_at": "2026-11-17T02:40:47Z",
+      "completed_at": "2026-11-17T02:40:47Z"
     },
-    "done_date": null,
+    "done_date": "2026-11-17",
     "done_commit": null
   },
   "task": {
