@@ -126,6 +126,132 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stderr, /attribution/);
   });
 
+  function writeEntries(name, entries) {
+    const file = path.join(testDir, `${name}.jsonl`);
+    fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n'));
+    return file;
+  }
+
+  const userText = { type: 'user', message: { content: [{ type: 'text', text: 'do the task' }] } };
+  const assistantText = text => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+
+  function dirtyRepo(name) {
+    const repo = makeRepo(name);
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'changed');
+    return repo;
+  }
+
+  const closingQuestionCases = [
+    ['a plain closing question', 'Done.\n\nShould I commit these files?', 0],
+    ['a fullwidth question mark', 'Done.\n\nShould I commit these files？', 0],
+    ['a statement', 'Done. I committed nothing.', 2],
+    ['a question followed by a dash list', 'Which one do you want?\n\n- option a\n- option b', 0],
+    ['a question followed by a numbered list on the next lines', 'Which one do you want?\n1. first choice\n2. second choice', 0],
+    ['a question followed by (y/n)', 'Should I commit these files?\n(y/n)', 0],
+    ['a question followed by short option lines', 'Should I commit these files?\nyes\nno', 0],
+    ['a question followed by a closing statement', 'Should I commit these files?\n\nI will wait for the result of the run.', 2],
+    ['a bold heading line plus a list', '**What changed?**\n- a\n- b', 2],
+    ['a question followed by a short statement line', 'Should I commit these files?\n\nAll tests pass', 2],
+    ['a question followed by a code block', 'Run this to check?\n```\nnpm test\n```', 2],
+    ['a short question followed by a short answer line', 'Is it ok?\nYes it is', 2],
+  ];
+  for (const [label, text, expected] of closingQuestionCases) {
+    test(`closing text: ${label} plus uncommitted changes -> ${expected}`, () => {
+      const repo = dirtyRepo(`closing-${crypto.randomBytes(3).toString('hex')}`);
+      const result = runStop({ cwd: repo, session_id: 'closing', transcript_path: writeTranscript('closing', text) });
+      assert.equal(result.status, expected, result.stderr);
+    });
+  }
+
+  const questionTool = lib.client.questionTools.find(tool => !tool.inputField);
+  const questionToolSkip = questionTool ? false : 'this client has no question tool';
+
+  test('a question tool as the last block of the turn plus uncommitted changes -> 0', { skip: questionToolSkip }, () => {
+    const repo = dirtyRepo('tool-waiting');
+    const transcript = writeEntries('tool-waiting', [userText,
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'Working.' }, { type: 'tool_use', id: 'q1', name: questionTool.name, input: { question: 'Commit?' } }] } }]);
+    const result = runStop({ cwd: repo, session_id: 'tool-waiting', transcript_path: transcript });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('an answered question tool earlier in the turn plus uncommitted changes -> 2', { skip: questionToolSkip }, () => {
+    const repo = dirtyRepo('tool-answered');
+    const transcript = writeEntries('tool-answered', [userText,
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: questionTool.name, input: { question: 'Commit?' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'no' }] } },
+      assistantText('Edited the files.')]);
+    const result = runStop({ cwd: repo, session_id: 'tool-answered', transcript_path: transcript });
+    assert.equal(result.status, 2, 'an answered question must not disable the checks');
+    assert.match(result.stderr, /uncommitted changes/);
+  });
+
+  test('an answered question tool with a wip memory -> 2', { skip: questionToolSkip }, () => {
+    const repo = makeRepo('tool-answered-wip');
+    const memoryDir = path.join(configDir, 'projects', projectSlug(repo), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\n');
+    const transcript = writeEntries('tool-answered-wip', [userText,
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'q1', name: questionTool.name, input: { question: 'Go on?' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'yes' }] } },
+      assistantText('Continuing.')]);
+    const result = runStop({ cwd: repo, session_id: 'tool-answered-wip', transcript_path: transcript });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /wip memory exists/);
+  });
+
+  function commitWithTrailer(repo, content, withTrailer) {
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), content);
+    git(repo, ['commit', '-q', '-am', withTrailer ? `change ${content}\n\n${ATTRIBUTION_TRAILER}` : `change ${content}`]);
+    return git(repo, ['rev-parse', 'HEAD']).trim();
+  }
+
+  test('an attributed first commit with a clean second commit -> 2 (every session commit is checked)', () => {
+    const repo = makeRepo('two-commits');
+    fs.writeFileSync(sessionFile('two-commits', 'start'), String(Math.floor(Date.now() / 1000) - 60));
+    const firstSha = commitWithTrailer(repo, 'b', true);
+    commitWithTrailer(repo, 'c', false);
+    const transcript = writeTranscript('two-commits', 'Done.');
+    const result = runStop({ cwd: repo, session_id: 'two-commits', transcript_path: transcript });
+    assert.equal(result.status, 2, 'an attributed commit below HEAD must be found');
+    assert.match(result.stderr, /attribution/);
+    assert.ok(result.stderr.includes(firstSha.slice(0, 8)), result.stderr);
+  });
+
+  test('an attributed commit on another branch, with HEAD back on the first branch -> 2', () => {
+    const repo = makeRepo('other-branch');
+    fs.writeFileSync(sessionFile('other-branch', 'start'), String(Math.floor(Date.now() / 1000) - 60));
+    const firstBranch = git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
+    git(repo, ['switch', '-q', '-c', 'side']);
+    const sha = commitWithTrailer(repo, 'b', true);
+    git(repo, ['switch', '-q', firstBranch]);
+    const result = runStop({ cwd: repo, session_id: 'other-branch', transcript_path: writeTranscript('other-branch', 'Done.') });
+    assert.equal(result.status, 2, result.stderr);
+    assert.ok(result.stderr.includes(sha.slice(0, 8)), result.stderr);
+  });
+
+  test('an attributed commit from before the session start -> 0', () => {
+    const repo = makeRepo('old-commit');
+    commitWithTrailer(repo, 'b', true);
+    fs.writeFileSync(sessionFile('old-commit', 'start'), String(Math.floor(Date.now() / 1000) + 3600));
+    const result = runStop({ cwd: repo, session_id: 'old-commit', transcript_path: writeTranscript('old-commit', 'Done.') });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('stop_hook_active still checks attribution, and reports each commit sha only once', () => {
+    const repo = makeRepo('active-attribution');
+    fs.writeFileSync(sessionFile('active-attribution', 'start'), String(Math.floor(Date.now() / 1000) - 60));
+    commitWithTrailer(repo, 'b', true);
+    const transcript = writeTranscript('active-attribution', 'Done.');
+    const input = { cwd: repo, session_id: 'active-attribution', transcript_path: transcript, stop_hook_active: true };
+    const first = runStop(input);
+    assert.equal(first.status, 2, first.stderr);
+    assert.match(first.stderr, /attribution/);
+    assert.equal(runStop(input).status, 0, 'the same sha is not reported again');
+    assert.equal(runStop({ ...input, stop_hook_active: false }).status, 0, 'nor on the next normal stop');
+    commitWithTrailer(repo, 'c', true);
+    assert.equal(runStop(input).status, 2, 'a new attributed commit is reported');
+  });
+
   test('a wip memory blocks once: 2, then 0 when the stop hook is already active', () => {
     const repo = makeRepo('wip');
     const memoryDir = path.join(configDir, 'projects', projectSlug(repo), 'memory');

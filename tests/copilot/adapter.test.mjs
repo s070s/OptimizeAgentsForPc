@@ -351,6 +351,17 @@ test('stop blocks a turn that leaves uncommitted files and lets a closing questi
   assert.deepEqual(fs.readdirSync(path.join(TEMP_DIR, 'copilot')).filter(name => name.startsWith('copilot-transcript-')), []);
 });
 
+test('stop logs one hooks.log line each time it falls back to the question stand-in, none for a readable transcript', () => {
+  const done = stopProject('stop-fallback', 'All done.');
+  const sizeBefore = hookLogSize();
+  runAdapter('stop', stopPayload(done.project, done.eventsPath, { stop_hook_active: true }));
+  assert.equal(hookLogSize(), sizeBefore, 'a readable transcript logs nothing');
+  assertAllowed(runAdapter('stop', stopPayload(done.project, path.join(SCRATCH_DIR, 'missing-events-2.jsonl'))));
+  const appended = fs.readFileSync(HOOK_LOG_FILE, 'utf8').slice(sizeBefore).split('\n').filter(line => /stop:/.test(line));
+  assert.equal(appended.length, 1, appended.join('\n'));
+  assert.match(appended[0], /transcript unreadable or empty/);
+});
+
 test('session-end runs the sweep and answers nothing', () => {
   assertAllowed(runAdapter('session-end', { hook_event_name: 'sessionEnd', session_id: 'end-test', cwd: PROJECT_DIR }));
 });

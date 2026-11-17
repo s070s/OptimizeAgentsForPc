@@ -1,5 +1,5 @@
 'use strict';
-// Stop: blocks the stop once while a wip memory exists, files are uncommitted or HEAD carries AI attribution.
+// Stop: blocks the stop once while a wip memory exists, files are uncommitted or a session commit carries AI attribution.
 // (A client without hook events runs it from its plugin when a turn finishes; a block becomes a follow-up prompt.)
 const fs = require('fs');
 const path = require('path');
@@ -7,12 +7,23 @@ const path = require('path');
 const HOOK = 'stop';
 const lib = require('./boot').loadLib(HOOK, 'note');
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
-// workflow.mjs is a quick local read; a stall must not hold up the stop
-const WORKFLOW_TIMEOUT_MS = 3000;
+// workflow.mjs is a quick local read, but a node start on a busy PC took over 3 s (a missed read falls back to
+// commit=auto, a wrong block); 8 s stays well inside every client's stop budget (20 s or more)
+const WORKFLOW_TIMEOUT_MS = 8000;
 const COMMIT_ADVICE = 'commit the task\'s files, or state in the report that you are waiting for my answer; this check runs once';
 const ASK_BEFORE_COMMIT_ADVICE = 'ask me before committing the task\'s files, or state in the report that you are waiting for my answer; this check runs once';
 // Markdown and brackets that may follow the final '?' of a closing question.
 const TRAILING_MARKUP = /[\s*_)\]"'`>]+$/;
+// A line that only offers answers: a list item ("- a", "1. a", "a)") or "(y/n)".
+const OPTION_LINE = /^\s*(?:[-*+]\s|\d+[.)]\s|[A-Za-z][.)]\s|\[[ xX]?\]\s|\(?(?:y\/n|yes\/no)\)?\s*$)/i;
+// A single word, optionally bold or backticked, such as "yes" or "**no**".
+const SINGLE_WORD_LINE = /^\s*(?:\*\*|`)?[\p{L}\p{N}_/-]+(?:\*\*|`)?\s*$/u;
+// A markdown heading or a wholly bold line.
+const HEADING_OR_BOLD_LINE = /^\s*(?:#{1,6}\s|\*\*.*\*\*\s*$)/;
+const MAX_OPTION_LINES = 10;
+const MAX_SESSION_COMMITS = 200;
+const FIELD_SEPARATOR = '\x1f';
+const RECORD_SEPARATOR = '\x1e';
 // ASCII, Greek (U+037E) and fullwidth (U+FF1F) question marks, as code points so the file stays plain ASCII.
 const QUESTION_MARKS = [0x3f, 0x37e, 0xff1f].map(code => String.fromCharCode(code));
 // client.json attributionPatterns: regular expression texts, any of which marks a commit message as AI-attributed
@@ -31,17 +42,34 @@ function wipExists(directories) {
   return directories.some(directory => fs.existsSync(path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md')));
 }
 
-function headIsAttributedSessionCommit(cwd, startFile) {
+// Shas of the user's commits made since the session started whose message carries AI attribution.
+function attributedSessionCommits(cwd, startFile) {
   const startSeconds = lib.readStartSeconds(startFile);
-  if (startSeconds === null) return false;
+  if (startSeconds === null) return [];
   const userEmail = lib.run('git', ['-C', cwd, 'config', 'user.email']).stdout.trim().toLowerCase();
-  const head = lib.run('git', ['-C', cwd, 'log', '-1', '--format=%ae%n%ct']);
-  if (head.status !== 0 || userEmail === '') return false;
-  const [authorEmail, committerTime] = head.stdout.trim().split(/\r?\n/);
-  if ((authorEmail || '').toLowerCase() !== userEmail) return false;
-  if (Number(committerTime) < startSeconds) return false;
-  const message = lib.run('git', ['-C', cwd, 'log', '-1', '--format=%B']).stdout;
-  return ATTRIBUTION.test(message);
+  const log = lib.run('git', ['-C', cwd, 'log', '--branches', 'HEAD', `-n${MAX_SESSION_COMMITS}`, `--format=%H${FIELD_SEPARATOR}%ae${FIELD_SEPARATOR}%ct${FIELD_SEPARATOR}%B${RECORD_SEPARATOR}`]);
+  if (log.status !== 0 || userEmail === '') return [];
+  const shas = [];
+  for (const record of log.stdout.split(RECORD_SEPARATOR)) {
+    const [sha, authorEmail, committerTime, message] = record.trim().split(FIELD_SEPARATOR);
+    if (!sha || (authorEmail || '').toLowerCase() !== userEmail) continue;
+    if (Number(committerTime) < startSeconds) continue;
+    if (ATTRIBUTION.test(message || '')) shas.push(sha);
+  }
+  return shas;
+}
+
+// Shas already reported live in a small file beside the session's start file, so each commit blocks at most once.
+function reportedFilePath(startFile) {
+  return startFile.replace(/\.start$/, '.attributed');
+}
+
+function readReportedShas(reportedFile) {
+  try {
+    return fs.readFileSync(reportedFile, 'utf8').split(/\r?\n/).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 // Last TRANSCRIPT_TAIL_BYTES of the file as text; when cut mid-file the first (partial) line is dropped.
@@ -94,19 +122,43 @@ function isQuestionCall(block) {
     && (!tool.inputField || Boolean(block.input && block.input[tool.inputField])));
 }
 
-// True when the last assistant turn asks the user something: a question tool, or a closing paragraph with '?'.
+function isOptionLine(line) {
+  return OPTION_LINE.test(line) || SINGLE_WORD_LINE.test(line);
+}
+
+// True when the text ends with a question, optionally followed only by answer options (a list, "(y/n)", single words).
+function endsWithQuestion(text) {
+  const lines = text.split(/\r?\n/).map(line => line.trimEnd()).filter(line => line.trim() !== '');
+  let index = lines.length - 1;
+  let optionCount = 0;
+  while (index > 0 && optionCount < MAX_OPTION_LINES && isOptionLine(lines[index]) && !endsWithQuestionMark(lines[index])) {
+    index--;
+    optionCount++;
+  }
+  if (index < 0 || !endsWithQuestionMark(lines[index])) return false;
+  // a heading or a wholly bold line above options is a title of a report, not a question to the user
+  return !(optionCount > 0 && HEADING_OR_BOLD_LINE.test(lines[index]));
+}
+
+function endsWithQuestionMark(line) {
+  const closing = line.replace(TRAILING_MARKUP, '');
+  return QUESTION_MARKS.some(mark => closing.endsWith(mark));
+}
+
+// True when the last assistant turn asks the user something: its last block is a question tool call nobody answered
+// yet (an answered one is followed by its tool_result), or its closing text ends with '?' (and maybe answer options).
 function isWaitingForAnswer(transcriptPath) {
   const entries = readTranscript(transcriptPath);
   let turnStart = entries.length - 1;
   while (turnStart >= 0 && !(entries[turnStart].type === 'user' && !isToolResultOnly(entries[turnStart]))) turnStart--;
-  const blocks = entries.slice(turnStart + 1).filter(entry => entry.type === 'assistant').flatMap(contentBlocks);
-  const askedByTool = blocks.some(block => block && block.type === 'tool_use' && isQuestionCall(block));
-  if (askedByTool) return true;
+  const turnEntries = entries.slice(turnStart + 1);
+  const turnBlocks = turnEntries.flatMap(contentBlocks);
+  const lastBlock = turnBlocks[turnBlocks.length - 1];
+  if (lastBlock && lastBlock.type === 'tool_use' && isQuestionCall(lastBlock)) return true;
+  const blocks = turnEntries.filter(entry => entry.type === 'assistant').flatMap(contentBlocks);
   const texts = blocks.filter(block => block && block.type === 'text' && String(block.text || '').trim() !== '');
   if (texts.length === 0) return false;
-  const paragraphs = String(texts[texts.length - 1].text).trim().split(/\r?\n\s*\r?\n/);
-  const closing = paragraphs[paragraphs.length - 1].replace(TRAILING_MARKUP, '');
-  return QUESTION_MARKS.some(mark => closing.endsWith(mark));
+  return endsWithQuestion(String(texts[texts.length - 1].text).trim());
 }
 
 // Without a snapshot (older session) every dirty path counts as new.
@@ -138,14 +190,30 @@ function workflowCommitValue(cwd) {
   }
 }
 
+// Blocks once per attributed session commit; a stop_hook_active run reports only commits not reported before.
+function checkAttribution(cwd, sessionId) {
+  const startFile = lib.startFilePath(sessionId);
+  if (!startFile || !fs.existsSync(startFile)) return;
+  const reportedFile = reportedFilePath(startFile);
+  const reported = readReportedShas(reportedFile);
+  const fresh = attributedSessionCommits(cwd, startFile).filter(sha => !reported.includes(sha));
+  if (fresh.length === 0) return;
+  lib.writeFileAtomic(reportedFile, [...reported, ...fresh].join('\n'));
+  lib.block(HOOK, 'a session commit carries AI attribution', `${fresh.map(sha => sha.slice(0, 8)).join(', ')}: unpushed → git commit --amend (or rebase) without the trailer; pushed → report it`);
+}
+
 lib.main(HOOK, input => {
-  if (lib.field(input, 'stop_hook_active') === true) return;
   const cwdField = lib.field(input, 'cwd');
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   if (topLevel.status !== 0) return;
 
   const sessionId = lib.field(input, 'session_id');
+  // a second run of the stop (stop_hook_active) skips the wip and uncommitted checks: they run once
+  if (lib.field(input, 'stop_hook_active') === true) {
+    checkAttribution(cwd, sessionId);
+    return;
+  }
   const waitingForAnswer = isWaitingForAnswer(lib.field(input, 'transcript_path'));
   if (!waitingForAnswer && wipExists([cwd, topLevel.stdout.trim()])) {
     lib.block(HOOK, 'wip memory exists', 'continue the work; if you stopped at the deadline, say so in one line and stop again, this check runs once');
@@ -161,9 +229,5 @@ lib.main(HOOK, input => {
     }
   }
 
-  const startFile = lib.startFilePath(sessionId);
-  if (!startFile || !fs.existsSync(startFile)) return;
-  if (headIsAttributedSessionCommit(cwd, startFile)) {
-    lib.block(HOOK, 'HEAD carries AI attribution', 'unpushed → git commit --amend without the trailer; pushed → report it');
-  }
+  checkAttribution(cwd, sessionId);
 });

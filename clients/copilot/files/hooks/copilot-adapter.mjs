@@ -436,8 +436,14 @@ function transcriptLines(eventsPath) {
     const lines = transcriptFromEvents(readEvents(eventsPath));
     if (lines.some(line => line.type === 'assistant')) return lines;
   } catch (error) {
-    log(`stop: transcript ${eventsPath}: ${error.message}`);
+    return unreadableTranscript(eventsPath, error.message);
   }
+  return unreadableTranscript(eventsPath);
+}
+
+// The stand-in turn is used silently by nobody: every use leaves one hooks.log line.
+function unreadableTranscript(eventsPath, reason = '') {
+  log(`stop: transcript unreadable or empty (${eventsPath}${reason ? `: ${reason}` : ''}): using a closing-question stand-in, so the wip and uncommitted checks are skipped`);
   return UNREADABLE_TRANSCRIPT;
 }
 
@@ -447,7 +453,7 @@ function stop(payload) {
   const safeId = String(payload.session_id).replace(/[^A-Za-z0-9_-]/g, '') || 'unknown';
   const transcriptPath = path.join(paths.TEMP_DIR, `copilot-transcript-${safeId}.jsonl`);
   try {
-    const lines = isText(payload.transcript_path) ? transcriptLines(payload.transcript_path) : UNREADABLE_TRANSCRIPT;
+    const lines = isText(payload.transcript_path) ? transcriptLines(payload.transcript_path) : unreadableTranscript('no transcript_path');
     fs.writeFileSync(transcriptPath, `${lines.map(line => JSON.stringify(line)).join('\n')}\n`);
     const result = runGuard('stop.js', [], {
       session_id: payload.session_id, cwd: payload.cwd, stop_hook_active: payload.stop_hook_active, transcript_path: transcriptPath,

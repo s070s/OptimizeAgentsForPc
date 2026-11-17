@@ -364,7 +364,9 @@ function prompt(payload) {
 // stop.js cannot tell whether the turn ended with a question: a turn that ends with one makes it skip the wip and
 // uncommitted checks, so only the attribution check runs (the safe side: no false block while the user is asked).
 export function transcriptFor(lastAssistantMessage) {
-  const text = isText(lastAssistantMessage) && lastAssistantMessage.trim() !== '' ? lastAssistantMessage : 'answer unknown: attribution check only?';
+  const known = isText(lastAssistantMessage) && lastAssistantMessage.trim() !== '';
+  if (!known) log('stop: no last assistant message: using a closing-question stand-in, so the wip and uncommitted checks are skipped');
+  const text = known ? lastAssistantMessage : 'answer unknown: attribution check only?';
   return [
     { type: 'user', message: { content: [{ type: 'text', text: TURN_PLACEHOLDER }] } },
     { type: 'assistant', message: { content: [{ type: 'text', text }] } },

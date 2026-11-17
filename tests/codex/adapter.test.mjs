@@ -333,6 +333,17 @@ test('stop blocks a turn that leaves uncommitted files and lets a closing questi
   assert.deepEqual(fs.readdirSync(path.join(TEMP_DIR, 'codex')).filter(name => name.startsWith('codex-transcript-')), []);
 });
 
+test('stop logs one hooks.log line each time it falls back to the question stand-in, none when the answer is sent', () => {
+  const project = gitProject('stop-fallback-project');
+  const sizeBefore = hookLogSize();
+  assertAllowed(runAdapter('stop', stopPayload(project, 'All done.', { stop_hook_active: true })));
+  assert.equal(hookLogSize(), sizeBefore, 'a known answer logs nothing');
+  assertAllowed(runAdapter('stop', stopPayload(project, null)));
+  const appended = fs.readFileSync(HOOK_LOG_FILE, 'utf8').slice(sizeBefore).split('\n').filter(line => /stand-in/.test(line));
+  assert.equal(appended.length, 1, appended.join('\n'));
+  assert.match(appended[0], /no last assistant message/);
+});
+
 test('session-end starts the sweep in its own process and answers nothing at once', () => {
   const started = Date.now();
   assertAllowed(runAdapter('session-end', { hook_event_name: 'SessionEnd', session_id: 'end-test', cwd: PROJECT_DIR, reason: 'other' }));
