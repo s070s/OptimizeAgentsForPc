@@ -40,6 +40,37 @@ $UnknownValue = 'unknown'
 $RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.agents')
 $SelectionFolderName = 'OptimizeAgentsForPc'
 
+if (-not ('OptimizeAgents.NativeMethod' -as [type])) {
+    Add-Type -Namespace OptimizeAgents -Name NativeMethod -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint bufferLength);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetCurrentPackageFullName(ref uint length, System.Text.StringBuilder name);
+'@
+}
+
+# kernel32 answer of GetCurrentPackageFullName for a process that has no package identity.
+$AppModelErrorNoPackage = 15700
+# Tests: with AGENTS_INSTALL_TEST=1 this variable set to 1 makes Test-PackagedProcess answer $true.
+$PackagedTestVariable = 'AGENTS_INSTALL_TEST_PACKAGED'
+
+# True inside an MSIX/packaged app (the Claude desktop app): Windows redirects its %LOCALAPPDATA% writes into the
+# package's private copy, so an install from there would not reach the real folders.
+function Test-PackagedProcess {
+    if ($env:AGENTS_INSTALL_TEST -eq '1' -and [Environment]::GetEnvironmentVariable($PackagedTestVariable) -eq '1') { return $true }
+    $length = [uint32]0
+    $name = [Text.StringBuilder]::new()
+    return [OptimizeAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $name) -ne $AppModelErrorNoPackage
+}
+
+# The path with 8.3 short names (C:\Users\LONGSE~1) spelled out; the path itself when it does not exist.
+function Get-LongPath([string]$Path) {
+    $buffer = [Text.StringBuilder]::new(32768)
+    $length = [OptimizeAgents.NativeMethod]::GetLongPathNameW($Path, $buffer, [uint32]$buffer.Capacity)
+    if ($length -eq 0 -or $length -gt $buffer.Capacity) { return $Path }
+    return $buffer.ToString()
+}
+
 function Write-Utf8LfFile([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
     [IO.File]::WriteAllText($Path, ($Text -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
@@ -104,7 +135,10 @@ function Resolve-ConfigDirSpec($Spec) {
         $directory = if ($Spec.Contains('envChild')) { Join-Path $envValue $Spec['envChild'] } else { $envValue }
         return Get-FullPath $directory
     }
-    return Get-FullPath ($Spec['default'] -replace '^~', $HOME)
+    # A literal replacement: -replace would read a '$' in $HOME as a group reference.
+    $defaultDir = $Spec['default']
+    if ($defaultDir.StartsWith('~')) { $defaultDir = $HOME + $defaultDir.Substring(1) }
+    return Get-FullPath $defaultDir
 }
 
 function Get-ClientConfigDir($Manifest) {
@@ -438,7 +472,7 @@ function Get-MachineRuleText($PcProfile, $Inventory, [string[]]$ChosenNames) {
 function Install-GeneratedFile([string]$Path, [string]$Text, [string]$Label) {
     # ConvertTo-Json writes CRLF on Windows; the file is stored with LF.
     $Text = $Text -replace "`r`n", "`n"
-    if ((Test-Path -LiteralPath $Path) -and ((Get-Content -LiteralPath $Path -Raw) -eq $Text)) { $Counts.unchanged++; return }
+    if ((Test-Path -LiteralPath $Path) -and ((Get-Content -LiteralPath $Path -Raw) -ceq $Text)) { $Counts.unchanged++; return }
     $state = if (Test-Path -LiteralPath $Path) { 'replaced' } else { 'created' }
     Backup-File $Path
     if (-not $DryRun) { Write-Utf8LfFile $Path $Text }
@@ -469,12 +503,15 @@ function Install-PcFile {
 function Install-ClientTree {
     Write-Output '--- config files'
     $mergedFiles = @($ClientManifest['install']['mergedFiles']) + @($RenderedMarkerName)
-    $files = @(Get-ChildItem -LiteralPath $ClientTree -Recurse -File | Where-Object { $_.Name -notin $mergedFiles -or $_.DirectoryName -ne $ClientTree })
+    # Files are listed from the canonical root and made relative to it, so a root spelled differently from the file
+    # paths (8.3 short names, '..', forward slashes, a trailing separator) cannot shift the relative paths.
+    $treeRoot = (Get-LongPath (Get-FullPath $ClientTree))
+    $files = @(Get-ChildItem -LiteralPath $treeRoot -Recurse -File | Where-Object { $_.Name -notin $mergedFiles -or $_.DirectoryName -ne $treeRoot })
     $roots = Get-ClientRoot $ClientManifest $ConfigDir
     $pathsByRoot = @{}
     foreach ($root in $roots) { $pathsByRoot[$root.dir] = [System.Collections.Generic.List[string]]::new() }
     foreach ($file in $files) {
-        $installedPath = $file.FullName.Substring($ClientTree.Length + 1)
+        $installedPath = [IO.Path]::GetRelativePath($treeRoot, $file.FullName)
         # The first root whose prefix matches; the config dir (prefix '') comes last and takes the rest.
         $root = @($roots | Where-Object { $installedPath.StartsWith($_.prefix, [StringComparison]::OrdinalIgnoreCase) })[0]
         $relativePath = $installedPath.Substring($root.prefix.Length)
@@ -519,7 +556,10 @@ function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths) {
             Write-Change 'removed (backed up)' $relativePath
         }
     }
-    if (-not $DryRun) { Write-Utf8LfFile $manifestPath (($manifest | ConvertTo-Json -Depth 5) + "`n") }
+    # Rewritten only when the content changed.
+    $manifestText = (($manifest | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n"
+    $manifestUnchanged = (Test-Path -LiteralPath $manifestPath) -and ((Get-Content -LiteralPath $manifestPath -Raw) -ceq $manifestText)
+    if (-not $DryRun -and -not $manifestUnchanged) { Write-Utf8LfFile $manifestPath $manifestText }
 }
 
 # --- JSON merge helpers
@@ -583,7 +623,7 @@ function Read-LiveJson([string]$Path, [string]$Label) {
 # Writes a merged native config (after a backup) unless it equals what the PC has.
 function Save-MergedJson([string]$Path, $Live, $Merged, [string]$Label) {
     $mergedJson = $Merged | ConvertTo-Json -Depth 50
-    if ($Live.text -and $Live.json -eq $mergedJson) { Write-Output "unchanged: $Label"; return }
+    if ($Live.text -and $Live.json -ceq $mergedJson) { Write-Output "unchanged: $Label"; return }
     Backup-File $Path
     if (-not $DryRun) { Write-Utf8LfFile $Path ($mergedJson + "`n") }
     Write-Change $(if ($Live.text) { 'merged' } else { 'created' }) $Label

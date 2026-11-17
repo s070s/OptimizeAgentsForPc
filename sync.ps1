@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+#Requires -Version 7.4
 <#
 .SYNOPSIS
 Copies one client's live native config back into clients/<client>/files/, so git shows what changed.

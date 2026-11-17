@@ -30,7 +30,7 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    gh repo clone s070s/OptimizeAgentsForPc
    cd OptimizeAgentsForPc
    ```
-2. In the clone, from PowerShell 7.3 or later:
+2. In the clone, from PowerShell 7.4 or later:
    ```powershell
    pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Clients claude,codex
    ```
@@ -136,7 +136,7 @@ Automated checks run on every test run, against scratch homes and scratch render
 
 ## Running the tests
 
-Needs Node 24 or later, PowerShell 7.3 or later and Git for Windows; a few tests skip with a reason when Python, Playwright or PSScriptAnalyzer is missing. From the repo root:
+Needs Node 24 or later, PowerShell 7.4 or later and Git for Windows; a few tests skip with a reason when Python, Playwright or PSScriptAnalyzer is missing. From the repo root:
 
 ```powershell
 node --test "tests/**/*.test.mjs"

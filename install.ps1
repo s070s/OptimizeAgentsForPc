@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+#Requires -Version 7.4
 <#
 .SYNOPSIS
 Installs this repo's agent set-up for one or more clients (Claude Code, OpenCode 2, GitHub Copilot CLI, OpenAI Codex CLI).
@@ -19,7 +19,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Clients claude,open
 .EXAMPLE
 pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\install.ps1 -Clients all -Set Pick -Optional python,hyperfine
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     # claude, opencode, copilot, codex or all; comma-separated works too. A menu asks when omitted in a console.
     [string[]]$Clients,
@@ -44,19 +44,27 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+# Captured output (a pipe, a log) is read as UTF-8, not the console's code page.
+$PreviousOutputEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
 . (Join-Path $RepoDir 'installer\common.ps1')
+if (Test-PackagedProcess) {
+    throw 'Run install.ps1 from a normal terminal, not from inside the Claude desktop app (its MSIX container redirects %LOCALAPPDATA%).'
+}
 
 $KnownClients = @('claude', 'opencode', 'copilot', 'codex')
 $PlannedClients = @{}
-$Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+# Milliseconds and the process id: two runs in the same second must not share a backup name.
+$Timestamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID"
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
 $Issues = [System.Collections.Generic.List[string]]::new()
 $PrintedIssueCount = 0
 $ManualSteps = [System.Collections.Generic.List[string]]::new()
 $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
-$StagingDir = Join-Path $env:TEMP "$SelectionFolderName\install-$Timestamp-$PID"
+# %TEMP% may be an 8.3 short path (C:\Users\LONGSE~1\...): the staging path is spelled in full.
+$StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\install-$Timestamp"
 # What the client steps read besides the shared state.
 $script:ClientOptions = [ordered]@{ SkipPlugins = [bool]$SkipPlugins; SkipApp = [bool]$SkipApp; Model = $Model; AgentModel = @($AgentModel) }
 
@@ -214,7 +222,12 @@ try {
     $script:PcProfile = Get-PcProfile
     foreach ($client in $requestedClients) {
         Select-Client $client
-        Install-Client $client
+        # One client's write error must not skip the clients after it.
+        try { Install-Client $client }
+        catch {
+            $Issues.Add("$client`: install stopped: $($_.Exception.Message)")
+            Write-NewIssue
+        }
     }
 }
 finally {
@@ -222,6 +235,7 @@ finally {
     # The parent goes too when no other run is using it.
     $stagingParent = Split-Path -Parent $StagingDir
     if ((Test-Path -LiteralPath $stagingParent) -and -not (Get-ChildItem -LiteralPath $stagingParent -Force)) { Remove-Item -LiteralPath $stagingParent -Force -ErrorAction SilentlyContinue }
+    [Console]::OutputEncoding = $PreviousOutputEncoding
 }
 
 Write-Output '--- steps only you can do (this PC)'

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
+import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson, writeTree } from './helpers.mjs';
 
 // A repo file each client installs (OpenCode gets the rules as skills).
 const MODIFIED_REPO_FILES = { claude: path.join('rules', 'tests.md'), opencode: path.join('skills', 'rules-tests', 'SKILL.md') };
@@ -236,4 +236,125 @@ test('with AGENTS_INSTALL_TEST=1 a real toolkit step is refused before any clien
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /AGENTS_INSTALL_TEST=1: the toolkit step installs programs on this PC/);
   assert.deepEqual(fileHashes(layout.claude), {}, 'no client file is written');
+});
+
+// Runs PowerShell statements with installer/common.ps1 dot-sourced and the script-scope state its functions read.
+function runCommon(layout, statements, extraEnv = {}) {
+  const common = path.join(REPO_DIR, 'installer', 'common.ps1');
+  const script = [
+    "$ErrorActionPreference = 'Stop'", 'Set-StrictMode -Version 3.0',
+    `$RepoDir = ${quotePwsh(REPO_DIR)}`, '$DryRun = $false', "$Timestamp = 'test'",
+    '$Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }',
+    '$Issues = [System.Collections.Generic.List[string]]::new()', '$ManualSteps = [System.Collections.Generic.List[string]]::new()',
+    `. ${quotePwsh(common)}`, ...statements,
+  ].join('; ');
+  return runPwsh(['-Command', script], scratchEnv(layout, extraEnv));
+}
+
+// A root spelled differently from the file paths (8.3 short names do the same) must not shift the relative paths.
+test('the tree copy puts files at their relative paths when the tree root is spelled with a .., forward slashes and a trailing separator', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'tree-root-spelling');
+  const tree = writeTree(path.join(layout.home, 'tree'), { 'rules/a.md': 'a\n', 'hooks/cc/b.js': 'b\n', 'settings.json': '{}\n' });
+  const spelled = `${tree.replaceAll('\\', '/')}/sub/../`;
+  const configDir = path.join(layout.home, 'target');
+  const result = runCommon(layout, [
+    "$ClientManifest = @{ install = @{ mergedFiles = @('settings.json') } }",
+    `$ConfigDir = ${quotePwsh(configDir)}`, `$ClientTree = ${quotePwsh(spelled)}`, 'Install-ClientTree',
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(Object.keys(fileHashes(configDir)).sort(), ['hooks\\cc\\b.js', 'repo-files.json', 'rules\\a.md']);
+});
+
+test('the tree copy puts files at their relative paths when the tree root is an 8.3 short name', { skip: noPwsh }, (t) => {
+  const layout = newHome(scratchRoot, 'tree-root-short-name');
+  const tree = writeTree(path.join(layout.home, 'long folder name'), { 'rules/a.md': 'a\n', 'hooks/cc/b.js': 'b\n', 'settings.json': '{}\n' });
+  const shortNameScript = [
+    "$ErrorActionPreference = 'Stop'",
+    `Add-Type -Namespace ShortName -Name Native -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint GetShortPathNameW(string longPath, System.Text.StringBuilder shortPath, uint length);'`,
+    '$buffer = [System.Text.StringBuilder]::new(1024)',
+    `[void][ShortName.Native]::GetShortPathNameW(${quotePwsh(tree)}, $buffer, 1024)`,
+    'Write-Output "short=$($buffer.ToString())"',
+  ].join('; ');
+  const shortNameResult = runPwsh(['-Command', shortNameScript], scratchEnv(layout));
+  assert.equal(shortNameResult.status, 0, shortNameResult.output);
+  const shortTree = shortNameResult.output.match(/^short=(.+)$/m)?.[1].trim();
+  if (!shortTree || shortTree.toLowerCase() === tree.toLowerCase()) {
+    t.skip('8.3 short names are not enabled on this drive');
+    return;
+  }
+  const configDir = path.join(layout.home, 'target');
+  const result = runCommon(layout, [
+    "$ClientManifest = @{ install = @{ mergedFiles = @('settings.json') } }",
+    `$ConfigDir = ${quotePwsh(configDir)}`, `$ClientTree = ${quotePwsh(shortTree)}`, 'Install-ClientTree',
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(Object.keys(fileHashes(configDir)).sort(), ['hooks\\cc\\b.js', 'repo-files.json', 'rules\\a.md']);
+});
+
+test('Test-PackagedProcess is false in a normal terminal',{ skip: noPwsh }, () => {
+  const result = runCommon(newHome(scratchRoot, 'not-packaged'), ['Write-Output "packaged=$(Test-PackagedProcess)"']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /packaged=False/);
+});
+
+test('install stops before writing anything when it runs inside a packaged app', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'packaged');
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials'], { extraEnv: { AGENTS_INSTALL_TEST_PACKAGED: '1' } });
+  assert.notEqual(result.status, 0, result.output);
+  // pwsh wraps its error text at the console width: join the wrapped lines
+  assert.match(result.output.replace(/\r?\n\s*\|\s*/g, ' '), /Run install\.ps1 from a normal terminal, not from inside the Claude desktop app \(its MSIX container redirects %LOCALAPPDATA%\)\./);
+  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, codex: {}, agentsSkills: {}, selection: {} });
+});
+
+test('a write error in one client is reported as an issue, the next client is still installed and the exit code is 1', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'client-fails');
+  // a file where Claude needs the rules folder
+  fs.mkdirSync(layout.claude, { recursive: true });
+  fs.writeFileSync(path.join(layout.claude, 'rules'), 'not a folder\n');
+  const result = runInstall(layout, ['-Clients', 'claude,opencode', '-Set', 'Essentials']);
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /^issue: claude: install stopped: /m);
+  assert.match(result.output, /--- summary \(opencode\): [1-9]\d* created/);
+  assert.ok(fs.existsSync(path.join(layout.opencode, 'opencode.json')), 'OpenCode is installed after Claude failed');
+});
+
+test('a change of letter case alone replaces a generated file', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'case-only');
+  assert.equal(runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']).status, 0);
+  const profilePath = path.join(layout.claude, 'pc-profile.json');
+  const original = fs.readFileSync(profilePath, 'utf8');
+  fs.writeFileSync(profilePath, original.toLowerCase());
+  assert.notEqual(fs.readFileSync(profilePath, 'utf8'), original, 'the probe must differ in case');
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), original);
+});
+
+test('install refuses a second positional argument instead of binding it to -Set', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'positional');
+  const result = runInstall(layout, ['-Clients', 'claude', 'all']);
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output, /positional parameter cannot be found/i);
+  assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, codex: {}, agentsSkills: {}, selection: {} });
+});
+
+test('a second run leaves repo-files.json alone and a changed repo file gets a backup name unique per run', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'manifest-and-stamp');
+  assert.equal(runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']).status, 0);
+  const manifestPath = path.join(layout.claude, 'repo-files.json');
+  const modifiedTime = fs.statSync(manifestPath).mtimeMs;
+  const testsRule = path.join(layout.claude, MODIFIED_REPO_FILES.claude);
+  fs.writeFileSync(testsRule, 'changed on this PC\n');
+  assert.equal(runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']).status, 0);
+  assert.equal(fs.statSync(manifestPath).mtimeMs, modifiedTime, 'repo-files.json is not rewritten');
+  const backups = backupsOf(path.dirname(testsRule), path.basename(testsRule));
+  assert.equal(backups.length, 1);
+  assert.match(backups[0], /\.bak-\d{8}-\d{6}-\d{3}-\d+$/, 'the stamp has milliseconds and the process id');
+});
+
+test('a "~" default config dir keeps a $ in HOME literally', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'home-dollar');
+  const result = runCommon(layout, ["Write-Output \"dir=$(Resolve-ConfigDirSpec @{ default = '~\\.probe' })\""], { HOME: 'C:\\Users\\a$&b', USERPROFILE: 'C:\\Users\\a$&b' });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /dir=C:\\Users\\a\$&b\\\.probe/);
 });
