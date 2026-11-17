@@ -109,6 +109,194 @@ for (const client of CLIENTS) {
   });
 }
 
+// A pwsh script that loads setup.ps1's functions and settings (its top-level assignments up to the inventory read,
+// without running the install flow) next to inventory.ps1 and shared.ps1, then runs the test's statements.
+function setupHarness(client, scratchHome, statements) {
+  const scripts = path.join(renders[client], 'scripts');
+  return [
+    "$ErrorActionPreference = 'Stop'", 'Set-StrictMode -Version 3.0', '$DryRun = [switch]::new($false)',
+    `. ${quotePwsh(path.join(scripts, 'inventory.ps1'))}`, `. ${quotePwsh(path.join(scripts, 'shared.ps1'))}`,
+    `$tree = [Management.Automation.Language.Parser]::ParseFile(${quotePwsh(path.join(scripts, 'setup.ps1'))}, [ref]$null, [ref]$null)`,
+    'foreach ($statement in $tree.EndBlock.Statements) {',
+    "  if ($statement.Extent.Text.StartsWith('$inventory =')) { break }",
+    '  if ($statement -is [Management.Automation.Language.FunctionDefinitionAst] -or $statement -is [Management.Automation.Language.AssignmentStatementAst]) {',
+    '    if ($statement.Extent.Text -notmatch \'PSScriptRoot\') { . ([scriptblock]::Create($statement.Extent.Text)) }',
+    '  }',
+    '}',
+    ...statements,
+  ].join('\n');
+}
+
+function runSetupHarness(client, name, statements, extraEnv = {}) {
+  const layout = newHome(scratchRoot, name);
+  return { layout, ...runPwsh(['-Command', setupHarness(client, layout.home, statements)], scratchEnv(layout, extraEnv)) };
+}
+
+test('toolkit: setup.ps1 refuses to run inside the Claude desktop app container', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'setup-packaged');
+  fs.mkdirSync(layout.claude, { recursive: true });
+  const setup = path.join(renders.claude, 'scripts', 'setup.ps1');
+  const result = runPwsh(['-File', setup, '-DryRun'], scratchEnv(layout, { AGENTS_INSTALL_TEST_PACKAGED: '1' }));
+  assert.notEqual(result.status, 0, result.output);
+  assert.match(result.output.replace(/\r?\n\s*\|\s*/g, ' '), /run setup\.ps1 from a normal terminal, not inside the Claude desktop app/i);
+  assert.ok(!result.output.includes('DRY RUN'), result.output);
+});
+
+test('toolkit: Add-ProfileLine adds a line once and keeps the line ending asked for', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'profile-line');
+  const profilePath = path.join(layout.home, '.bashrc');
+  const result = runPwsh(['-Command', setupHarness('claude', layout.home, [
+    `Add-ProfileLine ${quotePwsh(profilePath)} @('eval one', 'eval two') "\`n"`,
+    `Add-ProfileLine ${quotePwsh(profilePath)} @('eval one', 'eval two', 'eval three') "\`n"`,
+  ])], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), 'eval one\neval two\neval three\n');
+});
+
+test('toolkit: Install-WingetPackage maps winget exit codes to ok, restart note or failure', { skip: noPwsh }, () => {
+  const { status, output } = runSetupHarness('claude', 'winget-codes', [
+    'function winget { $global:LASTEXITCODE = $script:StubExit }',
+    'foreach ($code in @(0, -1978335135, -1978335189, -1978334967, 1)) { $script:StubExit = $code; Install-WingetPackage "Pkg.$code" }',
+    '"failures=$($Failures.Count)"', '$Failures',
+  ]);
+  assert.equal(status, 0, output);
+  assert.match(output, /failures=1\b/);
+  assert.match(output, /Pkg\.1 -> winget exit code 1/);
+  assert.match(output, /note: restart Windows to finish installing Pkg\.-1978334967/);
+  assert.equal((output.match(/^ok: /gm) || []).length, 4, output);
+});
+
+test('toolkit: Get-NeededFirst puts the tools others need first and keeps the rest in order', { skip: noPwsh }, () => {
+  const { status, output } = runSetupHarness('claude', 'needed-first', [
+    "$tools = @(@{ id = 'cargo:a'; needs = 'binstall' }, @{ id = 'other' }, @{ id = 'binstall' }, @{ id = 'cargo:b'; needs = @('binstall') })",
+    "(Get-NeededFirst $tools | ForEach-Object { $_['id'] }) -join ','",
+  ]);
+  assert.equal(status, 0, output);
+  assert.equal(output.trim(), 'binstall,cargo:a,other,cargo:b');
+});
+
+test('toolkit: Initialize-GitHubCredential skips without gh or git and keeps an existing credential helper', { skip: noPwsh }, () => {
+  const stubs = [
+    'function Test-ToolPresent([string]$Name) { $Name -notin $script:Missing }',
+    'function gh { $global:LASTEXITCODE = 0; $script:Calls += "gh $args" }',
+    'function git { $global:LASTEXITCODE = 0; $script:Calls += "git $args"; if ($args -contains "--get-all") { $script:Helpers } }',
+    '$script:Calls = @()',
+  ];
+  const run = (name, scenario) => runSetupHarness('claude', name, [...stubs, ...scenario, '$script:Calls -join "|"']);
+
+  const noGh = run('cred-no-gh', ["$script:Missing = @('gh'); $script:Helpers = @(); Initialize-GitHubCredential"]);
+  assert.equal(noGh.status, 0, noGh.output);
+  assert.ok(!/gh auth/.test(noGh.output), noGh.output);
+  const noGit = run('cred-no-git', ["$script:Missing = @('git'); $script:Helpers = @(); Initialize-GitHubCredential"]);
+  assert.equal(noGit.status, 0, noGit.output);
+  assert.ok(!/gh auth/.test(noGit.output), noGit.output);
+
+  const managerSet = run('cred-existing', ["$script:Missing = @(); $script:Helpers = @('manager'); Initialize-GitHubCredential"]);
+  assert.equal(managerSet.status, 0, managerSet.output);
+  assert.ok(!/setup-git/.test(managerSet.output), managerSet.output);
+
+  // Git for Windows sets `manager` in the system config: only the scope-less read sees it
+  const systemOnly = runSetupHarness('claude', 'cred-system', [
+    'function Test-ToolPresent([string]$Name) { $true }',
+    'function gh { $global:LASTEXITCODE = 0; $script:Calls += "gh $args" }',
+    'function git { $global:LASTEXITCODE = 0; $script:Calls += "git $args"; if ($args -contains "--get-all" -and $args -notcontains "--global") { "manager" } }',
+    '$script:Calls = @()', 'Initialize-GitHubCredential', '$script:Calls -join "|"',
+  ]);
+  assert.equal(systemOnly.status, 0, systemOnly.output);
+  assert.ok(!/setup-git/.test(systemOnly.output), systemOnly.output);
+
+  const none = run('cred-none', ["$script:Missing = @(); $script:Helpers = @(); Initialize-GitHubCredential"]);
+  assert.equal(none.status, 0, none.output);
+  assert.match(none.output, /gh auth setup-git/);
+});
+
+test('toolkit: Initialize-GitSetting keeps a value the user already set', { skip: noPwsh }, () => {
+  const { status, output } = runSetupHarness('claude', 'git-keep', [
+    'function git { $global:LASTEXITCODE = 0; if ($args -contains "--get") { if ($args[-1] -eq "core.longpaths") { "false" } } else { $script:Calls += "$args" } }',
+    '$script:Calls = @()',
+    "Initialize-GitSetting ([ordered]@{ 'core.longpaths' = 'true'; 'merge.conflictStyle' = 'zdiff3' })",
+    '$script:Calls -join "|"',
+  ]);
+  assert.equal(status, 0, output);
+  assert.equal(output.trim().split('\n').pop(), 'config --global merge.conflictStyle zdiff3');
+});
+
+test('toolkit: Add-MiseShimPath writes the raw user Path with the shims first and never twice', { skip: noPwsh }, () => {
+  const run = (name, raw) => runSetupHarness('claude', name, [
+    `$script:Raw = ${quotePwsh(raw)}; $script:Written = @()`,
+    'function Read-UserPathRaw { $script:Raw }',
+    'function Write-UserPathRaw([string]$Value) { $script:Written += $Value }',
+    '$savedPath = $env:Path; Add-MiseShimPath; $env:Path = $savedPath',
+    '"written=" + ($script:Written -join "|")', '"failures=$($Failures.Count)"',
+  ]);
+  const writtenLine = result => result.output.split(/\r?\n/).find(line => line.startsWith('written='));
+  const fresh = run('shim-fresh', '%USERPROFILE%\\bin;C:\\tools');
+  assert.equal(fresh.status, 0, fresh.output);
+  assert.equal(writtenLine(fresh), `written=${fresh.layout.localAppData}\\mise\\shims;%USERPROFILE%\\bin;C:\\tools`);
+  assert.match(fresh.output, /failures=0/);
+  const present = run('shim-present', 'C:\\tools;%LOCALAPPDATA%\\mise\\shims');
+  assert.equal(present.status, 0, present.output);
+  assert.equal(writtenLine(present), 'written=');
+  const empty = run('shim-empty', '');
+  assert.equal(writtenLine(empty), `written=${empty.layout.localAppData}\\mise\\shims`);
+});
+
+test('toolkit: the direnv profile line takes bash from the Git folder, not a fixed Program Files path', { skip: noPwsh }, () => {
+  const { status, output } = runSetupHarness('claude', 'direnv-line', ["$PwshProfileLines['direnv']"]);
+  assert.equal(status, 0, output);
+  assert.ok(!/ProgramFiles/.test(output), output);
+  assert.match(output, /Get-Command git/);
+});
+
+test('toolkit: Add-ProfileLine does not add a second direnv hook next to an older form of the line', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'profile-old-direnv');
+  const profilePath = path.join(layout.home, 'profile.ps1');
+  const oldLine = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$env:ProgramFiles\\Git\\bin\\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression\n';
+  fs.writeFileSync(profilePath, oldLine);
+  const profile = runPwsh(['-Command', setupHarness('claude', layout.home, [
+    `Add-ProfileLine ${quotePwsh(profilePath)} @($PwshProfileLines['direnv'], $PwshProfileLines['mise']) "\`n"`,
+  ])], scratchEnv(layout));
+  assert.equal(profile.status, 0, profile.output);
+  const content = fs.readFileSync(profilePath, 'utf8');
+  assert.equal((content.match(/direnv hook pwsh/g) || []).length, 1, content);
+  assert.equal((content.match(/mise activate pwsh/g) || []).length, 1, content);
+});
+
+test('toolkit: the profile tool selection leaves out a tool that is not installed', { skip: noPwsh }, () => {
+  const { status, output } = runSetupHarness('claude', 'profile-tools', [
+    'function Test-ToolPresent([string]$Name) { $Name -ne "direnv" }',
+    '$IsDryRun = $false',
+    "'tools=' + ((Get-ProfileTool @('mise', 'direnv')) -join ',')",
+    "$lines = @(Get-ProfileTool @('mise', 'direnv') | ForEach-Object { $PwshProfileLines[$_] })",
+    "'lines=' + ($lines -join '|')",
+  ]);
+  assert.equal(status, 0, output);
+  assert.match(output, /^tools=mise$/m);
+  assert.ok(!/direnv/.test(output.replace(/^tools=.*$/m, '')), output);
+});
+
+test('toolkit: inventory pins the current winget package versions and lists the MSVC note for cpp and rust', () => {
+  const tools = readJson(path.join(renders.claude, 'inventory.json')).tools;
+  const byId = id => tools.find(tool => tool.id === id);
+  assert.equal(byId('cpython').package, 'Python.Python.3.14');
+  assert.equal(byId('postgresql').package, 'PostgreSQL.PostgreSQL.18');
+  assert.equal(byId('php-runtime').package, 'PHP.PHP.8.5');
+  assert.equal(byId('ruby-runtime').package, 'RubyInstallerTeam.RubyWithDevKit.4.0');
+  assert.deepEqual(byId('msvc-build-tools').groups, ['cpp', 'rust']);
+});
+
+test('toolkit: heavy slots follow the threads, capped by one slot per 4 GB of RAM and at least 1', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'heavy-slots');
+  const common = path.join(REPO_DIR, 'installer', 'common.ps1');
+  const command = `$ErrorActionPreference = 'Stop'; $RepoDir = ${quotePwsh(REPO_DIR)}; . ${quotePwsh(common)}; `
+    + '$cases = @(@(24, 4), @(24, 8), @(24, 16), @(24, 32), @(6, 32), @(6, 0), @(2, 2)); '
+    + 'foreach ($case in $cases) { "$($case[0])/$($case[1])=$(Get-HeavySlotCount -Threads $case[0] -RamGb $case[1])" }';
+  const result = runPwsh(['-Command', command], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  // RAM 0 = unknown: the thread count alone decides
+  assert.deepEqual(result.output.trim().split(/\r?\n/), ['24/4=1', '24/8=2', '24/16=4', '24/32=8', '6/32=2', '6/0=2', '2/2=1']);
+});
+
 // Optional installable items a group brings, with the runtimes and tools its members need, computed here from
 // inventory.json on its own, to check the menu count against (plugins are Claude's, MCP servers OpenCode's).
 function groupInstallCount(inventory, groupId) {

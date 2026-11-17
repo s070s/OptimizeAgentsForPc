@@ -20,6 +20,22 @@ function Add-RegistryPathToSession {
     $env:Path = Join-PathList -SessionPath $env:Path -RegistryPath $registryPath
 }
 
+# True inside an MSIX/packaged app (the Claude desktop app): Windows redirects its %LOCALAPPDATA% writes into the
+# package's private copy. Same check as Test-PackagedProcess in installer/common.ps1 (install.ps1 needs it before this
+# file is rendered, so the two stay separate); same test switch (AGENTS_INSTALL_TEST=1 plus AGENTS_INSTALL_TEST_PACKAGED=1).
+function Test-PackagedSetupProcess {
+    if ($env:AGENTS_INSTALL_TEST -eq '1' -and [Environment]::GetEnvironmentVariable('AGENTS_INSTALL_TEST_PACKAGED') -eq '1') { return $true }
+    if (-not ('OptimizeAgents.PackageProbe' -as [type])) {
+        Add-Type -Namespace OptimizeAgents -Name PackageProbe -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetCurrentPackageFullName(ref uint length, System.Text.StringBuilder name);
+'@
+    }
+    $appModelErrorNoPackage = 15700
+    $length = [uint32]0
+    return [OptimizeAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, [Text.StringBuilder]::new()) -ne $appModelErrorNoPackage
+}
+
 # Appends one line to a text file. A file whose last line has no line break gets one first, so the new line is not
 # glued onto it; $NewLine ends the line (LF for files POSIX shells read, such as ~/.bashrc).
 function Add-FileLine {

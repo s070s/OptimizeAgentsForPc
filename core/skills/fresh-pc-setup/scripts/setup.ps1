@@ -19,6 +19,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 . (Join-Path $PSScriptRoot 'inventory.ps1')
 . (Join-Path $PSScriptRoot 'shared.ps1')
+# Inside the Claude desktop app's MSIX container, mise tools and the PATH write would land in the package's private copy.
+if (Test-PackagedSetupProcess) {
+    throw 'Run setup.ps1 from a normal terminal, not inside the Claude desktop app (its MSIX container redirects %LOCALAPPDATA%).'
+}
 $InventoryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'inventory.json'
 {{agents:fresh-pc-setup-setup-ps1-2}}
 $PcProfilePath = Join-Path $ConfigDir 'pc-profile.json'
@@ -41,8 +45,10 @@ $DeltaGitSettings = [ordered]@{
 $PwshProfileLines = @{
     mise   = 'mise activate pwsh | Out-String | Invoke-Expression'
     # direnv on Windows needs HOME (for its config folder) and a bash; pwsh sets neither
-    direnv = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$env:ProgramFiles\Git\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression'
+    direnv = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$(Split-Path (Get-Command git).Source)\..\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression'
 }
+# Text that marks a tool's hook in a profile whatever form of the line an earlier version wrote.
+$PwshProfileMarkers = @{ mise = 'mise activate pwsh'; direnv = 'direnv hook pwsh' }
 $BashProfileLines = @{
     mise   = 'eval "$(mise activate bash)"'
     direnv = 'eval "$(direnv hook bash)"'
@@ -102,12 +108,30 @@ function Install-WingetPackage {
     }
 }
 
+# The user Path as stored, with its %VAR% entries unexpanded (GetEnvironmentVariable would freeze them).
+function Read-UserPathRaw {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try { return [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+    finally { $key.Dispose() }
+}
+
+# Written as REG_EXPAND_SZ so %VAR% entries keep working.
+function Write-UserPathRaw {
+    param([string]$Value)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try { $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
+    finally { $key.Dispose() }
+    # setting (here: removing) a variable broadcasts the settings change that running programs listen for
+    [Environment]::SetEnvironmentVariable('AGENTS_PATH_REFRESH', $null, 'User')
+}
+
 function Add-MiseShimPath {
     $shims = "$env:LOCALAPPDATA\mise\shims"
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (($userPath -split ';') -notcontains $shims) {
+    $rawPath = Read-UserPathRaw
+    $entries = @($rawPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
+    if ($entries -notcontains $shims) {
         Invoke-Step 'mise shims on the user PATH' {
-            [Environment]::SetEnvironmentVariable('Path', "$shims;" + $userPath, 'User')
+            Write-UserPathRaw ((@($shims, $rawPath) | Where-Object { $_ }) -join ';')
         }
     }
     if (($env:Path -split ';') -notcontains $shims) {
@@ -123,7 +147,7 @@ function Install-MiseTool {
 function Install-PowerShellModule {
     param([string]$Name, [string]$MinimumVersion = '0.0')
     if (Get-Module -ListAvailable -Name $Name | Where-Object { $_.Version -ge [version]$MinimumVersion }) { return }
-    Invoke-Step "Install-Module $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Force" {
+    Invoke-Step "Install-Module $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Force -SkipPublisherCheck" {
         # Windows ships Pester 3.4 signed by another publisher; a newer major version needs -SkipPublisherCheck.
         Install-Module $Name -MinimumVersion $MinimumVersion -Scope CurrentUser -Force -SkipPublisherCheck
     }
@@ -137,32 +161,61 @@ function Add-ProfileLine {
         # read again per line: the line before may have just been added
         $existing = if (Test-Path -LiteralPath $ProfilePath) { Get-Content -LiteralPath $ProfilePath -Raw } else { '' }
         if ($null -ne $existing -and $existing.Contains($line)) { continue }
+        # an older version's form of the same hook counts as present
+        $marker = @($PwshProfileMarkers.Values | Where-Object { $line.Contains($_) }) | Select-Object -First 1
+        if ($marker -and $null -ne $existing -and $existing.Contains($marker)) { continue }
         Invoke-Step "add to ${ProfilePath}: $line" { Add-FileLine -Path $ProfilePath -Line $line -NewLine $NewLine }
     }
 }
 
+function Test-ToolPresent {
+    param([string]$Name)
+    return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+}
+
+# A value the user already set stays: only an unset key gets the default.
 function Initialize-GitSetting {
     param([System.Collections.IDictionary]$Settings)
     foreach ($key in $Settings.Keys) {
         $value = $Settings[$key]
-        Invoke-Step "git config --global $key `"$value`"" { git config --global $key $value }
+        Invoke-Step "git config --global $key `"$value`" (when not set)" {
+            $PSNativeCommandUseErrorActionPreference = $false
+            if (git config --global --get $key) { return }
+            git config --global $key $value
+            if ($LASTEXITCODE -ne 0) { throw "git config exit code $LASTEXITCODE" }
+        }
     }
 }
 
 # git push over https needs the GitHub CLI login as git's credential helper; `gh auth login` alone does not set it.
+# `gh auth setup-git` replaces a helper that is already there (Git Credential Manager), so one that exists is kept.
 function Initialize-GitHubCredential {
+    if (-not ((Test-ToolPresent 'gh') -and (Test-ToolPresent 'git'))) {
+        Write-Output 'skip: git login for GitHub; gh or git is not installed'
+        return
+    }
     $PSNativeCommandUseErrorActionPreference = $false
     gh auth status 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Output 'skip: git login for GitHub; after `gh auth login` run `gh auth setup-git`'
         return
     }
-    $helpers = @(git config --global --get-all 'credential.https://github.com.helper')
-    if ($helpers -match 'gh(\.exe)?"? auth git-credential') { return }
+    # any scope: Git for Windows sets `manager` in the system config
+    $helpers = @(git config --get-all 'credential.helper') + @(git config --get-all 'credential.https://github.com.helper')
+    if (@($helpers | Where-Object { $_ }).Count -gt 0) {
+        Write-Output 'skip: git login for GitHub; a credential helper is already set'
+        return
+    }
     Invoke-Step 'gh auth setup-git (git uses the GitHub CLI login)' {
         gh auth setup-git
         if ($LASTEXITCODE -ne 0) { throw "gh auth setup-git exit code $LASTEXITCODE" }
     }
+}
+
+# a profile line for a tool that did not install would only print an error at every shell start
+function Get-ProfileTool {
+    param([string[]]$SelectedIds)
+    return @('mise', 'direnv' | Where-Object { $_ -in $SelectedIds } | Where-Object { $IsDryRun -or (Test-ToolPresent $_) })
 }
 
 $inventory = Get-Content -LiteralPath $InventoryPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
@@ -190,13 +243,13 @@ foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
     Install-PowerShellModule -Name $tool['package'] -MinimumVersion $minimumVersion
 }
 
-$profileTools = @('mise', 'direnv' | Where-Object { $_ -in $selectedIds })
+$profileTools = @(Get-ProfileTool $selectedIds)
 Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] }) ([Environment]::NewLine)
 Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] }) "`n"
 if ('git' -in $selectedIds) {
     Initialize-GitSetting $GitSettings
     if ('delta' -in $selectedIds) { Initialize-GitSetting $DeltaGitSettings }
-    if ('gh' -in $selectedIds -and -not $IsDryRun) { Initialize-GitHubCredential }
+    if ('gh' -in $selectedIds) { Invoke-Step 'GitHub credential helper' { Initialize-GitHubCredential } }
 }
 
 Invoke-Step 'browser-profiles folder' {

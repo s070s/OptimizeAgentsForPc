@@ -2,10 +2,11 @@
 // selection file and the guard that keeps a test run out of the real user's folders.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson, writeTree } from './helpers.mjs';
+import { REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson, writeTree } from './helpers.mjs';
 
 // A repo file each client installs (OpenCode gets the rules as skills).
 const MODIFIED_REPO_FILES = { claude: path.join('rules', 'tests.md'), opencode: path.join('skills', 'rules-tests', 'SKILL.md') };
@@ -340,12 +341,17 @@ test('install refuses a second positional argument instead of binding it to -Set
 
 test('a second run leaves repo-files.json alone and a changed repo file gets a backup name unique per run', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'manifest-and-stamp');
-  assert.equal(runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']).status, 0);
+  // render once: two renders of a working tree that is being edited could differ
+  const tree = path.join(scratchRoot, 'manifest-and-stamp-tree');
+  const render = spawnSync(process.execPath, [path.join(REPO_DIR, 'tools', 'render.mjs'), 'claude', tree], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(render.status, 0, `${render.stdout}${render.stderr}`);
+  const installArgs = ['-Clients', 'claude', '-Set', 'Essentials', '-TreeDir', tree];
+  assert.equal(runInstall(layout, installArgs).status, 0);
   const manifestPath = path.join(layout.claude, 'repo-files.json');
   const modifiedTime = fs.statSync(manifestPath).mtimeMs;
   const testsRule = path.join(layout.claude, MODIFIED_REPO_FILES.claude);
   fs.writeFileSync(testsRule, 'changed on this PC\n');
-  assert.equal(runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']).status, 0);
+  assert.equal(runInstall(layout, installArgs).status, 0);
   assert.equal(fs.statSync(manifestPath).mtimeMs, modifiedTime, 'repo-files.json is not rewritten');
   const backups = backupsOf(path.dirname(testsRule), path.basename(testsRule));
   assert.equal(backups.length, 1);

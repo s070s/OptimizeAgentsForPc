@@ -27,9 +27,10 @@ $PhraseMarkerStart = '{{agents:'
 $PhraseMarkerPattern = '\{\{agents:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}'
 # render.mjs allows the same nesting depth for slot values that hold markers of their own.
 $MaximumPhraseNesting = 4
-# Load limits derived from this PC: one CPU-heavy job per 3 hardware threads (6 threads -> 2), two subagents per
-# heavy slot, and a free-RAM floor of one eighth of the RAM (32 GB -> 4 GB), never below 2 GB.
+# Load limits derived from this PC: one CPU-heavy job per 3 hardware threads and at most one per 4 GB of RAM
+# (6 threads, 32 GB -> 2), two subagents per heavy slot, and a free-RAM floor of one eighth of the RAM (32 GB -> 4 GB), never below 2 GB.
 $ThreadsPerHeavySlot = 3
+$RamPerHeavySlot = 4
 $SubagentsPerHeavySlot = 2
 $RamPerFreeRamFloor = 8
 $MinimumFreeRamFloorGb = 2
@@ -422,12 +423,20 @@ function Get-GitBashPath {
     return $null
 }
 
+# One slot per 3 threads, at most one per 4 GB of RAM, at least 1; RAM 0 (probe failed) leaves the threads to decide.
+function Get-HeavySlotCount {
+    param([int]$Threads, [int]$RamGb)
+    $threadSlots = [Math]::Max(1, [Math]::Floor($Threads / $ThreadsPerHeavySlot))
+    if ($RamGb -le 0) { return [int]$threadSlots }
+    return [int][Math]::Max(1, [Math]::Min($threadSlots, [Math]::Floor($RamGb / $RamPerHeavySlot)))
+}
+
 function Get-PcProfile {
     $processors = @(Invoke-Probe -Name 'cpu' -Probe { @(Get-CimInstance Win32_Processor) } -Fallback @())
     $threads = if ($processors.Count -gt 0) { [int]($processors | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum } else { [Environment]::ProcessorCount }
     $cores = if ($processors.Count -gt 0) { [int]($processors | Measure-Object -Property NumberOfCores -Sum).Sum } else { $threads }
     $ramGb = Invoke-Probe -Name 'ram' -Probe { [int][Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) } -Fallback 0
-    $heavySlots = [int][Math]::Max(1, [Math]::Floor($threads / $ThreadsPerHeavySlot))
+    $heavySlots = Get-HeavySlotCount -Threads $threads -RamGb $ramGb
     return [ordered]@{
         os             = Invoke-Probe -Name 'os' -Probe { $os = Get-CimInstance Win32_OperatingSystem; "$($os.Caption) build $($os.BuildNumber)" } -Fallback $UnknownValue
         cpu            = if ($processors.Count -gt 0) { "$($processors[0].Name)".Trim() } else { $UnknownValue }
