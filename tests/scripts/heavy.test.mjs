@@ -183,7 +183,7 @@ describeEachClient(ALL_CLIENTS, target => {
     const first = spawn(process.execPath, [HEAVY, '--', 'sleep 8'], { env: testEnvironment(), stdio: 'ignore' });
     const firstDone = new Promise(resolve => first.on('close', resolve));
     try {
-      await new Promise(resolve => setTimeout(resolve, 2500));
+      await waitForRunningLock(first.pid);
       const second = runHeavy(['--', 'echo never'], { HEAVY_MAX_WAIT_MS: '1500' });
       assert.equal(second.status, NO_SLOT_EXIT_CODE, second.stdout + second.stderr);
       assert.match(second.stdout, /heavy slot\(s\) in use/);
@@ -504,8 +504,8 @@ describeEachClient(ALL_CLIENTS, target => {
   test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
-    // an empty file: the moment between creating the file and writing it
-    const halfWritten = path.join(lockDir(), `${DEAD_PID}.lock.tmp`);
+    // an empty file: the moment between creating the file and writing it; its writer (this test process) is alive
+    const halfWritten = path.join(lockDir(), `${process.pid}.lock.tmp`);
     fs.writeFileSync(halfWritten, '');
     try {
       const result = runHeavy(['--', 'echo ran']);
@@ -514,6 +514,76 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.deepEqual(fs.readdirSync(lockDir()), [path.basename(halfWritten)]);
     } finally {
       fs.rmSync(halfWritten, { force: true });
+    }
+  });
+
+  test('heavy: removes a temporary lock file whose writer is gone', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    fs.mkdirSync(lockDir(), { recursive: true });
+    const leftover = path.join(lockDir(), `${DEAD_PID}.lock.tmp`);
+    fs.writeFileSync(leftover, '');
+    const result = runHeavy(['--', 'echo ran']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(!fs.existsSync(leftover), 'a leftover temporary lock should be pruned');
+  });
+
+  test('heavy: a background process that keeps the output pipes open does not hold the slot after the job ended', async () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const pidFile = path.join(testDir, 'sleeper.pid');
+    fs.rmSync(pidFile, { force: true });
+    const sleeperCode = `require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 25000)`;
+    const posixPidFile = pidFile.split(path.sep).join('/');
+    const command = `'${process.execPath.split(path.sep).join('/')}' -e "${sleeperCode}" '${posixPidFile}' & sleep 1; echo job-done`;
+    const startedAt = Date.now();
+    const job = startHeavy(['--', command]);
+    try {
+      const { code, output } = await job.done;
+      assert.equal(code, 0, output);
+      assert.match(output, /job-done/);
+      assert.ok(Date.now() - startedAt < 15000, `heavy.mjs waited for the background process (${Date.now() - startedAt} ms)`);
+      assert.ok(!fs.existsSync(path.join(lockDir(), `${job.pid}.lock`)), 'the slot lock should be released');
+    } finally {
+      if (fs.existsSync(pidFile)) spawnSync('taskkill', ['/PID', fs.readFileSync(pidFile, 'utf8').trim(), '/T', '/F'], { stdio: 'ignore' });
+    }
+  });
+
+  test('heavy: an internal error exits 70, not the 1 of a failing job', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const brokenTemp = path.join(testDir, 'broken-temp');
+    fs.mkdirSync(brokenTemp, { recursive: true });
+    // a file where the temp folder of the client should be, so the lock folder cannot be created
+    fs.writeFileSync(path.join(brokenTemp, target.tempName), '');
+    const result = runHeavy(['--', 'echo never'], { TEMP: brokenTemp, TMP: brokenTemp });
+    assert.equal(result.status, 70, result.stdout + result.stderr);
+    assert.match(result.stderr, /heavy: internal error/);
+  });
+
+  test('heavy: leading NAME=value words and env are not the program name', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const result = runHeavy(['--', 'API_TOKEN=s3cret env OTHER=1 echo hi']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const logPath = result.stdout.match(/log (.+\.log)/)[1];
+    assert.match(path.basename(logPath), /-echo\.log$/);
+    assert.doesNotMatch(path.basename(logPath), /s3cret/);
+    const durations = fs.readFileSync(path.join(tempDir, target.tempName, 'durations.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(JSON.parse(durations.at(-1)).program, 'echo');
+  });
+
+  test('heavy: quoted and $env: assignments are not the program name', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const cases = [
+      { args: ['--pwsh', '--', "$env:TOKEN='abc'; echo hi"], word: 'abc' },
+      { args: ['--pwsh', '--', '$env:TOKEN=abc; echo hi'], word: 'abc' },
+      { args: ['--', 'TOKEN="a b" echo hi'], word: 'a' },
+    ];
+    for (const { args, word } of cases) {
+      const result = runHeavy(args);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const logPath = result.stdout.match(/log (.+\.log)/)[1];
+      assert.match(path.basename(logPath), /-echo\.log$/, args.join(' '));
+      assert.ok(!path.basename(logPath).includes(word), args.join(' '));
+      const durations = fs.readFileSync(path.join(tempDir, target.tempName, 'durations.jsonl'), 'utf8').trim().split('\n');
+      assert.equal(JSON.parse(durations.at(-1)).program, 'echo');
     }
   });
 
@@ -605,6 +675,19 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.writeFileSync(path.join(checkout, 'new.txt'), 'untracked\n');
     const run = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
     assert.match(run.stdout, /cache off for this run \(uncommitted or untracked files\)/);
+  });
+
+  test('heavy --cache: skip-worktree or assume-unchanged files turn the cache off, since git status hides their edits', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    for (const [name, flag] of [['cache-skip-worktree', '--skip-worktree'], ['cache-assume-unchanged', '--assume-unchanged']]) {
+      const { checkout, countFile } = makeCheckout(name);
+      git(checkout, 'update-index', flag, 'a.txt');
+      fs.writeFileSync(path.join(checkout, 'a.txt'), 'hidden edit\n');
+      const first = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+      assert.match(first.stdout, /cache off for this run \(files hidden from git status/, `${flag}: ${first.stdout}`);
+      runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
+      assert.equal(runCount(countFile), 2, `${flag}: a result must be neither stored nor reused`);
+    }
   });
 
   test('heavy --cache: a job that changes a tracked file is not cached, and outside git the cache is off', () => {

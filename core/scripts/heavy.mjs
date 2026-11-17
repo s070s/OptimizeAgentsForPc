@@ -3,8 +3,8 @@
 // <temp>/{{agents:temp-name}}/logs and prints only a short summary. Usage:
 //   node {{agents:config-dir}}/scripts/heavy.mjs [--pwsh] -- <command>
 // --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
-// slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 127 when the shell could
-// not be started.
+// slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 70 for an internal heavy.mjs
+// error (not the job's), 127 when the shell could not be started.
 // --cache (test suites and gates only, never benchmarks or flake reruns): when the cwd is inside a git checkout with
 // no uncommitted or untracked files, a pass (exit 0) is stored under the checkout's tree hash, the cwd inside it and
 // the command; the same command on the same clean tree within CACHE_MAX_AGE_MS then prints the stored result again
@@ -44,8 +44,11 @@ const CPU_SAMPLE_MS = 1000;
 const CPU_BUSY_LIMIT_PERCENT = numberFromEnvironment('HEAVY_CPU_LIMIT_PERCENT', 70);
 const POLL_MS = numberFromEnvironment('HEAVY_POLL_MS', 30 * 1000);
 const MAX_WAIT_MS = numberFromEnvironment('HEAVY_MAX_WAIT_MS', 5 * 60 * 1000);
+// spawnSync stops a child whose output passes 1 MB: the file list of a big repo needs more
+const GIT_LIST_MAX_BYTES = 512 * 1024 * 1024;
 const NO_SLOT_EXIT_CODE = 75;
 const USAGE_EXIT_CODE = 2;
+const INTERNAL_ERROR_EXIT_CODE = 70;
 // what shells return for a command they cannot find
 const START_FAILED_EXIT_CODE = 127;
 const KNOWN_OPTIONS = ['--pwsh', '--cache'];
@@ -61,6 +64,8 @@ const GIT_TIMEOUT_MS = 30000;
 const START_TIME_TOLERANCE_MS = 30000;
 const START_TIME_TIMEOUT_MS = 15000;
 const TAIL_LINES = 20;
+// how long a job's output pipes may stay open after its shell exited
+const PIPE_DRAIN_MS = 2000;
 const BYTES_PER_GB = 1024 ** 3;
 const LOCK_DIR = path.join(lib.TEMP_DIR, 'heavy');
 const LOCK_SUFFIX = '.lock';
@@ -227,8 +232,15 @@ function liveLocks(processes) {
   const locks = [];
   const others = [];
   const unreadable = [];
+  const temporaries = [];
   let ownListed = false;
   for (const name of fs.readdirSync(LOCK_DIR)) {
+    // a <pid>.lock.tmp is a lock being written; only one whose writer is gone is a leftover
+    const temporaryPid = pidFromLockName(name.slice(0, -LOCK_TEMP_SUFFIX.length));
+    if (name.endsWith(`${LOCK_SUFFIX}${LOCK_TEMP_SUFFIX}`) && temporaryPid !== null && temporaryPid !== process.pid) {
+      temporaries.push({ lockPath: path.join(LOCK_DIR, name), ownerPid: temporaryPid });
+      continue;
+    }
     if (!name.endsWith(LOCK_SUFFIX)) continue;
     const lockPath = path.join(LOCK_DIR, name);
     const lock = readLock(lockPath);
@@ -247,14 +259,14 @@ function liveLocks(processes) {
     locks.push(ownLock);
   }
   // only whole PIDs go into the PowerShell command; a lock with any other owner is broken
-  const ownerPids = [...new Set([...others.map(({ lock }) => lock.ownerPid), ...unreadable.map(({ ownerPid }) => ownerPid)]
+  const ownerPids = [...new Set([...others.map(({ lock }) => lock.ownerPid), ...unreadable.map(({ ownerPid }) => ownerPid), ...temporaries.map(({ ownerPid }) => ownerPid)]
     .filter(pid => Number.isInteger(pid) && pid > 0))];
   const details = ownerDetails(ownerPids, processes);
   for (const { lockPath, lock } of others) {
     if (lockHolds(lock, details)) locks.push(lock);
     else fs.rmSync(lockPath, { force: true });
   }
-  for (const { lockPath, ownerPid } of unreadable) {
+  for (const { lockPath, ownerPid } of [...unreadable, ...temporaries]) {
     if (!lockHolds({ ownerPid }, details)) fs.rmSync(lockPath, { force: true });
   }
   return sortedLocks(locks);
@@ -511,8 +523,25 @@ function shellFor(usePwsh, command, gitBash) {
 }
 
 // The program name of a command line, safe for a file name.
+// Leading NAME=value words, `$env:NAME=value;` assignments and an `env` word are skipped (quoted parts stay whole),
+// so a secret in `TOKEN=x npm test` never becomes the name.
 function firstWordOf(command) {
-  return path.basename(command.split(/\s+/)[0] || 'job').replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
+  const words = command.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+  const isAssignment = word => /^(\$env:)?[A-Za-z_]\w*=/.test(word);
+  let insideAssignment = false;
+  const program = words.find(word => {
+    if (isAssignment(word)) {
+      insideAssignment = !word.endsWith(';') && /^\$env:/.test(word);
+      return false;
+    }
+    // the rest of an assignment such as `$env:NAME=a b; npm test` runs up to the word that ends in ';'
+    if (insideAssignment) {
+      insideAssignment = !word.endsWith(';');
+      return false;
+    }
+    return word !== 'env';
+  }) || 'job';
+  return path.basename(program).replace(/[^A-Za-z0-9_.-]/g, '') || 'job';
 }
 
 function logPathFor(command) {
@@ -575,14 +604,27 @@ function runJob(shell, logPath, onStart) {
       log.write(message);
       errors.add(Buffer.from(message));
     });
-    child.on('close', (code, signal) => {
+    let finished = false;
+    const finish = (code, signal) => {
+      if (finished) return;
+      finished = true;
       output.finish();
       errors.finish();
       // a job ended by a signal has no exit code; report it the way shells do (128 + signal number)
       const signalNumber = signal ? os.constants.signals[signal] || 0 : 0;
       const exitCode = startFailed ? START_FAILED_EXIT_CODE : code ?? (signalNumber ? 128 + signalNumber : 1);
       log.end(() => resolve({ code: exitCode, signal, tail: tail.slice(-TAIL_LINES) }));
+    };
+    // The job ends with its shell, not with its pipes: a background process that inherited them would otherwise keep
+    // the slot held. After the exit the pipes get PIPE_DRAIN_MS to hand over their last output, then they are closed.
+    child.on('exit', (code, signal) => {
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code, signal);
+      }, PIPE_DRAIN_MS).unref();
     });
+    child.on('close', (code, signal) => finish(code, signal));
   });
 }
 
@@ -649,13 +691,13 @@ function recordDuration(command, seconds, code) {
 }
 
 // GIT_OPTIONAL_LOCKS=0: git status must not take index.lock, which would make another session's commit fail.
-function gitRun(args) {
-  const run = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+function gitRun(args, options = {}) {
+  const run = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, timeout: GIT_TIMEOUT_MS, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, ...options });
   return { output: run.status === 0 ? (run.stdout || '').trim() : null, error: run.error };
 }
 
-function gitOutput(args) {
-  return gitRun(args).output;
+function gitOutput(args, options) {
+  return gitRun(args, options).output;
 }
 
 // What a cached result is filed under, or why the cache is off for this run: the tree hash only describes the files
@@ -669,6 +711,10 @@ function cacheKeyFor(command, usePwsh) {
   const status = gitOutput(['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
   if (status === null) return { reason: 'git status failed' };
   if (status !== '') return { reason: 'uncommitted or untracked files' };
+  // git status does not show edits to assume-unchanged (lower-case tag) or skip-worktree ('S') files
+  const tags = gitOutput(['ls-files', '-v'], { maxBuffer: GIT_LIST_MAX_BYTES });
+  if (tags === null) return { reason: 'git ls-files failed' };
+  if (tags.split('\n').some(line => /^[a-zS] /.test(line))) return { reason: 'files hidden from git status (assume-unchanged or skip-worktree)' };
   const tree = gitOutput(['rev-parse', 'HEAD^{tree}']);
   if (tree === null) return { reason: 'no commit yet' };
   const relativeCwd = path.relative(path.resolve(toplevel), process.cwd()).split(path.sep).join('/');
@@ -778,4 +824,10 @@ async function main() {
   }
 }
 
-process.exitCode = await main();
+try {
+  process.exitCode = await main();
+} catch (error) {
+  // told apart from a failing job (whose own code is passed through)
+  console.error(`heavy: internal error: ${error.stack || error.message || error}`);
+  process.exitCode = INTERNAL_ERROR_EXIT_CODE;
+}
