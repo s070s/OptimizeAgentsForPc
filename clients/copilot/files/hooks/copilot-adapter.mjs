@@ -354,17 +354,6 @@ function startDetachedSweep() {
   }
 }
 
-// The active workflow settings as one line (scripts/workflow.mjs line), '' when it has none.
-function workflowLine(cwd) {
-  const script = path.join(CONFIG_DIR, 'scripts', 'workflow.mjs');
-  const timeLeft = timeLeftMs();
-  if (!fs.existsSync(script) || timeLeft <= 0) return '';
-  const result = spawnSync(process.execPath, [script, 'line', '--config-dir', CONFIG_DIR], {
-    encoding: 'utf8', cwd: cwd && fs.existsSync(cwd) ? cwd : undefined, timeout: Math.min(DEFAULT_BUDGET_MS, timeLeft), windowsHide: true,
-  });
-  return result.status === 0 ? String(result.stdout || '').trim() : '';
-}
-
 // This PC's machine rules (install.ps1 writes rules/machine.md): Copilot loads only instructions/, so they come here.
 function machineRules() {
   try {
@@ -378,7 +367,8 @@ function sessionStart(payload) {
   const source = SOURCE_NAMES[payload.source] || payload.source || 'startup';
   const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source }, payload.cwd).stdout.trim();
   if (source === 'startup') startDetachedSweep();
-  const parts = [startText, workflowLine(payload.cwd), machineRules()].filter(Boolean);
+  // session-start.js prints the workflow line among its lines
+  const parts = [startText, machineRules()].filter(Boolean);
   return parts.length > 0 ? { additionalContext: parts.join('\n') } : null;
 }
 

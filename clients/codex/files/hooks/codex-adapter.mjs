@@ -344,21 +344,12 @@ function startDetached(scriptName, args) {
   }
 }
 
-// The active workflow settings as one line (scripts/workflow.mjs line), '' when it has none.
-function workflowLine(cwd) {
-  const script = path.join(CONFIG_DIR, 'scripts', 'workflow.mjs');
-  if (!fs.existsSync(script)) return '';
-  const result = spawnSync(process.execPath, [script, 'line', '--config-dir', CONFIG_DIR], {
-    encoding: 'utf8', cwd: workingDirectory(cwd), timeout: DEFAULT_BUDGET_MS, windowsHide: true,
-  });
-  return result.status === 0 ? String(result.stdout || '').trim() : '';
-}
-
 // Plain text: Codex adds a SessionStart hook's stdout to the context.
 function sessionStart(payload) {
   const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source: payload.source }, payload.cwd).stdout.trim();
   if (payload.source === 'startup') startDetached('sweep.js', ['--report']);
-  return [ACTIVE_LINE, startText, workflowLine(payload.cwd)].filter(Boolean).join('\n');
+  // session-start.js prints the workflow line among its lines
+  return [ACTIVE_LINE, startText].filter(Boolean).join('\n');
 }
 
 function prompt(payload) {

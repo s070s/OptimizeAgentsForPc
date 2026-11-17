@@ -1,5 +1,5 @@
 'use strict';
-// SessionStart: time, git state and task list into context; records the session start time. (A client without hook
+// SessionStart: time, workflow settings, git state and task list into context; records the session start time. (A client without hook
 // events runs it from its plugin on the first prompt of a primary agent and adds its output to the system prompt.)
 const fs = require('fs');
 const os = require('os');
@@ -36,6 +36,17 @@ function hardwareNotice() {
     + `run install.ps1 -Clients ${lib.client.id} -SkipToolkit -SkipPlugins`;
 }
 
+// The active workflow settings as one line (scripts/workflow.mjs line, which reads the project file from cwd); null when
+// the script is missing or fails, so a broken settings file never breaks the session start.
+function workflowLine(cwd) {
+  const configDir = lib.configDir();
+  const script = path.join(configDir, 'scripts', 'workflow.mjs');
+  if (!fs.existsSync(script) || !fs.existsSync(cwd)) return null;
+  const result = lib.run(process.execPath, [script, 'line', '--config-dir', configDir], { cwd });
+  const line = result.status === 0 ? result.stdout.trim() : '';
+  return line === '' ? null : line;
+}
+
 lib.main('session-start', input => {
   const source = lib.field(input, 'source');
   const cwdField = lib.field(input, 'cwd');
@@ -51,6 +62,8 @@ lib.main('session-start', input => {
   if (source === 'compact') lines.push(COMPACT_NOTE);
   const notice = hardwareNotice();
   if (notice) lines.push(notice);
+  const workflow = workflowLine(cwd);
+  if (workflow) lines.push(workflow);
 
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   if (topLevel.status === 0) {
