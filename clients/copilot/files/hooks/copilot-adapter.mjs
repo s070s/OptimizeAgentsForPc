@@ -302,7 +302,10 @@ function preTool(payload) {
     const command = shellTextOf(payload.tool_name, payload.tool_input);
     if (command === null) return deny(LINE_EDIT_REFUSAL);
     if (command.trim() === '') return null;
-    const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
+    // mode "async" keeps the shell running after the call returns: pre-bash judges it as a background run
+    const toolInput = payload.tool_input;
+    const runsAsync = Boolean(toolInput) && typeof toolInput === 'object' && toolInput.mode === 'async';
+    const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
     const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
     if (refusal) return deny(refusal);
     runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);

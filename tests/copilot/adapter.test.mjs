@@ -234,6 +234,12 @@ test('pre-tool turns a pre-bash ask into a deny with the hint, for Claude-shaped
     adapter.ASK_HINT);
 });
 
+test('pre-tool judges a powershell call with mode async as a background run: an unbounded wait loop is denied', () => {
+  const loop = 'while (-not (Test-Path x)) { Start-Sleep 5 }';
+  assertDenied(preTool('powershell', { command: loop, mode: 'async' }), 'background wait loop');
+  assertAllowed(preTool('powershell', { command: loop, mode: 'sync' }));
+});
+
 test('pre-tool reads the keys write_powershell types: git push{enter} is an ask, so a deny with the hint', () => {
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git push{enter}' }), adapter.ASK_HINT);
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git status{enter}git push{Enter}' }), adapter.ASK_HINT);
@@ -433,13 +439,15 @@ test('every ask case of pre-bash.cases.json is refused with the ask hint in the 
 
 // --- the shared cases through the copilot render's pre-bash.js ---
 
-function runPreBash(command, { tool = 'PowerShell', cwd, mode, env } = {}) {
+function runPreBash(command, { tool = 'PowerShell', cwd, mode, env, background } = {}) {
   const environment = { ...process.env };
   for (const [name, value] of Object.entries(env || {})) {
     for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
     if (value !== null) environment[name] = value;
   }
-  const input = { tool_name: tool, tool_input: { command }, cwd: cwd || REPO_DIR.replace(/\\/g, '/'), permission_mode: mode || 'default' };
+  // the adapter sends mode "async" as run_in_background (tested on its own above)
+  const toolInput = background ? { command, run_in_background: true } : { command };
+  const input = { tool_name: tool, tool_input: toolInput, cwd: cwd || REPO_DIR.replace(/\\/g, '/'), permission_mode: mode || 'default' };
   const logSizeBefore = hookLogSize();
   const result = spawnSync(process.execPath, [PRE_BASH], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, env: environment });
   assertNoGuardCrashSince(logSizeBefore);

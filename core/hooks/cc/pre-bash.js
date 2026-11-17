@@ -365,6 +365,264 @@ const ANYWHERE_RULES = [
   { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
 ];
 
+// A wait loop (until/while … sleep, PowerShell while/do/for(;;) … Start-Sleep) started detached from the call outlives
+// its caller when the text it waits for never comes (a run that never started, a deleted log). Checked on the raw
+// command, so a loop inside bash -c '…' or a Start-Job { } block counts too. Each loop is judged by its own text and
+// the statements that enclose it, found in single passes (a long command must not cost the hook its time budget).
+const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?/gi;
+const WAIT_WORD = /\b(?:start-)?sleep\b|\bping(?:\.exe)?\s+-n\b|\bwait-event\b|\btimeout(?:\.exe)?\s+\/t\b/i;
+// do and done as keywords start a statement (a path such as /tmp/x/done is no loop end)
+const POSIX_LOOP_KEYWORD = /(?:^|[;&|\n])\s*(do|done)\b/gi;
+const POWERSHELL_CONDITION_OPENER = /^\s*\(/;
+const POWERSHELL_BODY_OPENER = /^\s*\{/;
+const POWERSHELL_TAIL_CONDITION = /^\s*(?:while|until)\s*\(/i;
+const POWERSHELL_TAIL_SPAN = 64;
+const MAX_WAIT_LOOPS = 64;
+// Detached: a job or process start in a statement that encloses the loop, or a lone & ending the loop's statement.
+const DETACH_WORD = /\b(?:nohup|setsid|start-job|start-threadjob|start-process)\b/i;
+// sticky: tried at one position of the text, without copying it
+const REDIRECTION = /\d*(?:&>>?|[<>]+&?[\d-]*)/y;
+// What bounds a loop: a timeout command in a statement that encloses it, or in the loop's own text a deadline or a
+// counter compare.
+const TIMEOUT_PREFIX = /(?:^|[\s(])timeout(?:\.exe)?\s+(?:--?\w[\w-]*(?:=\S+|\s+[A-Z]+\b|\s+\d[\w.]*)?\s+)*\d+(?:\.\d+)?[smhd]?\s/i;
+const LOOP_BOUND = /get-date|stopwatch|\$deadline\b|\[datetime\]|\s-(?:lt|le|gt|ge)\s+["']?[$\w]|\(\((?:[^()]|\([^()]*\))*[<>]=?\s*[$\w]/i;
+// A while/until/for keyword starts a statement (git log --grep=while is text); the look-behind, taken before the
+// keyword's leading blanks, is short.
+const STATEMENT_START_BEFORE = /(?:[;&|\n({!'"`]|\b(?:do|then|else|time))\s*$/;
+const STATEMENT_LOOK_BEHIND = 32;
+// Shell block keywords at a statement start: an opener adds a level, fi/done/esac close one.
+const BLOCK_KEYWORD = /(?:^|[;&|\n(]|\b(?:then|do|else|elif|time))\s*(if|for|while|until|case|select|fi|done|esac)\b/gi;
+const BLOCK_CLOSERS = new Set(['fi', 'done', 'esac']);
+// Quotes are levels too: bash -c '…' and pwsh -Command "…" hold a nested script.
+const GROUP_CLOSERS = { '(': ')', '{': '}', "'": "'", '"': '"' };
+const STATEMENT_SEPARATORS = new Set([';', '\n', '|', '&']);
+
+function isQuote(char) {
+  return char === "'" || char === '"';
+}
+
+// Opening bracket index -> closing bracket index, quotes ignored.
+function matchingBrackets(text) {
+  const closers = new Map();
+  const open = [];
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '(' || char === '{') open.push(index);
+    else if ((char === ')' || char === '}') && open.length > 0) closers.set(open.pop(), index);
+  }
+  return closers;
+}
+
+// Whether the character at `index` opens a group inside the group closed by `closer`: no quote opens inside a quote,
+// and inside double quotes only $( and ${ open a bracket ("(" is text).
+function opensGroup(text, index, closer) {
+  const char = text[index];
+  if (!GROUP_CLOSERS[char]) return false;
+  if (isQuote(char)) return !isQuote(closer);
+  return closer !== '"' || text[index - 1] === '$';
+}
+
+// A # that opens a comment: at the start, or after white space, a separator or an opening bracket ($# and ${#x} are
+// no comments).
+function startsComment(text, index) {
+  return text[index] === '#' && (index === 0 || /[\s;&|(]/.test(text[index - 1]));
+}
+
+// The index of the line break that ends the line holding `index`, or the text's length.
+function lineEnd(text, index) {
+  const lineBreak = text.indexOf('\n', index);
+  return lineBreak === -1 ? text.length : lineBreak;
+}
+
+function startsStatement(text, index) {
+  let position = index;
+  while (position > 0 && (text[position - 1] === ' ' || text[position - 1] === '\t')) position--;
+  if (position === 0) return true;
+  return STATEMENT_START_BEFORE.test(text.slice(Math.max(0, position - STATEMENT_LOOK_BEHIND), position));
+}
+
+// The index after the first fi/done/esac from `from` on that closes a block opened before `from` (the loop sits in
+// that block, which a & after it may send to the background), or -1 when none does.
+function enclosingBlockEnd(text, from) {
+  let depth = 0;
+  BLOCK_KEYWORD.lastIndex = from;
+  for (let match = BLOCK_KEYWORD.exec(text); match; match = BLOCK_KEYWORD.exec(text)) {
+    depth += BLOCK_CLOSERS.has(match[1].toLowerCase()) ? -1 : 1;
+    if (depth < 0) return match.index + match[0].length;
+  }
+  return -1;
+}
+
+// For each loop start: `statements`, the text of every statement that encloses it, outermost first, each from its
+// start to the bracket or quote that opens the next level (the last one ends at the loop); `closers`, the closing
+// characters of the groups it sits in, innermost last. A loop start inside a comment gets no entry.
+function enclosingStatements(text, loopStarts) {
+  const wanted = new Set(loopStarts);
+  const found = new Map();
+  const levels = [];
+  let statementStart = 0;
+  for (let index = 0; index < text.length; index++) {
+    if (wanted.has(index)) {
+      const statements = [...levels.map(level => text.slice(level.statementStart, level.openedAt)), text.slice(statementStart, index)];
+      found.set(index, { statements, closers: levels.map(level => level.closer) });
+    }
+    const char = text[index];
+    const top = levels[levels.length - 1];
+    // a comment's apostrophe opens no quote
+    if (startsComment(text, index) && !isQuote(top?.closer)) index = lineEnd(text, index) - 1;
+    // a backslash-escaped quote inside double quotes stays text
+    else if (char === '\\' && top?.closer === '"' && isQuote(text[index + 1])) index++;
+    else if (top && char === top.closer) statementStart = levels.pop().statementStart;
+    else if (STATEMENT_SEPARATORS.has(char)) statementStart = index + 1;
+    else if (opensGroup(text, index, top?.closer)) {
+      levels.push({ statementStart, openedAt: index, closer: GROUP_CLOSERS[char] });
+      statementStart = index + 1;
+    }
+  }
+  return found;
+}
+
+// The end of a POSIX loop: the done that closes the first do from `from` on, nested loops counted; -1 when there is
+// none (prose with "while" in it).
+function posixLoopEnd(text, from) {
+  let depth = 0;
+  POSIX_LOOP_KEYWORD.lastIndex = from;
+  for (let match = POSIX_LOOP_KEYWORD.exec(text); match; match = POSIX_LOOP_KEYWORD.exec(text)) {
+    depth += match[1].toLowerCase() === 'do' ? 1 : -1;
+    if (depth <= 0) return depth === 0 ? match.index + match[0].length : -1;
+  }
+  return -1;
+}
+
+// The group closer that matches the opener a pattern ends with, right after `from`; undefined when there is none.
+function closerAfter(text, from, pattern, closers) {
+  const opener = pattern.exec(text.slice(from, from + POWERSHELL_TAIL_SPAN));
+  return opener ? closers.get(from + opener[0].length - 1) : undefined;
+}
+
+// do { } while/until ( ): ends at the condition's ); -1 for a bash do { …; } group, which is no loop.
+function doLoopEnd(text, start, closers) {
+  const bodyEnd = closers.get(start.matchEnd - 1);
+  if (bodyEnd === undefined) return -1;
+  const conditionEnd = closerAfter(text, bodyEnd + 1, POWERSHELL_TAIL_CONDITION, closers);
+  return conditionEnd === undefined ? -1 : conditionEnd + 1;
+}
+
+// The end of the loop at `start`, or -1 when the text there is no loop: while/until/for with a ( ) condition and a
+// { } body is a PowerShell loop ending at the body's }, anything else a POSIX loop ending at its done.
+function waitLoopEnd(text, start, closers) {
+  if (start.opensBlock) return doLoopEnd(text, start, closers);
+  if (!startsStatement(text, start.index)) return -1;
+  let conditionEnd = start.matchEnd;
+  if (POWERSHELL_CONDITION_OPENER.test(text.slice(conditionEnd, conditionEnd + POWERSHELL_TAIL_SPAN))) {
+    const close = closerAfter(text, conditionEnd, POWERSHELL_CONDITION_OPENER, closers);
+    if (close === undefined) return -1;
+    conditionEnd = close + 1;
+  }
+  if (!POWERSHELL_BODY_OPENER.test(text.slice(conditionEnd, conditionEnd + POWERSHELL_TAIL_SPAN))) return posixLoopEnd(text, start.matchEnd);
+  const bodyEnd = closerAfter(text, conditionEnd, POWERSHELL_BODY_OPENER, closers);
+  return bodyEnd === undefined ? -1 : bodyEnd + 1;
+}
+
+// The index after a group of the scan's own that is open (closer innermost last), stepping over a \" in double
+// quotes and opening the groups inside it.
+function stepInsideGroup(text, index, open) {
+  const char = text[index];
+  const closer = open[open.length - 1];
+  if (char === '\\' && closer === '"') return index + 1;
+  if (char === closer) open.pop();
+  else if (opensGroup(text, index, closer)) open.push(GROUP_CLOSERS[char]);
+  return index;
+}
+
+// The length of a redirection (2>&1, &>, >>, <) at `index`, else 0; a digit counts only where a run of digits
+// starts, so a long number is read once.
+function redirectionLength(text, index) {
+  const char = text[index];
+  const opens = /[<>&]/.test(char) || (/\d/.test(char) && !/\d/.test(text[index - 1] || ''));
+  if (!opens) return 0;
+  REDIRECTION.lastIndex = index;
+  const redirection = REDIRECTION.exec(text);
+  return redirection ? redirection[0].length : 0;
+}
+
+// Whether the loop's statement, from the loop's end on, ends with a lone & (not &&, |&, &> or >&). It steps over
+// && and || chains, pipes, redirections, comments, words and groups of its own, and goes on past a ) } or quote that
+// closes a group holding the loop (`outer`, innermost last), so { …; done; } & and bash -c '…' & count. After a ; or
+// line break inside such a group the loop's statement is over: the group's other statements are skipped up to its
+// closer, and the statement the group belongs to goes on.
+function endsDetached(text, end, outer) {
+  const open = [];
+  const enclosing = [...outer];
+  let skippingSiblings = false;
+  for (let index = end; index < text.length; index++) {
+    const char = text[index];
+    if (open.length > 0) {
+      index = stepInsideGroup(text, index, open);
+      continue;
+    }
+    if (startsComment(text, index)) {
+      index = lineEnd(text, index) - 1;
+      continue;
+    }
+    if (char === enclosing[enclosing.length - 1]) {
+      enclosing.pop();
+      skippingSiblings = false;
+      continue;
+    }
+    // at the scan's own level any quote opens a group, even inside an enclosing quote of the other kind
+    if (isQuote(char) || opensGroup(text, index, enclosing[enclosing.length - 1])) {
+      open.push(GROUP_CLOSERS[char]);
+      continue;
+    }
+    if (skippingSiblings) continue;
+    const redirection = redirectionLength(text, index);
+    if (redirection > 0) index += redirection - 1;
+    else if ((char === '&' || char === '|') && text[index + 1] === char) index++;
+    else if (char === '|' && text[index + 1] === '&') index++;
+    else if (char === '&') return true;
+    else if ((char === ';' || char === '\n') && enclosing.length > 0) skippingSiblings = true;
+    else if (char === ';' || char === '\n') {
+      // the statement is over, unless the loop sits in an if/for/while/case block that goes on: then its end
+      const blockEnd = enclosingBlockEnd(text, index);
+      if (blockEnd === -1) return false;
+      index = blockEnd - 1;
+    }
+  }
+  return false;
+}
+
+function waitLoopStarts(command) {
+  const starts = [];
+  WAIT_LOOP_START.lastIndex = 0;
+  for (let match = WAIT_LOOP_START.exec(command); match && starts.length < MAX_WAIT_LOOPS; match = WAIT_LOOP_START.exec(command)) {
+    starts.push({ index: match.index, matchEnd: match.index + match[0].length, opensBlock: /^do/i.test(match[0]) });
+  }
+  return starts;
+}
+
+function checkWaitLoop(command, runsInBackground) {
+  if (!WAIT_WORD.test(command)) return;
+  const starts = waitLoopStarts(command);
+  if (starts.length === 0) return;
+  const closers = matchingBrackets(command);
+  const enclosing = enclosingStatements(command, starts.map(start => start.index));
+  for (const start of starts) {
+    const end = waitLoopEnd(command, start, closers);
+    const loopText = end === -1 ? '' : command.slice(start.index, end);
+    if (!WAIT_WORD.test(loopText) || LOOP_BOUND.test(loopText)) continue;
+    const found = enclosing.get(start.index);
+    if (!found) continue;
+    const { statements, closers: outer } = found;
+    if (statements.some(statement => TIMEOUT_PREFIX.test(statement))) continue;
+    const detached = runsInBackground || statements.some(statement => DETACH_WORD.test(statement))
+      || endsDetached(command, end, outer);
+    if (!detached) continue;
+    lib.block(HOOK, 'a background wait loop with no time limit keeps running after this session when the text it waits for never comes',
+      'wait for the completion notice, or bound the loop: timeout <seconds> before it, a counter (-lt 30) or a Get-Date deadline');
+  }
+}
+
 // Set while the value of a git alias is checked, so that a block names the alias as its cause.
 let blockCause = '';
 
@@ -2690,6 +2948,7 @@ lib.main(HOOK, input => {
     lib.block(HOOK, `the command nests brackets more than ${MAX_BRACKET_DEPTH} deep, too deep to check before the hook times out`,
       'split it into smaller commands');
   }
+  checkWaitLoop(command, lib.field(lib.field(input, 'tool_input'), 'run_in_background') === true);
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
   // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder

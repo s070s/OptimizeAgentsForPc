@@ -36,7 +36,7 @@ function createHarness(target) {
   function runHook(command, options = {}) {
     const input = {
       tool_name: options.tool || 'Bash',
-      tool_input: { command },
+      tool_input: options.background ? { command, run_in_background: true } : { command },
       cwd: options.cwd || DEFAULT_CWD,
       permission_mode: options.mode || 'default',
     };
@@ -152,8 +152,9 @@ describeEachClient(BASH_CLIENTS, target => {
     const command = resolveCommand(testCase.command);
     const cwd = testCase.cwd === undefined ? undefined : resolveCommand(testCase.cwd);
     const mode = testCase.mode ? ` [${testCase.mode}]` : '';
+    const background = testCase.background ? ' [background]' : '';
     const where = testCase.cwd ? ` (in ${testCase.cwd})` : '';
-    const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode}${where} -> ${testCase.expect}`;
+    const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode}${background}${where} -> ${testCase.expect}`;
     const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
     test(name, { skip }, () => {
       checkResult(runHook(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
@@ -165,7 +166,7 @@ describeEachClient(BASH_CLIENTS, target => {
     const seen = new Map();
     const duplicates = [];
     CASES.forEach((testCase, index) => {
-      const key = JSON.stringify([testCase.tool, testCase.command, testCase.mode || null, testCase.cwd || null]);
+      const key = JSON.stringify([testCase.tool, testCase.command, testCase.mode || null, testCase.cwd || null, testCase.background || null]);
       if (seen.has(key)) duplicates.push(`case ${index + 1} repeats case ${seen.get(key) + 1}: ${key}`);
       else seen.set(key, index);
     });

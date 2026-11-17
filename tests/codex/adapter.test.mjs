@@ -463,7 +463,8 @@ for (const testCase of foreignRootCases(TREE_DIR).filter(candidate => candidate.
   });
 }
 
-for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell')) {
+// a background case stands for Claude Code's run_in_background or Copilot's mode async; Codex's adapter sends neither
+for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell' && !candidate.background)) {
   const command = fillPlaceholders(testCase.command, PLACEHOLDERS);
   const cwd = testCase.cwd === undefined ? undefined : fillPlaceholders(testCase.cwd, PLACEHOLDERS);
   const mode = testCase.mode ? ` [${testCase.mode}]` : '';
