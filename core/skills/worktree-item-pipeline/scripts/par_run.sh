@@ -4,7 +4,8 @@
 # P at a time, inside <worktree>.
 #   example: par_run.sh "$WT" 3 /tmp/item7.txt 'npx tsx --test {}' src/lib/a.test.ts src/lib/b.test.ts
 # A per-key lock ($TMPDIR/par_run_locks/<key>) stops two worktrees running the SAME test at once when tests
-# share on-disk state (save files, ports, a dev DB). Refuses the main checkout (stale caches there made
+# share on-disk state (save files, ports, a dev DB); a lock older than RUN_TIMEOUT+70 s counts as stale: use one
+# RUN_TIMEOUT for every run that shares keys. Refuses the main checkout (stale caches there made
 # every debug-mode test hang for an hour) unless PAR_ALLOW_MAIN=1.
 # Output: one line per key "<key> rc=<exit> err=<error-marker lines> t=<s>" and a final "DONE".
 # Green = rc=0 and err=0. Error markers: VERDICT_ERROR_RE (empty = none). Timeout per run: RUN_TIMEOUT (300).
@@ -25,15 +26,18 @@ run_one() {
   lock=$tmp/par_run_locks/$name
   while ! mkdir "$lock" 2>/dev/null; do
     age=$(( $(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s) ))
-    [ "$age" -gt 900 ] && rmdir "$lock" 2>/dev/null
+    # Stale = older than one run can last (timeout + kill grace + margin), not a fixed 15 minutes.
+    [ "$age" -gt $(( ${RUN_TIMEOUT:-300} + 10 + 60 )) ] && rmdir "$lock" 2>/dev/null
     sleep 3
   done
+  # This run created the lock: remove it on any exit (a killed or failed run included).
+  trap 'rmdir "$lock" 2>/dev/null' EXIT
   # The key travels as $1, never inside the code string: spaces and shell metacharacters in it stay plain text.
   cmd=${tmpl//\{\}/\"\$1\"}
   t0=$(date +%s)
   (cd "$wt" && timeout --kill-after=10 "${RUN_TIMEOUT:-300}" bash -c "$cmd" _ "$key" < /dev/null > "$logd/$name.log" 2>&1)
   rc=$?
-  rmdir "$lock" 2>/dev/null
+  trap - EXIT; rmdir "$lock" 2>/dev/null
   err=0
   if [ -n "${VERDICT_ERROR_RE:-}" ]; then
     err=$(sed 's/\x1b\[[0-9;]*m//g' "$logd/$name.log" | grep -cE -- "$VERDICT_ERROR_RE")

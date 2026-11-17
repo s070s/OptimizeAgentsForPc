@@ -26,17 +26,18 @@ function unlinkLink(path) {
   try { rmdirSync(path); return true; } catch { return false; }
 }
 
-function unlinkLinks(folder) {
+// Returns { count, stuck }: links unlinked, and links that could not be unlinked.
+function unlinkLinks(folder, stuck = []) {
   let count = 0;
   let entries = [];
-  try { entries = readdirSync(folder); } catch { return count; }
+  try { entries = readdirSync(folder); } catch (error) { if (error.code !== "ENOENT") stuck.push(folder); return { count, stuck }; }
   for (const name of entries) {
     const path = join(folder, name);
-    let stats; try { stats = lstatSync(path); } catch { continue; }
-    if (stats.isSymbolicLink()) { if (unlinkLink(path)) count++; continue; }
-    if (stats.isDirectory()) count += unlinkLinks(path);
+    let stats; try { stats = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") stuck.push(path); continue; }
+    if (stats.isSymbolicLink()) { if (unlinkLink(path)) count++; else stuck.push(path); continue; }
+    if (stats.isDirectory()) count += unlinkLinks(path, stuck).count;
   }
-  return count;
+  return { count, stuck };
 }
 
 function tryRemove(folder) {
@@ -82,7 +83,9 @@ for (const folder of paths) {
   }
   const refused = refusal(full);
   if (refused) { console.log(`refused   ${full} (${refused})`); failed++; continue; }
-  const links = unlinkLinks(full);
+  const { count: links, stuck } = unlinkLinks(full);
+  // A link left in place would be followed by the delete and by robocopy /MIR (it purges the link's target; /XJ does not help).
+  if (stuck.length) { console.log(`locked    ${full} (could not check or unlink: ${stuck.join(", ")}; nothing deleted, the link targets are untouched)`); failed++; continue; }
   if (tryRemove(full)) { console.log(`deleted   ${full}${links ? ` (${links} link(s) unlinked first)` : ""}`); continue; }
   mirrorEmpty(full);
   if (tryRemove(full)) { console.log(`deleted   ${full} (after emptying long paths)`); continue; }

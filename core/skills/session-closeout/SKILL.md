@@ -45,7 +45,7 @@ is left (else rewrite its list to the current truth).
    and macOS (`Restoria-wt-*` = `restoria-wt-*`, as the file system treats them), case-sensitive on Linux.
    Only `--mine` items can come out `SAFE-TO-REMOVE (yours, merged, clean)`; merged, clean items of others say
    `MERGED-CLEAN (… ask …)`. Every date shows its age; `recent` (< 6 h) may be another session still running. A repo
-   that is not a git repo, or an `origin/<base>` that cannot be compared, prints `unknown` — never read that as clean.
+   that is not a git repo, or an `origin/<base>` that cannot be compared, prints `unknown` — never read that as clean; a worktree whose git status fails shows `changed-files=unknown` and stays KEEP.
 3. **Clean up only what this session created** — parallel sessions share these folders, and deleting a live
    session's worktree loses its uncommitted work:
    - stop its servers ({{agents:session-closeout-2}});

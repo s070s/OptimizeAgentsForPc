@@ -80,4 +80,42 @@ if (args[0] === 'run' && args[1] === 'list') {
     assert.equal(result.status, TIMED_OUT_EXIT_CODE, `${result.stdout}${result.stderr}`);
     assert.match(result.stdout, /CI UNCHECKED: timed out/);
   });
+
+  test('ci_watch.sh reports a failed gh api call as GH_API_FAILED (exit 2), not as "no run", and asks for 100 runs', { skip: bash ? false : 'Git Bash was not found next to git' }, () => {
+    const shimDir = path.join(scratchDir, 'shim-api-fail');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const argumentLog = forwardSlashes(path.join(scratchDir, 'api-args.txt'));
+    const fakeGh = `#!/usr/bin/env bash\nif [ "$1" = api ]; then echo "$2" >> "${argumentLog}"; echo "HTTP 502 bad gateway" >&2; exit 1; fi\nexit 0\n`;
+    fs.writeFileSync(path.join(shimDir, 'gh'), fakeGh, { mode: 0o755 });
+    const environment = { ...process.env, PATH: `${shimDir}${path.delimiter}${process.env.PATH}` };
+    const result = spawnSync(bash, [forwardSlashes(CI_WATCH), 'o/r', 'abc', '1', '600', '60'], { encoding: 'utf8', timeout: TEST_LIMIT_MS, env: environment, cwd: scratchDir });
+    assert.equal(result.status, 2, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /GH_API_FAILED/);
+    assert.match(result.stdout, /502/);
+    assert.doesNotMatch(result.stdout, /no run for/);
+    assert.match(fs.readFileSync(path.join(scratchDir, 'api-args.txt'), 'utf8'), /per_page=100/);
+  });
+
+  // Fake gh whose api call fails the first <failures> times (counted in a file), then lists one completed run.
+  function runWatchWithFailingApi(name, failures) {
+    const shimDir = path.join(scratchDir, name);
+    fs.mkdirSync(shimDir, { recursive: true });
+    const counter = forwardSlashes(path.join(shimDir, 'count.txt'));
+    const fakeGh = `#!/usr/bin/env bash\nif [ "$1" = api ]; then\n  case "$2" in\n    *actions/runs?head_sha*)\n      n=$(cat "${counter}" 2>/dev/null || echo 0); echo $((n+1)) > "${counter}"\n      if [ "$n" -lt ${failures} ]; then echo "HTTP 502" >&2; exit 1; fi\n      printf '1\\tci\\tcompleted\\tsuccess\\t2026-01-01\\n';;\n  esac\nfi\nexit 0\n`;
+    fs.writeFileSync(path.join(shimDir, 'gh'), fakeGh, { mode: 0o755 });
+    const environment = { ...process.env, PATH: `${shimDir}${path.delimiter}${process.env.PATH}` };
+    return spawnSync(bash, [forwardSlashes(CI_WATCH), 'o/r', 'abc', '1', '600', '60'], { encoding: 'utf8', timeout: TEST_LIMIT_MS, env: environment, cwd: scratchDir });
+  }
+
+  test('ci_watch.sh gives up with GH_API_FAILED after 3 failed gh api calls in a row', { skip: bash ? false : 'Git Bash was not found next to git' }, () => {
+    const result = runWatchWithFailingApi('shim-fail-3', 3);
+    assert.equal(result.status, 2, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /GH_API_FAILED/);
+  });
+
+  test('ci_watch.sh keeps going after one failed gh api call', { skip: bash ? false : 'Git Bash was not found next to git' }, () => {
+    const result = runWatchWithFailingApi('shim-fail-1', 1);
+    assert.doesNotMatch(result.stdout, /GH_API_FAILED/);
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  });
 });

@@ -30,7 +30,8 @@ def main():
         return 1
     crlf, lf = text.count("\r\n"), text.count("\n")
     eol = "\r\n" if crlf and crlf >= (lf - crlf) else "\n"
-    edits = json.load(open(spec, encoding="utf-8"))
+    # utf-8-sig: an edits.json saved with a BOM (Notepad, PowerShell 5) would otherwise crash json.load.
+    edits = json.load(open(spec, encoding="utf-8-sig"))
     out = text
     for i, e in enumerate(edits, 1):
         old = e["old"].replace("\r\n", "\n").replace("\n", eol)
@@ -52,9 +53,14 @@ def main():
         return 0
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".safe_edit.")
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    finally:
+        # After a successful replace the temp name is gone; after any error it is removed here.
+        if os.path.exists(tmp):
+            os.remove(tmp)
     check = open(path, "rb").read()
     assert check == data, "re-read mismatch"
     mixed = check.count(b"\r\n") not in (0, check.count(b"\n"))

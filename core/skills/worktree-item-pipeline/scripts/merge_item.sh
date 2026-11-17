@@ -6,7 +6,7 @@
 # LOCAL_FILES: one path per line (newline-separated, so names with spaces work; a single path needs no newline): files with UNCOMMITTED machine-local edits in the main checkout (e.g. editor plugin hunks) that a
 # fast-forward touching them would refuse to overwrite: their diff is saved, the file restored, the merge done,
 # and the diff re-applied and unstaged.
-# Exit: 0 "MERGED <tip>" | 10 merge failed | 11 MISSING_REF (branch or base does not exist) or MERGE_BASE_FAILED |
+# Exit: 0 "MERGED <tip>" | 10 merge failed, not a git checkout, or MERGE_RACE (no-ff merge landed on a moved BASE: check it by hand) | 11 MISSING_REF (branch or base does not exist) or MERGE_BASE_FAILED |
 # 12 MAIN_MOVED | 13 merged, but a local hunk did not re-apply (file reset to the committed version, patch path
 # printed) | 2 usage
 set -uo pipefail
@@ -16,7 +16,9 @@ base=${BASE:-main}
 style=${MERGE_STYLE:-ff}
 tmp=${TMPDIR:-/tmp}
 key=$(printf '%s' "$M" | cksum | cut -d' ' -f1)
-lock=$tmp/merge_item_$key.lock
+# The lock lives inside the repo's common git dir: every spelling of the path and every worktree reach the same folder.
+common=$(git -C "$M" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "$M is not a git checkout"; exit 10; }
+lock=$common/merge_item.lock
 while ! mkdir "$lock" 2>/dev/null; do
   age=$(( $(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s) ))
   [ "$age" -gt 600 ] && rmdir "$lock" 2>/dev/null
@@ -29,7 +31,8 @@ for ref in "$base" "$br"; do
   git rev-parse --verify --quiet "$ref^{commit}" >/dev/null || { echo "MISSING_REF $ref: no such branch or commit in $M"; exit 11; }
 done
 [ "$(git rev-parse --abbrev-ref HEAD)" = "$base" ] || { echo "main checkout is not on $base"; exit 10; }
-git merge-base --is-ancestor "$base" "$br"; ancestor=$?
+before=$(git rev-parse HEAD)
+git merge-base --is-ancestor "$before" "$br"; ancestor=$?
 # merge-base: 0 = base is in the branch, 1 = it is not (main moved), anything else = git error
 [ "$ancestor" -eq 1 ] && { echo "MAIN_MOVED"; exit 12; }
 [ "$ancestor" -ne 0 ] && { echo "MERGE_BASE_FAILED: git merge-base could not compare $base and $br"; exit 11; }
@@ -63,6 +66,11 @@ else
   out=$(git merge --ff-only "$br" 2>&1)
 fi
 mrc=$?
+# A no-ff merge commit must sit directly on the commit that was HEAD before it: anything else means HEAD moved meanwhile.
+if [ $mrc -eq 0 ] && [ "$style" = no-ff ] && [ "$(git rev-parse --quiet --verify 'HEAD^1' 2>/dev/null)" != "$before" ] \
+   && [ "$(git rev-parse HEAD)" != "$before" ]; then
+  out="MERGE_RACE: merge commit $(git rev-parse --short HEAD) is on $base but its first parent is not $before ($base moved meanwhile); check $base by hand, do not retry"; mrc=10
+fi
 restore; hrc=$?
 if [ $mrc -ne 0 ]; then echo "$out"; exit 10; fi
 echo "MERGED $(git rev-parse --short HEAD)"

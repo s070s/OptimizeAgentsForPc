@@ -31,6 +31,7 @@ Remove a junction before deleting the worktree: `scripts/remove-folder.mjs --pat
 ## Deleting folders
 1. `node "{{agents:skills-dir}}/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`. Exit 0 = gone; 1 = a
    `refused` (drive root, home or above, main repo checkout, folder holding the cwd) or `locked` line.
+   A `locked … (could not check or unlink: <links>; nothing deleted …)` line = a junction or symlink inside could not be removed and nothing was deleted: remove that link with `[System.IO.Directory]::Delete("<link>")` (never `$true`), then rerun.
 2. "path too long": robocopy `/MIR` of an empty folder over it (the script does this).
 3. "locked": the script names processes whose command line mentions the folder (often `chrome.exe --user-data-dir=<folder>`).
    The match ignores slash style and case. A holder this session started: `Stop-Process -Id <pid>`, retry. One it did

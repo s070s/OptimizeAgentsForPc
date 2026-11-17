@@ -89,6 +89,16 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures, [{ name: 'bad one', detail: 'expected 3 got 4' }]);
   });
 
+  test('a truthy pass that is not true (a string, a number) counts as a failure', () => {
+    const url = writePage('truthy.html', `<script>
+    window.runTests = () => [{ name: 'real', pass: true }, { name: 'string', pass: 'no' }, { name: 'number', pass: 1 }];
+  </script>`);
+    const { status, json } = gate(['--url', url, '--ready', 'true', '--run', 'window.runTests()']);
+    assert.equal(status, FAILED_EXIT_CODE);
+    assert.equal(json.pass, 1);
+    assert.deepEqual(json.failures.map(failure => failure.name), ['string', 'number']);
+  });
+
   test('a page whose CSP forbids eval still runs the --ready and --run strings', () => {
     const url = writePage('csp.html', `<!doctype html>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">

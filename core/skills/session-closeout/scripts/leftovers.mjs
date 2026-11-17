@@ -101,7 +101,9 @@ for (const repo of options.repo) {
     const branch = (block.match(/^branch refs\/heads\/(.+)$/m) || [])[1];
     worktreePaths.add(path.replace(/\\/g, "/").toLowerCase());
     const exists = existsSync(path);
-    const changed = exists ? git(path, ["status", "--porcelain"]).split("\n").filter(Boolean).length : "missing";
+    // A failed git status is "unknown", never 0 changes: it must not read as clean.
+    const status = exists ? runGit(path, ["status", "--porcelain"]) : null;
+    const changed = !exists ? "missing" : status.status !== 0 ? "unknown" : status.stdout.split("\n").filter(Boolean).length;
     const ahead = branch ? git(repo, ["rev-list", "--count", `${base}..${branch}`]) : "-";
     const lastCommit = exists ? Number(git(path, ["log", "-1", "--format=%ct"])) * 1000 : 0;
     const activity = exists ? Math.max(lastCommit, newestFileTime(path)) : 0;

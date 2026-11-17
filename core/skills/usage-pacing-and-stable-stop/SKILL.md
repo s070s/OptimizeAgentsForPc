@@ -25,7 +25,7 @@ A stop time ("work until the reset at 05:00") is a deadline, not permission to s
 
 `last start for an item of size X = stop - (longest observed duration of X) - wrap-up block`
 
-The wrap-up block covers: everything merged, push, CI to the end, fix red, cleanup, ledger, report. Run `python "{{agents:skills-dir}}/usage-pacing-and-stable-stop/scripts/stop_math.py" --stop 05:00 --item M=3h12 --item S=2h15 --ci 48m` for the times. Evidence-based defaults (2026-10-07, 4 items in flight): M items took up to 3.2 h, S about 2.25 h, CI 48 min, so a 05:00 stop gave **no new M after ~00:45, no new S after ~01:45, everything merged by ~04:00**.
+The wrap-up block covers: everything merged, push, CI to the end, fix red, cleanup, ledger, report. Run `python -I "{{agents:skills-dir}}/usage-pacing-and-stable-stop/scripts/stop_math.py" --stop 05:00 --item M=3h12 --item S=2h15 --ci 48m` for the times. Evidence-based defaults (2026-10-07, 4 items in flight): M items took up to 3.2 h, S about 2.25 h, CI 48 min, so a 05:00 stop gave **no new M after ~00:45, no new S after ~01:45, everything merged by ~04:00**.
 
 - Never start a large or critical item close to the boundary just because a slot is free: finishing already-designed held work is the better use (2026-09-27: four big items deliberately not started 1.5 h before a stop).
 - **Never schedule a self-resume** (no CronCreate, ScheduleWakeup or `/loop`) for a long program unless the user asks for one in this session; the window after a reset may be reserved for the user's own work (owner rule 2026-10-07 18:40). Print `PAUSED: <reason>. Resume with: resume` and stop.

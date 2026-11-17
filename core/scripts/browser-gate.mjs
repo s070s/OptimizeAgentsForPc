@@ -150,7 +150,7 @@ function summarize(results, summaryFunction) {
     }
   }
   if (!Array.isArray(results)) throw new GateError('summary', 'the run result is not an array of {name, pass, detail}; pass --summary');
-  const failures = results.filter(entry => !entry?.pass).map(entry => ({ name: short(entry?.name), detail: short(entry?.detail) }));
+  const failures = results.filter(entry => entry?.pass !== true).map(entry => ({ name: short(entry?.name), detail: short(entry?.detail) }));
   return { total: results.length, pass: results.length - failures.length, failures };
 }
 

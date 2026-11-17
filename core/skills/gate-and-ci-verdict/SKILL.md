@@ -46,7 +46,7 @@ Rerun any red alone 3 times before calling it a flake, then treat it with `flake
 
 ## Reading CI
 
-1. Find the run **for the pushed SHA**, not "the latest run": `gh run list` and `workflow_runs[0]` right after a push can still show the previous run. `scripts/ci_watch.sh <owner/repo> <sha> [poll=60] [appear_timeout=600] [overall_timeout=1800]` (exit 3 = CI UNCHECKED: timed out while a run was queued or running) filters by `head_sha`, waits for every run to complete, and prints per-job conclusions, durations and the summary line (`CI_SUMMARY_RE`).
+1. Find the run **for the pushed SHA**, not "the latest run": `gh run list` and `workflow_runs[0]` right after a push can still show the previous run. `scripts/ci_watch.sh <owner/repo> <sha> [poll=60] [appear_timeout=600] [overall_timeout=1800]` (exit 3 = CI UNCHECKED: timed out while a run was queued or running; exit 2 = gh missing or not signed in, no run appeared, or GH_API_FAILED (the API call failed 3 times: CI unchecked)) filters by `head_sha`, waits for every run to complete, and prints per-job conclusions, durations and the summary line (`CI_SUMMARY_RE`).
 2. Judge by the log's summary line (e.g. `N suite(s): N passed, 0 failed`), the FAIL list and the job duration, not the badge. A red job far shorter than usual stopped early; a green job far shorter than usual ran less than you think.
 3. Never write "CI green" or "verified" into a report or doc without a run id you read. If `gh` is missing or its token expired, say "CI unchecked" (a doc once said "verified" while the package job had been red for 12 days, 2026-09-09..21).
 4. Report elapsed and expected time while waiting.
