@@ -17,7 +17,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const CLIENT = readClient(TREE_DIR);
   const HOOK_TIMEOUT_MS = 10000;
   // a path inside a foreign root "belongs to" it; a search folder that only contains one "holds" it
-  const REFUSAL = /^hook pre-read: .* (?:belongs to another agent client|holds another agent client's folder \(.*\); give the search a path)\. Use: this client's own config dir/;
+  const REFUSAL = /^hook pre-read: .* (?:belongs to another agent client|holds another agent client's folder \(.*\); (?:give the search a path|search a folder below it))\. Use: this client's own config dir/;
   // another client's config dir below the home folder and its temp folder (the first such foreignRoots entries)
   const FOREIGN_CONFIG = path.join(os.homedir(), ...CLIENT.foreignRoots.find(root => root.startsWith('~/')).slice(2).split('/'));
   const FOREIGN_TEMP = path.join(TEMP_ROOT, CLIENT.foreignRoots.find(root => root.startsWith('<temp>/')).slice('<temp>/'.length));
@@ -78,6 +78,9 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read with a trailing space after the folder name', 'Read', { file_path: `${FOREIGN_CONFIG} /settings.json` }, null, 2],
     // device paths reach any file under another name: refused outright
     ['Read of a \\\\?\\GLOBALROOT device path', 'Read', { file_path: '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\x.txt' }, null, 2],
+    ['Read of a \\\\?\\BootPartition device path', 'Read', { file_path: `\\\\?\\BootPartition\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
+    ['Read of a \\\\?\\Global\\C: device path', 'Read', { file_path: `\\\\?\\Global\\${DRIVE}:\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
+    ['Read that climbs out of \\\\.\\pipe\\ with ..', 'Read', { file_path: `\\\\.\\pipe\\..\\BootPartition\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
     ['Read of a \\\\?\\Volume{GUID} device path', 'Read', { file_path: '\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\x.txt' }, null, 2],
     ['Read of a loopback share spelled \\\\127.1\\', 'Read', { file_path: `//127.1/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
     ['Read of a named pipe', 'Read', { file_path: '\\\\.\\pipe\\x' }, null, 0],
@@ -92,4 +95,10 @@ describeEachClient(ALL_CLIENTS, target => {
       if (expect === 2) assert.match(result.stderr, REFUSAL);
     });
   }
+
+  test('Grep in a folder that only holds another client\'s folder says it holds one, not that it belongs to one', () => {
+    const result = runHook('Grep', { pattern: 'x', path: path.dirname(FOREIGN_TEMP) });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /holds another agent client's folder \(.*\); search a folder below it/);
+  });
 });

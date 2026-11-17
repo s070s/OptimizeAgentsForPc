@@ -64,10 +64,11 @@ const TRAILING_DOTS_OR_SPACES = /([^/. ])[. ]+(?=\/|$)/g;
 // In a text (a command, code) a space before a / is a word break, so only the dots are dropped there.
 const TRAILING_DOTS = /([^/. ])\.+(?=\/|$)/g;
 
-// A Windows device path (\\.\C:\x, \\?\GLOBALROOT\Device\..., \\?\Volume{GUID}\...) names any file under a name no
-// check can compare; \\.\pipe\ names a pipe, not a file.
-const DEVICE_PATH = /(?<![\w.:\\/])[\\/]{2}(?:\.[\\/](?!pipe[\\/])|\?[\\/](?:globalroot(?!\w)|volume\{))/i;
-const DEVICE_ENTRY = 'a Windows device path (\\\\.\\ or \\\\?\\GLOBALROOT)';
+// A Windows device path (\\.\C:\x, \\?\GLOBALROOT\Device\..., \\?\Volume{GUID}\..., \\?\BootPartition\...) names any
+// file under a name no check can compare. Allowed: \\?\ before a drive letter or UNC\ (resolved and checked like any
+// path) and \\.\pipe\ (a pipe, not a file) unless a '..' segment climbs out of it.
+const DEVICE_PATH = /(?<![\w.:\\/])[\\/]{2}(?:\.[\\/](?!pipe[\\/](?!(?:[^\s'"]*[\\/])?\.\.(?:[\\/]|$)))|\?[\\/](?![a-z]:(?:[\\/]|$)|unc[\\/]))/i;
+const DEVICE_ENTRY = 'a Windows device path (\\\\.\\ or \\\\?\\ not followed by a drive)';
 
 // Lower case, forward slashes, no doubled slashes, a local drive share as the drive: the form every spelling and text
 // is compared in.

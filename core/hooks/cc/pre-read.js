@@ -43,14 +43,16 @@ function textsOf(value, depth, found) {
   return found;
 }
 
-// The root a text names as a path or a code string, or one inside the folder it names (Grep in ~/.config).
-function foreignRootOf(value, directories) {
-  const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS);
-  if (found || GLOB_CHARACTER.test(value)) return found;
-  const resolved = path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null;
-  if (resolved) return resolved;
+// The refusal for a text that names a foreign root as a path or a code string, or a folder holding one (Grep in
+// ~/.config); null when it names none.
+function refusalOf(value, directories) {
+  const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS)
+    || (!GLOB_CHARACTER.test(value) && path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null);
+  if (found) return `${value} belongs to another agent client`;
+  if (GLOB_CHARACTER.test(value)) return null;
   const folder = foreign.directoryOf(value, directories);
-  return folder ? foreign.foreignRootBelow(folder) : null;
+  const below = folder ? foreign.foreignRootBelow(folder) : null;
+  return below ? `${value} holds another agent client's folder (${below}); search a folder below it` : null;
 }
 
 lib.main(HOOK, input => {
@@ -68,7 +70,8 @@ lib.main(HOOK, input => {
   for (const [name, fieldValue] of Object.entries(toolInput)) {
     if (textFields.has(name)) continue;
     for (const value of textsOf(fieldValue, 0, [])) {
-      if (foreignRootOf(value, directories)) stop(`${value} belongs to another agent client`, foreign.ownCopyHint());
+      const refusal = refusalOf(value, directories);
+      if (refusal) stop(refusal, foreign.ownCopyHint());
     }
   }
 }, { failClosed: true });
