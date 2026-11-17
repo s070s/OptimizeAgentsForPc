@@ -732,12 +732,37 @@ def mask_secret(secret: str) -> str:
     return "%s…%s (len %d)" % (secret[:4], secret[-4:], len(secret))
 
 
+# A query or fragment parameter whose name contains one of these words has its value masked
+# (api_token, x-api-key, sessionToken, oauth_signature, passwd ...); the name length is capped against backtracking.
+SECRET_PARAM_WORDS = ("token", "key", "secret", "pass", "pwd", "sig", "auth", "credential", "session", "jwt",
+                      "assertion", "code")
+URL_USERINFO_RE = re.compile(r"(://[^/\s:@?#]*:)[^/\s?#]+(?=@)")
+URL_TOKEN_USER_RE = re.compile(r"(://)[^/\s:@?#]{16,}(?=@)")   # a token used as the username; git@ stays
+SECRET_PARAM_RE = re.compile(r"([?&;#][\w.\-\[\]]{0,40}?(?:%s)[\w.\-\[\]]{0,40}=)[^&#\s\"']*"
+                             % "|".join(SECRET_PARAM_WORDS), re.I)
+SECRET_VALUE_RE = re.compile(r"AKIA[0-9A-Z]{16}")
+REDACTED = "***"
+
+
+def redact(text: str) -> str:
+    """Hide secrets inside any printed string (URLs included): the userinfo password or token-shaped
+    username, the value of a secret-named query parameter or fragment field, and key-shaped values.
+    Host and path stay readable."""
+    text = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = URL_TOKEN_USER_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = SECRET_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    return SECRET_VALUE_RE.sub("AKIA" + REDACTED, text)   # ASCII only: the caller re-encodes as latin-1
+
+
 def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show_secrets: bool = False) -> None:
     strings = extract_strings(data, min_len)
-    joined_all = b"\n".join(strings)
+    # The one masking step: every category but secret-ish searches the redacted strings (so an
+    # email cut from "user:pass@host" cannot leak the password); secret-ish needs the originals.
+    safe_strings = strings if show_secrets else [redact(s.decode("latin-1")).encode("latin-1", "replace") for s in strings]
     interesting = {}
     for pat, name, pre in INTERESTING_PATTERNS:
-        joined = joined_all if pre is None else b"\n".join(s for s in strings if pre in s)
+        source = strings if show_secrets or name == "secret-ish" else safe_strings
+        joined = b"\n".join(source if pre is None else (s for s in source if pre in s))
         found, seen = [], set()
         for m in pat.finditer(joined):
             s = m.group(0)
@@ -746,7 +771,7 @@ def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show
             if s not in seen:
                 seen.add(s)
                 text = s.decode("latin-1", "replace")
-                found.append(text if show_secrets or name != "secret-ish" else mask_secret(text))
+                found.append(mask_secret(text) if name == "secret-ish" and not show_secrets else text)
             if len(found) >= 15:
                 break
         if found:
@@ -757,7 +782,8 @@ def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show
         # A secret inside one of the longest strings would print in full there.
         secret_pattern = next(pat for pat, name, _ in INTERESTING_PATTERNS if name == "secret-ish")
         sample_pool = [s for s in strings if not secret_pattern.search(s)]
-    r.sample_strings = [s.decode("latin-1", "replace")[:160] for s in heapq.nlargest(top_n, sample_pool, key=len)]
+    samples = [s.decode("latin-1", "replace") for s in heapq.nlargest(top_n, sample_pool, key=len)]
+    r.sample_strings = [(sample if show_secrets else redact(sample))[:160] for sample in samples]
 
 
 # ---------------------------------------------------------------------------

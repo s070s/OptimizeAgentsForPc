@@ -228,6 +228,57 @@ test('extract_endpoints.py finds URLs, API calls and crypto, and masks secrets',
   }
 });
 
+// Secrets that sit inside a URL: userinfo password, secret-named query values, a key-shaped path part.
+// The AKIA key is built from parts so the source holds no key-shaped literal.
+const FAKE_AWS_KEY = `AKIA${'QRSTUVWXYZ234567'}`;
+const URL_SECRET_VALUES = [
+  'hunter2pass', 'tok123secret', 'keyvalue99', 'sigvalue77', FAKE_AWS_KEY,
+  'refreshval456', 'amzsigval88', 'fragtokval321', 'p4ss.io', 'github_pat_FAKEFAKEFAKEFAKE0000',
+  'apitokval11', 'xapikeyval12', 'sesstokval13', 'privtokval14', 'oauthtokval15', 'passwdval16',
+];
+const URL_WITH_SECRETS = `https://admin:hunter2pass@api.example.io/${FAKE_AWS_KEY}/v1/items?token=tok123secret&Api_Key=keyvalue99&page=2&sig=sigvalue77`
+  + '&refresh_token=refreshval456&X-Amz-Signature=amzsigval88#access_token=fragtokval321'
+  + ' https://u:p4ss.io@h.io/x https://github_pat_FAKEFAKEFAKEFAKE0000@github.com/owner/repo.git'
+  + ' https://api.example.io/v2?api_token=apitokval11&x-api-key=xapikeyval12&sessionToken=sesstokval13'
+  + '&private_token=privtokval14&oauth_token=oauthtokval15&passwd=passwdval16';
+
+function assertNoUrlSecrets(output, label) {
+  for (const secret of URL_SECRET_VALUES) assert.ok(!output.includes(secret), `${label}: ${secret} is printed`);
+  assert.ok(output.includes('api.example.io') && output.includes('/v1/items'), `${label}: host and path stay readable`);
+  assert.ok(output.includes('page=2'), `${label}: harmless query values stay`);
+}
+
+test('extract_endpoints.py masks secrets inside URLs unless --show-secrets is given', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    writeFile(directory, 'urls.txt', `endpoint = ${URL_WITH_SECRETS}\n`);
+    const script = path.join(TRIAGE_SCRIPTS, 'extract_endpoints.py');
+    for (const extra of [[], ['--json']]) {
+      assertNoUrlSecrets(runPython(script, [directory, ...extra]).stdout, `extract_endpoints ${extra.join(' ')}`);
+    }
+    // The text report cuts values at 100 characters, so the full value is checked in the JSON.
+    const revealed = runPython(script, [directory, '--json', '--show-secrets']).stdout;
+    for (const secret of URL_SECRET_VALUES) assert.ok(revealed.includes(secret), `--show-secrets prints ${secret}`);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py masks secrets inside URLs unless --show-secrets is given', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const target = writeFile(directory, 'urls.bin', Buffer.from(`padding\0${URL_WITH_SECRETS}\0more padding text here\0`));
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    for (const extra of [[], ['--json']]) {
+      assertNoUrlSecrets(runPython(triage, [target, ...extra]).stdout, `triage ${extra.join(' ')}`);
+    }
+    const revealed = runPython(triage, [target, '--show-secrets']).stdout;
+    for (const secret of URL_SECRET_VALUES) assert.ok(revealed.includes(secret), `--show-secrets prints ${secret}`);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('app_inspect.py names Unity IL2CPP and Godot games', { skip: SKIP_REASON }, () => {
   const directory = makeTempDir();
   try {

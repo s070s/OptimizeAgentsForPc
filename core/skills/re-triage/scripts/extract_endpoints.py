@@ -144,6 +144,38 @@ def mask(secret: str) -> str:
     return "%s…%s (len %d)" % (secret[:4], secret[-4:], len(secret))
 
 
+# A query or fragment parameter whose name contains one of these words has its value masked
+# (api_token, x-api-key, sessionToken, oauth_signature, passwd ...); the name length is capped against backtracking.
+SECRET_PARAM_WORDS = ("token", "key", "secret", "pass", "pwd", "sig", "auth", "credential", "session", "jwt",
+                      "assertion", "code")
+URL_USERINFO_RE = re.compile(r"(://[^/\s:@?#]*:)[^/\s?#]+(?=@)")
+URL_TOKEN_USER_RE = re.compile(r"(://)[^/\s:@?#]{16,}(?=@)")   # a token used as the username; git@ stays
+SECRET_PARAM_RE = re.compile(r"([?&;#][\w.\-\[\]]{0,40}?(?:%s)[\w.\-\[\]]{0,40}=)[^&#\s\"']*"
+                             % "|".join(SECRET_PARAM_WORDS), re.I)
+REDACTED = "***"
+
+
+def redact(text: str) -> str:
+    """Hide secrets inside any printed value (URLs included): the userinfo password or token-shaped
+    username, the value of a secret-named query parameter or fragment field, and anything the
+    secret_ish pattern matches. Host and path stay readable."""
+    text = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = URL_TOKEN_USER_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = SECRET_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
+    return PATTERNS["secret_ish"].sub(lambda m: mask(m.group(0)), text)
+
+
+def redact_findings(findings: dict) -> dict:
+    """The one masking step for every category; values that become equal merge their locations."""
+    redacted = {}
+    for cat, hits in findings.items():
+        redacted[cat] = {}
+        for val, locs in hits.items():
+            merged = redacted[cat].setdefault(redact(val), [])
+            merged.extend(loc for loc in locs if loc not in merged and len(merged) < MAX_LOCS)
+    return redacted
+
+
 class Results:
     def __init__(self):
         self.data = {k: {} for k in ("endpoint", "url", "host", "api_path", "net_lib", "auth_header", "crypto", "secret_ish")}
@@ -195,6 +227,8 @@ def scan_text(text: str, rel: str, is_code: bool, res: Results, keep_noise: bool
         else:
             chunks = [line]
         for chunk in chunks:
+            # Mask a userinfo password first, so a host-shaped password is not listed as a host.
+            chunk = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, chunk)
             for hm in HOST_RE.finditer(chunk):
                 h = hm.group(1).lower()
                 if (plausible_host(h) and host_in_context(chunk, hm.start(1), hm.end(1), h)
@@ -290,7 +324,7 @@ def main(argv=None) -> int:
 
     findings = res.data
     if not args.show_secrets:
-        findings["secret_ish"] = {mask(k): v for k, v in findings["secret_ish"].items()}
+        findings = redact_findings(findings)
 
     if args.json:
         print(json.dumps({"files_scanned": n, "skipped_large": len(skipped),
