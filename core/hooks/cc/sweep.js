@@ -41,6 +41,8 @@ const ASSIGNED_SECRET_PATTERN = /((?:^|[\s&|;:"'?])[\w.-]*(?:password|passwd|pwd
 const HEADER_SECRET_PATTERN = /((?:^|[\s"'=])[\w-]*(?:(?:api|access|private|client|secret|account|subscription|ssh)[_.-]?key|key-id|token|auth|cookie):\s*(?:(?:bearer|basic|token)\s+)?)("[^"]*"|'[^']*'|[^\s"']+)/gi;
 // a Cookie header holds several name=value pairs: everything up to the closing quote or the line end goes
 const COOKIE_HEADER_PATTERN = /((?:^|[\s"'=])cookie:\s*)[^"'\r\n]+/gi;
+// a quoted -u "user:pass word": the whole password up to the closing quote goes
+const QUOTED_USER_PASSWORD_PATTERN = /((?:^|\s)(?:-u\s*|--user(?:=|\s+))(["'])[^"':]*:)[^"']*(?=\2)/g;
 // curl's -u user:password and --user user:password (a URL after -u is not one)
 const USER_PASSWORD_PATTERN = /((?:^|\s)(?:-u\s*|--user(?:=|\s+))[^\s:]+:)(?!\/\/)("[^"]*"|'[^']*'|\S+)/g;
 // sqlcmd and bcp: -P VALUE
@@ -339,6 +341,7 @@ function redactCommandLine(commandLine) {
     .replace(ASSIGNED_SECRET_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(COOKIE_HEADER_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(HEADER_SECRET_PATTERN, (match, prefix) => `${prefix}${MASK}`)
+    .replace(QUOTED_USER_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(USER_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(SQL_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)
     .replace(LOGIN_PASSWORD_PATTERN, (match, prefix) => `${prefix}${MASK}`)

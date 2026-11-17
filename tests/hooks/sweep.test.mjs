@@ -423,6 +423,8 @@ describeEachClient(ALL_CLIENTS, target => {
       ['curl --header=X-Api-Key:hunter16 https://a.test', 'hunter16'],
       ['curl -H "Cookie: session=hunter17" https://a.test', 'hunter17'],
       ['curl -u "user:hunter18 x" https://a.test', 'hunter18'],
+      ['curl -u "user:pass hunter20" https://a.test', 'hunter20'],
+      ['curl --user \'user:pass hunter21\' https://a.test', 'hunter21'],
       ['curl -H "Cookie: a=1; session=hunter19" https://a.test', 'hunter19'],
     ];
     // none of these has a secret: they must stay as they are
