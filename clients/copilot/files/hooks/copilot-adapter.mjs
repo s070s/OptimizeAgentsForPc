@@ -16,8 +16,9 @@
 //                becomes {"decision":"block","reason":...}, which makes Copilot continue the turn.
 //   session-end  sessionEnd: sweep.js.
 // camelCase payloads (sessionId, toolName, toolArgs) are read too. pre-tool fails closed: a guard script that is
-// missing, crashes or runs out of time, and any failure of this adapter, become a deny. Every other event fails open
-// (exit 0, no output, a line in the hooks.log of the client's temp folder), as the guard scripts do; a missing or
+// missing, crashes (any exit code but 0 and 2) or runs out of time, and any failure of this adapter, become a deny; the
+// refusing guard scripts also refuse on an internal error themselves (exit 2). Every other event fails open
+// (exit 0, no output, a line in the hooks.log of the client's temp folder), as its guard scripts do; a missing or
 // invalid hooks/cc/client.json makes the guard scripts themselves refuse, and that refusal is passed on. Each event
 // has one deadline (its timeoutSec in optimize-agents.hooks.json less DEADLINE_MARGIN_MS); each guard gets the time
 // left, so Copilot never kills the adapter before it answers.

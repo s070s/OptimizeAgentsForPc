@@ -11,8 +11,10 @@
 //                                            "ask", so OpenCode shows its own permission dialog with the reason
 //   stdout text                           -> session start: system prompt; prompt note: a text part on its user message
 // Scripts run as asynchronous child processes, so a slow script never blocks OpenCode's event loop.
-// Every internal failure fails open (logged to the hooks.log of the client's temp folder), as the Claude hooks do; only
-// a missing or invalid hooks/cc/client.json refuses every tool call, since no guard could run at all.
+// A shell, edit or read guard that times out, crashes, throws inside the plugin or cannot start refuses the call (a
+// missing node alone is let through, with a note in every model request); every other internal failure fails open
+// (logged to the hooks.log of the client's temp folder), as the Claude hooks do. A missing or invalid hooks/cc/client.json refuses every tool call,
+// since no guard could run at all.
 // The temp folder, the config dir variable and the script timeouts come from hooks/cc/client.json, through the
 // guard scripts' own modules.
 import { spawn } from 'node:child_process';
@@ -81,7 +83,7 @@ function nodeExecutable() {
 }
 
 // Runs one guard script without blocking; resolves { status, stdout, stderr } (and spawnError, a code such as ENOENT, when
-// it could not start). A script that cannot start or outlasts its timeout counts as status -1 (fail open); the child is killed.
+// it could not start). A script that cannot start or outlasts its timeout counts as status -1; the child is killed.
 export function runGuardScript(configDir, scriptName, args, payload, options = {}) {
   const key = [scriptName, ...args].join(' ');
   const timeout = options.timeoutMs || (HOOK_TIMEOUTS_MS[key] || 10 * SECOND_MS) + KILL_MARGIN_MS;
@@ -158,6 +160,14 @@ export function refusalOf(result) {
   const decision = permissionDecisionOf(result);
   if (decision && decision.permissionDecision === 'deny') return decision.permissionDecisionReason || 'denied by a guard script';
   return null;
+}
+
+// The refusal for a refusing guard (shell, edit, read) that did not answer: it timed out, crashed or could not start.
+// Only a missing node (ENOENT) is let through, with the guards-inactive note of every model request.
+export function failureOf(scriptName, result) {
+  if (result.status === 0 || result.status === EXIT_BLOCK || result.spawnError === 'ENOENT') return null;
+  const why = result.timedOut ? 'timed out' : result.spawnError || `exit ${result.status}`;
+  return `hook ${scriptName.replace(/\.js$/, '')}: did not answer (${why}), so the call was not run`;
 }
 
 // The confirmation a script asks for ("ask" decision), or null.
@@ -311,8 +321,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     return result;
   }
 
-  // Throws the refusal; an "ask" waits for the call's permission evaluation; any other problem is logged and the call
-  // goes ahead.
+  // Throws the refusal (a guard that did not answer or threw included); an "ask" waits for the call's permission
+  // evaluation; any other problem (of a tool without a guard) is logged and the call goes ahead.
   async function beforeTool(event) {
     const tool = event.tool;
     const input = event.input && typeof event.input === 'object' ? event.input : {};
@@ -331,21 +341,27 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
           session_id: event.sessionID,
         };
         const result = await run('pre-bash.js', [], payload);
-        refusal = refusalOf(result);
+        refusal = failureOf('pre-bash.js', result) || refusalOf(result);
         const ask = refusal ? null : askOf(result);
         if (ask) pendingAsks.set(event.id, `hook pre-bash: ${ask}`);
         if (!refusal) await run('sweep.js', ['--quick'], payload);
       } else if (EDIT_TOOLS.has(tool)) {
         for (const payload of editPayloads(tool, input, directory)) {
-          refusal = refusalOf(await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID }));
+          const result = await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
+          refusal = failureOf('pre-edit-write.js', result) || refusalOf(result);
           if (refusal) break;
         }
       } else if (READ_TOOLS.has(tool)) {
         const payload = { tool_name: READ_TOOLS.get(tool), tool_input: input, cwd: directory, session_id: event.sessionID };
-        refusal = refusalOf(await run('pre-read.js', [], payload));
+        const result = await run('pre-read.js', [], payload);
+        refusal = failureOf('pre-read.js', result) || refusalOf(result);
       }
     } catch (error) {
       log(`before ${tool}: ${describeError(error)}`);
+      // a shell, edit or read guard that threw did not decide: the call is refused, not let through
+      if (tool === SHELL_TOOL || EDIT_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
+        refusal = `hook guard: internal error (${error && error.message}), so the call was not run`;
+      }
     }
     if (refusal) throw new Error(refusal);
   }

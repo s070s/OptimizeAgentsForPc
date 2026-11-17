@@ -49,11 +49,32 @@ const FOREIGN_REFUSAL = 'belongs to another agent client';
 
 after(() => fs.rmSync(SCRATCH_DIR, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }));
 
+// hooks.log of the scratch TEMP: a guard that crashed logs "<hook>: error: ..." there, and a crash must fail a test
+// even where the hook's exit code looks right.
+const HOOK_LOG_FILE = path.join(TEMP_DIR, 'copilot', 'hooks.log');
+
+function hookLogSize() {
+  try {
+    return fs.statSync(HOOK_LOG_FILE).size;
+  } catch {
+    return 0;
+  }
+}
+
+function assertNoGuardCrashSince(size) {
+  if (hookLogSize() === 0) return;
+  const content = fs.readFileSync(HOOK_LOG_FILE);
+  const appended = (content.length >= size ? content.subarray(size) : content).toString('utf8');
+  assert.deepEqual(appended.split('\n').filter(line => /: error: /.test(line)), [], 'a guard logged an internal error');
+}
+
 // One adapter run: { status, stdout, stderr, answer } (answer = parsed stdout, or null when it is empty).
 function runAdapter(eventName, payload, { rawInput } = {}) {
+  const logSizeBefore = hookLogSize();
   const result = spawnSync(process.execPath, [ADAPTER, eventName], {
     input: rawInput ?? JSON.stringify(payload), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
   });
+  assertNoGuardCrashSince(logSizeBefore);
   const stdout = result.stdout || '';
   return { status: result.status, stdout, stderr: result.stderr || '', answer: stdout.trim() === '' ? null : JSON.parse(stdout) };
 }
@@ -406,7 +427,9 @@ function runPreBash(command, { tool = 'PowerShell', cwd, mode, env } = {}) {
     if (value !== null) environment[name] = value;
   }
   const input = { tool_name: tool, tool_input: { command }, cwd: cwd || REPO_DIR.replace(/\\/g, '/'), permission_mode: mode || 'default' };
+  const logSizeBefore = hookLogSize();
   const result = spawnSync(process.execPath, [PRE_BASH], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, env: environment });
+  assertNoGuardCrashSince(logSizeBefore);
   return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
 }
 

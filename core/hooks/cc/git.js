@@ -22,7 +22,9 @@ function parsePorcelainZ(text) {
 // Dirty paths of the repo below cwd: status plus size and mtime, so a re-edited file differs from its snapshot.
 // -uall lists each untracked file, so an edit inside an untracked folder is seen too.
 function dirtySignatures(cwd, topLevel) {
-  const status = proc.run('git', ['-C', cwd, 'status', '--porcelain', '-z', '-uall', '--', '.']);
+  // GIT_OPTIONAL_LOCKS=0: a read-only status must not take index.lock away from the user's own git commands
+  const status = proc.run('git', ['-C', cwd, 'status', '--porcelain', '-z', '-uall', '--', '.'],
+    { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
   const signatures = {};
   if (status.status !== 0) return signatures;
   for (const { state, filePath } of parsePorcelainZ(status.stdout)) {

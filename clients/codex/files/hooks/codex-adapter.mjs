@@ -21,8 +21,9 @@
 //   stop           Stop: stop.js on a transcript made of last_assistant_message; a refusal becomes
 //                  {"decision":"block","reason":...}, which makes Codex continue the turn.
 //   session-end    SessionEnd (Codex waits at most 3 s): sweep.js in a process of its own.
-// Every other internal failure fails open (exit 0, no output, a line in the hooks.log of the client's temp folder), as
-// the guard scripts do; a missing or invalid hooks/cc/client.json makes the guard scripts themselves refuse.
+// The other events fail open when they fail (exit 0, no output, a line in the hooks.log of the client's temp folder),
+// as their guard scripts do; the refusing guard scripts (pre-bash, pre-read, pre-edit-write) refuse on an internal
+// error themselves (exit 2), and verdictOf turns any other exit code into a deny. A missing or invalid hooks/cc/client.json makes the guard scripts themselves refuse.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';

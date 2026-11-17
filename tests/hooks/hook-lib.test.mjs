@@ -3,7 +3,7 @@
 // The budgets against each client's own hook timeouts: tests/claude/config.test.mjs, tests/opencode/config.test.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -47,6 +47,112 @@ describeEachClient(ALL_CLIENTS, target => {
     const outcome = JSON.parse(result.stdout);
     assert.ok(outcome.ms < 5 * SECOND_MS, `run took ${outcome.ms} ms`);
     assert.notEqual(outcome.status, 0);
+  });
+
+  // Runs `body` (lines of code that see `lib` and `paths`) in a node child with the scratch TEMP; { status, stdout, stderr }.
+  function runLibScript(body) {
+    const script = [
+      `const lib = require(${JSON.stringify(LIB)});`,
+      `const paths = require(${JSON.stringify(path.join(path.dirname(LIB), 'paths.js'))});`,
+      body,
+    ].join('\n');
+    return spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+  }
+
+  test('main() fails open on an error, and refuses (exit 2) with failClosed', () => {
+    const open = runLibScript("lib.main('probe', () => { throw new Error('boom'); });");
+    assert.equal(open.status, 0, open.stderr);
+    const closed = runLibScript("lib.main('probe', () => { throw new Error('boom'); }, { failClosed: true });");
+    assert.equal(closed.status, 2, closed.stderr);
+    assert.match(closed.stderr, /^hook probe: the guard hit an internal error, so it refuses this to stay safe\. Use: rephrase or split the command\.\n$/);
+  });
+
+  test('run() keeps output far over the default 1 MB buffer', () => {
+    const result = runLibScript([
+      "const result = lib.run(process.execPath, ['-e', \"process.stdout.write('x'.repeat(5000000))\"]);",
+      'console.log(JSON.stringify({ status: result.status, length: result.stdout.length }));',
+    ].join('\n'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { status: 0, length: 5000000 });
+  });
+
+  test('log() renames a hooks.log over 5 MB to hooks.log.1 before appending', () => {
+    const result = runLibScript([
+      "const fs = require('fs');",
+      "fs.writeFileSync(paths.LOG_FILE + '.1', 'older');",
+      "fs.writeFileSync(paths.LOG_FILE, 'x'.repeat(5 * 1024 * 1024 + 1));",
+      "lib.log('probe', 'fresh');",
+      'console.log(JSON.stringify({ rotated: fs.statSync(paths.LOG_FILE + ".1").size, current: fs.readFileSync(paths.LOG_FILE, "utf8") }));',
+    ].join('\n'));
+    assert.equal(result.status, 0, result.stderr);
+    const outcome = JSON.parse(result.stdout);
+    assert.equal(outcome.rotated, 5 * 1024 * 1024 + 1);
+    assert.match(outcome.current, /^\S+ probe: fresh\n$/);
+  });
+
+  // Windows keeps a dead parent's PID in its children's ParentProcessId and reuses PIDs, so the orphan search only ends
+  // processes created while the cmd.exe ran. This test process stands in for the parent.
+  test('killOrphanedTree ends a child created in the time window and spares one that predates it', { skip: process.platform !== 'win32' && 'taskkill only' }, async () => {
+    const proc = createRequire(import.meta.url)(path.join(path.dirname(LIB), 'proc.js'));
+    const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+    const isAlive = pid => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const startedPids = [];
+    const startSleeper = () => {
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+      startedPids.push(child.pid);
+      return child.pid;
+    };
+    try {
+      const stalePid = startSleeper();
+      await pause(500);
+      const startedAt = new Date();
+      await pause(300);
+      const inWindowPid = startSleeper();
+      await pause(500);
+      const endedAt = new Date();
+      proc.killOrphanedTree(process.pid, startedAt, endedAt);
+      for (let attempt = 0; attempt < 20 && isAlive(inWindowPid); attempt++) await pause(250);
+      assert.equal(isAlive(inWindowPid), false, `the child ${inWindowPid} created in the window survived`);
+      assert.equal(isAlive(stalePid), true, `the child ${stalePid} that predates the window was ended`);
+    } finally {
+      for (const pid of startedPids) {
+        if (isAlive(pid)) process.kill(pid);
+      }
+    }
+  });
+
+  test('run() ends the whole process tree of a .cmd tool at its timeout',{ skip: process.platform !== 'win32' && 'cmd only' }, () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-tree-'));
+    try {
+      const pidFile = path.join(folder, 'grandchild.pid');
+      const sleeper = path.join(folder, 'sleeper.js');
+      fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
+      const tool = path.join(folder, 'sleep.cmd');
+      fs.writeFileSync(tool, `@"${process.execPath}" "${sleeper}"\r\n`);
+      const result = runLibScript(`lib.run(${JSON.stringify(tool)}, [], { timeout: 2000 });`);
+      assert.equal(result.status, 0, result.stderr);
+      const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      let alive = true;
+      for (let attempt = 0; attempt < 20 && alive; attempt++) {
+        try {
+          process.kill(grandchildPid, 0);
+          spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 250)']);
+        } catch {
+          alive = false;
+        }
+      }
+      if (alive) process.kill(grandchildPid);
+      assert.equal(alive, false, `the node child ${grandchildPid} outlived the timeout`);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
   });
 
   // fs.renameSync failing as Windows does while antivirus holds the target, `failures` times, then the real rename

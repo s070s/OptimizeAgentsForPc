@@ -198,7 +198,7 @@ lib.main(HOOK, input => {
   if (changedTexts(toolInput, filePath).some(([before, after]) => addsSilencing(before, after))) {
     stop('code silences a check or focuses/skips tests', 'fix the root cause or ask');
   }
-});
+}, { failClosed: true });
 
 function stop(rule, replacement) {
   lib.block(HOOK, rule, replacement);

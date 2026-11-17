@@ -40,9 +40,30 @@ function createHarness(target) {
       cwd: options.cwd || DEFAULT_CWD,
       permission_mode: options.mode || 'default',
     };
+    const logSizeBefore = hookLogSize();
     const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
       env: hookEnvironment(TEMP_ROOT, options.env) });
+    // a crash is logged as "<hook>: error: ..." and, for a guard that fails open, exits 0: no case may pass through one
+    const errorLines = hookLogAppendedSince(logSizeBefore).split('\n').filter(line => /: error: /.test(line));
+    assert.deepEqual(errorLines, [], 'the hook logged an internal error');
     return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
+  }
+
+  const LOG_FILE = path.join(TEMP_ROOT, TEMP_NAME, 'hooks.log');
+
+  function hookLogSize() {
+    try {
+      return fs.statSync(LOG_FILE).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  // What the hook appended to hooks.log since `size` (the whole file when it was rotated meanwhile).
+  function hookLogAppendedSince(size) {
+    if (hookLogSize() === 0) return '';
+    const content = fs.readFileSync(LOG_FILE);
+    return (content.length >= size ? content.subarray(size) : content).toString('utf8');
   }
 
   function hookOutput(stdout) {
@@ -217,6 +238,54 @@ describeEachClient(ALL_CLIENTS, target => {
       const result = runHook(command, { tool });
       assert.ok(performance.now() - started < 2000, `took ${(performance.now() - started).toFixed(0)} ms`);
       assert.notEqual(result.status, null, 'the hook was killed');
+    });
+  }
+
+  test('the size cap counts bytes, not characters', () => {
+    const command = `echo ${'é'.repeat(40000)}`;
+    assert.ok(command.length < 64 * 1024 && Buffer.byteLength(command) > 64 * 1024);
+    const result = runHook(command);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /too large to check/);
+  });
+
+  // The hook's own time budget ends 2 s before the client's timeout; a command that cannot be checked by then is refused.
+  const PATHOLOGICAL_INPUTS = [
+    ['4000 dot-source words', 'PowerShell', `${'. '.repeat(4000)}git status`, /chains more than 5 dot-source/],
+    ['4000 rg roots', 'Bash', `rg foo ${Array.from({ length: 4000 }, (_, index) => `dir${index}`).join(' ')}`, /takes too long to check/],
+    ['5000 call-operator pairs', 'PowerShell', '& $x '.repeat(5000), /takes too long to check/],
+  ];
+  for (const [label, tool, command, expectedMessage] of PATHOLOGICAL_INPUTS) {
+    test(`pathological input is refused within the hook's time: ${label}`, () => {
+      const started = performance.now();
+      const result = runHook(command, { tool });
+      const milliseconds = performance.now() - started;
+      assert.equal(result.status, 2, `status ${result.status} after ${milliseconds.toFixed(0)} ms; ${result.stderr}`);
+      assert.match(result.stderr, expectedMessage);
+      assert.ok(milliseconds < HOOK_TIMEOUT_MS, `took ${milliseconds.toFixed(0)} ms`);
+    });
+  }
+
+  for (const [label, hookName, input] of [
+    ['pre-bash', 'pre-bash.js', { tool_name: 'Bash', tool_input: { command: 'echo x' } }],
+    ['pre-read', 'pre-read.js', { tool_name: 'Read', tool_input: { file_path: 'x.txt' } }],
+    ['pre-edit-write', 'pre-edit-write.js', { tool_name: 'Write', tool_input: { file_path: 'x.txt', content: 'x' } }],
+  ]) {
+    test(`${label} refuses (exit 2) when it crashes inside`, () => {
+      const folder = path.join(TEMP_ROOT, TEMP_NAME, `test-${crypto.randomBytes(6).toString('hex')}`);
+      fs.cpSync(path.dirname(HOOK), folder, { recursive: true });
+      try {
+        // proc.js's field() is what every guard reads its input with, tool_input first
+        const procFile = path.join(folder, 'proc.js');
+        fs.writeFileSync(procFile, fs.readFileSync(procFile, 'utf8').replace(
+          'function field(object, name) {', 'function field(object, name) {\n  if (name === \'tool_input\') throw new Error(\'boom\');'));
+        const result = spawnSync(process.execPath, [path.join(folder, hookName)], { input: JSON.stringify({ ...input, cwd: DEFAULT_CWD }),
+          encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, env: hookEnvironment(TEMP_ROOT) });
+        assert.equal(result.status, 2, result.stderr);
+        assert.match(result.stderr, /internal error, so it refuses this/);
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+      }
     });
   }
 

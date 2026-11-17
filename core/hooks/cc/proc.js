@@ -7,6 +7,8 @@ const client = require('./client');
 const paths = require('./paths');
 
 const DEFAULT_RUN_TIMEOUT_MS = 30000;
+// a big `git status` overflows node's default 1 MB buffer (ENOBUFS)
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 // Each hook's timeout (script name plus mode flag), from client.json: run() ends child processes before the client
 // would kill the hook, which lets the call through and can leave the children running. The hook-lib tests keep these
 // equal to the client's own timeouts (its hook settings, or the timeouts of the plugin that runs the hooks).
@@ -61,9 +63,26 @@ function writeErr(text) {
   fs.writeSync(2, text);
 }
 
+// hooks.log is renamed to hooks.log.1 (replacing the old one) once it is over this size
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+
+function rotateLog() {
+  try {
+    if (fs.statSync(paths.LOG_FILE).size <= MAX_LOG_BYTES) return;
+  } catch {
+    return; // no log yet
+  }
+  try {
+    fs.renameSync(paths.LOG_FILE, `${paths.LOG_FILE}.1`);
+  } catch {
+    // another hook rotated it first; the append below goes on
+  }
+}
+
 function log(hookName, message) {
   try {
     paths.ensureTempDir();
+    rotateLog();
     fs.appendFileSync(paths.LOG_FILE, `${new Date().toISOString()} ${hookName}: ${message}\n`);
   } catch {
     // logging must never break a hook
@@ -82,6 +101,22 @@ function quoteForCmd(argument) {
   return `"${argument.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
+// The timeout of a shell: true call ends only its cmd.exe; the program it started runs on, and `taskkill /T` cannot
+// follow a parent that is gone. So the children still naming the dead cmd.exe as their parent are found first and
+// each is ended with its whole tree. Windows never clears ParentProcessId and reuses PIDs, so only a process created
+// between `startedAt` and `endedAt` (the span the cmd.exe ran in) counts as its child.
+const CHILD_SEARCH_MAX_MS = 5000;
+// leaves the hook time to end its own work after the search
+const CHILD_SEARCH_RESERVE_MS = 500;
+
+function killOrphanedTree(parentPid, startedAt, endedAt) {
+  const asUtc = date => `[DateTimeOffset]::Parse('${date.toISOString()}', [Globalization.CultureInfo]::InvariantCulture).UtcDateTime`;
+  const inWindow = `$_.CreationDate.ToUniversalTime() -ge ${asUtc(startedAt)} -and $_.CreationDate.ToUniversalTime() -le ${asUtc(endedAt)}`;
+  const script = `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${Number(parentPid)}' | Where-Object { ${inWindow} } | ForEach-Object { taskkill /T /F /PID $_.ProcessId }`;
+  const timeout = Math.max(MIN_RUN_MS, Math.min(CHILD_SEARCH_MAX_MS, remainingMs() + BUDGET_MARGIN_MS - CHILD_SEARCH_RESERVE_MS));
+  childProcess.spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout });
+}
+
 // Runs a program without a shell; .cmd/.bat files need one, so they get shell: true and quoted arguments.
 // The timeout never reaches past the hook's own (see HOOK_TIME_BUDGETS_MS); without time left nothing runs.
 function run(command, args, options = {}) {
@@ -91,14 +126,20 @@ function run(command, args, options = {}) {
   const spawnOptions = {
     encoding: 'utf8',
     timeout,
+    maxBuffer: MAX_OUTPUT_BYTES,
     cwd: options.cwd,
     env: options.env || process.env,
     windowsHide: true,
   };
   const isBatchFile = /\.(cmd|bat)$/i.test(command);
+  const startedAt = new Date();
   const result = isBatchFile
     ? childProcess.spawnSync([command, ...args].map(quoteForCmd).join(' '), { ...spawnOptions, shell: true })
     : childProcess.spawnSync(command, args, spawnOptions);
+  const endedAt = new Date();
+  if (isBatchFile && result.error && result.error.code === 'ETIMEDOUT' && process.platform === 'win32' && result.pid) {
+    killOrphanedTree(result.pid, startedAt, endedAt);
+  }
   return {
     status: result.status === null ? -1 : result.status,
     stdout: result.stdout || '',
@@ -126,8 +167,9 @@ function resolveCommand(name) {
   return null;
 }
 
-// Runs a hook body; any error is logged and the hook exits 0 (fail open).
-function main(hookName, handler) {
+// Runs a hook body; any error is logged. The hook then exits 0 (fail open), or, with `failClosed` (the guards that
+// refuse a call), refuses with exit 2 so that a crash never lets the call through.
+function main(hookName, handler, options = {}) {
   try {
     const budgetMs = HOOK_TIME_BUDGETS_MS[budgetKey(process.argv)];
     if (budgetMs) startTimeBudget(budgetMs);
@@ -136,6 +178,13 @@ function main(hookName, handler) {
     process.exit(0);
   } catch (error) {
     log(hookName, `error: ${error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ') : error}`);
+    if (options.failClosed) {
+      try {
+        block(hookName, 'the guard hit an internal error, so it refuses this to stay safe', 'rephrase or split the command');
+      } catch {
+        process.exit(2); // a block() that throws (a closed stderr) must still refuse, never end in exit 1
+      }
+    }
     process.exit(0);
   }
 }
@@ -144,6 +193,7 @@ module.exports = {
   HOOK_TIME_BUDGETS_MS,
   block,
   field,
+  killOrphanedTree,
   log,
   main,
   quoteForCmd,

@@ -117,11 +117,44 @@ async function newGuards(options = {}) {
   return guards;
 }
 
+// hooks.log of the scratch TEMP: a guard script that crashed logs "<hook>: error: ..." there, and a crash must fail a
+// test even where the call's outcome looks right.
+const HOOK_LOG_FILE = path.join(tempDir, 'opencode', 'hooks.log');
+
+function hookLogSize() {
+  try {
+    return fs.statSync(HOOK_LOG_FILE).size;
+  } catch {
+    return 0;
+  }
+}
+
+function assertNoGuardCrashSince(size) {
+  if (hookLogSize() === 0) return;
+  const content = fs.readFileSync(HOOK_LOG_FILE);
+  const appended = (content.length >= size ? content.subarray(size) : content).toString('utf8');
+  assert.deepEqual(appended.split('\n').filter(line => /: error: /.test(line)), [], 'a guard logged an internal error');
+}
+
+// core.runGuardScript, failing the test when a guard script logged a crash meanwhile.
+async function runGuardScript(...args) {
+  const logSizeBefore = hookLogSize();
+  const result = await core.runGuardScript(...args);
+  assertNoGuardCrashSince(logSizeBefore);
+  return result;
+}
+
 let callCounter = 0;
-function beforeCall(guards, tool, input, options = {}) {
+async function beforeCall(guards, tool, input, options = {}) {
   callCounter += 1;
   const event = { tool, sessionID: options.sessionID || 's1', agent: options.agent || 'build', messageID: 'msg_1', id: options.id || `call-${callCounter}`, input };
-  return guards.hooks['tool.execute.before'](event).then(() => event);
+  const logSizeBefore = hookLogSize();
+  try {
+    await guards.hooks['tool.execute.before'](event);
+  } finally {
+    assertNoGuardCrashSince(logSizeBefore);
+  }
+  return event;
 }
 
 function evaluation(callId, effect = 'allow') {
@@ -265,11 +298,32 @@ test('the permission hook leaves other calls alone, keeps a denial, and forgets 
   assert.equal(allowed.effect, 'allow');
 });
 
-test('the guards fail open when a script cannot run', async () => {
+test('a refusing guard that cannot run or crashes refuses the call', async () => {
   const brokenConfig = path.join(testDir, 'no-scripts');
   fs.mkdirSync(brokenConfig, { recursive: true });
   const guards = await newGuards({ configDir: brokenConfig });
-  await beforeCall(guards, 'shell', { command: 'find / -name x' });
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'git status' }), /pre-bash: did not answer/);
+  await assert.rejects(beforeCall(guards, 'read', { path: 'x.txt' }), /pre-read: did not answer/);
+  await assert.rejects(beforeCall(guards, 'write', { path: 'x.txt', content: 'x' }), /pre-edit-write: did not answer/);
+});
+
+test('a shell, edit or read guard run that throws refuses the call',async () => {
+  const guards = await newGuards();
+  const throwing = () => { throw new Error('boom'); };
+  const shellInput = { get command() { return throwing(); } };
+  const editInput = { get path() { return throwing(); }, content: 'x' };
+  const readInput = { get path() { return throwing(); } };
+  await assert.rejects(beforeCall(guards, 'shell', shellInput), /hook guard: internal error \(boom\), so the call was not run/);
+  await assert.rejects(beforeCall(guards, 'write', editInput), /hook guard: internal error \(boom\), so the call was not run/);
+  await assert.rejects(beforeCall(guards, 'read', readInput), /hook guard: internal error \(boom\), so the call was not run/);
+});
+
+test('failureOf refuses a timeout and a crash, and lets a missing node through', () => {
+  assert.match(core.failureOf('pre-bash.js', { status: -1, timedOut: true }), /pre-bash: did not answer \(timed out\)/);
+  assert.match(core.failureOf('pre-read.js', { status: 1 }), /did not answer \(exit 1\)/);
+  assert.equal(core.failureOf('pre-bash.js', { status: 0 }), null);
+  assert.equal(core.failureOf('pre-bash.js', { status: 2 }), null);
+  assert.equal(core.failureOf('pre-bash.js', { status: -1, spawnError: 'ENOENT' }), null);
 });
 
 test('shell create.before adds the values of env.json', async () => {
@@ -477,7 +531,7 @@ test('refusalOf and contextOf read what the guard scripts answer', () => {
 });
 
 test('a missing node turns the guards off visibly: one note in the system prompt, nothing blocked', async () => {
-  const missing = await core.runGuardScript(configDir, 'pre-bash.js', [], {}, { cwd: projectDir, nodeCommand: 'node-that-does-not-exist' });
+  const missing = await runGuardScript(configDir, 'pre-bash.js', [], {}, { cwd: projectDir, nodeCommand: 'node-that-does-not-exist' });
   assert.equal(missing.spawnError, 'ENOENT');
   assert.equal(missing.status, -1);
   // the same failure inside the plugin: nothing is blocked, and the system prompt says so
@@ -512,7 +566,7 @@ test('runGuardScript does not block the event loop and kills a child that outlas
   let ticks = 0;
   const timer = setInterval(() => { ticks += 1; }, 20);
   const started = Date.now();
-  const result = await core.runGuardScript(slowDir, 'slow.js', [], {}, { timeoutMs: 600 });
+  const result = await runGuardScript(slowDir, 'slow.js', [], {}, { timeoutMs: 600 });
   clearInterval(timer);
   assert.equal(result.status, -1);
   assert.equal(result.timedOut, true);

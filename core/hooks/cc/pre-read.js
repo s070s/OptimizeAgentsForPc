@@ -65,4 +65,4 @@ lib.main(HOOK, input => {
       if (foreignRootOf(value, directories)) stop(`${value} belongs to another agent client`, foreign.ownCopyHint());
     }
   }
-});
+}, { failClosed: true });

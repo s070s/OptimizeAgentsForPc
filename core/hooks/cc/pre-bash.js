@@ -372,6 +372,12 @@ function stop(rule, replacement) {
   lib.block(HOOK, blockCause ? `${blockCause}: ${rule}` : rule, replacement);
 }
 
+// Fail closed: a command the check cannot finish before the hook's time ends would otherwise be let through by the
+// client's own timeout. Called in the loops whose cost grows with the command.
+function stopWhenOutOfTime() {
+  if (lib.remainingMs() <= 0) stop('the command takes too long to check before the hook times out', 'split it into smaller commands');
+}
+
 // fd, eza and tokei may be missing on a fresh PC: say how to install them and what to use meanwhile.
 function withInstallHint(tool) {
   const executable = tool.split(' ')[0];
@@ -1192,6 +1198,7 @@ function checkSearchRoots(name, args, context) {
   const roots = searchRoots(name, args);
   if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
   for (const root of roots.length > 0 ? roots : ['.']) {
+    stopWhenOutOfTime();
     // bash makes /{tmp,x} into /tmp and /x without checking that they exist
     const alternatives = foreign.braceAlternatives(root);
     if (alternatives.truncated) stop('search root has too many {...} alternatives to check', 'name the folders to search');
@@ -1824,6 +1831,7 @@ function dotNetRunText(words) {
 function computedCalls(text, masked) {
   const calls = [];
   for (const match of masked.matchAll(COMPUTED_CALL)) {
+    stopWhenOutOfTime();
     const targetStart = match.index + match[0].length - match[3].length;
     let targetEnd;
     if (match[3] === '$') {
@@ -1843,6 +1851,7 @@ function computedCalls(text, masked) {
 function checkComputedCalls(text, masked, context) {
   if (context.confirmation) return;
   for (const call of computedCalls(text, masked)) {
+    stopWhenOutOfTime();
     const args = lex(call.argumentText, 'powershell').tokens.filter(token => token.type === 'word').map(token => token.value);
     const reason = computedCommandReason(call.target, args);
     if (reason) {
@@ -2314,6 +2323,7 @@ function checkForeignRoots(command, words, start, wrapped, context) {
   const candidates = [...command.redirectTargets, ...command.inputs, ...checkedWords, ...(joinedPath ? [joinedPath] : [])];
   const options = { dotNamesHidden: context.dialect === 'posix' };
   for (const candidate of candidates) {
+    stopWhenOutOfTime();
     if (foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options)) {
       refuseForeign(candidate);
     }
@@ -2348,7 +2358,8 @@ function recordDirectoryChange(command, context) {
   context.pathDirectories = [...new Set([startDirectory, directory].filter(Boolean))];
 }
 
-function analyzeCommand(command, runsAsScript, context, depth) {
+function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
+  stopWhenOutOfTime();
   const words = command.words.map(token => token.value);
   const wrapped = { text: null, dialect: null };
   const start = commandStart(words, wrapped, context.dialect);
@@ -2365,9 +2376,11 @@ function analyzeCommand(command, runsAsScript, context, depth) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
     if (name === '.' && context.dialect === 'powershell' && start + 1 < words.length) {
+      // fail closed: a long run of dots would recurse until the stack overflows
+      if (dotSources >= MAX_NESTING) stop(`the command chains more than ${MAX_NESTING} dot-source operators`, 'run the inner command directly');
       const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], inputs: [], heredocs: [],
         hereStrings: [] };
-      analyzeCommand(dotSourced, runsAsScript, context, depth);
+      analyzeCommand(dotSourced, runsAsScript, context, depth, dotSources + 1);
       return;
     }
     const args = words.slice(start + 1);
@@ -2616,6 +2629,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   // a posix ( ) subshell's TEMP=x or export ends with it: the variables as they were before each open (
   const subshellProfileVariables = [];
   commands.forEach((command, index) => {
+    stopWhenOutOfTime();
     if (command.before !== '&&' && followedCd) {
       context.cwd = null;
       followedCd = false;
@@ -2668,7 +2682,7 @@ function confirmationDecision(confirmation, mode) {
 lib.main(HOOK, input => {
   const command = lib.field(lib.field(input, 'tool_input'), 'command');
   if (typeof command !== 'string' || command.trim() === '') return;
-  if (command.length > MAX_COMMAND_BYTES) {
+  if (Buffer.byteLength(command, 'utf8') > MAX_COMMAND_BYTES) {
     lib.block(HOOK, `the command is over ${MAX_COMMAND_BYTES / 1024} KB, too large to check before the hook times out`,
       'split it into smaller commands');
   }
@@ -2690,4 +2704,4 @@ lib.main(HOOK, input => {
   if (!context.confirmation) return;
   const decision = confirmationDecision(context.confirmation, lib.field(input, 'permission_mode'));
   if (decision) lib.writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...decision } }));
-});
+}, { failClosed: true });
