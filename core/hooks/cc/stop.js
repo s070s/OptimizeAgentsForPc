@@ -14,9 +14,11 @@ const COMMIT_ADVICE = 'commit the task\'s files, or state in the report that you
 const ASK_BEFORE_COMMIT_ADVICE = 'ask me before committing the task\'s files, or state in the report that you are waiting for my answer; this check runs once';
 // Markdown and brackets that may follow the final '?' of a closing question.
 const TRAILING_MARKUP = /[\s*_)\]"'`>]+$/;
-// A list item ("- a", "1. a", "a)", "[ ] a"); its text is captured.
-const LIST_ITEM_LINE = /^\s*(?:[-*+]|\d+[.)]|[A-Za-z][.)]|\[[ xX]?\])\s+(.*)$/;
-// A list item offers an answer only when it is short and has no "x: y" explanation (a report's bullets do).
+// A numbered or lettered item ("1. a", "a)") or a checkbox ("[ ] a") offers an answer at any length.
+const NUMBERED_ITEM_LINE = /^\s*(?:\d+[.)]|[A-Za-z][.)]|\[[ xX]?\])\s+\S/;
+// A bullet ("- a", "* a", "+ a"); its text is captured.
+const BULLET_LINE = /^\s*[-*+]\s+(.*)$/;
+// A bullet offers an answer only when it is short and has no "x: y" explanation (a report's bullets do).
 const MAX_OPTION_TEXT_LENGTH = 40;
 // "(y/n)" on a line of its own.
 const YES_NO_LINE = /^\s*\(?(?:y\/n|yes\/no)\)?\s*$/i;
@@ -140,8 +142,9 @@ function isQuestionCall(block) {
 }
 
 function isOptionLine(line) {
-  const listItem = LIST_ITEM_LINE.exec(line);
-  if (listItem) return listItem[1].length <= MAX_OPTION_TEXT_LENGTH && !listItem[1].includes(':');
+  if (NUMBERED_ITEM_LINE.test(line)) return true;
+  const bullet = BULLET_LINE.exec(line);
+  if (bullet) return bullet[1].length <= MAX_OPTION_TEXT_LENGTH && !bullet[1].includes(':');
   const word = SINGLE_WORD_LINE.exec(line);
   if (word) return ANSWER_WORDS.has(word[1].toLowerCase());
   return YES_NO_LINE.test(line);

@@ -159,6 +159,7 @@ describeEachClient(ALL_CLIENTS, target => {
     ['a question with (y/n) on its own line', 'Should I commit these files? (y/n)', 0],
     ['a question with its options in brackets', 'Push now or later? (now/later)', 0],
     ['a question followed by a sign-off word', 'Should I also update the README?\n\nThanks', 2],
+    ['a question with numbered options that explain themselves', 'Which approach?\n1. Rewrite: cleaner but slower\n2. Patch: quick', 0],
   ];
   for (const [label, text, expected] of closingQuestionCases) {
     test(`closing text: ${label} plus uncommitted changes -> ${expected}`, () => {
