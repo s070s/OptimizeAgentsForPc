@@ -16,7 +16,7 @@ Turns a request into testable requirements in `.agents/project/REQUIREMENTS.md`,
 2. **Functional** - `| ID | Requirement | Source | Verification |`, IDs `FR-001`, `FR-002`, ...: one observable behaviour per row ("When X, the app shows Y").
 3. **Non-functional** - `| ID | Category | Requirement | Target | Verification |`, IDs `NFR-###`. Category: performance, security, reliability, scalability, maintainability, compatibility, observability, accessibility, usability. Target is measurable (number and unit, or a named standard such as WCAG 2.2 AA); no target yet → open question.
 4. **Business rules** - `| ID | Rule | Source | Verification |`, IDs `BR-###`: domain rules that must always hold.
-5. **Edge cases** - `| ID | Case | Expected behaviour | Guards | Verification |`, IDs `EC-###`; Guards names the FR it protects. Walk through: empty and missing input, limits (0, 1, max, max + 1), invalid input, duplicates, concurrency, dates and time zones, timeouts and offline, permissions, non-ASCII text and paths with spaces.
+5. **Edge cases** - `| ID | Case | Expected behaviour | Guards | Verification |`, IDs `EC-###`; Guards names the FR it protects. Walk through: empty, missing and null input, limits (0, 1, max, max + 1), invalid and hostile input, duplicates, interrupted and repeated actions, concurrency, dates, time zones and clock changes, slow, timeouts and offline, permissions, very large data, non-ASCII text and paths with spaces, upgrade from the previous version.
 6. **Assumptions** (`A-###`) and **Open questions** (`Q-###`: the question, why it matters, who answers).
 
 Verification methods: `unit_test`, `integration_test`, `e2e_test`, `benchmark`, `security_scan`, `source_inspection`, `manual_verification`.

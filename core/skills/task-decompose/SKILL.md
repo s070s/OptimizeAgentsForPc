@@ -35,4 +35,4 @@ A subtask that fails any of these is split again.
 ## Rules
 - Repeat the split for any subtask that a run shows is still too big; the method has no depth limit.
 - A brief never says "as discussed" or "see above": it carries the facts itself.
-- Record subtasks as task files when the project uses `.agents/project/tasks/` (IDs `<parent>-a`, `<parent>-b` or the next free IDs, `depends_on` set; import and check with `node {{agents:config-dir}}/scripts/tasks.mjs`, skill project-tasks); otherwise keep them in the plan.
+- Record subtasks as task files when the project uses `.agents/project/tasks/` (IDs `<parent>-a`, `<parent>-b` or the next free IDs; import and check with `node "{{agents:config-dir}}/scripts/tasks.mjs"`, skill project-tasks); otherwise keep them in the plan. The subtasks get a lower `order` than the parent and carry the parent's requirement IDs they implement as `{id, description}`; the parent gets `depends_on` = every subtask and becomes the integration step (step 7), so the resume point reaches it last.

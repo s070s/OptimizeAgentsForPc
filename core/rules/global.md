@@ -3,7 +3,7 @@
 ## Settings
 Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line such as `Settings: ci=github-actions flow=batch` wins.
 - `ci=off`: never add, edit or wait for CI workflows (GitHub Actions or any other); every check runs locally; a push is not followed by a CI watch. `ci=github-actions`: keep the project's workflows working; after a push, watch CI once (skill gated-ship).
-- `flow=per-task`: per task: implement → its scoped tests → review (`reviewer` agent; docs-only change → self-review of the diff) → fix what it found → commit → next task; the full suite once at the end. `flow=batch`: implement every task → each task's scoped tests → full suite → one `reviewer` pass over the whole diff → fix → commit.
+- `flow=per-task`: per task: implement → its scoped tests → review (`reviewer` agent; docs-only change → self-review of the diff) → fix what it found → commit → next task; the full suite as `tests` and `full_suite` say (by default once at the end). `flow=batch`: implement every task → each task's scoped tests → the full suite as `tests` and `full_suite` say → one `reviewer` pass over the whole diff → fix → commit.
 - `/workflow` (skill workflow) sets these two and the other ceremony levels (questions, plan, requirements, tasks, tests, when the full suite runs, test writing, review, when review runs, commit, push, docs, report) in `workflow.json` files; the `workflow:` line printed at session start is authoritative. `full_suite` and `review_at`, when not `auto`, replace where the flow runs the full suite and the review. For `ci` and `flow` the order is: the project's `.agents/project/workflow.json`, then the `Settings:` line, then the user file, then these defaults.
 
 ## Ask-first items and permission modes

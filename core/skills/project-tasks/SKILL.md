@@ -7,7 +7,7 @@ description: "Turn requirements into task files. Use to plan, start, finish, res
 
 One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.1); `TASKS.md` and the resume point are generated. The script owns the files and the tracking; you own the cut and the wording.
 
-`T` below = `node {{agents:config-dir}}/scripts/tasks.mjs`. Run it anywhere inside the repo.
+`T` below = `node "{{agents:config-dir}}/scripts/tasks.mjs"`. Run it anywhere inside the repo.
 
 ## Plan tasks
 1. Read `REQUIREMENTS.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, `STACK.md` and `config.json` in `.agents/project/`. No folder yet → skill project-init first.
@@ -21,6 +21,7 @@ One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.1); 
 - Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>`.
 - Done: after its commit, `T set <id> done --commit <sha>`.
 - Stuck: `T set <id> blocked --error "<what failed>" --note "<how to resume>"`; owner needed: `T set <id> blocked_owner --reason "<why only the owner>" --action "<what the owner does>" --resume "<when work resumes>"` (all three required unless the file has them).
+- Drop: `T set <id> done --note "dropped: <reason>"`; never delete a task once work started, never reuse its ID (`T coverage` counts a dropped task for nothing).
 - Status, git and timestamp fields change only through `set`. Content fields may be edited by hand; run `T build` afterwards.
 - `T check` before every commit that touches `.agents/project/`; it must print ok.
 - A project still in a handoffs folder: `T adopt <handoffs project folder>` copies it in (source untouched), then `T check`.

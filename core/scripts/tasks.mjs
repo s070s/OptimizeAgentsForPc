@@ -56,6 +56,12 @@ const USAGE = "usage: tasks.mjs init | git-mode | import | build | set | check |
 // Requirement IDs of REQUIREMENTS.md (skill project-requirements): functional, non-functional, business rule, edge case.
 const REQUIREMENTS_FILE = "REQUIREMENTS.md";
 const REQUIREMENT_ID = /^(FR|NFR|BR|EC)-\d+$/;
+// The mark of a task-local requirement ID (FR-L001): a plain-text requirement of one task, not a REQUIREMENTS.md row.
+const LOCAL_ID_MARK = "L";
+// A REQUIREMENTS.md table row: its first cell (an ID, optionally bold) and whether a later cell starts with "dropped:".
+const REQUIREMENT_ROW = /^\|\s*\**([A-Z]+-\d+)\**\s*\|/;
+const DROPPED_CELL = /\|\s*dropped:/i;
+const DROPPED_NOTE = /^\s*dropped:/i;
 const REQUIREMENT_ID_IN_TEXT = /\b(?:FR|NFR|BR|EC)-\d+\b/g;
 
 // ---------- small helpers ----------
@@ -117,6 +123,12 @@ function byOrder(left, right) {
 
 function numberedIds(prefix, count) {
   return Array.from({ length: count }, (_, index) => `${prefix}-${String(index + 1).padStart(3, "0")}`);
+}
+
+// IDs for requirements a row gives as plain text: task-local (FR-L001), so `coverage` never takes them for the
+// project's REQUIREMENTS.md IDs (FR-001).
+function localIds(prefix, count) {
+  return Array.from({ length: count }, (_, index) => `${prefix}-${LOCAL_ID_MARK}${String(index + 1).padStart(3, "0")}`);
 }
 
 function isSafeId(id) {
@@ -264,7 +276,7 @@ function loadTaskEntries(tasksDir) {
 
 // ---------- import: compact row -> full template task ----------
 
-// A requirement is a plain text (numbered FR-001, FR-002, ... in the task) or {id, description},
+// A requirement is a plain text (numbered FR-L001, FR-L002, ... in the task) or {id, description},
 // so a task can keep the IDs of the project's REQUIREMENTS.md.
 function requirementItem(item, fallbackId) {
   if (item && typeof item === "object") return { id: item.id ?? fallbackId, description: item.description };
@@ -274,16 +286,16 @@ function requirementItem(item, fallbackId) {
 function buildRequirements(row) {
   const functionalItems = asList(row.fr);
   const functionalSource = functionalItems.length > 0 ? functionalItems : [row.objective];
-  const functionalFallbackIds = numberedIds("FR", functionalSource.length);
+  const functionalFallbackIds = localIds("FR", functionalSource.length);
   const functional = functionalSource.map((item, index) => requirementItem(item, functionalFallbackIds[index]));
   const nonFunctional = asList(row.nfr).map((item, index) => ({
-    id: item.id ?? numberedIds("NFR", index + 1)[index],
+    id: item.id ?? localIds("NFR", index + 1)[index],
     category: item.category,
     description: item.description,
     target: item.target ?? null,
     verification_method: item.verification_method,
   }));
-  const businessRules = asList(row.br).map((item, index) => requirementItem(item, numberedIds("BR", index + 1)[index]));
+  const businessRules = asList(row.br).map((item, index) => requirementItem(item, localIds("BR", index + 1)[index]));
   return {
     functionalIds: functional.map((item) => item.id),
     requirements: { functional, non_functional: nonFunctional, business_rules: businessRules },
@@ -807,9 +819,9 @@ function commandCheck(paths) {
 function requirementIdsOf(markdown) {
   const ids = new Set();
   for (const line of markdown.split(/\r?\n/)) {
-    const firstCell = line.match(/^\|\s*([A-Z]+-\d+)\s*\|/);
+    const firstCell = line.match(REQUIREMENT_ROW);
     if (!firstCell || !REQUIREMENT_ID.test(firstCell[1])) continue;
-    if (/\bdropped:/i.test(line)) continue;
+    if (DROPPED_CELL.test(line)) continue;
     ids.add(firstCell[1]);
   }
   return ids;
@@ -841,6 +853,8 @@ function commandCoverage(paths) {
   const covered = new Set();
   const problems = [];
   for (const entry of entries) {
+    // A dropped task (`set <id> done --note "dropped: <reason>"`) covers nothing.
+    if (DROPPED_NOTE.test(entry.data.tracking?.execution_history?.resume_note ?? "")) continue;
     for (const id of referencedIdsOf(entry.data)) {
       covered.add(id);
       if (!required.has(id)) problems.push(`tasks/${entry.file}: names ${id}, which ${REQUIREMENTS_FILE} does not list (or lists as dropped)`);

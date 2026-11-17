@@ -289,3 +289,135 @@ test('extra words and flags that do not apply are usage errors', withSandbox(({ 
   assert.equal(run('line', '--json').status, 2);
   assert.equal(fs.existsSync(userFile), false);
 }));
+
+const TDD_WITHOUT_TESTS = /tests=tdd needs test_writing=on/;
+
+test('set and preset refuse tests=tdd together with test_writing=off and write nothing', withSandbox(({ run, userFile, projectFile }) => {
+  const direct = run('set', 'tests=tdd', 'test_writing=off');
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr, TDD_WITHOUT_TESTS);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
+  const before = fs.readFileSync(projectFile, 'utf8');
+  const merged = run('set', 'tests=tdd');
+  assert.equal(merged.status, 1, 'the project file turns test writing off, the user file asks for tdd');
+  assert.match(merged.stderr, TDD_WITHOUT_TESTS);
+  const preset = run('preset', 'strict');
+  assert.equal(preset.status, 1);
+  assert.match(preset.stderr, TDD_WITHOUT_TESTS);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(fs.readFileSync(projectFile, 'utf8'), before);
+}));
+
+test('over an existing user file the refusal leaves it unchanged and a preset that fixes the pair passes', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'test_writing=off').status, 0);
+  const before = fs.readFileSync(userFile, 'utf8');
+  assert.equal(run('set', 'tests=tdd').status, 1);
+  assert.equal(fs.readFileSync(userFile, 'utf8'), before);
+  assert.equal(run('preset', 'strict').status, 0, 'the strict preset states test_writing=on itself');
+  assert.equal(effective(run).test_writing, 'on');
+}));
+
+test('a set of other keys is not refused for an existing tdd and test_writing=off pair', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{"tests":"tdd","test_writing":"off"}\n');
+  assert.equal(run('set', 'commit=ask').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'tdd', test_writing: 'off', commit: 'ask' });
+}));
+
+test('line names a whole settings file it could not read under ignored', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{ broken\n');
+  const result = run('line');
+  assert.equal(result.status, 0);
+  assert.ok(result.stdout.endsWith(' (ignored: user file: whole file (not valid JSON))\n'), result.stdout);
+}));
+
+test('line names ignored settings per file and keeps the stderr warning', withSandbox(({ run, userFile, projectFile }) => {
+  fs.writeFileSync(userFile, '{"tests":"bogus","mood":"x","docs":"off"}\n');
+  fs.mkdirSync(path.dirname(projectFile), { recursive: true });
+  fs.writeFileSync(projectFile, '{"review":"maybe"}\n');
+  const result = run('line');
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /ignoring tests/);
+  assert.ok(result.stdout.endsWith(' (ignored: user file: tests, mood; project file: review)\n'), result.stdout);
+}));
+
+test('values lists every key with its allowed values and default, then every preset', withSandbox(({ run }) => {
+  const result = run('values');
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.stdout.trim().split('\n');
+  assert.equal(lines.length, 16 + 4);
+  assert.equal(lines[0], 'clarify: off|blockers|normal|thorough (default normal)');
+  assert.ok(lines.includes('flow: per-task|batch (default per-task)'));
+  assert.ok(lines.some((line) => line.startsWith('preset prototype: clarify=off plan=off ') && line.endsWith(' report=brief')));
+  assert.equal(run('values', 'extra').status, 2);
+  assert.equal(run('values', '--json').status, 2);
+}));
+
+test('line marks ci and flow from the user file with (user), not from the project file', withSandbox(({ run }) => {
+  assert.equal(run('set', 'flow=batch', 'ci=github-actions').status, 0);
+  assert.equal(run('set', 'ci=off', '--project').status, 0);
+  const line = run('line').stdout;
+  assert.ok(line.includes(' flow=batch(user)'), line);
+  assert.ok(line.includes(' ci=off'), line);
+  assert.equal(line.includes('ci=off(user)'), false);
+  assert.ok(line.endsWith(' (project overrides: ci)\n'));
+}));
+
+test('a lock file makes set fail with a clear message and write nothing', withSandbox(({ run, userFile }) => {
+  const lockFile = `${userFile}.lock`;
+  fs.writeFileSync(lockFile, '');
+  const result = run('set', 'docs=off');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /settings file is locked/);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(fs.existsSync(lockFile), true, 'a lock the script did not create stays');
+  fs.rmSync(lockFile);
+  assert.equal(run('set', 'docs=off').status, 0);
+  assert.equal(fs.existsSync(lockFile), false, 'its own lock is removed');
+}));
+
+test('a --root that does not exist is refused and not created', withSandbox(({ configDir, sandboxDir }) => {
+  const missing = path.join(sandboxDir, 'nowhere');
+  const result = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--project', '--config-dir', configDir, '--root', missing], { encoding: 'utf8', cwd: sandboxDir });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no such folder: /);
+  assert.equal(fs.existsSync(missing), false);
+}));
+
+test('set refuses a key given twice and accepts upper-case keys and values', withSandbox(({ run, userFile }) => {
+  const twice = run('set', 'docs=off', 'docs=on');
+  assert.equal(twice.status, 1);
+  assert.match(twice.stderr, /key "docs" given twice/);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(run('set', 'Tests=TDD', 'DOCS=Off').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'tdd', docs: 'off' });
+}));
+
+test('a file with a BOM and CRLF line ends is read', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '﻿{\r\n  "docs": "off",\r\n  "push": "never"\r\n}\r\n');
+  const result = run('show', '--json');
+  assert.equal(result.stderr, '');
+  const parsed = JSON.parse(result.stdout);
+  assert.deepEqual(parsed.docs, { value: 'off', source: 'user' });
+  assert.deepEqual(parsed.push, { value: 'never', source: 'user' });
+}));
+
+test('object and number values are ignored with a warning', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{"tests":{"a":1},"docs":5,"push":"never"}\n');
+  const result = run('show', '--json');
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /ignoring tests/);
+  assert.match(result.stderr, /ignoring docs/);
+  const parsed = JSON.parse(result.stdout);
+  assert.deepEqual(parsed.tests, { value: 'scoped', source: 'default' });
+  assert.deepEqual(parsed.docs, { value: 'on', source: 'default' });
+  assert.deepEqual(parsed.push, { value: 'never', source: 'user' });
+}));
+
+test('a "__proto__" entry in the file survives a set round trip', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{"__proto__":"x","docs":"off"}\n');
+  assert.equal(run('set', 'tests=tdd').status, 0);
+  const written = fs.readFileSync(userFile, 'utf8');
+  assert.ok(written.includes('"__proto__": "x"'), written);
+  assert.equal(Object.hasOwn(JSON.parse(written), '__proto__'), true);
+}));

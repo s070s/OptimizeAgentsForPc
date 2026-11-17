@@ -4,11 +4,14 @@
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs set key=value [key=value ...] [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs reset [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs line
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs values
 // Common options: --config-dir <dir> (else env AGENTS_CONFIG_DIR) holds the user file workflow.json; --project selects the
-// project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>).
+// project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>, which must exist).
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
-// lists ci and flow only when a file sets them, so a project instruction-file `Settings:` line beats a default.
-// Exit: 0 ok, 1 invalid key/value, unreadable state or no project root, 2 usage.
+// lists ci and flow only when a file sets them (marked "(user)" when the user file does), so a project instruction-file
+// `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
+// with its allowed values and every preset. `set` and `preset` refuse tests=tdd together with test_writing=off.
+// Exit: 0 ok, 1 invalid key/value, unreadable state, locked or unwritable file, or no project root, 2 usage.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,12 +21,19 @@ const FAILED_EXIT_CODE = 1;
 const USAGE_EXIT_CODE = 2;
 const RENAME_ATTEMPTS = 5;
 const RENAME_RETRY_DELAY_MS = 50;
-const RENAME_RETRY_CODES = ['EPERM', 'EBUSY'];
+const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
+const LOCK_ATTEMPTS = 5;
+const LOCK_RETRY_DELAY_MS = 50;
 const GIT_TIMEOUT_MS = 30000;
+// `line` runs at every session start: a stalled git must not hold the session back.
+const LINE_GIT_TIMEOUT_MS = 3000;
+// What `line` lists under "ignored" when a whole settings file is skipped.
+const WHOLE_FILE_INVALID_JSON = 'whole file (not valid JSON)';
+const WHOLE_FILE_NOT_OBJECT = 'whole file (not a JSON object)';
 const SETTINGS_FILE_NAME = 'workflow.json';
 const PROJECT_SETTINGS_SUBPATH = path.join('.agents', 'project', SETTINGS_FILE_NAME);
 const USAGE_TEXT = 'usage: node workflow.mjs show [--json] | preset <name> [--project] | set key=value ... [--project] '
-  + '| reset [--project] | line   (options: --config-dir <dir>, --root <dir>)';
+  + '| reset [--project] | line | values   (options: --config-dir <dir>, --root <dir>)';
 
 const ALLOWED_VALUES = {
   clarify: ['off', 'blockers', 'normal', 'thorough'],
@@ -72,7 +82,7 @@ const PRESETS = {
   },
 };
 // Flags each command accepts besides --config-dir and --root.
-const COMMAND_FLAGS = { show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [] };
+const COMMAND_FLAGS = { show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [], values: [] };
 
 class UsageError extends Error {}
 class FailedError extends Error {}
@@ -125,41 +135,58 @@ function userFilePath(parsed) {
   return path.join(expanded, SETTINGS_FILE_NAME);
 }
 
-function projectRoot(parsed) {
-  if (parsed.root) return path.resolve(parsed.root);
-  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
-  if (result.status !== 0) return null;
-  return path.resolve(result.stdout.trim());
-}
-
-function projectFilePath(parsed, required) {
-  const root = projectRoot(parsed);
-  if (!root) {
-    if (required) throw new FailedError('no project root: run inside a git repository or pass --root <dir>');
-    return null;
+// Returns { root, problem }: root is null outside a git repository (problem null) or when git itself failed (problem
+// names why). An explicit --root must be an existing folder; this script never creates the project folder.
+function findProjectRoot(parsed, gitTimeoutMs) {
+  if (parsed.root) {
+    const rootPath = path.resolve(parsed.root);
+    if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) throw new FailedError(`no such folder: ${parsed.root}`);
+    return { root: rootPath, problem: null };
   }
-  return path.join(root, PROJECT_SETTINGS_SUBPATH);
+  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: gitTimeoutMs });
+  if (result.error) {
+    const problem = { ENOENT: 'git not found', ETIMEDOUT: 'git timed out' }[result.error.code] ?? `git failed (${result.error.code})`;
+    return { root: null, problem };
+  }
+  if (result.status !== 0) return { root: null, problem: null };
+  return { root: path.resolve(result.stdout.trim()), problem: null };
 }
 
-// Reads one settings file; keeps only valid pairs and warns on stderr about the rest. Missing file = empty.
-function readSettingsFile(filePath) {
+// Returns { filePath, problem }; filePath is null when there is no project root (an error when `required`).
+function projectFileLookup(parsed, required, gitTimeoutMs = GIT_TIMEOUT_MS) {
+  const { root, problem } = findProjectRoot(parsed, gitTimeoutMs);
+  if (!root && required) {
+    const reason = problem ?? 'run inside a git repository';
+    throw new FailedError(`no project root: ${reason} or pass --root <dir>`);
+  }
+  return { filePath: root ? path.join(root, PROJECT_SETTINGS_SUBPATH) : null, problem };
+}
+
+// Reads one settings file; keeps only valid pairs and warns on stderr about the rest (unless quiet), adding the keys it
+// ignored to ignoredKeys. Missing file = empty.
+function readSettingsFile(filePath, { ignoredKeys = [], quiet = false } = {}) {
+  const warn = (text) => { if (!quiet) process.stderr.write(text); };
   if (!filePath || !fs.existsSync(filePath)) return {};
   let data;
   try {
     data = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
-    process.stderr.write(`workflow: ignoring unreadable ${filePath} (${error.message})\n`);
+    warn(`workflow: ignoring unreadable ${filePath} (${error.message})\n`);
+    ignoredKeys.push(WHOLE_FILE_INVALID_JSON);
     return {};
   }
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
-    process.stderr.write(`workflow: ignoring ${filePath} (not a JSON object)\n`);
+    warn(`workflow: ignoring ${filePath} (not a JSON object)\n`);
+    ignoredKeys.push(WHOLE_FILE_NOT_OBJECT);
     return {};
   }
   const valid = {};
   for (const [key, value] of Object.entries(data)) {
     const problem = pairProblem(key, value);
-    if (problem) process.stderr.write(`workflow: ignoring ${key} in ${filePath} (${problem})\n`);
-    else valid[key] = value;
+    if (problem) {
+      warn(`workflow: ignoring ${key} in ${filePath} (${problem})\n`);
+      ignoredKeys.push(key);
+    } else valid[key] = value;
   }
   return valid;
 }
@@ -197,13 +224,17 @@ function renameWithRetry(fromPath, toPath) {
   }
 }
 
+// Plain assignment of a "__proto__" key would change the prototype and drop the entry; define it as an own property.
+function setOwnProperty(target, key, value) {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 // Temp file in the same folder, then rename, so a reader never sees half a file. Known keys first in key order,
 // then any other entries unchanged.
 function writeSettingsFile(filePath, settings) {
   const ordered = {};
-  for (const key of KEYS) if (Object.hasOwn(settings, key)) ordered[key] = settings[key];
-  for (const [key, value] of Object.entries(settings)) if (!Object.hasOwn(ordered, key)) ordered[key] = value;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  for (const key of KEYS) if (Object.hasOwn(settings, key)) setOwnProperty(ordered, key, settings[key]);
+  for (const [key, value] of Object.entries(settings)) if (!Object.hasOwn(ordered, key)) setOwnProperty(ordered, key, value);
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temporaryPath, `${JSON.stringify(ordered, null, 2)}\n`, 'utf8');
@@ -214,9 +245,8 @@ function writeSettingsFile(filePath, settings) {
   }
 }
 
-function effectiveSettings(parsed) {
-  const user = readSettingsFile(userFilePath(parsed));
-  const project = readSettingsFile(projectFilePath(parsed, false));
+// defaults <- user layer <- project layer, with the layer each value came from.
+function mergeLayers(user, project) {
   const values = {};
   const sources = {};
   for (const key of KEYS) {
@@ -227,15 +257,80 @@ function effectiveSettings(parsed) {
   return { values, sources };
 }
 
+// Also returns the ignored keys per file (labelled "user file" / "project file") and why the project file was not
+// looked up (git trouble), for `line`.
+function effectiveSettings(parsed, gitTimeoutMs = GIT_TIMEOUT_MS) {
+  const ignoredUser = [];
+  const ignoredProject = [];
+  const user = readSettingsFile(userFilePath(parsed), { ignoredKeys: ignoredUser });
+  const projectLookup = projectFileLookup(parsed, false, gitTimeoutMs);
+  const project = readSettingsFile(projectLookup.filePath, { ignoredKeys: ignoredProject });
+  const ignored = [['user file', ignoredUser], ['project file', ignoredProject]].filter(([, keys]) => keys.length > 0);
+  return { ...mergeLayers(user, project), ignored, projectProblem: projectLookup.problem };
+}
+
 // The file a write goes to: the project file with --project, else the user file.
 function targetFilePath(parsed) {
-  return parsed.project ? projectFilePath(parsed, true) : userFilePath(parsed);
+  return parsed.project ? projectFileLookup(parsed, true).filePath : userFilePath(parsed);
+}
+
+// Refuses a write of tests or test_writing whose merged result would be tests=tdd with test_writing=off: tdd needs
+// tests to be written. A write of other keys is never refused for a pair it does not touch.
+function checkCombination(parsed, changes) {
+  if (!Object.hasOwn(changes, 'tests') && !Object.hasOwn(changes, 'test_writing')) return;
+  const quiet = { quiet: true };
+  let user = readSettingsFile(userFilePath(parsed), quiet);
+  let project = readSettingsFile(projectFileLookup(parsed, parsed.project).filePath, quiet);
+  if (parsed.project) project = { ...project, ...changes };
+  else user = { ...user, ...changes };
+  const { values } = mergeLayers(user, project);
+  if (values.tests === 'tdd' && values.test_writing === 'off') {
+    throw new FailedError('refused: tests=tdd needs test_writing=on (the merged settings would have tests=tdd and test_writing=off); nothing written');
+  }
+}
+
+// Exclusive lock file next to the settings file, so two concurrent writes cannot lose each other's change.
+function acquireLock(lockPath) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.closeSync(fs.openSync(lockPath, 'wx'));
+      return;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (attempt >= LOCK_ATTEMPTS) throw new FailedError(`settings file is locked (${lockPath}); remove it if no workflow command is running`);
+      sleepMilliseconds(LOCK_RETRY_DELAY_MS);
+    }
+  }
+}
+
+// Runs a file operation; a filesystem error (permission, full disk, ...) becomes one line without a stack.
+function failureOnFileError(filePath, operation) {
+  try {
+    return operation();
+  } catch (error) {
+    if (error instanceof FailedError) throw error;
+    const firstLine = String(error.message).split('\n')[0];
+    throw new FailedError(`cannot write ${filePath} (${error.code ?? firstLine})`);
+  }
 }
 
 function applyChanges(parsed, changes) {
   const filePath = targetFilePath(parsed);
-  writeSettingsFile(filePath, { ...readSettingsFileStrict(filePath), ...changes });
-  return filePath;
+  checkCombination(parsed, changes);
+  return failureOnFileError(filePath, () => {
+    // A symlinked settings file keeps its link: the rename goes to the real file.
+    const isLink = fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink();
+    const realPath = isLink ? fs.realpathSync(filePath) : filePath;
+    fs.mkdirSync(path.dirname(realPath), { recursive: true });
+    const lockPath = `${realPath}.lock`;
+    acquireLock(lockPath);
+    try {
+      writeSettingsFile(realPath, { ...readSettingsFileStrict(realPath), ...changes });
+    } finally {
+      fs.rmSync(lockPath, { force: true });
+    }
+    return filePath;
+  });
 }
 
 function showCommand(parsed) {
@@ -251,14 +346,29 @@ function showCommand(parsed) {
 
 function lineCommand(parsed) {
   checkCommandShape(parsed, 1);
-  const { values, sources } = effectiveSettings(parsed);
+  const { values, sources, ignored, projectProblem } = effectiveSettings(parsed, LINE_GIT_TIMEOUT_MS);
   // ci and flow appear only when a file sets them: a default must not beat the project's own instruction-file
-  // Settings line, and a hook can tell by their absence.
+  // Settings line, and a hook can tell by their absence. From the user file they carry "(user)": the project's own
+  // Settings line may still override those.
   const shownKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) || sources[key] !== 'default');
-  const pairs = shownKeys.map((key) => `${key}=${values[key]}`).join(' ');
+  const pairText = (key) => {
+    const userMarker = PROJECT_ONLY_KEYS.includes(key) && sources[key] === 'user' ? '(user)' : '';
+    return `${key}=${values[key]}${userMarker}`;
+  };
   const overridden = KEYS.filter((key) => sources[key] === 'project');
-  const suffix = overridden.length > 0 ? ` (project overrides: ${overridden.join(', ')})` : '';
-  return `workflow: ${pairs}${suffix}\n`;
+  let suffix = overridden.length > 0 ? ` (project overrides: ${overridden.join(', ')})` : '';
+  if (ignored.length > 0) suffix += ` (ignored: ${ignored.map(([label, keys]) => `${label}: ${keys.join(', ')}`).join('; ')})`;
+  if (projectProblem) suffix += ` (project file not read: ${projectProblem})`;
+  return `workflow: ${shownKeys.map(pairText).join(' ')}${suffix}\n`;
+}
+
+function valuesCommand(parsed) {
+  checkCommandShape(parsed, 1);
+  const keyLines = KEYS.map((key) => `${key}: ${ALLOWED_VALUES[key].join('|')} (default ${DEFAULTS[key]})`);
+  const presetLines = Object.entries(PRESETS).map(([name, preset]) => {
+    return `preset ${name}: ${Object.entries(preset).map(([key, value]) => `${key}=${value}`).join(' ')}`;
+  });
+  return `${[...keyLines, ...presetLines].join('\n')}\n`;
 }
 
 function presetCommand(parsed) {
@@ -278,11 +388,14 @@ function setCommand(parsed) {
   if (pairs.length === 0) throw new UsageError('set needs at least one key=value');
   const changes = {};
   const problems = [];
-  for (const pair of pairs) {
+  for (const rawPair of pairs) {
+    // Keys and values are case-insensitive: "Tests=TDD" means tests=tdd.
+    const pair = rawPair.toLowerCase();
     const separatorIndex = pair.indexOf('=');
     const [key, value] = separatorIndex < 0 ? [pair, ''] : [pair.slice(0, separatorIndex), pair.slice(separatorIndex + 1)];
     const problem = separatorIndex < 0 ? `"${pair}" is not key=value` : pairProblem(key, value);
     if (problem) problems.push(problem);
+    else if (Object.hasOwn(changes, key)) problems.push(`key "${key}" given twice`);
     else changes[key] = value;
   }
   if (problems.length > 0) throw new FailedError(`${problems.join('; ')}. Allowed: ${allowedListText()}`);
@@ -294,11 +407,11 @@ function resetCommand(parsed) {
   checkCommandShape(parsed, 1);
   const filePath = targetFilePath(parsed);
   const existed = fs.existsSync(filePath);
-  fs.rmSync(filePath, { force: true });
+  failureOnFileError(filePath, () => fs.rmSync(filePath, { force: true }));
   return existed ? `removed ${filePath}\n` : `nothing to reset (${filePath} does not exist)\n`;
 }
 
-const COMMANDS = { show: showCommand, preset: presetCommand, set: setCommand, reset: resetCommand, line: lineCommand };
+const COMMANDS = { show: showCommand, preset: presetCommand, set: setCommand, reset: resetCommand, line: lineCommand, values: valuesCommand };
 
 function main() {
   try {

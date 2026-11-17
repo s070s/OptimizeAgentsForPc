@@ -493,7 +493,7 @@ test("import keeps requirement IDs from REQUIREMENTS.md and check rejects duplic
     assert.equal(run(root, "import", "--root", root, writeRows(dir, rows)).code, 0);
     const filePath = projectFile(root, "tasks", "DM-001.json");
     const task = readJsonFile(filePath);
-    assert.deepEqual(task.requirements.functional.map((item) => item.id), ["FR-007", "FR-002"]);
+    assert.deepEqual(task.requirements.functional.map((item) => item.id), ["FR-007", "FR-L002"]);
     assert.deepEqual(task.acceptance_criteria[0].requirement_ids, ["FR-007", "BR-003"]);
     const checked = run(root, "check", "--root", root);
     assert.equal(checked.code, 0, checked.out);
@@ -510,7 +510,7 @@ const COVERAGE_REQUIREMENTS = [
   "| ID | Requirement | Source | Verification |",
   "|---|---|---|---|",
   "| FR-001 | Shows the list. | owner | unit_test |",
-  "| FR-002 | Sorts the list. | owner | unit_test |",
+  "| **FR-002** | Sorts the list (never dropped: kept stable). | owner | unit_test |",
   "| FR-003 | Exports the list. | owner | dropped: not needed |",
   "| ID | Category | Requirement | Target | Verification |",
   "| NFR-001 | performance | Renders fast. | <= 200 ms | benchmark |",
@@ -567,6 +567,33 @@ test("coverage passes when every live requirement is named by a task, and lists 
     const unknown = run(root, "coverage", "--root", root);
     assert.equal(unknown.code, 1);
     assert.match(unknown.out, /DM-002\.json: names FR-003, which REQUIREMENTS\.md does not list \(or lists as dropped\)/);
+  });
+});
+
+test("coverage does not count task-local IDs of plain-text requirements or dropped tasks", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    fs.writeFileSync(projectFile(root, "REQUIREMENTS.md"), COVERAGE_REQUIREMENTS);
+    const rows = [
+      { id: "DM-001", title: "Tooling", objective: "Set up the tools." },
+      { id: "DM-002", title: "Plain text", objective: "x", fr: ["Shows the list.", "Sorts the list."] },
+      {
+        id: "DM-003",
+        title: "Dropped",
+        objective: "x",
+        fr: [{ id: "FR-001", description: "Shows the list." }, { id: "FR-002", description: "Sorts the list." }],
+        nfr: [{ id: "NFR-001", category: "performance", description: "Renders fast.", target: "<= 200 ms", verification_method: "benchmark" }],
+        ac: [{ description: "An empty list shows a hint (EC-001).", verification_method: "unit_test", requirement_ids: ["FR-001"] }],
+      },
+    ];
+    assert.equal(run(root, "import", "--root", root, writeRows(dir, rows)).code, 0);
+    assert.deepEqual(readJsonFile(projectFile(root, "tasks", "DM-001.json")).requirements.functional.map((item) => item.id), ["FR-L001"]);
+    const beforeDrop = run(root, "coverage", "--root", root);
+    assert.equal(beforeDrop.code, 0, beforeDrop.out);
+    assert.equal(run(root, "set", "--root", root, "DM-003", "done", "--note", "dropped: replaced by DM-004").code, 0);
+    const afterDrop = run(root, "coverage", "--root", root);
+    assert.equal(afterDrop.code, 1);
+    for (const id of ["FR-001", "FR-002", "NFR-001"]) assert.match(afterDrop.out, new RegExp(`${id}: no task covers it`));
   });
 });
 

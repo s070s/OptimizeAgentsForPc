@@ -9,11 +9,11 @@ Changes structure only: every observable behaviour, output, error and public int
 
 ## 1. Safety net first
 - Run the tests that cover the code (the changed modules and what depends on them) and record the result. Code with no tests around it → write characterization tests in the project's existing test setup first (they pin today's behaviour, bugs included); no test setup at all → adding one is ask-first.
-- Commit or note the clean starting point; refactor on a clean tree only.
+- Start from a clean tree (commit first, as the workflow line's `commit` allows, or note the starting commit).
 
 ## 2. Find the problems with tools, not by eye
-- Duplication: `ast-grep` patterns for repeated shapes, `rg -c` for repeated literals and calls, the stack's duplicate detector if the project has one configured.
-- Size and complexity: `tokei` per file, the stack's linter complexity rules; long functions, deep nesting (more than 2 levels), long parameter lists.
+- Duplication: `ast-grep` patterns for repeated shapes, `rg -c` for repeated literals and calls, and the stack's analyzers (skill code-health).
+- Size and complexity: `tokei` per file, the linter's complexity rules; long functions, deep nesting (more than 2 levels), long parameter lists.
 - Responsibility: a file or function whose description needs "and" (parses and validates and saves), a module imported for one small part, a change that always touches the same set of files together, global state shared across modules.
 - List each finding with `path:line` and the smell before changing anything.
 
@@ -25,7 +25,7 @@ Changes structure only: every observable behaviour, output, error and public int
 - Keep the project's existing structure, naming and idioms; follow its conventions for where new modules go.
 
 ## 4. Change in small steps
-One mechanical move per step: extract function, extract module, move, rename (every reference updated with `rg -F` or ast-grep, docs included), replace duplicate with call, inline, introduce parameter object, split file. After each step: build and the covering tests green, then commit (one refactor kind per commit, message says "refactor:" in the repo's style). A failing step is undone, not patched forward.
+One mechanical move per step: extract function, extract module, move, rename (every reference updated with `rg -F` or ast-grep, docs included), replace duplicate with call, inline, introduce parameter object, split file. After each step: build and the covering tests green, then commit as the workflow line's `commit` allows (one refactor kind per commit, message in the repo's style). A failing step is undone, not patched forward.
 
 ## 5. Finish
 - Diff review: no behaviour change (same outputs, errors, logs, public signatures), no dead code left, no new dependency, no unrelated reformatting.

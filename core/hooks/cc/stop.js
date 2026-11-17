@@ -7,6 +7,10 @@ const path = require('path');
 const HOOK = 'stop';
 const lib = require('./boot').loadLib(HOOK, 'note');
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+// workflow.mjs is a quick local read; a stall must not hold up the stop
+const WORKFLOW_TIMEOUT_MS = 3000;
+const COMMIT_ADVICE = 'commit the task\'s files, or state in the report that you are waiting for my answer; this check runs once';
+const ASK_BEFORE_COMMIT_ADVICE = 'ask me before committing the task\'s files, or state in the report that you are waiting for my answer; this check runs once';
 // Markdown and brackets that may follow the final '?' of a closing question.
 const TRAILING_MARKUP = /[\s*_)\]"'`>]+$/;
 // ASCII, Greek (U+037E) and fullwidth (U+FF1F) question marks, as code points so the file stays plain ASCII.
@@ -118,6 +122,22 @@ function hasChangesSinceSnapshot(cwd, root, sessionId) {
   return Object.keys(current).some(changedPath => before[changedPath] !== current[changedPath]);
 }
 
+// The effective workflow `commit` value (scripts/workflow.mjs show --json, project file read from cwd); null when the
+// script is missing or fails, so the hook then behaves as if commit=auto.
+function workflowCommitValue(cwd) {
+  const configDir = lib.configDir();
+  const script = path.join(configDir, 'scripts', 'workflow.mjs');
+  if (!fs.existsSync(script) || !fs.existsSync(cwd)) return null;
+  const result = lib.run(process.execPath, [script, 'show', '--json', '--config-dir', configDir], { cwd, timeout: WORKFLOW_TIMEOUT_MS });
+  if (result.status !== 0) return null;
+  try {
+    const value = JSON.parse(result.stdout).commit.value;
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 lib.main(HOOK, input => {
   if (lib.field(input, 'stop_hook_active') === true) return;
   const cwdField = lib.field(input, 'cwd');
@@ -132,8 +152,10 @@ lib.main(HOOK, input => {
   }
 
   // a closing question waits for the user: wip and uncommitted files are expected then, attribution is not
-  if (!waitingForAnswer && hasChangesSinceSnapshot(cwd, topLevel.stdout.trim(), sessionId)) {
-    lib.block(HOOK, 'uncommitted changes', 'commit the task\'s files, or state in the report that you are waiting for my answer; this check runs once');
+  // workflow commit=off: the user commits themselves, so uncommitted files are expected; commit=ask: the agent asks first
+  const commitSetting = waitingForAnswer ? null : workflowCommitValue(cwd);
+  if (!waitingForAnswer && commitSetting !== 'off' && hasChangesSinceSnapshot(cwd, topLevel.stdout.trim(), sessionId)) {
+    lib.block(HOOK, 'uncommitted changes', commitSetting === 'ask' ? ASK_BEFORE_COMMIT_ADVICE : COMMIT_ADVICE);
   }
 
   const startFile = lib.startFilePath(sessionId);

@@ -45,6 +45,12 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /^workflow: .*\breview=strict\b.*\(project overrides: review\)$/m);
   });
 
+  test('session-start shows ignored project settings in the workflow line', () => {
+    const result = runSessionStart({ '.agents/project/workflow.json': JSON.stringify({ review: 'strict', mood: 'x' }) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^workflow: .*\(project overrides: review\) \(ignored: project file: mood\)$/m);
+  });
+
   test('session-start still prints the workflow line, without overrides, when the project settings file is broken', () => {
     const result = runSessionStart({ '.agents/project/workflow.json': '{not json' });
     assert.equal(result.status, 0, result.stderr);

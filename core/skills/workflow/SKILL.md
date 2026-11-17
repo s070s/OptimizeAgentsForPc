@@ -7,7 +7,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 Sixteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
-The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file, then the defaults (`ci=off`, `flow=per-task`).
+The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them, marked `(user)` when the user file does. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file (`(user)`), then the defaults (`ci=off`, `flow=per-task`). A line ending in `(ignored: …)` names keys in a file that the script skipped (unknown key or invalid value), or `whole file` when the file is not valid JSON or not an object; `(project file not read: …)` means the project file could not be found or read (for example git not found), so only the user file applies. Fix the file with `/workflow set` or `reset`.
 
 ## Usage
 
@@ -16,10 +16,11 @@ The `workflow:` line printed at session start is authoritative for the session. 
 | `/workflow` | show effective values and where each comes from |
 | `/workflow <preset>` | write a preset (`strict`, `balanced`, `fast`, `prototype`) |
 | `/workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set tests=scoped full_suite=push` (scoped tests while working, the full suite must pass before every push) |
+| `/workflow values` | list every key with its allowed values, and every preset |
 | `/workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
 
-Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. A bad key or value exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
+Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line|values> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys and values are case-insensitive. A bad key or value, a key given twice, or `tests=tdd` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
 Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, full_suite commit, test_writing on, review strict, review_at task, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, full_suite push, test_writing on, review self, review_at end, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, full_suite never, test_writing off, review off, review_at auto, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
 
@@ -75,5 +76,15 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 | | github-actions | keep the project's workflows working; after a push, watch CI once |
 | flow | per-task | implement, scoped tests, review, fix, commit for each task; full suite once at the end when tests is full or tdd |
 | | batch | implement all tasks, scoped tests, full suite, one review of the whole diff, fix, commit |
+
+## Combinations
+- `tests=off` wins over `full_suite`: no tests run at all.
+- `review=off` wins over `review_at`.
+- A gate tied to an event that never happens (`full_suite=push` or `review_at=push` with `push=never`; `full_suite=commit` with `commit=off`) runs once at the end instead.
+- `full_suite=end` runs on the final tree, after the last commit when commits are allowed.
+- `tests=tdd` needs `test_writing=on`; the script refuses the pair.
+
+## What is enforced
+Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push` needs the user's approval: a dialog in Claude Code and OpenCode, a Codex prompt rule in Codex, and a guard refusal in Copilot (ask in chat; the user runs the push). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook.
 
 A level never overrides a hard rule: ask-first items, the built-in safety rules and a project's own instructions stay in force. `push=auto` covers only a normal push of the current branch to its upstream; a force push and any push or merge into main, shared or others' branches stay ask-first.
