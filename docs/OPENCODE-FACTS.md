@@ -1,6 +1,6 @@
 # OpenCode facts this repo relies on
 
-Checked on 2026-11-15 against **OpenCode 2.0.29**, the version OpenCode Desktop (winget `Anomaly.OpenCode.Desktop`) bundles as `%LOCALAPPDATA%\Programs\@opencodedesktop\resources\opencode-cli.exe`. Every fact names its source:
+Checked on 2026-11-15 against **OpenCode 2.0.29**, the version OpenCode Desktop (winget `Anomaly.OpenCode.Desktop`) bundles as `%LOCALAPPDATA%\Programs\@opencodedesktop\resources\opencode-cli.exe` (OpenCode Desktop 2.3.0, probed on this PC on 2026-11-17, installs into `@opencode-aidesktop` instead; `clients/opencode/install.ps1` looks in both). Every fact names its source:
 
 - **[probe]** a run of that `opencode-cli.exe` with every config and data folder pointed at a scratch folder (`USERPROFILE`, `HOME` and the `XDG_*` variables), with a probe plugin that logged every hook event it received (`opencode run --format json`, the free built-in model), or `opencode debug config|agents|paths`.
 - **[types]** the type definitions of `@opencode/plugin` 2.3.0 (`dist/promise/*.d.ts`), read from the npm package.

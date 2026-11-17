@@ -273,13 +273,14 @@ function pwshPath() {
 
 // The OpenCode step with fake programs first on PATH (and no other opencode): .cmd files that print a version, and the
 // scratch LOCALAPPDATA holding a stand-in for OpenCode Desktop's bundled CLI when `desktop` is set. A dry run.
-function openCodeStepOutput(files, { desktop = false } = {}) {
+// `desktopFolder` is the install folder name: 2.3 and later use @opencode-aidesktop, 2.0 used @opencodedesktop.
+function openCodeStepOutput(files, { desktop = false, desktopFolder = '@opencode-aidesktop' } = {}) {
   const layout = newHome(scratchRoot, `cli-${crypto.randomBytes(3).toString('hex')}`);
   fs.rmSync(path.join(layout.bin, 'opencode.cmd'));
   for (const [name, lines] of Object.entries(files)) fs.writeFileSync(path.join(layout.bin, name), ['@echo off', ...lines, ''].join('\r\n'));
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   if (desktop) {
-    const resources = path.join(layout.localAppData, 'Programs', '@opencodedesktop', 'resources');
+    const resources = path.join(layout.localAppData, 'Programs', desktopFolder, 'resources');
     fs.mkdirSync(resources, { recursive: true });
     // any small program stands in: the step only needs the file and reads the first line it prints
     fs.copyFileSync(path.join(systemRoot, 'System32', 'whoami.exe'), path.join(resources, 'opencode-cli.exe'));
@@ -297,6 +298,9 @@ test('install opencode: the OpenCode step installs OpenCode Desktop (dry run), k
   const present = openCodeStepOutput({}, { desktop: true });
   assert.match(present, /present: OpenCode Desktop/);
   assert.doesNotMatch(present, /winget install/);
+  const presentOldFolder = openCodeStepOutput({}, { desktop: true, desktopFolder: '@opencodedesktop' });
+  assert.match(presentOldFolder, /present: OpenCode Desktop/);
+  assert.doesNotMatch(presentOldFolder, /winget install/);
   const oldCli = openCodeStepOutput({ 'opencode.cmd': ['echo 1.19.5'] }, { desktop: true });
   assert.match(oldCli, /present: opencode 1\.19\.5/);
   assert.match(oldCli, /is OpenCode 1\.19\.5, which rejects this repo's OpenCode 2 config: remove it \(npm uninstall -g opencode-ai\)/);

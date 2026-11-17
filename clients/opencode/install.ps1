@@ -54,9 +54,17 @@ function Get-RequestedAgentModel {
     return $requested
 }
 
-# The CLI OpenCode Desktop ships next to itself (per-user install under %LOCALAPPDATA%\Programs).
+# Folder names of OpenCode Desktop's per-user install under %LOCALAPPDATA%\Programs: 2.3 and later use the first,
+# 2.0 used the second.
+$DesktopFolderNames = @('@opencode-aidesktop', '@opencodedesktop')
+
+# The CLI OpenCode Desktop ships next to itself: the first install folder that holds it, else the current folder name.
 function Get-DesktopCliPath {
-    return Join-Path $env:LOCALAPPDATA 'Programs\@opencodedesktop\resources\opencode-cli.exe'
+    foreach ($folderName in $DesktopFolderNames) {
+        $candidate = Join-Path $env:LOCALAPPDATA "Programs\$folderName\resources\opencode-cli.exe"
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return Join-Path $env:LOCALAPPDATA "Programs\$($DesktopFolderNames[0])\resources\opencode-cli.exe"
 }
 
 # "opencode v2.0.29" or "1.19.5" -> the version number; '' when the program prints none.
