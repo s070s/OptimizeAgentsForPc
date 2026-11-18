@@ -105,6 +105,8 @@
   "owner-started-server": "through `.claude/launch.json` and the preview tools (`preview_start`",
   "gated-ship-1": "in the background and wait for the notification; don't poll",
   "gated-ship-2": "in the background; no",
+  "gated-ship-push": "",
+  "gated-ship-worktree": "",
   "optimize-performance-1": [
     "Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: start them through",
     "`.claude/launch.json` or the preview tools, never a shell, and stop them by PID when done."
@@ -146,6 +148,7 @@
   "worktree-item-pipeline-1": "sets model and effort (the template's `MODELS`",
   "worktree-item-pipeline-2": "Sonnet + medium, review and integrate never below Opus + high",
   "worktree-item-pipeline-3": "`scripts/item-pipeline.js` | Workflow script template: copy to `<repo>/.claude/workflows/<project>-pipeline.js` (the Workflow tool refuses a `scriptPath` outside the working directory), fill the ADAPTER block, launch with `Workflow({scriptPath, args:[{id,title,notes,agent?,pre?,resume?}]})`",
+  "worktree-item-pipeline-cyberjank-1": "The live pipeline already exists: `.claude/workflows/cyberjank-pipeline.js` with `.claude/workflows/tools/par_suites.sh` and `merge_item.sh` (gitignored, local only). Use it; `scripts/item-pipeline.js` is its generic form for other repos. If it still has a `TRAILER` const or a commit-trailer rule, remove both before the next run: commits carry no AI attribution (CLAUDE.md Git rule). Its `PLAN` const points at the F&C plan (`mp:true` items read the master plan). TaskStop stops the whole workflow: a single workflow agent cannot be stopped.",
   "worktree-item-pipeline-recovery-1": "Workflow returns `[null]",
   "worktree-item-pipeline-recovery-2": "read the run's `journal.jsonl` first. Then ",
   "worktree-item-pipeline-recovery-3": "relaunch the same item",

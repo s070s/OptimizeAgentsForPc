@@ -68,6 +68,8 @@
   "owner-started-server": "in a terminal the owner starts (the shell tool waits for a command to end, so it cannot keep a server running; the {{agents:pre-bash-hook}} refuses it",
   "gated-ship-1": "through `heavy.mjs` in the shell tool's async mode (`mode: \"async\"` on the powershell tool) and wait with read_powershell",
   "gated-ship-2": "with its output in a `<temp>` log; no tight",
+  "gated-ship-push": " Without `--no-push` (land.mjs) or `--dry-run` (gated-push.mjs) the guard refuses this push step: ask in chat, and the user runs it (give them the exact command).",
+  "gated-ship-worktree": ": the guard refuses `git worktree remove --force`: ask in chat, and the user runs it (give them the exact command)",
   "optimize-performance-1": "Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: ask the owner to start them in their own terminal (the shell tool cannot keep one running), never a shell, and stop them by PID when done.",
   "optimize-performance-2": "{{agents:skills-dir}}/optimize-performance",
   "owner-report-1": "ask_user tool (else a plain message)",
@@ -97,6 +99,7 @@
   "worktree-item-pipeline-1": "names the agent ({{agents:instruction-file}} Agents rule",
   "worktree-item-pipeline-2": "= implementer, review and integrate = reviewer tier",
   "worktree-item-pipeline-3": "(no workflow script) | Copilot CLI has no workflow-script tool of this setup: the coordinator starts one implementer, one reviewer and one integrator per item as subagents, using the briefs above",
+  "worktree-item-pipeline-cyberjank-1": "Run the items with the subagent tool per the SKILL.md briefs.",
   "worktree-item-pipeline-recovery-1": "A helper's worktree is stale or `locked",
   "worktree-item-pipeline-recovery-2": "",
   "worktree-item-pipeline-recovery-3": "start the same item again",
@@ -110,7 +113,7 @@
   "rule-powershell-2": "",
   "rule-tests-frontmatter": "applyTo: \"**/*.test.*,**/*.spec.*,**/*Tests.cs,**/*Test.cs,**/test/**,**/tests/**,**/__tests__/**,**/*.Tests/**,**/vitest.config.*,**/jest.config.*,**/playwright.config.*\"",
   "global-1": [
-    "- How asking works here: Copilot cannot show a hook's question, so for the ask-first commands (push, branch deletes, `gh pr merge`, `mise use`, installs, `rm`, `Remove-Item` and its aliases, in any form, wrapped ones such as `pwsh -Command \"…\"` or `xargs rm` included) the {{agents:pre-bash-hook}} refuses the call and names the command: ask me in chat (the `ask_user` tool, else a plain message), batched with every other ask-first item; after my yes I run that command myself (a lone `$` at the Copilot prompt opens a shell), or I tell you how to go on. For every other ask-first item ask the same way and act on my answer.",
+    "- How asking works here: Copilot cannot show a hook's question, so for the ask-first commands (push, branch deletes, `gh pr merge`, `mise use`, installs, `rm`, `Remove-Item` and its aliases, the push runs of land.mjs and gated-push.mjs, forced `git rm` and worktree removal, and content-clearing commands (full list: `{{agents:config-dir}}/hooks/cc/shell-policy.json`), in any form, wrapped ones such as `pwsh -Command \"…\"` or `xargs rm` included) the {{agents:pre-bash-hook}} refuses the call and names the command: ask me in chat (the `ask_user` tool, else a plain message), batched with every other ask-first item; after my yes I run that command myself (a lone `$` at the Copilot prompt opens a shell), or I tell you how to go on. For every other ask-first item ask the same way and act on my answer.",
     "- Bypass: I say \"bypass\", or start Copilot with `--allow-all`/`--yolo` and say so: every ask-first item counts as approved: do it, name it under Changes (the guard still refuses the ask-first commands: name them for me to run). No mode approves paid services or safety rules (passwords, payments, account creation, CAPTCHAs). Questions about what I want (Clarify) are not ask-first items.",
     "- Plan: Copilot's plan mode (`--plan`, Shift+Tab) is not enforced by these guards and its own limits are unverified: in it, edit no project file and run no ask-first command until I approve the plan."
   ],

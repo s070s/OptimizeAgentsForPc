@@ -46,7 +46,7 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    outside the worktree: a parent shell whose cwd is inside it keeps Windows from deleting it, and the script then
    reports `failedStep: "cleanup"` with the exact command to run. After a failed push or post a rerun stops at "not
    ahead": `state` lists the commands to finish by hand. It prints one JSON line (`ok`, `failedStep`, `state`,
-   `detail`, `mergeSha`, `gateExit`, `pushOk`, `postExit`, `cleanupOk`); report from it. It does not
+   `detail`, `mergeSha`, `gateExit`, `pushOk`, `postExit`, `cleanupOk`); report from it.{{agents:gated-ship-push}} It does not
    replace this skill's gate for a project with a profile: pass that gate's chain as `--gate`. Write the gate as
    `node {{agents:config-dir}}/scripts/heavy.mjs --cache -- <suite>`: when main has not moved, the merge leaves the reviewed tree
    as it was and the gate reprints the pass the implementer or reviewer already got on it instead of running again.
@@ -68,7 +68,7 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    - `--dry-run` runs every check without pushing (no go yet, or the user wants to look first). It merges nothing
      and skips step 6, because CI runs only after a push; the report says both ("no merge, no push, CI not watched:
      nothing was pushed"). After the go, with HEAD still on the dry run's `testedSha`, push with
-     `--from-log <that log>` instead of rerunning the checks.
+     `--from-log <that log>` instead of rerunning the checks.{{agents:gated-ship-push}}
    - The last line is `SUMMARY {…}` (`stepsPassed/stepsTotal`, `e2ePassed/e2eTotal`, `pushed`, `reason`); report
      counts from it after the run, never from the profile and never written before the run. Refusals, other options
      and how to report an e2e command with its own runs: `reference.md`.
@@ -93,7 +93,7 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    (`gh run view <id> --log-failed`) and confirm the profile's flaky pattern is really in it, check the run's attempt
    number, then run ci-check.mjs as above — it retries at most once.
 7. **Stop the e2e server** by its PID (never kill by name), then remove its worktree
-   (`git -C <repo> worktree remove --force "<workspace>\<Repo>-wt-e2e"`, then `git -C <repo> worktree prune`), and
+   (`cd <repo>; git worktree remove --force <workspace>/<Repo>-wt-e2e`, then `git worktree prune`){{agents:gated-ship-worktree}}, and
    delete the temp folders the run created (only those; others: list and ask).
 8. **Report:** "<branch> <sha> pushed — checks <a>/<b>, e2e <c>/<d>, CI <e>/<f> (<retried once: flake>)" or the first
    failure with its reason and what you did. Use the owner-report format when the reader is non-technical.
