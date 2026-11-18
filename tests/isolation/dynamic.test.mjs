@@ -262,7 +262,9 @@ function codexPayloads(configDir) {
       tool('Bash', { command: 'git status -sb; Get-Content readme.md' }),
       tool('apply_patch', patch),
       tool('view_image', { path: projectFile('readme.md') }),
-      tool('Bash', { command: `rg -n line ${layout.home}` }),
+      tool('Bash', { command: `rg -n line ${path.dirname(projectFile('readme.md'))}` }),
+      // rg reads every file's contents: the home folder holds every client's folder, so a search of it is refused
+      refused(tool('Bash', { command: `rg -n line ${layout.home}` })),
       refused(tool('view_image', { path: foreign.file })),
       refused(tool('Bash', { command: foreign.shell })),
       refused(tool('Bash', { command: `rg -n line ${baseEnv.TEMP}` })),
