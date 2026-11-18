@@ -118,6 +118,17 @@ describeEachClient(ALL_CLIENTS, target => {
   const TEMP_ROOT = fs.mkdtempSync(path.join(SCRATCH_BASE, 'pre-edit-write-test-'));
   const MARKED_FILE = path.join(TEMP_ROOT, 'marked.txt');
   fs.writeFileSync(MARKED_FILE, '// @gener' + 'ated by a tool\nconst a = 1;\n');
+  // a path in its Git Bash form (C:\x -> /c/x), which the client opens as the drive path
+  const gitBashForm = absolute => `/${absolute[0].toLowerCase()}/${absolute.slice(3).replace(/\\/g, '/')}`;
+  const FOREIGN_FILE = path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md');
+  // secret files in this client's own temp folder (not its exempt new/ folder), named by their 8.3 short names: the
+  // first .env and mise.local.toml of a new folder are ENV~1 and MISELO~1.TOM
+  const SHORT_NAMES_DIR = path.join(HOOK_TEMP, CLIENT.tempName, 'short-names');
+  fs.mkdirSync(SHORT_NAMES_DIR, { recursive: true });
+  for (const name of ['.env', 'mise.local.toml', 'readme-long-name.md']) fs.writeFileSync(path.join(SHORT_NAMES_DIR, name), 'x\n');
+  test('8.3 short names are on for the scratch folder (the short-name cases rely on it)', () => {
+    assert.ok(fs.existsSync(path.join(SHORT_NAMES_DIR, 'ENV~1')));
+  });
   const PATH_CASES = [
     ['lockfile', path.join(REPO_DIR, 'tests', 'package-lock.json'), 2],
     ['lockfile in any case', path.join(REPO_DIR, 'tests', 'Cargo.lock'), 2],
@@ -140,6 +151,16 @@ describeEachClient(ALL_CLIENTS, target => {
     ["another client's temp folder, its new/ folder too", path.join(HOOK_TEMP, FOREIGN_TEMP, 'new', 'notes.md'), 2],
     ["another client's config dir by its 8.3 short name", path.join(os.homedir(), SHORT_FOREIGN_CONFIG, 'notes.md'), 2],
     ["another client's config dir behind a \\\\?\\ prefix", `\\\\?\\${path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md')}`, 2],
+    // the client expands ~ to the home folder and opens /c/x as C:\x
+    ["another client's config dir as ~/", `~/${FOREIGN_CONFIG}/notes.md`, 2],
+    ["another client's config dir in its Git Bash /c/ form", gitBashForm(FOREIGN_FILE), 2],
+    ["another client's config dir through %USERPROFILE%", `%USERPROFILE%\\${path.relative(os.homedir(), FOREIGN_FILE)}`, 2],
+    // Windows opens .env for .env\ and .env\. too
+    ['secret .env file with a trailing \\', `${path.join(REPO_DIR, 'tests', '.env')}\\`, 2],
+    ['secret .env file with a trailing \\.', `${path.join(REPO_DIR, 'tests', '.env')}\\.`, 2],
+    ['secret .env file by its 8.3 short name', path.join(SHORT_NAMES_DIR, 'ENV~1'), 2],
+    ['secret mise.local.toml by its 8.3 short name', path.join(SHORT_NAMES_DIR, 'MISELO~1.TOM'), 2],
+    ['an ordinary file by its 8.3 short name', path.join(SHORT_NAMES_DIR, 'README~1.MD'), 0],
   ];
 
   function runHook(toolInput, environment = {}) {
@@ -176,6 +197,8 @@ describeEachClient(ALL_CLIENTS, target => {
   const CONFIG_ROOT = path.join(TEMP_ROOT, 'config-dir');
   fs.mkdirSync(path.join(CONFIG_ROOT, 'hooks', 'cc'), { recursive: true });
   const GUARD_REFUSAL = /is an installed guard file\. Use: ask me \(install\.ps1 rebuilds it from the set-up repo\)/;
+  // a variable that names the config dir, set for the guard cases only
+  const GUARD_ROOT_VARIABLE = 'PRE_EDIT_WRITE_TEST_ROOT';
   const GUARD_CASES = [
     ['an installed hook', path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-bash.js'), 2],
     ['an installed hook in other case and with forward slashes', `${CONFIG_ROOT.replace(/\\/g, '/')}/HOOKS/cc/client.json`, 2],
@@ -187,6 +210,12 @@ describeEachClient(ALL_CLIENTS, target => {
     ['an installed hook through the \\\\localhost\\c$ share',
       `//localhost/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/hooks/cc/pre-bash.js`, 2],
     ['an installed hook as its ::$DATA stream', `${CONFIG_ROOT.replace(/\\/g, '/')}/hooks/cc/pre-bash.js::$DATA`, 2],
+    // the client opens /c/x as C:\x and expands a set variable
+    ['an installed hook in its Git Bash /c/ form', gitBashForm(path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-bash.js')), 2],
+    ['an installed hook through a set variable', `%${GUARD_ROOT_VARIABLE}%\\hooks\\cc\\pre-bash.js`, 2],
+    // an administrative share of any host (this PC's LAN address too) is taken for the local drive
+    ['an installed hook through the c$ share of another host name',
+      `//192.0.2.1/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/hooks/cc/pre-bash.js`, 2],
     ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/')).flatMap(name => [
       [`the guard file ${name} through the \\\\localhost\\c$ share`, `//localhost/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/${name}`, 2],
       [`the guard file ${name} as its ::$DATA stream`, `${CONFIG_ROOT.replace(/\\/g, '/')}/${name}::$DATA`, 2],
@@ -196,7 +225,7 @@ describeEachClient(ALL_CLIENTS, target => {
   ];
   for (const [name, filePath, expect] of GUARD_CASES) {
     test(`guard: ${name} -> ${expect}`, () => {
-      const result = runHook({ file_path: filePath, content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT });
+      const result = runHook({ file_path: filePath, content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT, [GUARD_ROOT_VARIABLE]: CONFIG_ROOT });
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, GUARD_REFUSAL);
     });
@@ -207,12 +236,29 @@ describeEachClient(ALL_CLIENTS, target => {
   const SWITCH = (CLIENT.guardSwitches || [])[0];
   const SETTINGS_FOLDER = path.posix.basename(CLIENT.configDirDefault.find(entry => entry.startsWith('~/')));
   const PROJECT_SETTINGS = path.join(TEMP_ROOT, 'switch-project', SETTINGS_FOLDER);
+  // existing settings files: settings.json with the switch off (CRLF line ends), settings.local.json with it on
+  const SWITCH_OFF_FILE = path.join(TEMP_ROOT, 'switch-existing', SETTINGS_FOLDER, 'settings.json');
+  const SWITCH_ON_FILE = path.join(path.dirname(SWITCH_OFF_FILE), 'settings.local.json');
+  // the switch's name with its first letter as a JSON \u escape, which JSON.parse reads as the same key
+  const ESCAPED_SWITCH = SWITCH === undefined ? '' : `\\u${SWITCH.charCodeAt(0).toString(16).padStart(4, '0')}${SWITCH.slice(1)}`;
+  if (SWITCH !== undefined) {
+    fs.mkdirSync(path.dirname(SWITCH_OFF_FILE), { recursive: true });
+    fs.writeFileSync(SWITCH_OFF_FILE, `{\r\n  "${SWITCH}": false\r\n}\r\n`);
+    fs.writeFileSync(SWITCH_ON_FILE, `{ "${SWITCH}": true, "a": 1 }\n`);
+  }
   const SWITCH_CASES = SWITCH === undefined ? [] : [
     ['a Write that turns the switch on in settings.local.json', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), content: `{ "${SWITCH}": true }\n` }, 2],
     ['a Write that turns the switch on in settings.json', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), content: `{\n  "${SWITCH}" : true\n}\n` }, 2],
-    ['an Edit from false to true', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), old_string: `"${SWITCH}": false`, new_string: `"${SWITCH}": true` }, 2],
+    ['a Write that turns the switch on through a \\u escape', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), content: `{"${ESCAPED_SWITCH}": true}` }, 2],
+    ['a Write that does not parse but names the switch', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), content: `{ "${SWITCH}": true` }, 2],
+    ['a Write to settings.json\\. (Windows drops the \\.)', { file_path: `${path.join(PROJECT_SETTINGS, 'settings.json')}\\.`, content: `{ "${SWITCH}": true }` }, 2],
+    ['an Edit from false to true', { file_path: SWITCH_OFF_FILE, old_string: `"${SWITCH}": false`, new_string: `"${SWITCH}": true` }, 2],
+    ['an Edit of the value alone, false to true', { file_path: SWITCH_OFF_FILE, old_string: 'false', new_string: 'true' }, 2],
+    ['a MultiEdit whose second edit turns the switch on', { file_path: SWITCH_OFF_FILE, edits: [{ old_string: '{', new_string: '{ "b": 1,' }, { old_string: 'false', new_string: 'true' }] }, 2],
     ['a Write with the switch off', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), content: `{ "${SWITCH}": false }\n` }, 0],
-    ['an Edit that keeps the switch as it is', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), old_string: `"${SWITCH}": true, "a": 1`, new_string: `"${SWITCH}": true, "a": 2` }, 0],
+    ['an Edit that adds another key next to the switch off', { file_path: SWITCH_OFF_FILE, old_string: '{', new_string: '{\n  "b": 2,' }, 0],
+    ['an Edit whose old text the file lacks', { file_path: SWITCH_OFF_FILE, old_string: `"${SWITCH}": maybe`, new_string: `"${SWITCH}": true` }, 0],
+    ['an Edit that keeps the switch as it is', { file_path: SWITCH_ON_FILE, old_string: '"a": 1', new_string: '"a": 2' }, 0],
     ['a settings.json outside a settings folder', { file_path: path.join(TEMP_ROOT, 'switch-project', 'other', 'settings.json'), content: `{ "${SWITCH}": true }\n` }, 0],
   ];
   for (const [name, toolInput, expect] of SWITCH_CASES) {

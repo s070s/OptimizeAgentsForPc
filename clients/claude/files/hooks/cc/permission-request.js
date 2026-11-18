@@ -8,8 +8,8 @@ const HOOK = 'permission-request';
 const lib = require('./boot').loadLib(HOOK, 'note');
 const BYPASS_MODE = 'bypassPermissions';
 const PLAN_MODE = 'plan';
-// the user's own decisions, never approved by a mode
-const ALWAYS_SHOWN_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
+// the user's own decisions, never approved by a mode: every question tool of client.json and the plan approval
+const ALWAYS_SHOWN_TOOLS = new Set([...(lib.client.questionTools || []).map(tool => tool.name), 'ExitPlanMode']);
 // the tools plan mode approves: they change nothing (an agent's own tool calls run in plan mode too)
 const PLAN_APPROVED_TOOLS = new Set(['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Agent']);
 

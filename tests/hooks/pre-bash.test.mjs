@@ -360,7 +360,8 @@ describeEachClient(ALL_CLIENTS, target => {
   // The hook's own time budget ends 2 s before the client's timeout; a command that cannot be checked by then is refused.
   const PATHOLOGICAL_INPUTS = [
     ['4000 dot-source words', 'PowerShell', `${'. '.repeat(4000)}git status`, /chains more than 5 dot-source/],
-    ['4000 rg roots', 'Bash', `rg foo ${Array.from({ length: 4000 }, (_, index) => `dir${index}`).join(' ')}`, /takes too long to check/],
+    // about 0.7 ms per root: 16000 short names (base 36, under the 64 KiB cap) outlast the budget on a fast PC too
+    ['16000 rg roots', 'Bash', `rg foo ${Array.from({ length: 16000 }, (_, index) => index.toString(36)).join(' ')}`, /takes too long to check/],
     ['5000 call-operator pairs', 'PowerShell', '& $x '.repeat(5000), /takes too long to check/],
   ];
   for (const [label, tool, command, expectedMessage] of PATHOLOGICAL_INPUTS) {
