@@ -227,14 +227,14 @@ function sortedEntries(directory) {
 
 // Isolation the other way round: a Claude-only run touches no OpenCode folder, only Claude's config dir, its temp
 // folder, selection.json and its own staging (removed at the end). pwsh keeps its start-up cache under LOCALAPPDATA.
-test('install claude alone writes only Claude\'s folders and selection.json, nothing of OpenCode', { skip: noPwsh }, () => {
+test('install claude alone writes only Claude\'s folders, selection.json and clients.json, nothing of OpenCode', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'claude-only');
   const result = installClaude(layout);
   assert.equal(result.status, 0, result.output);
   assert.ok(!fs.existsSync(layout.opencode), 'the OpenCode config dir must not exist');
   assert.deepEqual(sortedEntries(layout.home), ['.claude', 'AppData', 'fake-bin', 'tmp']);
   assert.deepEqual(sortedEntries(layout.localAppData).filter(name => name !== 'Microsoft'), ['OptimizeAgentsForPc']);
-  assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['selection.json']);
+  assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['clients.json', 'selection.json']);
   assert.deepEqual(sortedEntries(layout.temp), ['claude'], 'only Claude\'s temp folder; the staging folder is gone');
   assert.deepEqual(sortedEntries(path.join(layout.temp, 'claude')), ['browser-profiles']);
 });
