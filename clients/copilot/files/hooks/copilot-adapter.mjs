@@ -320,9 +320,10 @@ export function commandPieces(command) {
   return pieces;
 }
 
-// A program's flags as the forms its rules list: -lc is -l and -c (not for pwsh's and cmd's word flags).
+// A program's flags as the forms its rules list: -lc is -l and -c (not for pwsh's word flags); cmd's /cgit is /c.
 function flagForms(program, word) {
   const flag = word.toLowerCase();
+  if (program === 'cmd') return [flag.slice(0, 2)];
   if (program !== 'pwsh' && program !== 'cmd' && /^-[a-z]{2,}$/i.test(word)) return [...word.slice(1)].map(letter => `-${letter}`);
   return [flag];
 }

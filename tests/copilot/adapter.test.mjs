@@ -167,7 +167,7 @@ test('interactiveProgramIn finds a REPL a command starts, and lets inline code, 
     'bun repl', 'ssh host', 'psql -U me db', 'sqlite3 x.db', 'git status; python', 'if ($x) { node }', '& "C:/Program Files/nodejs/node.exe"'];
   for (const command of repls) assert.ok(adapter.interactiveProgramIn(command), command);
   const runs = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'node -v', 'pwsh -Command x',
-    'pwsh -c x', 'pwsh -NoProfile -File x.ps1', 'pwsh x.ps1', 'pwsh -Comm x', 'cmd /c dir', 'bash -lc "ls"', 'bash x.sh', 'wsl ls',
+    'pwsh -c x', 'pwsh -NoProfile -File x.ps1', 'pwsh x.ps1', 'pwsh -Comm x', 'cmd /c dir', 'cmd /cgit push', 'CMD /C dir', 'bash -lc "ls"', 'bash x.sh', 'wsl ls',
     'deno run x.ts', 'bun install', 'ssh host ls', 'psql -c "select 1"', 'sqlite3 x.db ".tables"', 'Get-Content x.py | python',
     'Write-Output "use python; or node"', 'git status', 'npm test'];
   for (const command of runs) assert.equal(adapter.interactiveProgramIn(command), null, command);
