@@ -174,7 +174,57 @@ function Install-CodexHook {
         $Issues.Add("$HookFileName on this PC is not a JSON object with a `"hooks`" object, so it was left alone: fix it or delete it")
         return
     }
-    Save-MergedJson -Path $targetPath -Live $live -Merged (Merge-CodexHook $live.document $incoming) -Label $HookFileName
+    $merged = Merge-CodexHook $live.document $incoming
+    $changed = -not ($live.text -and $live.json -ceq ($merged | ConvertTo-Json -Depth 50))
+    Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label $HookFileName
+    Write-CodexTrustState -HookPath $targetPath -Merged $merged -EventNames @($incoming['hooks'].Keys) -Changed $changed
+}
+
+# A Codex event name as its trust keys spell it: PreToolUse -> pre_tool_use.
+function ConvertTo-CodexEventKey([string]$EventName) {
+    return ($EventName -creplace '(?<=[a-z0-9])(?=[A-Z])', '_').ToLowerInvariant()
+}
+
+# The trust keys config.toml holds (hooks.state.'<abs hooks.json>:<event>:<group>:<handler>', quoted either way),
+# spelled with forward slashes and in lower case for the comparison.
+function Get-CodexTrustKey {
+    $configPath = Join-Path $ConfigDir $ConfigTemplateName
+    if (-not (Test-Path -LiteralPath $configPath)) { return @() }
+    $text = [IO.File]::ReadAllText($configPath)
+    $found = [regex]::Matches($text, '["'']([^"''\r\n]*hooks\.json:[a-z_]+:\d+:\d+)["'']')
+    return @($found | ForEach-Object { $_.Groups[1].Value.Replace('\\', '\').Replace('\', '/').ToLowerInvariant() })
+}
+
+# The trust key this setup's adapter handler of one event has in the merged hooks.json; $null when it holds none.
+function Get-AdapterTrustKey([string]$HookPath, $Merged, [string]$EventName) {
+    $groups = @($Merged['hooks'][$EventName])
+    for ($groupIndex = 0; $groupIndex -lt $groups.Count; $groupIndex++) {
+        if (-not (Test-AdapterGroup $groups[$groupIndex])) { continue }
+        $handlers = @($groups[$groupIndex]['hooks'])
+        for ($handlerIndex = 0; $handlerIndex -lt $handlers.Count; $handlerIndex++) {
+            if ("$($handlers[$handlerIndex]['command'])".Contains($AdapterName)) {
+                return "$(Get-ForwardPath $HookPath):$(ConvertTo-CodexEventKey $EventName):${groupIndex}:${handlerIndex}".ToLowerInvariant()
+            }
+        }
+    }
+    return $null
+}
+
+# Codex skips a hook it was not told to trust, silently: says which guard hooks config.toml holds no trust entry for,
+# or that changed hooks need a new approval. A present entry is not proof (its hash is Codex's own), so the /hooks step
+# stays; the trust gate is never bypassed.
+function Write-CodexTrustState([string]$HookPath, $Merged, [string[]]$EventNames, [bool]$Changed) {
+    $trusted = Get-CodexTrustKey
+    $untrusted = @($EventNames | Where-Object { (Get-AdapterTrustKey -HookPath $HookPath -Merged $Merged -EventName $_) -notin $trusted })
+    if ($untrusted.Count -gt 0) {
+        Write-Output "not trusted yet: the guard hooks of $($untrusted -join ', ') (config.toml holds no Codex trust entry for them, so Codex skips them until /hooks approves them)"
+    }
+    elseif ($Changed) {
+        Write-Output "not confirmed: Codex trust of the guard hooks ($HookFileName changed, so Codex treats them as changed until /hooks approves them again)"
+    }
+    else {
+        Write-Output 'trust entries found: config.toml holds a Codex trust entry for every guard hook (Codex checks their hashes itself)'
+    }
 }
 
 # The live AGENTS.md with the managed block replaced, or put first when there is none; $null when its markers are

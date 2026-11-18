@@ -142,6 +142,22 @@ test('install codex keeps the hook group in place when Codex appended its trust 
   assert.match(result.output, /moved below it/);
 });
 
+test('install codex says which guard hooks Codex has no trust entry for, and finds them once config.toml holds one each', { skip: noPwsh }, () => {
+  const layout = newCodexHome('trust-state');
+  const first = installCodex(layout);
+  assert.equal(first.status, 0, first.output);
+  assert.match(first.output, /not trusted yet: the guard hooks of SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd/);
+  const configPath = path.join(layout.codex, 'config.toml');
+  const hooksPath = path.join(layout.codex, 'hooks.json').replace(/\\/g, '\\\\');
+  const events = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop', 'session_end'];
+  const trust = events.map(event => `[hooks.state."${hooksPath}:${event}:0:0"]\ntrusted_hash = "sha256:x"\n`).join('\n');
+  fs.writeFileSync(configPath, `${readText(configPath)}\n${trust}`);
+  const second = installCodex(layout);
+  assert.equal(second.status, 0, second.output);
+  assert.match(second.output, /trust entries found: config\.toml holds a Codex trust entry for every guard hook/);
+  assert.match(second.output, /run `\/hooks` and approve the OptimizeAgentsForPc hooks/, 'the manual step stays');
+});
+
 test('install codex keeps the PC\'s handlers in this repo\'s hook group and the BOM and CRLF line ends of its AGENTS.md', { skip: noPwsh }, () => {
   const layout = newCodexHome('layout');
   assert.equal(installCodex(layout).status, 0);
