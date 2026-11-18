@@ -98,10 +98,21 @@ function Read-JsonFile([string]$Path) {
 # JSON text as ConvertFrom-Json -AsHashtable reads it (case-sensitive ordered hashtables, object[] lists, Int64, Double,
 # BigInteger), except that a date-like string stays the same string: ConvertFrom-Json turns it into a DateTime, which a
 # rewrite gives back in this PC's time zone (its -DateKind String needs PowerShell 7.5; this repo supports 7.4).
-# Refuses text that is not plain JSON (comments, a trailing comma). Empty text gives $null.
-function ConvertFrom-JsonText([string]$Text) {
+# Comments and trailing commas are read as ConvertFrom-Json reads them; -Strict refuses them (a file that will be
+# rewritten would lose its comments). Text only ConvertFrom-Json reads (single quotes) falls back to it. Empty text
+# gives $null.
+function ConvertFrom-JsonText([string]$Text, [switch]$Strict) {
     if (-not "$Text".Trim()) { return $null }
-    $document = [System.Text.Json.JsonDocument]::Parse($Text)
+    $options = [System.Text.Json.JsonDocumentOptions]::new()
+    if (-not $Strict) {
+        $options.CommentHandling = [System.Text.Json.JsonCommentHandling]::Skip
+        $options.AllowTrailingCommas = $true
+    }
+    try { $document = [System.Text.Json.JsonDocument]::Parse($Text, $options) }
+    catch {
+        if ($Strict) { throw }
+        return $Text | ConvertFrom-Json -AsHashtable -Depth 50
+    }
     try { return ConvertFrom-JsonElement $document.RootElement }
     finally { $document.Dispose() }
 }
@@ -663,7 +674,7 @@ function Read-LiveJson([string]$Path, [string]$Label) {
     if (-not (Test-Path -LiteralPath $Path)) { return $live }
     $live.text = Get-Content -LiteralPath $Path -Raw
     if (-not "$($live.text)".Trim()) { $live.text = ''; return $live }
-    try { $live.document = ConvertFrom-JsonText $live.text }
+    try { $live.document = ConvertFrom-JsonText $live.text -Strict }
     catch {
         $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: merge the keys of the repo copy by hand")
         return $null
