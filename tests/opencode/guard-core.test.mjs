@@ -646,6 +646,24 @@ test('the stop follow-up is sent once per user prompt, its own echo and later fi
   }
 });
 
+// The follow-up's echo came back with a trailing newline, counted as a user prompt and reset the check: 3 finishes
+// sent 3 follow-ups.
+test('the stop follow-up\'s echo with a trailing newline does not reset the stop check', async () => {
+  const guards = await newGuards();
+  guards.ctx.session.synthetic = async input => {
+    guards.ctx.synthetic.push(input);
+    await guards.hooks['session.prompt']({ sessionID: input.sessionID, messageID: 'msg_follow_up', prompt: { text: `${input.text}\n`, files: [] }, delivery: 'queue' });
+  };
+  await startTurn(guards, 'newline-echo', 'build');
+  fs.writeFileSync(path.join(projectDir, 'newline-work.txt'), 'work\n');
+  try {
+    for (const text of ['Changed a file.', 'Answered the follow-up.', 'Still here.']) await finishTurn(guards, 'newline-echo', text);
+    assert.equal(guards.ctx.synthetic.length, 1);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'newline-work.txt'), { force: true });
+  }
+});
+
 test('the 2.0 event shape (properties) still reaches the stop check', async () => {
   const guards = await newGuards();
   await startTurn(guards, 'legacy-events', 'build');

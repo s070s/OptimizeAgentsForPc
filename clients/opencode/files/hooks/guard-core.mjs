@@ -590,7 +590,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       const text = event.prompt && typeof event.prompt.text === 'string' ? event.prompt.text : '';
       remember(state, { role: 'user', text });
       // the stop guard's own follow-up coming back is no user prompt: the stop check stays done until the user writes
-      if (state.followUpText !== null && text === state.followUpText) {
+      // (it may come back with a trailing newline)
+      if (state.followUpText !== null && text.trim() === state.followUpText.trim()) {
         state.followUpText = null;
         return;
       }
