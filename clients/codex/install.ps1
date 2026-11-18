@@ -229,17 +229,20 @@ function Write-CodexTrustState([string]$HookPath, $Merged, [string[]]$EventNames
 }
 
 # The live AGENTS.md with the managed block replaced, or put first when there is none; $null when its markers are
-# broken (left alone).
-function Merge-CodexInstruction([string]$Live, [string]$Block) {
+# broken (left alone). The text outside the block is kept as it is, line ends included; $LineEnd ends the blank line
+# between a new block and the PC's text.
+function Merge-CodexInstruction([string]$Live, [string]$Block, [string]$LineEnd = "`n") {
     if ($Live.Trim() -eq '') { return $Block }
     $startCount = ([regex]::Matches($Live, [regex]::Escape($InstructionStartPrefix))).Count
     $endCount = ([regex]::Matches($Live, [regex]::Escape($InstructionEndPrefix))).Count
-    if ($startCount -eq 0 -and $endCount -eq 0) { return "$Block`n$Live" }
+    if ($startCount -eq 0 -and $endCount -eq 0) { return "$Block$LineEnd$Live" }
     $start = $Live.IndexOf($InstructionStartPrefix, [StringComparison]::Ordinal)
     $end = $Live.IndexOf($InstructionEndMarker, [StringComparison]::Ordinal)
     if ($startCount -ne 1 -or $endCount -ne 1 -or $end -lt $start) { return $null }
     $after = $end + $InstructionEndMarker.Length
-    if ($after -lt $Live.Length -and $Live[$after] -eq "`n") { $after++ }
+    # the end marker's own line end (CRLF or LF) belongs to the block
+    if ($Live.Substring($after).StartsWith("`r`n")) { $after += 2 }
+    elseif ($after -lt $Live.Length -and $Live[$after] -eq "`n") { $after++ }
     return $Live.Substring(0, $start) + $Block + $Live.Substring($after)
 }
 
@@ -253,18 +256,18 @@ function Install-CodexInstruction {
     $block = "$InstructionStartMarker`n$($rules.TrimEnd())`n`n$($machine.TrimEnd())`n$InstructionEndMarker`n"
     $targetPath = Join-Path $ConfigDir $InstructionFileName
     $exists = Test-Path -LiteralPath $targetPath
-    # the PC's file as it is (ReadAllText drops a BOM, so it is read from the bytes), merged with LF line ends and
-    # written back with its BOM and CRLF line ends when it had them
+    # the PC's file as it is (ReadAllText drops a BOM, so it is read from the bytes): its text outside the block keeps
+    # its own line ends, the block takes the line end most of its lines use, and the BOM stays
     $original = if ($exists) { [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes($targetPath)) } else { '' }
     $bom = if ($original.StartsWith([char]0xFEFF)) { [string][char]0xFEFF } else { '' }
-    $usesCrlf = $original.Contains("`r`n")
-    $live = $original.Substring($bom.Length) -replace "`r`n", "`n"
-    $merged = Merge-CodexInstruction $live $block
+    $live = $original.Substring($bom.Length)
+    $crlfCount = ([regex]::Matches($live, "`r`n")).Count
+    $lineEnd = if ($crlfCount -gt ([regex]::Matches($live, "`n")).Count - $crlfCount) { "`r`n" } else { "`n" }
+    $merged = Merge-CodexInstruction -Live $live -Block $block.Replace("`n", $lineEnd) -LineEnd $lineEnd
     if ($null -eq $merged) {
         $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: fix the markers or delete the block")
         return
     }
-    if ($usesCrlf) { $merged = $merged.Replace("`n", "`r`n") }
     $merged = $bom + $merged
     $byteCount = [Text.Encoding]::UTF8.GetByteCount($merged)
     if ($byteCount -gt $InstructionByteLimit) { $Issues.Add("$InstructionFileName would be $byteCount bytes; Codex reads only the first $InstructionByteLimit (project_doc_max_bytes): shorten your own text in it") }

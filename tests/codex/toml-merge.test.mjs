@@ -194,6 +194,29 @@ test('a BOM and CRLF line endings are kept', () => {
   assert.equal(mergeManagedBlock(result.text, BLOCK).state, 'unchanged');
 });
 
+test('mixed line endings: the PC\'s lines keep their own, the block\'s lines take the ending most lines use', () => {
+  const live = 'model = "gpt-5"\r\nother = 1\n\r\n[profiles.fast]\r\nmodel = "y"\n';
+  const result = mergeManagedBlock(live, BLOCK);
+  assert.equal(result.state, 'merged');
+  const start = result.text.indexOf(START_MARKER);
+  const endLine = result.text.indexOf('\n', result.text.indexOf(END_MARKER)) + 1;
+  assert.equal(result.text.slice(0, start), 'model = "gpt-5"\r\nother = 1\n\r\n');
+  assert.equal(result.text.slice(endLine), '[profiles.fast]\r\nmodel = "y"\n');
+  const blockText = result.text.slice(start, endLine);
+  assert.ok(!/[^\r]\n/.test(blockText), 'the block\'s lines take the majority ending (CRLF)');
+  assert.equal(mergeManagedBlock(result.text, BLOCK).state, 'unchanged');
+});
+
+test('a block table under an inline table the PC owns (agents = { ... }) is kept as the PC\'s, not refused', () => {
+  const block = `[agents.reviewer]\ndescription = "Review"\n\n${BLOCK}`;
+  const result = mergeManagedBlock('agents = { max_threads = 4 }\n', block);
+  assert.equal(result.state, 'merged', result.notes.join('; '));
+  assert.deepEqual(result.kept, ['agents.reviewer', 'agents.searcher']);
+  const data = plain(parseToml(result.text).data);
+  assert.deepEqual(data.agents, { max_threads: 4 });
+  assert.equal(data.mcp_servers.playwright.command, 'npx');
+});
+
 test('invalid TOML, broken markers or a missing owned line refuse and leave the file alone', () => {
   for (const live of [
     'model = "x\n', `${START_MARKER}\n[agents.x]\n`, `${END_MARKER}\n${START_MARKER}\n# owned: []\n`,

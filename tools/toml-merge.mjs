@@ -517,12 +517,13 @@ function findBlock(statements) {
   return { start: starts[0].start, end: ends[0].end, bodyStart: (repoKeysLine || ownedLine).end, bodyEnd: ends[0].start, owned, repoKeys };
 }
 
-// A value at a key path of parsed data: { found, value, blocked } (blocked: a non-table sits on the way).
+// A value at a key path of parsed data: { found, value, blocked } (blocked: a non-table or an inline table, which no
+// header may extend, sits on the way).
 function lookUp(data, key) {
   let node = data;
   for (const segment of key) {
     if (Array.isArray(node) && TABLE_ARRAYS.has(node)) node = node[node.length - 1];
-    if (!isTable(node)) return { found: false, blocked: true };
+    if (!isTable(node) || TABLE_KINDS.get(node) === 'inline') return { found: false, blocked: true };
     if (!hasKey(node, segment)) return { found: false, blocked: false };
     node = node[segment];
   }
@@ -576,10 +577,55 @@ function detectLayout(rawText) {
   const text = hasBom ? rawText.slice(1) : rawText;
   const crlfCount = (text.match(/\r\n/g) || []).length;
   const lfCount = (text.match(/\n/g) || []).length - crlfCount;
-  return { hasBom, crlf: crlfCount > lfCount, text: text.replace(/\r\n/g, '\n') };
+  return { hasBom, crlf: crlfCount > lfCount, raw: text, text: text.replace(/\r\n/g, '\n') };
 }
 
 const restoreLayout = (text, layout) => `${layout.hasBom ? BOM : ''}${layout.crlf ? text.replace(/\n/g, '\r\n') : text}`;
+
+// The lines of a text with their endings ('\r\n', '\n', or '' for a last line without one).
+const linesOf = text => (text.match(/[^\n]*\n|[^\n]+$/g) || []).map(line => {
+  if (line.endsWith('\r\n')) return { text: line.slice(0, -2), ending: '\r\n' };
+  if (line.endsWith('\n')) return { text: line.slice(0, -1), ending: '\n' };
+  return { text: line, ending: '' };
+});
+
+// For each result line the index of the same original line, in order (a longest common subsequence); -1 for a new line.
+function matchLines(resultLines, originalLines) {
+  const lengths = Array.from({ length: resultLines.length + 1 }, () => new Uint32Array(originalLines.length + 1));
+  for (let row = resultLines.length - 1; row >= 0; row--) {
+    for (let column = originalLines.length - 1; column >= 0; column--) {
+      lengths[row][column] = resultLines[row] === originalLines[column]
+        ? lengths[row + 1][column + 1] + 1
+        : Math.max(lengths[row + 1][column], lengths[row][column + 1]);
+    }
+  }
+  const matches = new Array(resultLines.length).fill(-1);
+  for (let row = 0, column = 0; row < resultLines.length && column < originalLines.length;) {
+    if (resultLines[row] === originalLines[column]) matches[row++] = column++;
+    else if (lengths[row + 1][column] >= lengths[row][column + 1]) row++;
+    else column++;
+  }
+  return matches;
+}
+
+// The merged LF text with the PC's line endings: a line outside the managed block that the PC's file had keeps its own
+// ending (a file with mixed endings stays mixed); the block's lines and new lines get the ending most lines use.
+function restoreLineEndings(text, layout) {
+  const majority = layout.crlf ? '\r\n' : '\n';
+  const original = linesOf(layout.raw);
+  const result = linesOf(text);
+  const matches = matchLines(result.map(line => line.text), original.map(line => line.text));
+  let inBlock = false;
+  const restored = result.map((line, index) => {
+    if (line.text.startsWith(START_MARKER)) inBlock = true;
+    const originalLine = matches[index] === -1 ? null : original[matches[index]];
+    const keepsOwn = !inBlock && originalLine !== null && originalLine.ending !== '';
+    if (line.text === END_MARKER) inBlock = false;
+    if (line.ending === '') return line.text;
+    return line.text + (keepsOwn ? originalLine.ending : majority);
+  });
+  return `${layout.hasBom ? BOM : ''}${restored.join('')}`;
+}
 
 const pairsOf = section => section.statements.filter(statement => statement.kind === 'pair');
 // key ids, not dotted names: a quoted "a.b" and a dotted a.b are different keys
@@ -705,7 +751,7 @@ export function mergeManagedBlock(rawLive, blockTemplate, { omit = [] } = {}) {
       return { state: rawLive ? 'merged' : 'created', text: restoreLayout(text, layout), notes: [], kept: [] };
     }
     const result = mergeText(layout.text, template, omit);
-    const text = restoreLayout(result.text, layout);
+    const text = restoreLineEndings(result.text, layout);
     return { state: text === rawLive ? 'unchanged' : 'merged', text, notes: result.notes, kept: result.kept };
   } catch (error) {
     if (!(error instanceof Refusal) && !(error instanceof TomlError)) throw error;
