@@ -3,8 +3,13 @@
 // (the decision code every client shares, unchanged), then turns their answer into what Codex understands
 // (docs/CLIENT-FACTS.md, Codex):
 //   pre-tool       PreToolUse. The shell tool (tool_name "Bash", tool_input.command = the PowerShell script) goes to
-//                  pre-bash.js as a PowerShell command (then sweep.js --quick); apply_patch (tool_input.command = the
-//                  patch text) goes to pre-edit-write.js once per patched file; view_image to pre-read.js. A refusal
+//                  pre-bash.js as a PowerShell command (then sweep.js --quick), run from its workdir when the input
+//                  names one (after pre-read.js checked that folder); a shell other than PowerShell, an apply_patch
+//                  through the shell whose patch is not in the command, and js_repl (code no guard reads) are refused;
+//                  apply_patch (tool_input.command = the patch text) goes to pre-edit-write.js once per patched file;
+//                  the read tools, MCP tools and any tool this file does not know go to pre-read.js with their input as
+//                  it is (every text checked as a path); Codex's own plan and agent tools pass; a call without a
+//                  tool_name is refused. A refusal
 //                  becomes stdout {"hookSpecificOutput":{"permissionDecision":"deny",...}} with exit 0 (Codex's pwsh
 //                  wrapper turns exit 2 into 1). Codex has no "ask" answer for hooks (it would run the command), so an
 //                  ask is left to Codex only when one of the prompt rules in rules/optimize-agents.rules covers the
@@ -14,7 +19,10 @@
 //                  missing, crashes or is not run because the event's time (the hook timeout minus a margin) ran out refuses
 //                  too; so does a patch that deletes a file and every tty shell call (its later write_stdin text would
 //                  get no prompt rule); write_stdin text is checked like a command, whole lines only, and every ask refused.
-//   post-tool      PostToolUse of apply_patch: post-edit-write.js; its report goes back as additionalContext.
+//                  The probed shell payload holds only command: workdir, shell and tty (exec_command's fields) are
+//                  checked when Codex sends them (docs/CLIENT-FACTS.md, Codex).
+//   post-tool      PostToolUse of apply_patch: post-edit-write.js per file, all within the hook's timeout minus a
+//                  margin; its report goes back as additionalContext, with a line for each file it had no time for.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
 //                  workflow line; a startup also starts sweep.js --report in a process of its own.
 //   prompt         UserPromptSubmit: user-prompt-submit.js's note as additionalContext.
@@ -63,27 +71,39 @@ try {
 
 const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
-// timeout of the PreToolUse hook in codex-hooks.json (the adapter test keeps the two equal); the deadline is this minus
-// a margin for node's start and Codex's own overhead
+// timeouts of the PreToolUse and PostToolUse hooks in codex-hooks.json (the adapter test keeps them equal); the
+// deadline of an event's guards is its timeout minus a margin for node's start and Codex's own overhead
 export const PRE_TOOL_TIMEOUT_SEC = 30;
+export const POST_TOOL_TIMEOUT_SEC = 75;
+const EVENT_TIMEOUTS_SEC = { 'pre-tool': PRE_TOOL_TIMEOUT_SEC, 'post-tool': POST_TOOL_TIMEOUT_SEC };
 const DEADLINE_MARGIN_MS = 3000;
 const OUT_OF_TIME = "the hook event's time ran out";
 const DEFAULT_BUDGET_MS = 10000;
 const DEFAULT_MODE = 'default';
-// Codex sends Claude's permission mode names; anything else is read as the default mode.
-const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions']);
+// Codex sends Claude's permission mode names; anything else is read as the default mode. bypassPermissions is read
+// as the default too: Codex reports it for the danger-full-access sandbox, which says nothing about approvals, so an
+// ask-first command no prompt rule covers is refused in every mode (docs/CLIENT-FACTS.md, Codex).
+const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'dontAsk']);
 const CONFIRMATION_SUFFIX = / \(skipped in Bypass permissions mode\)$/;
 export const ACTIVE_LINE = 'guards: active (OptimizeAgentsForPc hooks for Codex)';
 export const ASK_HINT = 'Codex asks before an ask-first command only when it runs as a plain top-level command spelled as '
   + `in ${RULES_FILE_NAME} (words of letters, digits and _ . / - : = only, commands joined only by ;; no `
   + 'variables, quotes, wildcards, redirects, backslashes, wrappers, && || | or line breaks), so this form was not run. Use: that plain form on its own, so '
   + 'Codex asks the user; or ask the user in chat and let them run it';
-const SHELL_TOOLS = new Set(['bash', 'shell', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell', 'pwsh', 'write_stdin']);
+const SHELL_TOOLS = new Set(['bash', 'shell', 'shell_command', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell',
+  'pwsh', 'write_stdin']);
 // write_stdin types its chars into a running tty session: only plain text and line breaks can be checked as a command
 const STDIN_TOOL = 'write_stdin';
 const UNCHECKABLE_INPUT = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
 const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
-const READ_TOOLS = new Set(['view_image']);
+// tools that run code no guard reads (js_repl: JavaScript in a node process with file and process access)
+const CODE_TOOLS = new Set(['js_repl']);
+// Codex's own tools that take plan or agent text and touch no file; every other tool (read_file, view_image, MCP
+// tools, a tool Codex adds later) goes to pre-read.js
+const PASS_TOOLS = new Set(['update_plan', 'spawn_agent', 'send_input', 'wait', 'wait_agent', 'close_agent', 'resume_agent',
+  'request_user_input', 'web_search', 'js_repl_reset']);
+// the shells whose scripts pre-bash reads: client.json's shellDialect is powershell
+const POWERSHELL_NAMES = new Set(['pwsh', 'powershell']);
 // a turn without its prompt: stop.js only needs the closing text of the last answer
 const TURN_PLACEHOLDER = '(this turn)';
 
@@ -120,13 +140,31 @@ export function normalizePayload(raw) {
   };
 }
 
-// The kind of guard a tool needs: 'shell', 'edit', 'read' or null.
+// The kind of guard a tool needs: 'shell', 'edit', 'code' (refused), 'pass' (none), 'read' (any other tool) or null
+// (no tool name).
 export function toolKind(toolName) {
-  const name = String(toolName || '').toLowerCase();
+  const name = String(toolName || '').trim().toLowerCase();
+  if (name === '') return null;
   if (SHELL_TOOLS.has(name)) return 'shell';
   if (EDIT_TOOLS.has(name)) return 'edit';
-  if (READ_TOOLS.has(name)) return 'read';
-  return null;
+  if (CODE_TOOLS.has(name)) return 'code';
+  if (PASS_TOOLS.has(name)) return 'pass';
+  return 'read';
+}
+
+// The folder a shell call runs in: its workdir (relative to the session's folder), else the session's folder.
+export function shellDirectory(toolInput, cwd) {
+  const workdir = toolInput && typeof toolInput === 'object' ? firstText(toolInput.workdir) : undefined;
+  return workdir ? path.resolve(cwd, workdir) : cwd;
+}
+
+// True when a shell call runs PowerShell: no shell field, or a pwsh or powershell program (a path to it too).
+export function runsPowerShell(toolInput) {
+  const shell = toolInput && typeof toolInput === 'object' ? toolInput.shell : undefined;
+  if (shell === undefined || shell === null || shell === '') return true;
+  if (typeof shell !== 'string') return false;
+  const program = path.win32.basename(shell.trim().replace(/^["']|["']$/g, '')).toLowerCase().replace(/\.exe$/, '');
+  return POWERSHELL_NAMES.has(program);
 }
 
 // True when a tool input carries anything (a non-empty text, or an object with a field).
@@ -256,17 +294,36 @@ const UNCHECKABLE_INPUT_REFUSAL = 'hook codex-adapter: this input holds a contro
   + 'shell would run is unknown and it was not sent. Use: plain text and line breaks only';
 const UNREADABLE_SHELL = 'the Codex guard adapter found no command text in this shell call (tool_input.command or cmd), '
   + 'so it was not run: tell the user, the Codex tool input may have changed';
+const NO_TOOL_NAME = 'the Codex guard adapter found no tool name in this call (tool_name), so it was not run: tell the user, '
+  + 'the Codex hook input may have changed';
+const CODE_TOOL_REFUSAL = 'hook codex-adapter: this tool runs code that no guard can check, so it was not run. Use: the shell '
+  + 'tool for commands and apply_patch for edits';
+const OTHER_SHELL_REFUSAL = 'hook codex-adapter: this call names a shell other than PowerShell, and the guards read every '
+  + 'command as PowerShell, so it was not run. Use: leave out the shell field (Codex then runs PowerShell)';
+const SHELL_PATCH_NOT_INLINE = 'hook codex-adapter: this command runs apply_patch with a patch that is not written out in the '
+  + 'command, so the files it changes cannot be checked, and it was not run. Use: the apply_patch tool, or the whole patch '
+  + 'text ("*** Begin Patch" ... "*** End Patch") inline after apply_patch; where apply_patch is only a search word, write '
+  + 'it as apply.patch';
 
-// An apply_patch run through the shell: the patch text after the command name.
-const SHELL_PATCH = /(^|[\s;&|(])apply_patch\b/;
+// apply_patch run through the shell (Codex intercepts it as a command name, and an apply_patch program can run it too);
+// a quote, bracket or separator before it counts, so wrappers such as pwsh -c 'apply_patch ...' are seen as well
+const SHELL_PATCH = /(^|[\s;&|(){}"'`])apply_?patch\b/i;
 
-// Codex cannot ask about a patch, so a patch that deletes a file is refused: Remove-Item as a plain command makes it ask.
+// Codex cannot ask about a patch, so a patch that deletes a file is refused: Remove-Item as a plain command makes it ask
+// where a prompt rule covers that command (a path with spaces, quotes or other characters has no such form).
 function patchDeletion(patchText, directory) {
   const deleted = patchText === null ? null : patch.parsePatch(patchText).find(file => file.action === 'Delete');
   if (!deleted) return null;
-  const target = path.resolve(directory, deleted.filePath);
+  const target = path.resolve(directory, deleted.filePath).replace(/\\/g, '/');
+  const command = `Remove-Item ${target}`;
+  // the path must stay one word: a path with a space would split into two files to delete
+  const commands = asks.scriptCommands(command);
+  const isOneWord = commands !== null && commands.length === 1 && commands[0].length === 2;
+  const use = isOneWord && asks.isCovered(command, asks.installedPrefixes(CONFIG_DIR))
+    ? `run \`${command}\` as a plain command so Codex asks the user`
+    : 'ask the user in chat to delete it (no plain Remove-Item form of this path reaches Codex\'s prompt)';
   return deny(`hook pre-edit-write: deleting ${target} needs the user's confirmation, and Codex cannot ask about a patch, so `
-    + `it was not run. Use: run \`Remove-Item ${target}\` as a plain command so Codex asks the user`);
+    + `it was not run. Use: ${use}`);
 }
 
 function checkEdits(edits, base, cwd, patchText = null) {
@@ -280,22 +337,42 @@ function checkEdits(edits, base, cwd, patchText = null) {
   return null;
 }
 
-function preShell(payload, base) {
+// The refusal for a workdir in or above another client's folder (pre-read.js reads it as a path); null when it passes.
+function checkWorkdir(directory, base) {
+  const readPayload = { ...base, tool_name: 'Read', tool_input: { path: directory } };
+  const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, base.cwd), 'pre-read.js');
+  return verdict.kind === 'allow' ? null : deny(verdict.reason);
+}
+
+// A patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool; apply_patch with no
+// patch text in the command is refused; a patch text that only appears in another command (rg "*** Begin Patch") is
+// left to pre-bash.
+function checkShellPatch(command, base, directory) {
+  const runsPatch = SHELL_PATCH.test(command);
+  const patchText = patch.patchTextOf(command);
+  if (patchText === null) return runsPatch ? deny(SHELL_PATCH_NOT_INLINE) : null;
+  const edits = patch.editPayloads(patchText, directory);
+  return edits.length > 0 || runsPatch ? checkEdits(edits, base, directory, patchText) : null;
+}
+
+function preShell(payload, guardBase) {
   const command = shellTextOf(payload.tool_name, payload.tool_input);
   if (command === null) return deny(UNCHECKABLE_INPUT_REFUSAL);
   const isStdin = String(payload.tool_name).toLowerCase() === STDIN_TOOL;
   if (!isStdin && payload.tool_input && payload.tool_input.tty === true) return deny(TTY_SHELL_REFUSAL);
+  if (!isStdin && !runsPowerShell(payload.tool_input)) return deny(OTHER_SHELL_REFUSAL);
   if (command.trim() === '') return hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null;
   if (isStdin && !command.endsWith('\n')) return deny(PARTIAL_LINE_REFUSAL);
-  // a patch written through the shell (apply_patch <<'EOF') is checked like the apply_patch tool; a patch text that
-  // only appears in another command (rg "*** Begin Patch") is left to pre-bash
-  if (patch.hasPatch(command)) {
-    const edits = patch.editPayloads(patch.patchTextOf(command), payload.cwd);
-    const refusal = edits.length > 0 || SHELL_PATCH.test(command) ? checkEdits(edits, base, payload.cwd, patch.patchTextOf(command)) : null;
+  const directory = shellDirectory(payload.tool_input, payload.cwd);
+  if (directory !== payload.cwd) {
+    const refusal = checkWorkdir(directory, guardBase);
     if (refusal) return refusal;
   }
+  const base = { ...guardBase, cwd: directory };
+  const patchRefusal = checkShellPatch(command, base, directory);
+  if (patchRefusal) return patchRefusal;
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
-  const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, payload.cwd), 'pre-bash.js');
+  const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, directory), 'pre-bash.js');
   if (verdict.kind === 'deny') return deny(verdict.reason);
   if (verdict.kind === 'ask') {
     // Codex matches no prompt rule for an argv list or for write_stdin text, so no rule covers them
@@ -303,21 +380,33 @@ function preShell(payload, base) {
     const answer = askAnswer(command, verdict.reason, prefixes);
     if (answer) return answer;
   }
-  runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
+  runGuard('sweep.js', ['--quick'], shellPayload, directory);
   return null;
+}
+
+// Any other tool (view_image, read_file, an MCP tool ...): its input as it is to pre-read.js, which checks every text
+// in it as a path, so a path or file URL of another client's folder is refused.
+function preRead(payload, base) {
+  const readPayload = { ...base, tool_name: payload.tool_name, tool_input: payload.tool_input };
+  const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd), 'pre-read.js');
+  return verdict.kind === 'allow' ? null : deny(verdict.reason);
 }
 
 function preTool(payload) {
   const kind = toolKind(payload.tool_name);
   const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: payload.permission_mode };
+  if (kind === null) return deny(NO_TOOL_NAME);
   if (kind === 'shell') return preShell(payload, base);
   if (kind === 'edit') return checkEdits(editPayloads(payload.tool_input, payload.cwd), base, payload.cwd, patch.patchTextOf(payload.tool_input));
-  if (kind === 'read' && payload.tool_input && isText(payload.tool_input.path)) {
-    const readPayload = { ...base, tool_name: 'Read', tool_input: { file_path: path.resolve(payload.cwd, payload.tool_input.path) } };
-    const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd), 'pre-read.js');
-    if (verdict.kind !== 'allow') return deny(verdict.reason);
-  }
+  if (kind === 'code') return deny(CODE_TOOL_REFUSAL);
+  if (kind === 'read') return preRead(payload, base);
   return null;
+}
+
+// The note for a file post-edit-write.js did not check (no time left, or it did not answer); '' when it answered.
+function uncheckedNote(result, filePath) {
+  if (result.status !== -1) return '';
+  return `hook post-edit-write: ${filePath} was not checked after the edit (${result.error || 'the check did not answer'}): check it yourself`;
 }
 
 function postTool(payload) {
@@ -325,7 +414,7 @@ function postTool(payload) {
   const notes = [];
   for (const edit of editPayloads(payload.tool_input, payload.cwd, { includeDeleted: false })) {
     const result = runGuard('post-edit-write.js', [], { cwd: payload.cwd, session_id: payload.session_id, ...edit }, payload.cwd);
-    const text = result.status === EXIT_BLOCK ? result.stderr.trim() : contextOf(result);
+    const text = result.status === EXIT_BLOCK ? result.stderr.trim() : contextOf(result) || uncheckedNote(result, edit.tool_input.file_path);
     if (text) notes.push(text);
   }
   if (notes.length === 0) return null;
@@ -398,12 +487,14 @@ function sessionEnd() {
 const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
 
 // The answer for one event: a text or an object to print on stdout, or null. Throws for an unknown event.
-// `startedAt` is when Codex started the hook (Date.now() milliseconds): pre-tool's deadline counts from there.
+// `startedAt` is when Codex started the hook (Date.now() milliseconds): pre-tool's and post-tool's deadlines count from
+// there.
 export function handleEvent(eventName, rawPayload, startedAt = Date.now()) {
   const handler = HANDLERS[eventName];
   if (!handler) throw new Error(`unknown event ${eventName}; known: ${Object.keys(HANDLERS).join(', ')}`);
   if (loadError) throw loadError;
-  eventDeadline = eventName === 'pre-tool' ? startedAt + PRE_TOOL_TIMEOUT_SEC * 1000 - DEADLINE_MARGIN_MS : Infinity;
+  const timeoutSec = EVENT_TIMEOUTS_SEC[eventName];
+  eventDeadline = timeoutSec ? startedAt + timeoutSec * 1000 - DEADLINE_MARGIN_MS : Infinity;
   return handler(normalizePayload(rawPayload));
 }
 

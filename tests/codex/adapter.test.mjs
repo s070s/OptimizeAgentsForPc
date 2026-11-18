@@ -101,16 +101,26 @@ const patchText = (filePath, body = ['@@', '-a', '+b']) => ['*** Begin Patch', `
 
 // --- pure helpers ---
 
-test('toolKind sorts Codex tool names into shell, edit and read', () => {
-  const kinds = Object.fromEntries(['Bash', 'shell', 'exec_command', 'local_shell', 'apply_patch', 'Edit', 'Write', 'view_image', 'spawn_agent',
-    'mcp__x__y', 'update_plan', 'write_stdin'].map(name => [name, adapter.toolKind(name)]));
-  assert.deepEqual(kinds, { Bash: 'shell', shell: 'shell', exec_command: 'shell', local_shell: 'shell', apply_patch: 'edit', Edit: 'edit',
-    Write: 'edit', view_image: 'read', spawn_agent: null, mcp__x__y: null, update_plan: null, write_stdin: 'shell' });
+test('toolKind sorts Codex tool names into shell, edit, code, pass and read (every other tool), and none without a name', () => {
+  const kinds = Object.fromEntries(['Bash', 'shell', 'shell_command', 'exec_command', 'local_shell', 'apply_patch', 'Edit', 'Write', 'view_image',
+    'read_file', 'spawn_agent', 'mcp__x__y', 'update_plan', 'write_stdin', 'js_repl', 'some_new_tool', ''].map(name => [name, adapter.toolKind(name)]));
+  assert.deepEqual(kinds, { Bash: 'shell', shell: 'shell', shell_command: 'shell', exec_command: 'shell', local_shell: 'shell', apply_patch: 'edit',
+    Edit: 'edit', Write: 'edit', view_image: 'read', read_file: 'read', spawn_agent: 'pass', mcp__x__y: 'read', update_plan: 'pass',
+    write_stdin: 'shell', js_repl: 'code', some_new_tool: 'read', '': null });
 });
 
-test('normalizePayload keeps Codex\'s permission mode names and reads anything else as default', () => {
+test('shellDirectory resolves a workdir from the session folder; runsPowerShell accepts only pwsh and powershell', () => {
+  assert.equal(adapter.shellDirectory({ cmd: 'x', workdir: 'sub' }, PROJECT_DIR), path.join(PROJECT_DIR, 'sub'));
+  assert.equal(adapter.shellDirectory({ cmd: 'x' }, PROJECT_DIR), PROJECT_DIR);
+  for (const shell of [undefined, 'pwsh', 'pwsh.exe', 'PowerShell.exe', 'C:/Program Files/PowerShell/7/pwsh.exe', '"C:\\Program Files\\PowerShell\\7\\pwsh.exe"']) {
+    assert.equal(adapter.runsPowerShell({ cmd: 'x', shell }), true, String(shell));
+  }
+  for (const shell of ['bash', 'cmd.exe', 'C:/Windows/System32/cmd.exe', '/bin/sh', 'zsh', 42]) assert.equal(adapter.runsPowerShell({ cmd: 'x', shell }), false, String(shell));
+});
+
+test('normalizePayload keeps Codex\'s permission mode names, reads bypassPermissions and anything else as default', () => {
   assert.equal(adapter.normalizePayload({ permission_mode: 'plan' }).permission_mode, 'plan');
-  assert.equal(adapter.normalizePayload({ permission_mode: 'bypassPermissions' }).permission_mode, 'bypassPermissions');
+  assert.equal(adapter.normalizePayload({ permission_mode: 'bypassPermissions' }).permission_mode, 'default');
   assert.equal(adapter.normalizePayload({ permission_mode: 'yolo' }).permission_mode, 'default');
   assert.equal(adapter.normalizePayload(null).source, 'startup');
   assert.equal(adapter.shellCommandOf({ command: ['git', 'status'] }), 'git status');
@@ -124,6 +134,16 @@ test('editPayloads gives one Edit per patched file, relative paths from the sess
   assert.deepEqual(adapter.editPayloads({ file_path: 'b.txt', content: 'x' }, PROJECT_DIR),
     [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'b.txt'), content: 'x' } }]);
   assert.deepEqual(adapter.editPayloads({}, PROJECT_DIR), []);
+});
+
+test('editPayloads keeps a space-led header line inside an Update File section as context of that file', () => {
+  const text = ['*** Begin Patch', '*** Update File: a.txt', '@@', ' *** Update File: b.txt', '-old', '+new', '*** End Patch', ''].join('\n');
+  assert.deepEqual(adapter.editPayloads({ command: text }, PROJECT_DIR),
+    [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'a.txt'), old_string: 'old', new_string: 'new' } }]);
+  // after an Add File section Codex starts the next section at that line and trims it: still a header there
+  const afterAdd = ['*** Begin Patch', '*** Add File: a.txt', '+x', '  *** Update File: b.txt', '@@', '-old', '+new', '*** End Patch', ''].join('\n');
+  assert.deepEqual(adapter.editPayloads({ command: afterAdd }, PROJECT_DIR).map(edit => [edit.tool_input.file_path, edit.tool_input.new_string]),
+    [[path.join(PROJECT_DIR, 'a.txt'), 'x'], [path.join(PROJECT_DIR, 'b.txt'), 'new']]);
 });
 
 test('verdictOf reads exit 2, deny and ask, lets exit 0 pass and refuses a guard that did not answer', () => {
@@ -144,9 +164,21 @@ test('shellTextOf reads write_stdin chars as command text and refuses control ke
   assert.equal(adapter.shellTextOf('exec_command', { cmd: 'git status' }), 'git status');
 });
 
-test('the adapter\'s pre-tool deadline follows the hooks template\'s timeout', () => {
+test('the adapter\'s pre-tool and post-tool deadlines follow the hooks template\'s timeouts', () => {
   const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'codex-hooks.json'), 'utf8'));
   assert.equal(adapter.PRE_TOOL_TIMEOUT_SEC, template.hooks.PreToolUse[0].hooks[0].timeout);
+  assert.equal(adapter.POST_TOOL_TIMEOUT_SEC, template.hooks.PostToolUse[0].hooks[0].timeout);
+});
+
+test('post-tool stops within its deadline and names each file it had no time to check', () => {
+  const twoFiles = ['*** Begin Patch', '*** Add File: one.txt', '+a', '*** Add File: two.txt', '+b', '*** End Patch', ''].join('\n');
+  const payload = { hook_event_name: 'PostToolUse', session_id: 'late', cwd: PROJECT_DIR, tool_name: 'apply_patch', tool_input: { command: twoFiles } };
+  const started = Date.now();
+  const answer = adapter.handleEvent('post-tool', payload, started - adapter.POST_TOOL_TIMEOUT_SEC * 1000);
+  assert.ok(Date.now() - started < 5000, 'no guard was started after the deadline');
+  const notes = answer.hookSpecificOutput.additionalContext.split('\n');
+  assert.equal(notes.length, 2, notes.join('\n'));
+  assert.ok(notes[0].includes(path.join(PROJECT_DIR, 'one.txt')) && notes[0].includes('time ran out'), notes[0]);
 });
 
 test('askAnswer leaves a covered command to Codex and refuses any other form with the hint and the exact spelling', () => {
@@ -237,6 +269,53 @@ test('pre-tool refuses a patch that deletes a file and points to Remove-Item as 
   assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${deletion}EOF` }), 'deleting');
 });
 
+test('the patch-delete refusal names a Remove-Item form a prompt rule covers, or says to ask the user when there is none', () => {
+  const suggested = `Remove-Item ${path.join(PROJECT_DIR, 'old.txt').replace(/\\/g, '/')}`;
+  if (asks.scriptCommands(suggested)) {
+    assertDenied(preTool('apply_patch', { command: '*** Begin Patch\n*** Delete File: old.txt\n*** End Patch\n' }), `run \`${suggested}\` as a plain command`);
+    assert.ok(asks.isCovered(suggested, PREFIXES), `${suggested} reaches Codex's prompt`);
+  }
+  assertDenied(preTool('apply_patch', { command: '*** Begin Patch\n*** Delete File: my old.txt\n*** End Patch\n' }), 'ask the user in chat');
+});
+
+test('pre-tool refuses an apply_patch through the shell whose patch is not in the command', () => {
+  for (const command of ['Get-Content fix.patch -Raw | apply_patch', '& apply_patch (Get-Content fix.patch -Raw)', "pwsh -c 'applypatch $p'",
+    'APPLY_PATCH $patch', 'rg -n apply_patch src']) {
+    assertDenied(preTool('Bash', { command }), 'not written out in the command');
+  }
+  assertAllowed(preTool('Bash', { command: 'rg -n apply.patch src' }));
+  assertAllowed(preTool('Bash', { command: 'Get-Content tests/apply_patch.txt' }));
+});
+
+test('pre-tool runs a shell call from its workdir and refuses a workdir in another client\'s folder', () => {
+  const foreignFolder = path.dirname(FOREIGN_FILE);
+  assertDenied(preTool('exec_command', { cmd: 'Get-Content settings.json', workdir: foreignFolder }), FOREIGN_REFUSAL);
+  assertDenied(preTool('shell_command', { command: 'git status', workdir: foreignFolder }), FOREIGN_REFUSAL);
+  assertDenied(preTool('exec_command', { cmd: `apply_patch <<'EOF'\n${patchText('settings.json')}EOF`, workdir: foreignFolder }), FOREIGN_REFUSAL);
+  fs.mkdirSync(path.join(PROJECT_DIR, 'sub'), { recursive: true });
+  assertAllowed(preTool('exec_command', { cmd: 'git status', workdir: 'sub' }));
+});
+
+test('pre-tool refuses a shell call that names a shell other than PowerShell', () => {
+  for (const shell of ['cmd.exe', 'bash', 'C:/Windows/System32/cmd.exe']) {
+    assertDenied(preTool('exec_command', { cmd: 'g^it push', shell }), 'shell other than PowerShell');
+  }
+  assertAllowed(preTool('exec_command', { cmd: 'git status', shell: 'pwsh' }));
+});
+
+test('pre-tool refuses a call without a tool name or input and js_repl, and checks every other tool\'s input as paths', () => {
+  assertDenied(runAdapter('pre-tool', { hook_event_name: 'PreToolUse', cwd: PROJECT_DIR, tool_input: { command: 'git push' } }), 'no tool name');
+  assertDenied(runAdapter('pre-tool', null, { rawInput: '' }), 'no tool name');
+  assertDenied(preTool('js_repl', { code: 'require("fs").readFileSync("x")' }), 'runs code that no guard can check');
+  assertDenied(preTool('mcp__files__read_file', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
+  assertDenied(preTool('mcp__files__read_file', { request: { paths: [FOREIGN_FILE] } }), FOREIGN_REFUSAL);
+  assertDenied(preTool('read_file', { file_path: FOREIGN_FILE }), FOREIGN_REFUSAL);
+  assertDenied(preTool('some_new_tool', { target: FOREIGN_FILE }), FOREIGN_REFUSAL);
+  assertAllowed(preTool('mcp__docs__search', { query: 'hooks' }));
+  assertAllowed(preTool('read_file', { file_path: path.join(PROJECT_DIR, 'readme.md') }));
+  assertAllowed(preTool('update_plan', { plan: [{ step: 'read ~/.claude notes', status: 'pending' }] }));
+});
+
 test('pre-tool refuses every tty call, and checks or refuses write_stdin input', () => {
   for (const cmd of ['pwsh', 'node', 'pwsh -NoExit -Command echo', 'cmd /c pwsh', '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe"', 'ssh host', 'node script.js']) {
     assertDenied(preTool('exec_command', { cmd, tty: true }), 'run the command without tty');
@@ -265,14 +344,18 @@ test('pre-tool lets project patches, plain commands and other tools pass with no
   assertAllowed(preTool('spawn_agent', { agent_type: 'searcher', message: 'find x' }));
 });
 
-test('pre-tool leaves a covered ask to Codex\'s prompt rule, refuses an uncovered one, follows plan and bypass modes', () => {
+test('pre-tool leaves a covered ask to Codex\'s prompt rule, refuses an uncovered one in every mode, follows plan mode', () => {
   assertAllowed(preTool('Bash', { command: 'git push origin main' }));
   assertAllowed(preTool('Bash', { command: 'git add -A; git commit -m x; git push' }));
   assertDenied(preTool('Bash', { command: 'git add -A && git commit -m x && git push' }), adapter.ASK_HINT);
   assertDenied(preTool('Bash', { command: 'git push origin main 2>&1' }), adapter.ASK_HINT);
   assertDenied(preTool('Bash', { command: 'remove-item x' }), 'write `Remove-Item`');
   assertDenied(preTool('Bash', { command: 'git push' }, { mode: 'plan' }), 'plan');
-  assertAllowed(preTool('Bash', { command: 'pwsh -Command "git push"' }, { mode: 'bypassPermissions' }));
+  // Codex reports bypassPermissions for its danger-full-access sandbox: an uncovered ask is still refused
+  assertDenied(preTool('Bash', { command: 'pwsh -Command "git push"' }, { mode: 'bypassPermissions' }), adapter.ASK_HINT);
+  assertAllowed(preTool('Bash', { command: 'git push origin main' }, { mode: 'bypassPermissions' }));
+  const prompt = runAdapter('prompt', { hook_event_name: 'UserPromptSubmit', session_id: 'bypass', cwd: PROJECT_DIR, prompt: 'hi', permission_mode: 'bypassPermissions' });
+  assert.ok(!prompt.stdout.includes('ask-first items are approved'), prompt.stdout);
 });
 
 test('pre-tool passes a pre-bash block on as a deny with its replacement', () => {
