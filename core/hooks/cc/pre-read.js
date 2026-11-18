@@ -13,8 +13,8 @@ const lib = require('./boot').loadLib(HOOK, 'refuse');
 const foreign = lib.foreign;
 // tool name (lower case) -> the input fields that hold a search text, never a path
 const TEXT_FIELDS = { grep: new Set(['pattern']) };
-// the input fields that name the folder a tool reads in (Glob's and Grep's path)
-const FOLDER_FIELDS = ['path', 'directory', 'cwd'];
+// the input fields that name the folder a tool reads in (Glob's and Grep's path, Codex list_dir's dir_path)
+const FOLDER_FIELDS = ['path', 'directory', 'cwd', 'dir_path'];
 // the file tools that search or list a folder (Grep, Glob, List: the adapters pass their clients' file tools under
 // these names): they read the working directory without a path. Any other tool (a web search, an MCP tool named
 // search or list) reads no file of the working directory.

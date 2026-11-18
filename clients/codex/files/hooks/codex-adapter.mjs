@@ -8,7 +8,9 @@
 //                  through the shell whose patch is not in the command, and js_repl (code no guard reads) are refused;
 //                  apply_patch (tool_input.command = the patch text) goes to pre-edit-write.js once per patched file;
 //                  the read tools, MCP tools and any tool this file does not know go to pre-read.js with their input as
-//                  it is (every text checked as a path); Codex's own plan and agent tools pass; a call without a
+//                  it is (every text checked as a path; the file tools grep_files, list_dir and read_file under the
+//                  names Grep, List and Read, so a search without a path is checked as one of the working directory);
+//                  Codex's own plan and agent tools pass; a call without a
 //                  tool_name is refused. A refusal
 //                  becomes stdout {"hookSpecificOutput":{"permissionDecision":"deny",...}} with exit 0 (Codex's pwsh
 //                  wrapper turns exit 2 into 1). Codex has no "ask" answer for hooks (it would run the command), so an
@@ -392,10 +394,15 @@ function preShell(payload, guardBase) {
   return null;
 }
 
+// Codex's file tools under the names pre-read.js gives its search and listing rules (docs/CLIENT-FACTS.md, Codex):
+// grep_files { pattern, include, path } searches the working directory without a path, list_dir { dir_path } lists a
+// folder, read_file { file_path } reads one.
+export const FILE_TOOLS = new Map([['grep_files', 'Grep'], ['list_dir', 'List'], ['read_file', 'Read']]);
+
 // Any other tool (view_image, read_file, an MCP tool ...): its input as it is to pre-read.js, which checks every text
 // in it as a path, so a path or file URL of another client's folder is refused.
 function preRead(payload, base) {
-  const readPayload = { ...base, tool_name: payload.tool_name,
+  const readPayload = { ...base, tool_name: FILE_TOOLS.get(String(payload.tool_name).trim().toLowerCase()) || payload.tool_name,
     // pre-read.js skips a plain string input, so it goes in as an object
     tool_input: typeof payload.tool_input === 'string' ? { input: payload.tool_input } : payload.tool_input };
   const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd), 'pre-read.js');
