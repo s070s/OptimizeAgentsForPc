@@ -35,7 +35,7 @@ const PRESET_VALUES = {
 };
 
 function withSandbox(testBody) {
-  return () => {
+  return (t) => {
     const sandboxDir = path.join(os.tmpdir(), 'claude', `test dir-${crypto.randomBytes(6).toString('hex')}`);
     const configDir = path.join(sandboxDir, 'config');
     const rootDir = path.join(sandboxDir, 'project');
@@ -48,6 +48,7 @@ function withSandbox(testBody) {
     });
     try {
       testBody({
+        t,
         run,
         configDir,
         rootDir,
@@ -386,13 +387,16 @@ test('a lock left by a killed writer (older than 10 s) is taken over', withSandb
   assert.equal(fs.existsSync(lockFile), false);
 }));
 
-test('a symlinked settings file whose target does not exist yet keeps its link', withSandbox(({ run, userFile, sandboxDir }) => {
+test('a symlinked settings file whose target does not exist yet keeps its link', withSandbox(({ t, run, userFile, sandboxDir }) => {
   const realFile = path.join(sandboxDir, 'real-workflow.json');
   try {
     fs.symlinkSync(realFile, userFile, 'file');
   } catch (error) {
-    // Windows without Developer Mode cannot create symlinks; nothing to check then.
-    if (error.code === 'EPERM') return;
+    // Windows without Developer Mode cannot create symlinks: report the test as skipped, not passed.
+    if (error.code === 'EPERM') {
+      t.skip(`no symbolic links here (${error.code})`);
+      return;
+    }
     throw error;
   }
   assert.equal(run('set', 'docs=off').status, 0);
