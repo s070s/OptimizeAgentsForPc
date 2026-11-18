@@ -111,7 +111,8 @@ function Merge-HookSetting($Existing, $Incoming) {
     return $hooks
 }
 
-# Existing keys stay; the repo wins per key it defines; permission lists are unioned; hooks as Merge-HookSetting says.
+# Existing keys stay; the repo wins per key it defines, inside objects too (Merge-NestedSetting); permission lists are
+# unioned; hooks as Merge-HookSetting says.
 function Merge-Setting($Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($key in @($Incoming.Keys)) {
@@ -134,8 +135,20 @@ function Merge-Setting($Existing, $Incoming) {
                 $merged[$key] = $permissions
             }
             'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
-            default { $merged[$key] = $Incoming[$key] }
+            default { $merged[$key] = Merge-NestedSetting $existingValue $Incoming[$key] }
         }
+    }
+    return $merged
+}
+
+# Objects merge key by key, at every depth (the PC's own marketplaces, model settings and attribution keys stay); the
+# repo wins every other value it defines. The comma keeps a list a list.
+function Merge-NestedSetting($Existing, $Incoming) {
+    if ($Incoming -isnot [System.Collections.IDictionary]) { return , $Incoming }
+    # an Existing that is no object counts as empty
+    $merged = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($key in @($Incoming.Keys)) {
+        $merged[$key] = Merge-NestedSetting $(if ($merged.Contains($key)) { $merged[$key] }) $Incoming[$key]
     }
     return $merged
 }

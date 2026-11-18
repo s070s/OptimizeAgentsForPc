@@ -111,6 +111,26 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
     assert.deepEqual(installedHashes(layout), before, 'a second run must not change or add a file');
   });
 
+// The repo wins each inner key it defines; the PC's other inner keys stay.
+test('install claude merges nested settings key by key',
+  { skip: noPwsh }, () => {
+    const layout = newHome(scratchRoot, 'nested');
+    const ownMarketplace = { source: { source: 'github', repo: 'me/my-plugins' } };
+    writeJson(path.join(layout.claude, 'settings.json'), {
+      extraKnownMarketplaces: { 'my-plugins': ownMarketplace, 'superpowers-dev': { source: { source: 'git', url: 'https://example.invalid/x.git' } } },
+      modelSettings: { 'my-model': { autoCompactWindow: 1 }, 'claude-opus-5-5': { myKey: 'kept', autoCompactWindow: 1 } },
+      attribution: { myKey: 'kept', commit: 'old' },
+      includeCoAuthoredBy: false,
+    });
+    const result = installClaude(layout);
+    assert.equal(result.status, 0, result.output);
+    const settings = readJson(path.join(layout.claude, 'settings.json'));
+    assert.deepEqual(settings.extraKnownMarketplaces['my-plugins'], ownMarketplace);
+    assert.deepEqual(settings.modelSettings['my-model'], { autoCompactWindow: 1 });
+    assert.deepEqual(settings.modelSettings['claude-opus-5-5'], { myKey: 'kept', autoCompactWindow: 400000 });
+    assert.deepEqual(settings.attribution, { myKey: 'kept', commit: '', pr: '', sessionUrl: false });
+  });
+
 test('install claude leaves a settings.json with comments alone and reports it', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'jsonc');
   const original = '{\n  // my notes\n  "model": "opus"\n}\n';
