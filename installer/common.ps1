@@ -92,7 +92,42 @@ function Backup-File([string]$Path) {
 
 function Read-JsonFile([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+    return ConvertFrom-JsonText (Get-Content -LiteralPath $Path -Raw)
+}
+
+# JSON text as ConvertFrom-Json -AsHashtable reads it (case-sensitive ordered hashtables, object[] lists, Int64, Double,
+# BigInteger), except that a date-like string stays the same string: ConvertFrom-Json turns it into a DateTime, which a
+# rewrite gives back in this PC's time zone (its -DateKind String needs PowerShell 7.5; this repo supports 7.4).
+# Refuses text that is not plain JSON (comments, a trailing comma). Empty text gives $null.
+function ConvertFrom-JsonText([string]$Text) {
+    if (-not "$Text".Trim()) { return $null }
+    $document = [System.Text.Json.JsonDocument]::Parse($Text)
+    try { return ConvertFrom-JsonElement $document.RootElement }
+    finally { $document.Dispose() }
+}
+
+function ConvertFrom-JsonElement([System.Text.Json.JsonElement]$Element) {
+    switch ($Element.ValueKind) {
+        'Object' {
+            $map = [System.Management.Automation.OrderedHashtable]::new()
+            foreach ($property in $Element.EnumerateObject()) { $map[$property.Name] = ConvertFrom-JsonElement $property.Value }
+            return $map
+        }
+        # the comma keeps a list a list (also one of one item or none)
+        'Array' { return , [object[]]@(foreach ($item in $Element.EnumerateArray()) { , (ConvertFrom-JsonElement $item) }) }
+        'String' { return $Element.GetString() }
+        'Number' { return ConvertFrom-JsonNumber $Element.GetRawText() }
+        'True' { return $true }
+        'False' { return $false }
+        default { return $null }
+    }
+}
+
+function ConvertFrom-JsonNumber([string]$RawText) {
+    $integer = [long]0
+    if ($RawText -notmatch '[.eE]' -and [long]::TryParse($RawText, [System.Globalization.NumberStyles]::AllowLeadingSign, [cultureinfo]::InvariantCulture, [ref]$integer)) { return $integer }
+    if ($RawText -notmatch '[.eE]') { return [System.Numerics.BigInteger]::Parse($RawText, [cultureinfo]::InvariantCulture) }
+    return [double]::Parse($RawText, [cultureinfo]::InvariantCulture)
 }
 
 # One line per change: "created: x" in a real run, "would create: x" in a dry run (which writes nothing).
@@ -628,12 +663,11 @@ function Read-LiveJson([string]$Path, [string]$Label) {
     if (-not (Test-Path -LiteralPath $Path)) { return $live }
     $live.text = Get-Content -LiteralPath $Path -Raw
     if (-not "$($live.text)".Trim()) { $live.text = ''; return $live }
-    try { [System.Text.Json.JsonDocument]::Parse($live.text).Dispose() }
+    try { $live.document = ConvertFrom-JsonText $live.text }
     catch {
         $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: merge the keys of the repo copy by hand")
         return $null
     }
-    $live.document = $live.text | ConvertFrom-Json -AsHashtable -Depth 50
     $live.json = $live.document | ConvertTo-Json -Depth 50
     return $live
 }
