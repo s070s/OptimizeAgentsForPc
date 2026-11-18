@@ -12,8 +12,6 @@ const foreign = lib.foreign;
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
   'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
   'packages.lock.json', 'flake.lock']);
-const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
-const SECRET_NAMES = new Set(['mise.local.toml', '.envrc']);
 const GENERATED_SEGMENTS = new Set(['node_modules', '.next', 'coverage', 'obj']);
 const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/i;
 const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
@@ -150,12 +148,6 @@ function exemptPrefixes() {
   return roots.map(root => canonical(path.join(root, 'x')).replace(/x$/, ''));
 }
 
-function isSecretName(name) {
-  const lower = name.toLowerCase();
-  if (SECRET_NAMES.has(lower)) return true;
-  return (lower === '.env' || lower.startsWith('.env.')) && !ENV_TEMPLATES.has(lower);
-}
-
 function isGitIgnored(filePath) {
   const directory = nearestExistingDir(filePath);
   if (!directory) return false;
@@ -191,7 +183,7 @@ lib.main(HOOK, input => {
 
   const name = path.basename(lib.normalizeSlashes(filePath));
   if (LOCKFILES.has(name.toLowerCase())) stop('lockfiles are generated', 'regenerate with the package manager');
-  if (isSecretName(name)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
+  if (lib.secrets.isSecretPath(name)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
   if (isGenerated(filePath, name)) stop('generated or ignored file', 'regenerate instead');
 
   if (!CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return;

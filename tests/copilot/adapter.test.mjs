@@ -221,6 +221,14 @@ test('pre-tool refuses reads, searches and edits of another client\'s folders wi
   assertDenied(preTool('create', { path: FOREIGN_FILE, file_text: '{}' }), FOREIGN_REFUSAL);
 });
 
+test('pre-tool refuses view and grep of a secret file in any folder, and lets an env template pass', () => {
+  const secretRefusal = 'is a secret file';
+  assertDenied(preTool('view', { path: path.join(PROJECT_DIR, '.env') }), secretRefusal);
+  assertDenied(preTool('view', { path: path.join(os.homedir(), '.ssh', 'id_rsa') }), secretRefusal);
+  assertDenied(preTool('grep', { pattern: 'TOKEN', glob: '*.pem' }), secretRefusal);
+  assertAllowed(preTool('view', { path: path.join(PROJECT_DIR, '.env.example') }));
+});
+
 test('pre-tool lets project reads, edits, plain commands and unguarded tools pass with no output', () => {
   assertAllowed(preTool('Read', { path: path.join(PROJECT_DIR, 'a.txt') }));
   assertAllowed(preTool('Edit', '*** Begin Patch\n*** Add File: notes.txt\n+hello\n*** End Patch\n'));

@@ -54,9 +54,16 @@
       "PowerShell(git clean *)",
       "PowerShell(git reset --hard*)",
       "Read(**/.env)",
-      "Read(**/.env.*)",
       "Read(**/.envrc)",
-      "Read(**/mise.local.toml)"
+      "Read(**/mise.local.toml)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/id_rsa)",
+      "Read(**/id_dsa)",
+      "Read(**/id_ecdsa)",
+      "Read(**/id_ecdsa_sk)",
+      "Read(**/id_ed25519)",
+      "Read(**/id_ed25519_sk)"
     ]
   },
   "model": "opus[1m]",

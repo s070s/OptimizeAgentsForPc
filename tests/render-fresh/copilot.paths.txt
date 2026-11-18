@@ -16,6 +16,7 @@ hooks/cc/pre-bash.js
 hooks/cc/pre-edit-write.js
 hooks/cc/pre-read.js
 hooks/cc/proc.js
+hooks/cc/secrets.js
 hooks/cc/session-start.js
 hooks/cc/shell-policy.json
 hooks/cc/spellings.js

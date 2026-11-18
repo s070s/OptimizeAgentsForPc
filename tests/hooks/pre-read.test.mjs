@@ -104,6 +104,39 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   }
 
+  // secret files (core/hooks/cc/secrets.js) are refused in any folder; a tool that lists names only reads none
+  const SECRET_REFUSAL = /^hook pre-read: .* is a secret file\. Use: leave secret files to me/;
+  const OUTSIDE = path.join(os.homedir(), 'elsewhere');
+  const SECRET_CASES = [
+    ['Read of .env in the project', 'Read', { file_path: path.join(REPO_DIR, '.env') }, 2],
+    ['Read of .env.local outside the working directory', 'Read', { file_path: path.join(OUTSIDE, '.env.local') }, 2],
+    ['Read of an SSH key outside the working directory', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_ed25519') }, 2],
+    ['Read of a .pem in any case', 'Read', { file_path: path.join(OUTSIDE, 'cert.PEM') }, 2],
+    ['Read of .envrc', 'Read', { file_path: '.envrc' }, 2],
+    ['Read of mise.local.toml', 'Read', { file_path: path.join(OUTSIDE, 'mise.local.toml') }, 2],
+    ['Grep whose glob reaches *.key files', 'Grep', { pattern: 'x', glob: '*.key' }, 2],
+    ['Grep of a .env file', 'Grep', { pattern: 'TOKEN', path: path.join(REPO_DIR, '.env') }, 2],
+    ['Read of an env template', 'Read', { file_path: path.join(OUTSIDE, '.env.example') }, 0],
+    ['Read of a .env.dist template', 'Read', { file_path: '.env.dist' }, 0],
+    ['Read of a public SSH key', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_ed25519.pub') }, 0],
+    ['Glob listing .env names reads no contents', 'Glob', { pattern: '**/.env' }, 0],
+    ['Grep whose pattern names .env (a pattern is text)', 'Grep', { pattern: '.env', path: REPO_DIR }, 0],
+  ];
+  for (const [name, tool, toolInput, expect] of SECRET_CASES) {
+    test(`${name} -> ${expect}`, () => {
+      const result = runHook(tool, toolInput);
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, SECRET_REFUSAL);
+    });
+  }
+
+  test('a path with more {...} alternatives than the hook checks is refused for that, not as another client\'s folder', () => {
+    const alternatives = Array.from({ length: 65 }, (unused, index) => `d${index}`).join(',');
+    const result = runHook('Read', { file_path: `${forward(REPO_DIR)}/{${alternatives}}/x.txt` });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /has a \{\.\.\.\} group of more than 64 alternatives to check/);
+  });
+
   test('Grep in a folder that only holds another client\'s folder says it holds one, not that it belongs to one', () => {
     const result = runHook('Grep', { pattern: 'x', path: path.dirname(FOREIGN_TEMP) });
     assert.equal(result.status, 2, result.stderr);

@@ -260,9 +260,6 @@ const SECRET_READ_COMMANDS = new Set(['cat', 'type', 'get-content', 'gc', 'more'
   'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi', 'base64',
   'base32', 'xxd', 'od', 'hexdump', 'format-hex', 'strings', 'nl', 'tac', 'rev', 'cut', 'sort', 'uniq', 'paste',
   'fold', 'diff', 'cmp', 'certutil', 'scp', 'rsync', 'dd', 'pr', 'column', 'jq']);
-// SSH private keys: id_rsa, id_dsa, id_ecdsa, id_ed25519 and their -sk and suffixed forms; the .pub halves are public.
-const SECRET_FILE = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.pub$).*)$/;
-const ENV_TEMPLATE = /^\.env\.(example|sample|template)$/;
 const GREP_SYNTAX = {
   valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
     '--after-context', '--before-context']),
@@ -1792,7 +1789,7 @@ function globPaths(text, directories, budget) {
     mayLead = name => foreign.mayLeadToForeign(path.join(folder, name)) || foreign.mayLeadToForeign(path.join(resolved, name))
       || (plainRest.length > 0 && foreign.mayLeadToForeign(foreign.canonical(path.join(folder, name, ...plainRest))));
   }
-  const kept = entries.filter(entry => globMatches(glob, entry.name) && (entry.linked || mayLead(entry.name)));
+  const kept = entries.filter(entry => lib.secrets.globMatches(glob, entry.name) && (entry.linked || mayLead(entry.name)));
   budget.left -= kept.length;
   if (budget.left < 0) stop('search root glob matches too many folders near other clients\' folders', 'name the folders to search');
   const base = prefix === '' && !fromGitBashRoot ? '' : `${prefix}/`;
@@ -2092,53 +2089,8 @@ function checkGit(args, context) {
   if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
 }
 
-// Sample secret and everyday names: a glob that matches a secret but no everyday file is read as a secret path.
-const SECRET_NAME_SAMPLES = ['.env', '.env.local', '.env.production', '.envrc', 'mise.local.toml', 'cert.pem',
-  'server.key', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
-// The decoys only exempt catch-alls (*, *.*): a glob such as *.toml or .*rc can reach mise.local.toml or .envrc,
-// so it stays a secret read; name the files instead.
-const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.json', 'notes.txt', 'config.yaml',
-  'styles.css', 'app.ts'];
-
-// Shell glob match (* any run, ? one character), case-insensitive, over the whole name. A two-pointer match that
-// backtracks only to the last *, so a word of many stars stays linear instead of the exponential cost of a regex.
-function globMatches(glob, name) {
-  const pattern = glob.toLowerCase();
-  const text = name.toLowerCase();
-  let patternIndex = 0;
-  let textIndex = 0;
-  let starIndex = -1;
-  let starTextIndex = 0;
-  while (textIndex < text.length) {
-    const char = pattern[patternIndex];
-    if (char === '?' || (char !== undefined && char !== '*' && char === text[textIndex])) {
-      patternIndex++;
-      textIndex++;
-    } else if (char === '*') {
-      starIndex = patternIndex++;
-      starTextIndex = textIndex;
-    } else if (starIndex >= 0) {
-      patternIndex = starIndex + 1;
-      textIndex = ++starTextIndex;
-    } else {
-      return false;
-    }
-  }
-  while (pattern[patternIndex] === '*') patternIndex++;
-  return patternIndex === pattern.length;
-}
-
-// True when a glob word (cat .e*, cat ~/.ssh/id_*, cat *.pem) could match a secret name but no everyday file, so a
-// catch-all such as * or .* is not treated as a secret read. Only the last path part is matched.
-function globCouldMatchSecret(name) {
-  if (!/[*?]/.test(name)) return false;
-  const lastPart = name.split(/[\\/]/).pop();
-  return SECRET_NAME_SAMPLES.some(sample => globMatches(lastPart, sample))
-    && !NON_SECRET_NAME_SAMPLES.some(sample => globMatches(lastPart, sample));
-}
-
-// A file name that holds secrets: .env and .env.* (not the templates), .envrc, mise.local.toml, *.pem, *.key,
-// id_rsa*, or a glob that could match one. A flag word with a glued value (--file=.env, -Path:.env) is judged by it.
+// A file name of secrets.js's list, or a glob that could match one (cat .e*, cat ~/.ssh/id_*, cat *.pem; a catch-all
+// such as * or .* is none). A flag word with a glued value (--file=.env, -Path:.env) is judged by it.
 function isSecretFile(word) {
   if (!word) return false;
   // a leading ! is an exclusion glob (rg --glob '!*.pem'): a filter, never a file the command reads
@@ -2147,9 +2099,7 @@ function isSecretFile(word) {
   if (value.startsWith('-') || value.startsWith('!')) return false;
   // dd reads if=<file> and writes of=<file>
   value = value.replace(/^(if|of)=/i, '');
-  const baseName = lib.normalizeSlashes(value).split('/').pop().toLowerCase();
-  if (ENV_TEMPLATE.test(baseName)) return false;
-  return SECRET_FILE.test(baseName) || globCouldMatchSecret(baseName);
+  return lib.secrets.mayNameSecret(value);
 }
 
 // The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first

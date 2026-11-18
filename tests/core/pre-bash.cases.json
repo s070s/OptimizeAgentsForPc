@@ -1177,5 +1177,7 @@
   { "tool": "Bash", "command": "npx playwright test --ui", "expect": 2, "reason": "interactive test UI is blocked" },
   { "tool": "Bash", "command": "echo show-report", "expect": 0 },
   { "tool": "Bash", "command": "echo gci -r", "expect": 0 },
-  { "tool": "Bash", "command": "ssh host tail -f x.log", "expect": 2, "reason": "following a log" }
+  { "tool": "Bash", "command": "ssh host tail -f x.log", "expect": 2, "reason": "following a log" },
+  { "tool": "Bash", "command": "cat .env.dist", "expect": 0 },
+  { "tool": "PowerShell", "command": "Get-Content C:\\certs\\Server.KEY", "expect": 2, "reason": "never read secrets from the shell" }
 ]

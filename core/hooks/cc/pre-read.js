@@ -1,7 +1,8 @@
 'use strict';
 // PreToolUse for the read-only file tools (Read, Glob, Grep; a client with other read tools has its plugin pass their
 // input as it is): refuses a read of another agent client's folders and files (client.json foreignRoots), so their
-// settings, sign-ins and sessions stay unread, as pre-bash refuses cat and Get-Content of them. Every text of the
+// settings, sign-ins and sessions stay unread, as pre-bash refuses cat and Get-Content of them, and a read of a secret
+// file (secrets.js: .env, *.pem, id_rsa, ...) in any folder, except by a tool that only lists names. Every text of the
 // input, in arrays and nested objects too, is checked as a path (relative ones against the tool's path field and the
 // working directory) and as a folder the tool may search recursively; a search's pattern is text.
 const path = require('path');
@@ -15,6 +16,9 @@ const TEXT_FIELDS = { grep: new Set(['pattern']) };
 const FOLDER_FIELDS = ['path', 'directory', 'cwd'];
 // the tools that search or list a folder (Grep, Glob, OpenCode's list): they read the working directory without a path
 const SEARCH_TOOL = /grep|glob|search|list/;
+// the tools that only list file names: a secret file's name is no read of its contents
+const NAME_LIST_TOOL = /glob|list/;
+const SECRET_HINT = 'leave secret files to me ("Steps only I can do")';
 const GLOB_CHARACTER = /[*?[]/;
 // the file tools' globs match names that start with a dot too (*/settings.json finds .client/settings.json)
 const TOOL_GLOBS = { dotNamesHidden: false };
@@ -45,9 +49,13 @@ function textsOf(value, depth, found) {
 
 // The refusal for a text that names a foreign root as a path or a code string, or a folder holding one (Grep in
 // ~/.config); null when it names none.
+// control characters (a line break inside a path) are shown escaped so the refusal stays one line
+function shownText(value) {
+  return value.replace(/[\u0000-\u001f\u007f]/g, character => JSON.stringify(character).slice(1, -1));
+}
+
 function refusalOf(value, directories) {
-  // control characters (a line break inside a path) are shown escaped so the refusal stays one line
-  const shown = value.replace(/[\u0000-\u001f\u007f]/g, character => JSON.stringify(character).slice(1, -1));
+  const shown = shownText(value);
   const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS)
     || (!GLOB_CHARACTER.test(value) && path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null);
   if (found === foreign.TOO_MANY_ALTERNATIVES) {
@@ -67,6 +75,8 @@ lib.main(HOOK, input => {
   const cwdField = lib.field(input, 'cwd');
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const textFields = TEXT_FIELDS[toolName] || new Set();
+  // .env, *.pem, id_rsa (secrets.js) are never read, wherever they are; Grep's glob *.key would read them too
+  const readsContents = !NAME_LIST_TOOL.test(toolName);
   const directories = readDirectories(toolInput, cwd);
   // a search with no folder field reads the working directory: refused when that folder holds another client's folder
   const namesFolder = FOLDER_FIELDS.some(name => typeof toolInput[name] === 'string' && toolInput[name] !== '');
@@ -75,6 +85,7 @@ lib.main(HOOK, input => {
   for (const [name, fieldValue] of Object.entries(toolInput)) {
     if (textFields.has(name)) continue;
     for (const value of textsOf(fieldValue, 0, [])) {
+      if (readsContents && lib.secrets.mayNameSecret(value)) stop(`${shownText(value)} is a secret file`, SECRET_HINT);
       const refusal = refusalOf(value, directories);
       if (refusal) stop(refusal, foreign.ownCopyHint());
     }
