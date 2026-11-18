@@ -1900,6 +1900,9 @@ function searchRoots(name, args) {
 function checkSearchRoots(name, args, context) {
   const roots = searchRoots(name, args);
   if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
+  // fd lists names only; rg and grep read every file's contents, so the home folder (C:/Users/x, or cd ~ first) is
+  // no exemption for them
+  const homeExempt = name === 'fd';
   for (const root of roots.length > 0 ? roots : ['.']) {
     stopWhenOutOfTime();
     // bash makes /{tmp,x} into /tmp and /x without checking that they exist
@@ -1909,7 +1912,7 @@ function checkSearchRoots(name, args, context) {
       const folders = SEARCH_GLOB_CHARACTER.test(alternative)
         ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
         : [foreign.directoryOf(alternative, context.pathDirectories)];
-      if (folders.some(folder => folder && (foreign.foreignRootBelow(folder) || foreign.foreignRootOfPath(folder)))) {
+      if (folders.some(folder => folder && (foreign.foreignRootBelow(folder, homeExempt) || foreign.foreignRootOfPath(folder)))) {
         refuseForeign(root);
       }
     }
