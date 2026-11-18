@@ -287,9 +287,15 @@ const SECRET_SAFE_COMMANDS = new Set(['ls', 'dir', 'eza', 'stat', 'file', 'du', 
   'write-host', 'tee', 'tee-object', 'set-content', 'add-content', 'out-file', 'get-item', 'gi', 'get-childitem', 'gci', 'fd',
   'basename', 'dirname', 'realpath', 'readlink', 'cygpath', 'cd', 'pushd', 'set-location', 'sl', 'git']);
 const PROVIDER_PATH_WORD = /\$\{[a-z]:([^}]+)\}/gi;
-const DOTNET_FILE_READ = /\[\s*(?:system\.)?io\.file\s*\]\s*::\s*(?:read\w*|open\w*|copy|move|replace)\s*\(\s*(['"]?)([^'",)]*)\1/gi;
-// git subcommands that show a file's contents (git diff .env, git grep x -- .env, git blame .env)
-const GIT_SECRET_READ_SUBCOMMANDS = new Set(['grep', 'blame', 'diff', 'cat-file', 'archive', 'mv']);
+const DOTNET_FILE_READ = /\[\s*(?:system\.)?io\.(?:file|fileinfo|streamreader|filestream)\s*\]\s*::\s*(?:read\w*|open\w*|copy|move|replace|new)\s*\(\s*(['"]?)([^'",)]*)\1/gi;
+// Safe commands that print a file's name or item: a secret's name they hand on (into a pipe, a $( ), a variable or a
+// method call on the item) reaches a reader all the same (ls .env | xargs cat, (Get-Item .env).OpenText()).
+const SECRET_NAME_PRINTERS = new Set(['ls', 'dir', 'eza', 'fd', 'realpath', 'readlink', 'cygpath', 'basename', 'get-item',
+  'gi', 'get-childitem', 'gci']);
+// git subcommands that show or store a file's contents (git diff .env, git grep x -- .env, git blame .env, and
+// git add -f .env, whose staged copy git diff --cached shows)
+const GIT_SECRET_READ_SUBCOMMANDS = new Set(['grep', 'blame', 'diff', 'cat-file', 'archive', 'mv', 'add', 'stage',
+  'hash-object']);
 const GREP_SYNTAX = {
   valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
     '--after-context', '--before-context']),
@@ -523,8 +529,8 @@ const SLEEP_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\s+(?:
   + `|timeout(?:\\.exe)?\\s+\\/t\\s+(\\d+)|ping(?:\\.exe)?\\s+-n\\s+(\\d+))`, 'gi');
 const SLEEP_BRACE_GROUP = new RegExp(`${STATEMENT_START}sleep\\s+[^;&|\\n]*\\{`, 'i');
 const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
-// one operand of GNU sleep: a number (1.5, .5, 1e3) or inf/infinity, with an optional unit
-const SLEEP_OPERAND = /^((?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?)([smhd]?)$/i;
+// one operand of GNU sleep: a number (1.5, .5, 1e3, +900, 0x400) or inf/infinity, with an optional unit
+const SLEEP_OPERAND = /^\+?(0x[0-9a-f]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?)([smhd]?)$/i;
 // [Threading.Thread]::Sleep(600000): the lexer keeps the call and its first argument in one word
 const THREAD_SLEEP_CALL = /^\[\s*(?:system\.)?threading\.thread\s*\]::sleep\((.*)$/i;
 const PROCESS_START_INFO_NEW = /^\[\s*(?:system\.)?diagnostics\.processstartinfo\s*\]::new\((.*)$/i;
@@ -2358,6 +2364,18 @@ function secretReadCandidates(name, args) {
 function checkPowershellSecretReads(text) {
   for (const match of text.matchAll(PROVIDER_PATH_WORD)) if (isSecretFile(match[1])) secretReadBlocked();
   for (const match of text.matchAll(DOTNET_FILE_READ)) if (isSecretFile(match[2])) secretReadBlocked();
+}
+
+// A name printer (SECRET_NAME_PRINTERS) that names a secret file and hands its output on reads it: into a pipe, a
+// $( ) or backticks, a PowerShell assignment, or a ( ) whose item gets a method call ((Get-Item .env).Length passes).
+function checkSecretNamesHandedOn(command, name, args, words, start, context) {
+  if (!SECRET_NAME_PRINTERS.has(name) || !args.some(isSecretFile)) return;
+  const { dialect } = context;
+  const callsItem = dialect === 'powershell' && command.after === ')' && !readsMember(command.next);
+  if (context.outputHandedOn || PIPE_LINKS.has(command.after) || SUBSTITUTION_OPENERS.has(command.before)
+    || assignsOutput(words, start, dialect) || callsItem) {
+    secretReadBlocked();
+  }
 }
 
 function secretReadBlocked() {
@@ -4226,10 +4244,16 @@ function startSleepSeconds(tokens) {
     const valueToken = !isParameter ? tokens[index] : value !== null ? { ...tokens[index], value } : tokens[++index];
     if (!valueToken) break;
     const text = valueToken.value;
-    if (valueToken.unresolved) unknown = true;
-    else if (isParameter && name.startsWith('-m')) seconds += Number(text) / MILLISECONDS_PER_SECOND;
-    else if (isParameter && name.startsWith('-d')) seconds += timeSpanSeconds(text);
-    else seconds += Number(text);
+    if (valueToken.unresolved) {
+      unknown = true;
+      continue;
+    }
+    let operand = Number(text);
+    if (isParameter && name.startsWith('-m')) operand /= MILLISECONDS_PER_SECOND;
+    else if (isParameter && name.startsWith('-d')) operand = timeSpanSeconds(text);
+    // 600kb, (60*30), (New-TimeSpan ...): a value the hook cannot read
+    if (Number.isNaN(operand)) unknown = true;
+    else seconds += operand;
   }
   return { seconds, unknown };
 }
@@ -4253,11 +4277,13 @@ function checkSleepWords(command, words, start, context) {
   let unknown = false;
   if (name === 'start-sleep' || (name === 'sleep' && context.dialect === 'powershell')) {
     ({ seconds, unknown } = startSleepSeconds(argTokens));
+    // Start-Sleep -Seconds (60*30): a ( ) or $( ) after its words gives a value the hook cannot read
+    if (command.after === '(' || SUBSTITUTION_OPENERS.has(command.after)) unknown = true;
   } else if (name === 'sleep' && context.dialect === 'posix') {
     argTokens.filter(token => !token.value.startsWith('-')).forEach(token => {
-      if (token.unresolved) unknown = true;
       const operand = posixSleepOperandSeconds(token.value);
-      if (!Number.isNaN(operand)) seconds += operand;
+      if (token.unresolved || Number.isNaN(operand)) unknown = true;
+      else seconds += operand;
     });
   }
   words.forEach((word, index) => {
@@ -4315,6 +4341,7 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     }
     const args = words.slice(start + 1);
     checkCommand(name, args, context, command.words.slice(start + 1));
+    checkSecretNamesHandedOn(command, name, args, words, start, context);
     // computed names and words hide what runs ($g push, git $c, git $('push')); an alias renames an ask command.
     // PowerShell runs a computed name only after & (checkComputedCalls reads the text for the other forms):
     // foreach ($r in $x) and if ($c -eq 'push') start with a variable and run nothing.
@@ -4656,7 +4683,16 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
       'run the git command itself');
   }
   // a $( ) runs in a subshell: what it sets ends there
-  substitutions.forEach(body => withOwnKnownValues(context, () => analyzeText(body, context, depth + 1, dialect)));
+  // (and its output is handed on: checkSecretNamesHandedOn)
+  substitutions.forEach(body => withOwnKnownValues(context, () => {
+    const outer = context.outputHandedOn;
+    context.outputHandedOn = true;
+    try {
+      analyzeText(body, context, depth + 1, dialect);
+    } finally {
+      context.outputHandedOn = outer;
+    }
+  }));
   // A relative redirect is judged against the directory of a `cd <dir> &&` before it. Any other way of reaching
   // the redirect (||, ;, |, &, newline, subshell, $( ), a failed cd or another directory command leaves it unknown.
   const startCwd = context.cwd;
