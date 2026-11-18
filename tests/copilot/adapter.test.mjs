@@ -441,6 +441,12 @@ const BASH_ONLY_ASKS = {
   'x=\'git push\'; $x""': 'PowerShell has no NAME=value assignment, and a variable without & runs nothing',
   'IFS=,; x=git,push; $x': 'PowerShell has no NAME=value assignment, and a variable without & runs nothing',
   'IFS=$y; x=git; $x': 'PowerShell has no NAME=value assignment, and a variable without & runs nothing',
+  'env A{1..100}=1 git push': 'PowerShell has no brace expansion and no env command',
+  'rm{,{1..100}} x': 'PowerShell has no brace expansion: rm{,{1..100}} is no rm',
+  'git push{,{1..100}}': 'PowerShell has no brace expansion: push{,{1..100}} is no push',
+  'command {git,x}{,{1..70}} push': 'PowerShell has no brace expansion and no command builtin',
+  'x=status; eval git $x': 'PowerShell has no eval and no NAME=value assignment: eval runs computed text (refused)',
+  'x=status; bash -c "git $x"': 'PowerShell has no NAME=value assignment: $x is unknown, so bash -c runs computed text (refused)',
 };
 
 test('every shell-policy ask has PowerShell forms in this test', () => {
