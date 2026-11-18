@@ -361,6 +361,9 @@ const READABLE_VARIABLES = new Set(['home', 'userprofile', 'temp', 'tmp', 'tmpdi
   'null', 'pshome', 'psscriptroot', 'homedrive', 'homepath']);
 const DEFAULT_IFS = ' \t\n';
 const DEFAULT_IFS_SPLIT = /[ \t\n]+/;
+// node flags that take the next word as their value (NODE_CODE_FLAGS run code instead of a script)
+const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '-C',
+  '--conditions', '--input-type', '--title']);
 // a bash number range ({1..100}, {0..20..5}), its first number kept
 const NUMBER_SEQUENCE = /\{(-?\d+)\.\.-?\d+(?:\.\.-?\d+)?\}/g;
 // IFS= : a pattern that matches nothing
@@ -3495,12 +3498,38 @@ function computedArgReason(name, args, after) {
   const entries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.argRegExp && !entry.argNotLast);
   if (entries.length === 0) return null;
   const allArgs = GROUP_OPENERS.has(after) ? [...args, '$(...)'] : args;
+  // node runs its script word: the words after it are the script's own (node x.mjs $y runs x.mjs)
+  const candidates = name === 'node' ? [nodeScriptWord(allArgs)].filter(Boolean) : allArgs;
   const parsed = policyWords(name, allArgs);
-  const entry = entries.find(candidate => parsed.options.some(isComputedWord)
+  const entry = entries.find(candidate => candidates.some(word => computedWordMayMatch(word, candidate.argRegExp))
     && matchesPolicyEntry({ ...candidate, argRegExp: null }, allArgs, parsed));
   if (!entry) return null;
-  const shown = allArgs.slice(0, allArgs.findIndex(isComputedWord) + 1).map(word => (word.startsWith('@(') ? '@(...)' : word));
+  const computed = candidates.find(word => computedWordMayMatch(word, entry.argRegExp));
+  const shown = allArgs.slice(0, allArgs.indexOf(computed) + 1).map(word => (word.startsWith('@(') ? '@(...)' : word));
   return `${name} ${shown.join(' ')} (a computed word; the command may need confirmation)`;
+}
+
+// A computed word may be an argument the pattern matches: always when an expansion ends it ($s, $(...)); when known
+// text with a / or \ follows the last expansion ($S/make-rows.mjs), only when the pattern matches that text from its
+// first separator on.
+function computedWordMayMatch(word, pattern) {
+  if (!isComputedWord(word)) return false;
+  const lastExpansion = Math.max(word.lastIndexOf('$'), word.lastIndexOf(')'), word.lastIndexOf('`'), word.lastIndexOf('}'));
+  const tail = word.slice(lastExpansion + 1);
+  const separator = tail.search(/[\\/]/);
+  if (separator < 0) return true;
+  return pattern.test(tail.slice(separator));
+}
+
+// The script word node runs (its first word after the flags; - for standard input); null for node -e, -p or none.
+function nodeScriptWord(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (NODE_CODE_FLAGS.has(arg) || /^--(?:eval|print)=/.test(arg)) return null;
+    if (arg === '-' || !arg.startsWith('-')) return arg;
+    if (NODE_VALUE_FLAGS.has(arg)) index++;
+  }
+  return null;
 }
 
 function stopComputedText(form) {
