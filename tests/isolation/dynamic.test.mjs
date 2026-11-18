@@ -633,8 +633,9 @@ async function assertIsolated(client, logFiles, payloadNamed) {
   assert.deepEqual(problems, [], `${client}: ${problems.length} paths outside its own folders:\n${problems.join('\n')}`);
 }
 
-// The text every refusal of another client's folder carries (foreign.js through pre-bash, read-guard and the rest).
-const FOREIGN_REFUSAL = 'belongs to another agent client';
+// The texts a refusal of another client's folder carries (foreign.js through pre-bash, read-guard and the rest): the
+// folder itself, or a search folder that holds one.
+const FOREIGN_REFUSAL = /belongs to another agent client|holds another agent client's folder/;
 
 // A refusal: exit 2 (Claude), or a deny decision on stdout (Claude's JSON form, Copilot, Codex).
 function isRefusal(run) {
@@ -650,11 +651,11 @@ function isRefusal(run) {
 // A refusal for naming another client's folder: the reason (stderr on exit 2, permissionDecisionReason on a deny)
 // says so, which tells it from a refusal for another cause or a fail-closed adapter error.
 function isForeignRefusal(run) {
-  if (run.status === 2) return run.stderr.includes(FOREIGN_REFUSAL);
+  if (run.status === 2) return FOREIGN_REFUSAL.test(run.stderr);
   try {
     const answer = JSON.parse(run.stdout);
     const decision = answer.hookSpecificOutput || answer;
-    return decision.permissionDecision === 'deny' && String(decision.permissionDecisionReason || '').includes(FOREIGN_REFUSAL);
+    return decision.permissionDecision === 'deny' && FOREIGN_REFUSAL.test(String(decision.permissionDecisionReason || ''));
   } catch {
     return false;
   }
@@ -712,7 +713,7 @@ test('isolation (dynamic): every opencode plugin hook touches only opencode\'s o
   const expectedRefusals = steps.flatMap((step, index) => (step.refused ? [index] : []));
   assert.deepEqual(refused.map(refusal => refusal.index), expectedRefusals, `opencode: refused steps\n${refused.map(refusal => `${refusal.index}: ${refusal.message}`).join('\n')}`);
   for (const refusal of refused) {
-    assert.ok(refusal.message.includes(FOREIGN_REFUSAL), `opencode step ${refusal.index}: refused for another cause: ${refusal.message}`);
+    assert.ok(FOREIGN_REFUSAL.test(refusal.message), `opencode step ${refusal.index}: refused for another cause: ${refusal.message}`);
   }
   await assertIsolated('opencode', [run.logFile], payloadPaths(steps));
   assertProfilesSwept('opencode');
