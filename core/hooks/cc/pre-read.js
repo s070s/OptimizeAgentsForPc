@@ -14,10 +14,12 @@ const foreign = lib.foreign;
 const TEXT_FIELDS = { grep: new Set(['pattern']) };
 // the input fields that name the folder a tool reads in (Glob's and Grep's path)
 const FOLDER_FIELDS = ['path', 'directory', 'cwd'];
-// the tools that search or list a folder (Grep, Glob, OpenCode's list): they read the working directory without a path
-const SEARCH_TOOL = /grep|glob|search|list/;
-// the tools that only list file names: a secret file's name is no read of its contents
-const NAME_LIST_TOOL = /glob|list/;
+// the file tools that search or list a folder (Grep, Glob, List: the adapters pass their clients' file tools under
+// these names): they read the working directory without a path. Any other tool (a web search, an MCP tool named
+// search or list) reads no file of the working directory.
+const SEARCH_TOOL = /^(grep|glob|list)$/;
+// the file tools that only list file names: a secret file's name is no read of its contents
+const NAME_LIST_TOOL = /^(glob|list)$/;
 const SECRET_HINT = 'leave secret files to me ("Steps only I can do")';
 const GLOB_CHARACTER = /[*?[]/;
 // the file tools' globs match names that start with a dot too (*/settings.json finds .client/settings.json)

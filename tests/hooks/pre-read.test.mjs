@@ -67,6 +67,12 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep without a path in a folder that holds another client\'s temp folder', 'Grep', { pattern: 'x' }, TEMP_ROOT, 2],
     ['Glob without a path in a folder that holds another client\'s temp folder', 'Glob', { pattern: '*.json' }, TEMP_ROOT, 2],
     ['Grep without a path in the project folder', 'Grep', { pattern: 'x' }, REPO_DIR, 0],
+    ['List without a path in a folder that holds another client\'s temp folder', 'List', {}, TEMP_ROOT, 2],
+    // only the file tools search the working directory: a web search or an MCP tool named search or list does not
+    ['web_search in a folder that holds another client\'s temp folder', 'web_search', { query: 'x' }, TEMP_ROOT, 0],
+    ['an MCP search tool there', 'mcp__docs__search_docs', { query: 'x' }, TEMP_ROOT, 0],
+    ['an MCP list tool there', 'mcp__sessions__list_sessions', {}, TEMP_ROOT, 0],
+    ['an MCP tool whose input names another client\'s folder', 'mcp__fs__read_text', { path: path.join(FOREIGN_CONFIG, 'x') }, null, 2],
     // the same disk folder through the loopback administrative share (\\localhost\c$, \\127.0.0.1\c$, \\?\UNC\...)
     ['Read through the \\\\localhost\\c$ share', 'Read', { file_path: `//localhost/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
     ['Read through the \\\\127.0.0.1\\c$ share with backslashes', 'Read', { file_path: `\\\\127.0.0.1\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
@@ -130,6 +136,8 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read of a .env.dist template', 'Read', { file_path: '.env.dist' }, 0],
     ['Read of a public SSH key', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_ed25519.pub') }, 0],
     ['Glob listing .env names reads no contents', 'Glob', { pattern: '**/.env' }, 0],
+    // an MCP tool named list may read the file: only the file tools Glob and List list names alone
+    ['an MCP list tool given a .env file', 'mcp__fs__list_files', { file: 'C:/p/.env' }, 2],
     ['Grep whose pattern names .env (a pattern is text)', 'Grep', { pattern: '.env', path: REPO_DIR }, 0],
   ];
   for (const [name, tool, toolInput, expect] of SECRET_CASES) {
