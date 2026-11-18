@@ -279,7 +279,8 @@ test('the plan agent gets the plan-mode refusal for ask-first commands; other ag
 test('every ask case of pre-bash.cases.json becomes OpenCode\'s permission dialog, never a silent run', async () => {
   const values = placeholderValues(SOURCE_DIR, REPO_DIR);
   const cases = loadCases()
-    .filter(testCase => testCase.expect === 'ask' && !testCase.cwd)
+    // a case with its own environment (a git alias set through GIT_CONFIG_*) asks only with it
+    .filter(testCase => testCase.expect === 'ask' && !testCase.cwd && !testCase.env)
     .map(testCase => ({ ...testCase, command: fillPlaceholders(testCase.command, values) }))
     .filter(testCase => testCase.command !== null);
   assert.ok(cases.length >= 30, `${cases.length} ask cases`);

@@ -14,6 +14,78 @@
       ]
     },
     {
+      "id": "git-send-pack",
+      "commands": ["git"],
+      "words": [["send-pack"]],
+      "reason": "git send-pack (pushes to a remote)",
+      "native": [
+        { "argv": ["git", "send-pack"], "bare": true }
+      ]
+    },
+    {
+      "id": "git-subtree-push",
+      "commands": ["git"],
+      "words": [["subtree"], ["push"]],
+      "reason": "git subtree push",
+      "native": [
+        { "argv": ["git", "subtree", "push"] }
+      ]
+    },
+    {
+      "id": "npm-publish",
+      "commands": ["npm"],
+      "words": [["publish"]],
+      "reason": "npm publish",
+      "native": [
+        { "argv": ["npm", "publish"], "bare": true }
+      ]
+    },
+    {
+      "id": "pnpm-publish",
+      "commands": ["pnpm"],
+      "words": [["publish"]],
+      "reason": "pnpm publish",
+      "native": [
+        { "argv": ["pnpm", "publish"], "bare": true }
+      ]
+    },
+    {
+      "id": "yarn-publish",
+      "commands": ["yarn"],
+      "words": [["publish"]],
+      "reason": "yarn publish",
+      "native": [
+        { "argv": ["yarn", "publish"], "bare": true }
+      ]
+    },
+    {
+      "id": "yarn-npm-publish",
+      "commands": ["yarn"],
+      "words": [["npm"], ["publish"]],
+      "reason": "yarn npm publish",
+      "native": [
+        { "argv": ["yarn", "npm", "publish"], "bare": true }
+      ]
+    },
+    {
+      "id": "bun-publish",
+      "commands": ["bun"],
+      "words": [["publish"]],
+      "reason": "bun publish",
+      "native": [
+        { "argv": ["bun", "publish"], "bare": true }
+      ]
+    },
+    {
+      "id": "gh-release-create",
+      "commands": ["gh"],
+      "words": [["release"], ["create"]],
+      "reason": "gh release create",
+      "native": [
+        { "argv": ["gh", "release", "create"] }
+      ]
+    },
+    {
       "id": "git-branch-delete",
       "commands": ["git"],
       "words": [["branch"]],

@@ -530,6 +530,14 @@ const POWERSHELL_ASKS = {
     '& { git push }', 'git push; echo done', 'if ($true) { git push }', '$x = git push', '$(git push)', 'Set-Location sub; git push',
     '& $g push', '$g = \'git\'; & $g push', '& (Get-Command git) push', 'Set-Alias g git; g push', 'git $(\'push\')', 'git @(\'push\')',
     '$c = \'push\'; git $c', '& ([scriptblock]::Create(\'git push\'))', '[Diagnostics.Process]::Start(\'git\', \'push\')'],
+  'git-send-pack': ['git send-pack origin main', 'git.exe send-pack origin main'],
+  'git-subtree-push': ['git subtree push --prefix dist origin gh-pages'],
+  'npm-publish': ['npm publish', 'npm.cmd publish --access public'],
+  'pnpm-publish': ['pnpm publish', 'pnpm.cmd publish'],
+  'yarn-publish': ['yarn publish'],
+  'yarn-npm-publish': ['yarn npm publish'],
+  'bun-publish': ['bun publish'],
+  'gh-release-create': ['gh release create v1', 'gh.exe release create v1 --notes x'],
   'git-branch-delete': ['git branch -d old', 'git branch -D old', 'git branch --delete old'],
   'gh-pr-merge': ['gh pr merge 3', 'gh.exe pr merge 3 --squash'],
   'mise-use': ['mise use node@22', 'mise.exe use -g node'],
@@ -584,6 +592,15 @@ const BASH_ONLY_ASKS = {
   'y=true; x=status; eval "eval $y; git $x"': 'PowerShell has no eval and no NAME=value assignment: eval runs computed text (refused)',
   'y=true; x=status; bash -c "eval $y; git $x"': 'PowerShell has no NAME=value assignment: bash -c runs computed text (refused)',
   'x=status; bash -c "git $x"': 'PowerShell has no NAME=value assignment: $x is unknown, so bash -c runs computed text (refused)',
+  'alias g=git\ng push': 'PowerShell\'s alias is Get-Alias: g is no alias there',
+  'alias rr=rm\nrr -rf x': 'PowerShell\'s alias is Get-Alias: rr is no alias there',
+  'a=(git push); "${a[@]}"': 'PowerShell has no NAME=(words) array and no ${a[@]} word list',
+  'set -- git push; "$@"': 'PowerShell\'s set is Set-Variable, and "$@" is text',
+  'read -r a b <<< "git push"; $a $b': 'PowerShell has no read builtin, and a variable without & runs nothing',
+  'set -- rm -rf x; "$@"': 'PowerShell\'s set is Set-Variable, and "$@" is text',
+  'a=(git); "${a[@]}" reset --hard': 'PowerShell has no NAME=(words) array and no ${a[@]} word list',
+  'a=(git); $a': 'PowerShell has no NAME=(words) array, and a variable without & runs nothing',
+  "trap 'git push' EXIT": 'PowerShell\'s trap is a statement with a script block, not text it runs',
 };
 
 test('every shell-policy ask has PowerShell forms in this test', () => {
@@ -600,7 +617,9 @@ const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR, TEMP_DIR);
 const CASES = loadCases();
 
 test('every ask case of pre-bash.cases.json is refused with the ask hint in the copilot render', () => {
-  const askCases = CASES.filter(testCase => testCase.expect === 'ask' && !testCase.mode && !(testCase.command in BASH_ONLY_ASKS));
+  // a case with its own environment (a git alias set through GIT_CONFIG_*) asks only with it: the shared suite runs it
+  const askCases = CASES.filter(testCase => testCase.expect === 'ask' && !testCase.mode && !testCase.env
+    && !(testCase.command in BASH_ONLY_ASKS));
   assert.ok(askCases.length > 0);
   for (const testCase of askCases) {
     const command = fillPlaceholders(testCase.command, PLACEHOLDERS);
