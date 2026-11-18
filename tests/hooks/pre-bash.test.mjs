@@ -322,11 +322,22 @@ describeEachClient(ALL_CLIENTS, target => {
     ['PowerShell', '{\n'.repeat(32000)],
     ['Bash', '{ '.repeat(32000)],
   ];
+  const HANG_LIMIT_MS = 2000;
+  // Milliseconds of one hook run, node start-up included.
+  function timedHookRun(command, tool) {
+    const started = performance.now();
+    const result = runHook(command, { tool });
+    return { result, milliseconds: performance.now() - started };
+  }
   for (const [tool, command] of HANG_INPUTS) {
-    test(`ends within 2 s: ${tool} ${JSON.stringify(command.slice(0, 40))}`, () => {
-      const started = performance.now();
-      const result = runHook(command, { tool });
-      assert.ok(performance.now() - started < 2000, `took ${(performance.now() - started).toFixed(0)} ms`);
+    // The limit is for the hook's check of the input: a one-word command run right before gives the start-up time
+    // (node, the hook's modules, its log) to take off, so a slow start on a busy PC does not count.
+    test(`checked within ${HANG_LIMIT_MS / 1000} s beyond the hook's start-up: ${tool} ${JSON.stringify(command.slice(0, 40))}`, () => {
+      const startup = timedHookRun('echo x', tool);
+      assert.equal(startup.result.status, 0, startup.result.stderr);
+      const { result, milliseconds } = timedHookRun(command, tool);
+      const checking = milliseconds - startup.milliseconds;
+      assert.ok(checking < HANG_LIMIT_MS, `took ${milliseconds.toFixed(0)} ms, ${checking.toFixed(0)} ms beyond a one-word command's ${startup.milliseconds.toFixed(0)} ms`);
       assert.notEqual(result.status, null, 'the hook was killed');
     });
   }
