@@ -16,7 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPO_DIR, renderTo } from '../../tools/render.mjs';
 import { readShellPolicy } from '../../tools/generators.mjs';
-import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
+import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
 
 const SCRATCH_DIR = path.join(process.env.AGENTS_TEST_SCRATCH_DIR || path.join(os.tmpdir(), 'claude'),
   `test-codex-${crypto.randomBytes(6).toString('hex')}`);
@@ -601,6 +601,12 @@ function checkPreBash(result, expect, reason) {
     assert.equal(result.status, expect, details);
     if (expect === 0) assert.notEqual(output && output.permissionDecision, 'ask', details);
   }
+}
+
+for (const testCase of guardFileCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
+  test(`codex pre-bash installed guard: ${testCase.name} -> ${testCase.expect}`, () => {
+    checkPreBash(runPreBash(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
+  });
 }
 
 for (const testCase of foreignRootCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {

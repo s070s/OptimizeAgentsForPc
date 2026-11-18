@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
+import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
@@ -146,6 +146,13 @@ describeEachClient(BASH_CLIENTS, target => {
   for (const testCase of foreignRootCases(TREE_DIR)) {
     test(`foreign root: ${testCase.name} -> ${testCase.expect}`, () => {
       checkResult(runHook(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+    });
+  }
+
+  // Every installed guard of this client (<config dir>/hooks/ and its guardFiles), generated the same way.
+  for (const testCase of guardFileCases(TREE_DIR)) {
+    test(`installed guard: ${testCase.name} -> ${testCase.expect}`, () => {
+      checkResult(runHook(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
     });
   }
 

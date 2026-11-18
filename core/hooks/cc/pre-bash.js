@@ -3123,7 +3123,8 @@ function concatenatedTexts(command, isChecked, context) {
   };
   const continues = GROUP_LINKS.has(command.after) && current.quoted.length <= MAX_CONCATENATION;
   context.concatenation = continues ? current : null;
-  return current.plus ? [current.quoted, current.plain] : [];
+  // chain: the words of the expression so far, its outer command first (checkInstalledGuards)
+  return { texts: current.plus ? [current.quoted, current.plain] : [], chain: current.plain, chained: Boolean(previous) };
 }
 
 function foreignRootOfCandidate(candidate, directories, options) {
@@ -3166,12 +3167,220 @@ function checkForeignRoots(command, words, start, wrapped, context) {
     }
     if (found) refuseForeign(candidate);
   }
-  for (const concatenated of concatenatedTexts(command, isChecked, context)) {
+  const concatenation = concatenatedTexts(command, isChecked, context);
+  for (const concatenated of concatenation.texts) {
     if (foreign.foreignRootIn(concatenated)) refuseForeign(concatenated);
   }
-  if (!CODE_INTERPRETERS.has(name)) return;
-  for (const code of [...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings]) {
+  const codes = CODE_INTERPRETERS.has(name) ? [...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings] : [];
+  for (const code of codes) {
     if (foreign.foreignRootIn(code)) refuseForeign(code);
+  }
+  // the same candidates for checkInstalledGuards
+  return { name, args, words, start, isChecked, directories, options, joinedPath, concatenation, codes };
+}
+
+// --- The installed guards (<config dir>/hooks/, client.json guardFiles, the config dir itself) ---
+// install.ps1 builds them from the set-up repo; a command that writes, moves, deletes or links one would turn a guard
+// off (a deleted hook script is a non-blocking error to the client, so every later command runs unchecked). Reading
+// them stays allowed.
+const GUARD_HINT = 'ask me (install.ps1 rebuilds it from the set-up repo)';
+const PIPE_LINKS = new Set(['|', '|&']);
+// Commands that only read what they name and print text, not names (a guard may be their argument, their output may
+// go down a pipe), and cd, which only enters a folder.
+const GUARD_CONTENT_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'type', 'get-content', 'gc', 'rg', 'grep',
+  'egrep', 'fgrep', 'diff', 'cmp', 'wc', 'sha256sum', 'sha1sum', 'md5sum', 'cksum', 'file', 'od', 'xxd', 'hexdump', 'strings',
+  'jq', 'yq', 'sed', 'sort', 'uniq', 'cut', 'tr', 'nl', 'tac', 'select-string', 'sls', 'get-filehash', 'test-path', 'compare-object', 'tokei', 'du', 'test', '[',
+  'cd', 'chdir', 'set-location', 'sl', 'pushd', 'push-location', 'measure-object', 'select-object', 'where-object',
+  'sort-object', 'format-list', 'format-table', 'convertfrom-json', 'out-string']);
+// Commands that print the names (or paths) of what they name: harmless alone, but a pipe, a $( ) or a variable may
+// hand those names to a command that deletes them.
+const GUARD_NAME_PRINTERS = new Set(['ls', 'dir', 'get-childitem', 'gci', 'get-item', 'gi', 'find', 'fd', 'eza', 'tree', 'stat',
+  'realpath', 'readlink', 'resolve-path', 'rvpa', 'convert-path', 'cvpa', 'cygpath', 'dirname', 'basename', 'split-path',
+  'join-path', ...SHELL_TEXT_PRODUCERS]);
+// The flags with which a reader or name printer writes after all: sed -i, yq -i, sort -o, find -delete/-exec, fd -x.
+const GUARD_WRITE_FLAGS = new Map([
+  ['sed', /^(?:-[a-zA-Z]*i|--in-place)/],
+  ['yq', /^(?:-[a-zA-Z]*i|--inplace)/],
+  ['sort', /^(?:-[a-zA-Z]*o|--output)/],
+  ['perl', /^-[a-zA-Z]*i/],
+  ['find', /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/],
+  ['fd', /^(?:-[a-zA-Z]*[xX]|--exec|--exec-batch)/],
+]);
+const GIT_READ_SUBCOMMANDS = new Set(['diff', 'show', 'log', 'status', 'blame', 'ls-files', 'ls-tree', 'cat-file', 'grep',
+  'rev-parse', 'shortlog', 'describe']);
+const POWERSHELL_COPY_COMMANDS = new Set(['copy-item', 'copy', 'cpi']);
+// The interpreter flags whose value is code (node -e, python -c, ruby -e, php -r, ...).
+const INTERPRETER_CODE_FLAGS = new Set([...NODE_CODE_FLAGS, '-c', '-E', '-r']);
+// The PowerShell parameters whose value is the script file, and those that take another value.
+const POWERSHELL_FILE_FLAG = /^-f(?:ile)?$/i;
+const POWERSHELL_VALUE_FLAGS = /^-(?:executionpolicy|ep|ex|workingdirectory|wd|outputformat|of|inputformat|if|windowstyle|w|configurationname|settingsfile)$/i;
+// Code that writes, moves, deletes or links a file, or runs another program: code naming a guard and holding one of
+// these is refused (node -e "fs.writeFileSync(...)", python -c "open(..., 'w')", [IO.File]::WriteAllText(...)).
+const WRITE_CODE = new RegExp([
+  String.raw`\b(?:write|append)File(?:Sync)?\b`, String.raw`\bcreateWriteStream\b`, String.raw`\bfile_put_contents\b`,
+  String.raw`\b(?:rm|rmdir|unlink|rename|copyFile|cp|symlink|link|truncate|ftruncate|open|write|writev|chmod)Sync\b`,
+  String.raw`\bfs(?:\.promises)?\.(?:rm|rmdir|unlink|rename|copyFile|cp|symlink|link|truncate|open|write|writev)\b`,
+  String.raw`\b(?:f?open)\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+>]`, String.raw`\bopen\s*\([^)]*['"]\+?[>|]`,
+  String.raw`\.(?:write_text|write_bytes|unlink|rename|replace|rmdir|touch|symlink_to|hardlink_to)\s*\(`,
+  String.raw`\bos\.(?:remove|unlink|rename|replace|rmdir|removedirs|symlink|link|truncate)\b`, String.raw`\bshutil\.`,
+  String.raw`\bFile(?:Utils)?\.(?:write|delete|unlink|rename|symlink|link|truncate|open|rm|mv|cp)\w*`,
+  String.raw`\b(?:WriteAll|AppendAll)\w*`, String.raw`\]::(?:Delete|Move|Copy|Replace|Create\w*|AppendText|Open\w*|Write\w*)\b`,
+  String.raw`\b(?:Set|Add|Clear)-Content\b`, String.raw`\bOut-File\b`, String.raw`\b(?:Remove|Move|Copy|Rename|New)-Item\b`,
+  String.raw`\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|system|popen|Popen|run|call|check_call|check_output)\s*\(`,
+  String.raw`\bchild_process\b`, String.raw`\bsubprocess\b`, String.raw`\bunlink\b`,
+].join('|'), 'i');
+// The .NET calls that only read a file or test for it: [IO.File]::ReadAllText($HOME + '\x') reads.
+const DOTNET_READ_CALL = /^\[(?:system\.)?io\.(?:file|directory)\]::(?:read\w*|exists|get\w*)$/i;
+const DOTNET_READ_WORD = /^\[(?:system\.)?io\.(?:file|directory)\]::(?:read\w*|exists|get\w*)\(/i;
+
+// The index of the word an interpreter runs as its script (node x.js, pwsh -File x.ps1, python x.py); -1 for code
+// given as text (-e, -c) or none.
+function interpreterScriptIndex(name, args) {
+  if (name === 'node') {
+    const script = nodeScriptWord(args);
+    return script === null ? -1 : args.indexOf(script);
+  }
+  const powershell = name === 'pwsh' || name === 'powershell';
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (powershell && POWERSHELL_FILE_FLAG.test(arg)) return index + 1;
+    if (INTERPRETER_CODE_FLAGS.has(arg) || arg === '-m') return -1;
+    if (!arg.startsWith('-')) return index;
+    if (powershell && POWERSHELL_VALUE_FLAGS.test(arg)) index++;
+  }
+  return -1;
+}
+
+// The index of the code text an interpreter runs (node -e <code>, --eval=<code>, python -c <code>); -1 when none.
+function interpreterCodeIndex(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (INTERPRETER_CODE_FLAGS.has(arg)) return index + 1;
+    if (/^--(?:eval|print)=/.test(arg)) return index;
+    if (!arg.startsWith('-')) return -1;
+  }
+  return -1;
+}
+
+// The argument indexes a copy writes: cp's last positional or its -t value, Copy-Item's -Destination or second
+// positional; every index when cp makes links (-l, -s), which write through to the guard later.
+function copyDestinationIndexes(name, args, dialect) {
+  const powershell = POWERSHELL_COPY_COMMANDS.has(name) || (dialect === 'powershell' && name === 'cp');
+  const positionals = [];
+  const destinations = new Set();
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (powershell && psParameterPrefix(arg, '-destination')) {
+      if (arg.includes(':')) destinations.add(index);
+      else destinations.add(++index);
+    } else if (!powershell && (arg === '-t' || arg === '--target-directory')) {
+      destinations.add(++index);
+    } else if (!powershell && /^(?:--target-directory=|-[a-zA-Z]*t.)/.test(arg)) {
+      destinations.add(index);
+    } else if (!powershell && /^(?:-[a-zA-Z]*[ls]|--link|--symbolic-link)/.test(arg)) {
+      return new Set(args.keys());
+    } else if (!arg.startsWith('-')) {
+      positionals.push(index);
+    }
+  }
+  if (destinations.size > 0) return destinations;
+  const destination = powershell ? positionals[1] : positionals[positionals.length - 1];
+  return new Set(destination === undefined || positionals.length < 2 ? [] : [destination]);
+}
+
+// How a command uses the guards it names at these argument indexes (-1: a word before the command, such as an
+// assignment it runs with): 'read', 'names' (prints their names) or 'write'.
+function guardUse(name, args, namedIndexes, dialect) {
+  const writeFlag = GUARD_WRITE_FLAGS.get(name);
+  if (writeFlag && args.some(arg => writeFlag.test(arg))) return 'write';
+  // uniq <input> <output> writes its second file
+  if (name === 'uniq' && args.filter(arg => !arg.startsWith('-')).length > 1) return 'write';
+  if (GUARD_CONTENT_READERS.has(name)) return 'read';
+  if (GUARD_NAME_PRINTERS.has(name)) return 'names';
+  if (name === 'git') return GIT_READ_SUBCOMMANDS.has(args[gitSubcommandIndex(args)]) ? 'read' : 'write';
+  if (name === 'cp' || POWERSHELL_COPY_COMMANDS.has(name)) {
+    const destinations = copyDestinationIndexes(name, args, dialect);
+    return namedIndexes.some(index => index < 0 || destinations.has(index)) ? 'write' : 'read';
+  }
+  if (CODE_INTERPRETERS.has(name)) {
+    const script = interpreterScriptIndex(name, args);
+    const code = interpreterCodeIndex(args);
+    const harmless = index => index === script || (index === code && !WRITE_CODE.test(args[index]));
+    return namedIndexes.every(harmless) ? 'read' : 'write';
+  }
+  return 'write';
+}
+
+function refuseGuard(text, how) {
+  const shown = text.length > FOREIGN_WORD_SHOWN ? `${text.slice(0, FOREIGN_WORD_SHOWN)}...` : text;
+  stop(`${shown} is an installed guard (${how})`, GUARD_HINT);
+}
+
+// A PowerShell assignment before the command ($x = Get-ChildItem ...): the names it prints are kept for later use.
+function assignsOutput(words, start, dialect) {
+  return dialect === 'powershell' && start >= 2 && POWERSHELL_ASSIGNMENT_TARGET.test(words[0]);
+}
+
+// The installed guards are never written, moved, deleted or linked by a shell command, in any mode: the candidates of
+// checkForeignRoots (redirect targets, checked words, the joined path, the concatenated texts and an interpreter's
+// code) are compared with them, and a command that names one passes only when it reads it (guardUse). Names printed
+// into a pipe pass only to readers; into a $( ), a variable or an outer command of a ( ) expression only to a reader.
+function checkInstalledGuards(scope, command, context) {
+  const { name, args, words, start, isChecked, directories, options, joinedPath, concatenation, codes } = scope;
+  const fedNames = context.guardNamesFed && PIPE_LINKS.has(command.before);
+  context.guardNamesFed = false;
+  const guardOf = candidate => foreign.guardRootIn(candidate) || foreign.guardRootOfWord(candidate, directories, options);
+  for (const target of command.redirectTargets) {
+    if (guardOf(target)) refuseGuard(target, 'the redirect writes it');
+  }
+  // [IO.File]::ReadAllText("$HOME\x") is one word: a read when the call is one
+  if (start < words.length && DOTNET_READ_WORD.test(words[start])) return;
+  const namedIndexes = [];
+  let shown = null;
+  const code = CODE_INTERPRETERS.has(name) ? interpreterCodeIndex(args) : -1;
+  const codeIndex = code >= 0 ? start + 1 + code : -1;
+  // a word with spaces is a text (a --note, a message), not one path: only an interpreter's code is searched as text
+  const namesGuard = (word, index) => (/\s/.test(word) && index !== codeIndex
+    ? foreign.guardRootOfWord(word, directories, options) : guardOf(word));
+  words.forEach((word, index) => {
+    // the program a command runs is executed, not written (but a .NET call word holds its arguments)
+    if (!isChecked(index) || (index === start && !word.includes('(')) || !namesGuard(word, index)) return;
+    namedIndexes.push(index > start ? index - start - 1 : -1);
+    shown = shown || word;
+  });
+  if (joinedPath && guardOf(joinedPath)) {
+    namedIndexes.push(0);
+    shown = shown || joinedPath;
+  }
+  const namedCode = codes.find(code => guardOf(code));
+  if (namedCode && WRITE_CODE.test(namedCode)) refuseGuard(namedCode, `${name} runs code that writes it`);
+  // the chain's first word: Get-Content(Join-Path ... gives get-content
+  const outerName = commandName(concatenation.chain.split(/[\s()]+/).find(Boolean) || '');
+  const outerReads = GUARD_CONTENT_READERS.has(outerName) || DOTNET_READ_CALL.test(outerName);
+  const namedText = concatenation.texts.find(text => guardOf(text));
+  if (namedText && (!outerReads || WRITE_CODE.test(namedText))) refuseGuard(namedText, `${outerName} may write it`);
+  if (fedNames) {
+    // the names a command before it printed into the pipe: this command gets them as its input
+    const use = name === null ? 'read' : guardUse(name, args, [-1], context.dialect);
+    if (use === 'write') refuseGuard(`${name} (fed the guard's names by the pipe)`, `${name} may write what it is given`);
+    if (PIPE_LINKS.has(command.after)) context.guardNamesFed = true;
+  }
+  // a plain assignment: its value is checked where a command uses it
+  if (namedIndexes.length === 0 || name === null) return;
+  if (concatenation.chained) {
+    // inside a ( ) of a PowerShell expression: the outer command decides what happens to the value, which the inner
+    // one is (a path as its first word) or prints (Join-Path, Resolve-Path)
+    const innerWrites = !guardOf(words[start]) && guardUse(name, args, namedIndexes, context.dialect) === 'write';
+    if (innerWrites || !outerReads || WRITE_CODE.test(concatenation.chain)) refuseGuard(shown, `${outerName} may write it`);
+    return;
+  }
+  const use = guardUse(name, args, namedIndexes, context.dialect);
+  if (use === 'write') refuseGuard(shown, `${name} writes, moves, deletes or links it`);
+  if (use !== 'names') return;
+  if (PIPE_LINKS.has(command.after)) {
+    context.guardNamesFed = true;
+  } else if (SUBSTITUTION_OPENERS.has(command.before) || GROUP_LINKS.has(command.after) || assignsOutput(words, start, context.dialect)) {
+    refuseGuard(shown, `the names ${name} prints are handed on`);
   }
 }
 
@@ -3693,9 +3902,10 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   const wrapped = { text: null, dialect: null };
   const start = commandStart(words, wrapped, context.dialect);
   // first, so a write into another client's folder names that folder rather than the write
-  checkForeignRoots(command, words, start, wrapped, context);
+  const candidates = checkForeignRoots(command, words, start, wrapped, context);
   command.redirectTargets.filter(target => !isCmdNullDevice(target, context.dialect))
     .forEach(target => checkWriteTarget(target, context.cwd));
+  checkInstalledGuards(candidates, command, context);
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
   // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
