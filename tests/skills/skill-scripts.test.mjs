@@ -58,9 +58,8 @@ describeEachClient(ALL_CLIENTS, target => {
   }
 
   before(() => {
-    const parent = path.join(SCRATCH_BASE, 'h5');
-    fs.mkdirSync(parent, { recursive: true });
-    scratchDir = fs.mkdtempSync(path.join(parent, 'run-'));
+    // One mkdtemp folder straight under the scratch base, so removing it leaves no empty parent behind.
+    scratchDir = fs.mkdtempSync(path.join(SCRATCH_BASE, 'skill-scripts-'));
     bashPath = findBash();
     pythonPath = findPython();
   });
