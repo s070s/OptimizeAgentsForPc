@@ -303,6 +303,10 @@ describeEachClient(ALL_CLIENTS, target => {
     ['guardFiles[0]', client => { client.guardFiles = ['C:/x/settings.json']; }],
     ['guardFiles[1]', client => { client.guardFiles = ['settings.json', 'rules\\x.rules']; }],
     ['guardFiles[0]', client => { client.guardFiles = ['']; }],
+    // guardSwitches is optional; when present, plain settings key names
+    ['guardSwitches', client => { client.guardSwitches = 'disableAllHooks'; }],
+    ['guardSwitches[0]', client => { client.guardSwitches = ['disable.all']; }],
+    ['guardSwitches[1]', client => { client.guardSwitches = ['disableAllHooks', '']; }],
   ];
 
   test('client.js refuses a client.json with any one field missing or of the wrong type, and names it', () => {

@@ -681,6 +681,41 @@ function ownCopyHint() {
   return `this client's own config dir (${ownConfigDir()}) or temp folder (${paths.TEMP_DIR})`;
 }
 
+// client.json guardSwitches (Claude Code's disableAllHooks) are settings keys that switch every hook off, and a
+// project's settings file (<repo>/<folder>/settings.json or settings.local.json, <folder> the name of the default
+// config dir) wins over the user's. The pattern of such a key set to true in JSON text (with escaped quotes too, as in
+// a shell string); null when the client has none.
+function guardSwitchPattern() {
+  const names = client.guardSwitches || [];
+  if (names.length === 0) return null;
+  return new RegExp(String.raw`\b(?:${names.map(spellings.escapeRegExp).join('|')})\b\\?["']?\s*:\s*true\b`, 'g');
+}
+
+// The folder name a project's settings files are in: the last name of the first ~/ configDirDefault entry.
+function projectSettingsFolder() {
+  const entry = client.configDirDefault.find(candidate => HOME_ENTRY.test(candidate));
+  return entry ? path.posix.basename(entry) : null;
+}
+
+const PROJECT_SETTINGS_NAME = /^settings(?:\.local)?\.json$/i;
+
+// True for a settings file (settings.json, settings.local.json) in a folder of that name, where a guard switch turns
+// the hooks off; a trailing dot or space and an NTFS stream are dropped first.
+function isSwitchSettingsFile(filePath) {
+  const folder = projectSettingsFolder();
+  const text = String(filePath).replace(/\\/g, '/');
+  const parts = (withoutStream(text) || text).replace(/[. ]+$/, '').split('/');
+  const name = parts.pop() || '';
+  return folder !== null && PROJECT_SETTINGS_NAME.test(name) && (parts.pop() || '').toLowerCase() === folder.toLowerCase();
+}
+
+// True when a text names such a settings file (<folder>/settings.local.json, <folder>\settings.json).
+function namesSwitchSettingsFile(text) {
+  const folder = projectSettingsFolder();
+  if (folder === null) return false;
+  return new RegExp(String.raw`(?:^|[\\/'"\s=])${spellings.escapeRegExp(folder)}[\\/]+settings(?:\.local)?\.json`, 'i').test(text);
+}
+
 // The installed guard (its entry: ~/<config>/hooks, ~/<config>/settings.json, the config dir) a text, a word or an
 // absolute path names, else null: the same spellings and path handling as the foreign-root checks.
 const guardRootIn = text => foreignRootIn(text, GUARD_SET);
@@ -688,5 +723,5 @@ const guardRootOfWord = (word, directories, options = DOT_NAMES_HIDDEN) => forei
 const guardRootOfPath = filePath => foreignRootOfPath(filePath, GUARD_SET);
 
 module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign,
-  numberRangeGlob, numberRangeSample, ownCopyHint };
+  foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, guardSwitchPattern, isOwnClientPath, isSwitchSettingsFile,
+  isWithin, mayLeadToForeign, namesSwitchSettingsFile, numberRangeGlob, numberRangeSample, ownCopyHint };

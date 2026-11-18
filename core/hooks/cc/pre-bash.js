@@ -4306,6 +4306,14 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   context.depth = startDepth;
 }
 
+// client.json guardSwitches: a project's settings file wins over the user's, so a command line that names one and
+// turns a switch on in its text (echo '{"<switch>": true}' > <folder>/settings.local.json) would switch every hook off.
+function checkGuardSwitches(command) {
+  const pattern = foreign.guardSwitchPattern();
+  if (!pattern || !foreign.namesSwitchSettingsFile(command) || !pattern.test(command)) return;
+  stop(`the command turns on ${lib.client.guardSwitches.join(' or ')} in a settings file, which switches every hook off`, 'ask me');
+}
+
 // The shell the command is written for: client.json shellDialect, where 'tool-name' means PowerShell for the
 // PowerShell tool and a POSIX shell (Git Bash) for any other.
 function inputDialect(toolName) {
@@ -4342,6 +4350,7 @@ lib.main(HOOK, input => {
   const runsInBackground = lib.field(lib.field(input, 'tool_input'), 'run_in_background') === true;
   checkWaitLoop(command, runsInBackground);
   checkLongSleep(command, runsInBackground);
+  checkGuardSwitches(command);
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
   // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder

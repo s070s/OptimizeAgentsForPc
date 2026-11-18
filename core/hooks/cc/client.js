@@ -27,6 +27,9 @@ const OBJECT_STRING_FIELDS = { toolNames: ['edit', 'read'], devServerHint: ['rul
 // guardFiles (optional): the native config files that wire this client's hooks and permissions, relative to the config
 // dir with forward slashes (a folder ends in /); pre-edit-write refuses an edit of them as of <config dir>/hooks/
 const GUARD_FILE_ENTRY = /^(?!\/)(?![A-Za-z]:)(?!.*(^|\/)\.\.?(\/|$))[^\\]+$/;
+// guardSwitches (optional): settings keys that switch every hook off when true (Claude Code's disableAllHooks); a
+// project's settings file wins over the user's, so pre-edit-write and pre-bash refuse turning one on there
+const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const isText = value => typeof value === 'string' && value !== '';
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -111,6 +114,12 @@ function invalidInnerFields(client) {
   if (Array.isArray(client.guardFiles)) {
     client.guardFiles.forEach((item, index) => {
       if (!isText(item) || !GUARD_FILE_ENTRY.test(item)) invalid.push(`guardFiles[${index}]`);
+    });
+  }
+  if (client.guardSwitches !== undefined && !Array.isArray(client.guardSwitches)) invalid.push('guardSwitches');
+  if (Array.isArray(client.guardSwitches)) {
+    client.guardSwitches.forEach((item, index) => {
+      if (!isText(item) || !GUARD_SWITCH_ENTRY.test(item)) invalid.push(`guardSwitches[${index}]`);
     });
   }
   return invalid;

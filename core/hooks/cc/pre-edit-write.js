@@ -155,6 +155,12 @@ function exemptPrefixes() {
 // the agent does not rebuild the guards itself: install.ps1 is the owner's step
 const GUARD_HINT = 'ask me (install.ps1 rebuilds it from the set-up repo)';
 
+// True when an edit turns on a guard switch (client.json guardSwitches, set to true) more often than the text had it.
+function addsGuardSwitch(before, after) {
+  const pattern = foreign.guardSwitchPattern();
+  return Boolean(pattern) && (after.match(pattern) || []).length > (before.match(pattern) || []).length;
+}
+
 function isGitIgnored(filePath) {
   const directory = nearestExistingDir(filePath);
   if (!directory) return false;
@@ -187,6 +193,10 @@ lib.main(HOOK, input => {
   }
   // the same path handling: \\?\, the loopback share, 8.3 short names, trailing dots, an NTFS stream
   if (foreign.guardRootOfPath(filePath)) stop(`${filePath} is an installed guard file`, GUARD_HINT);
+  // a project's settings file wins over the user's: a guard switch turned on there switches every guard off
+  if (foreign.isSwitchSettingsFile(filePath) && changedTexts(toolInput, filePath).some(([before, after]) => addsGuardSwitch(before, after))) {
+    stop(`${filePath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
+  }
   const target = canonical(filePath);
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
 

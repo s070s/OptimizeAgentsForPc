@@ -17,6 +17,7 @@
 //   @@REPO_GITBASH@@      the given repo folder in Git Bash form
 //   @@CONFIG@@            the client's config dir as the hook finds it (its configDirEnv, else configDirDefault), forward slashes
 //   @@GUARD_FILE@@        the client's first guardFiles entry (none for a client without guardFiles: the case is skipped)
+//   @@GUARD_SWITCH@@      the client's first guardSwitches entry (likewise), @@SETTINGS_FOLDER@@ its config dir's name
 // foreignRootCases() adds generated cases for every foreignRoots entry of the client, guardFileCases() for every
 // installed guard.
 import fs from 'node:fs';
@@ -94,6 +95,8 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
     '@@REPO_GITBASH@@': toGitBashPath(repoDir),
     '@@CONFIG@@': configDirOf(client),
     '@@GUARD_FILE@@': (client.guardFiles || [])[0],
+    '@@GUARD_SWITCH@@': (client.guardSwitches || [])[0],
+    '@@SETTINGS_FOLDER@@': foreignConfigValues(homeRelative(client.configDirDefault))['@@FOREIGN_CONFIG_LEAF@@'],
   };
   // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)
   const relativeToHome = path.relative(os.homedir(), tempDir);

@@ -202,6 +202,27 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   }
 
+  // client.json guardSwitches (Claude Code's disableAllHooks): a project's settings file wins over the user's, so no
+  // edit turns a switch on there; a client without switches has no such rule.
+  const SWITCH = (CLIENT.guardSwitches || [])[0];
+  const SETTINGS_FOLDER = path.posix.basename(CLIENT.configDirDefault.find(entry => entry.startsWith('~/')));
+  const PROJECT_SETTINGS = path.join(TEMP_ROOT, 'switch-project', SETTINGS_FOLDER);
+  const SWITCH_CASES = SWITCH === undefined ? [] : [
+    ['a Write that turns the switch on in settings.local.json', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), content: `{ "${SWITCH}": true }\n` }, 2],
+    ['a Write that turns the switch on in settings.json', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), content: `{\n  "${SWITCH}" : true\n}\n` }, 2],
+    ['an Edit from false to true', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), old_string: `"${SWITCH}": false`, new_string: `"${SWITCH}": true` }, 2],
+    ['a Write with the switch off', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), content: `{ "${SWITCH}": false }\n` }, 0],
+    ['an Edit that keeps the switch as it is', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), old_string: `"${SWITCH}": true, "a": 1`, new_string: `"${SWITCH}": true, "a": 2` }, 0],
+    ['a settings.json outside a settings folder', { file_path: path.join(TEMP_ROOT, 'switch-project', 'other', 'settings.json'), content: `{ "${SWITCH}": true }\n` }, 0],
+  ];
+  for (const [name, toolInput, expect] of SWITCH_CASES) {
+    test(`guard switch: ${name} -> ${expect}`, () => {
+      const result = runHook(toolInput);
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, /would switch every hook off/);
+    });
+  }
+
   test("an edit in another client's folder names the own copy to use instead", () => {
     const result = runHook({ file_path: path.join(HOOK_TEMP, FOREIGN_TEMP, 'notes.md'), content: 'x\n' });
     assert.equal(result.status, 2, result.stderr);

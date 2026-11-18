@@ -1406,5 +1406,11 @@
   { "tool": "Bash", "command": "node tools/tasks.mjs set x T1 done --note \"Applied to ~/@@CONFIG_REL@@ with bootstrap; suite 903/904\"", "expect": 0 },
   { "tool": "Bash", "command": "uniq x @@CONFIG@@/hooks/cc/pre-bash.js", "expect": 2, "reason": "is an installed guard" },
   { "tool": "Monitor", "command": "find / -name x", "expect": 2, "reason": "find is blocked" },
-  { "tool": "Monitor", "command": "rg -n error /tmp/@@TEMP_NAME@@/x.log", "expect": 0 }
+  { "tool": "Monitor", "command": "rg -n error /tmp/@@TEMP_NAME@@/x.log", "expect": 0 },
+  { "tool": "Bash", "command": "echo '{\"@@GUARD_SWITCH@@\": true}' > @@SETTINGS_FOLDER@@/settings.local.json", "expect": 2, "reason": "switches every hook off" },
+  { "tool": "Bash", "command": "printf '{\"@@GUARD_SWITCH@@\":true}' | tee \"$PWD/@@SETTINGS_FOLDER@@/settings.json\"", "expect": 2, "reason": "switches every hook off" },
+  { "tool": "Bash", "command": "node -e \"require('fs').writeFileSync('@@SETTINGS_FOLDER@@/settings.local.json', JSON.stringify({ @@GUARD_SWITCH@@: true }))\"", "expect": 2, "reason": "switches every hook off" },
+  { "tool": "PowerShell", "command": "Set-Content @@SETTINGS_FOLDER@@\\settings.local.json '{\"@@GUARD_SWITCH@@\": true}'", "expect": 2, "reason": "switches every hook off" },
+  { "tool": "Bash", "command": "rg -n @@GUARD_SWITCH@@ @@SETTINGS_FOLDER@@/settings.json", "expect": 0 },
+  { "tool": "Bash", "command": "echo '{\"@@GUARD_SWITCH@@\": false}' > /tmp/@@TEMP_NAME@@/settings.local.json", "expect": 0 }
 ]
