@@ -109,9 +109,43 @@ function Merge-HookSetting($Existing, $Incoming) {
     }
     foreach ($eventName in @($Incoming.Keys)) {
         $kept = Select-ForeignHookEntry $(if ($hooks.Contains($eventName)) { $hooks[$eventName] })
-        $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
+        $hooks[$eventName] = Add-NewHookHandler $kept $Incoming[$eventName]
     }
     return $hooks
+}
+
+# An entry's matcher and other keys, its handlers left out, as JSON.
+function Get-HookEntryKey($Entry) {
+    if ($Entry -isnot [System.Collections.IDictionary]) { return $Entry | ConvertTo-Json -Depth 50 -Compress }
+    $rest = Merge-Dictionary $Entry ([ordered]@{})
+    $rest.Remove('hooks')
+    return $rest | ConvertTo-Json -Depth 50 -Compress
+}
+
+# The kept entries, then each repo entry with only the handlers that a kept entry of the same matcher lacks (compared
+# as JSON): the repo copy can hold this PC's own entry, or the part of it without a token (sync.ps1), and a re-install
+# on this PC must not double it.
+function Add-NewHookHandler($Kept, $Incoming) {
+    $merged = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Kept)) { $merged.Add($entry) }
+    foreach ($entry in @($Incoming | Where-Object { $null -ne $_ })) {
+        $entryKey = Get-HookEntryKey $entry
+        $present = @(foreach ($keptEntry in @($Kept)) {
+                if ((Get-HookEntryKey $keptEntry) -cne $entryKey) { continue }
+                if ($keptEntry -isnot [System.Collections.IDictionary]) { $entryKey; continue }
+                foreach ($handler in @($keptEntry['hooks'])) { $handler | ConvertTo-Json -Depth 50 -Compress }
+            })
+        if ($entry -isnot [System.Collections.IDictionary]) {
+            if ($entryKey -cnotin $present) { $merged.Add($entry) }
+            continue
+        }
+        $handlers = @(@($entry['hooks']) | Where-Object { ($_ | ConvertTo-Json -Depth 50 -Compress) -cnotin $present })
+        if ($handlers.Count -eq 0) { continue }
+        $copy = Merge-Dictionary $entry ([ordered]@{})
+        $copy['hooks'] = $handlers
+        $merged.Add($copy)
+    }
+    return , $merged
 }
 
 # Existing keys stay; the repo wins per key it defines, inside objects too (Merge-NestedSetting); permission lists are

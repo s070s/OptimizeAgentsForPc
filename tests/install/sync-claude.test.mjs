@@ -131,6 +131,18 @@ test('sync claude: leaves token values out of settings.json everywhere, not only
   for (const token of [statusToken, helperToken, hookToken]) assert.ok(!fresh.output.includes(token), 'a secret value was printed');
 });
 
+test('sync claude then install on the same PC keeps one copy of the PC\'s own hook entries', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'node own-stop.js' }] }], PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node own-pre.js' }] }] };
+  writeLiveSettings(scratch, { hooks });
+  assert.equal(runSync(scratch).status, 0);
+  for (const run of ['first', 'second']) {
+    const install = runInstall(scratch.layout, ['-Clients', 'claude', '-Set', 'Essentials', '-TreeDir', scratch.repoFiles]);
+    assert.equal(install.status, 0, `${run}: ${install.output}`);
+    assert.deepEqual(readJson(path.join(scratch.configDir, 'settings.json')).hooks, hooks, run);
+  }
+});
+
 test('sync claude: replaces the config dir by tokens only as a whole path, not inside a sibling path', { skip: noPwsh }, () => {
   const scratch = newCase();
   const forward = scratch.configDir.replace(/\\/g, '/');
