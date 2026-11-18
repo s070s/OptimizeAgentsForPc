@@ -120,7 +120,7 @@ const INTERPRETERS = {
   lua: { runFlags: ['-e'], interactiveFlags: ['-i'], minWords: 1 },
   julia: { runFlags: ['-e', '-E', '--eval'], interactiveFlags: ['-i'], minWords: 1 },
   ghci: { runFlags: ['-e'], interactiveFlags: [], minWords: Infinity },
-  ssh: { runFlags: [], interactiveFlags: [], minWords: 2, valueFlags: ['-p', '-i', '-l', '-o', '-j'] },
+  ssh: { runFlags: [], interactiveFlags: [], minWords: 2, valueFlags: ['-p', '-i', '-l', '-o', '-J', '-F'] },
   psql: { runFlags: ['-c', '--command', '-f', '--file', '-l', '--list'], interactiveFlags: [], minWords: Infinity },
   mysql: { runFlags: ['-e', '--execute'], interactiveFlags: [], minWords: Infinity },
   sqlite3: { runFlags: [], interactiveFlags: [], minWords: 2 },
@@ -129,6 +129,7 @@ const INTERPRETER_ALIASES = { python3: 'python', py: 'python', sh: 'bash', zsh: 
 const PROGRAM_EXTENSION = /\.(exe|cmd|bat)$/i;
 // PowerShell's statement and block boundaries (outside quotes): each piece starts a command of its own
 const SEGMENT_BREAK = new Set([';', '|', '{', '}', '(', ')', '\n', '\r']);
+const LINE_CONTINUATION = new Set(['`', '\\']);
 const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
 const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['search', 'Grep'],
   ['rg', 'Grep'], ['ls', 'List'], ['list', 'List']]);
@@ -307,12 +308,17 @@ export function commandPieces(command) {
   };
   const endPiece = separator => {
     endWord();
-    if (words.length > 0) pieces.push({ words, piped });
+    const isEmpty = words.length === 0;
+    if (!isEmpty) pieces.push({ words, piped });
     words = [];
-    piped = separator === '|';
+    // a pipe at a line's end carries on to the next line
+    piped = separator === '|' || (isEmpty && piped && (separator === '\n' || separator === '\r'));
   };
-  for (const character of String(command)) {
-    if (quote) {
+  for (const character of String(command).replace(/\r\n/g, '\n')) {
+    if ((character === '\n' || character === '\r') && !quote && LINE_CONTINUATION.has(word)) {
+      // a line that ends with ` (PowerShell) or \ (sh) goes on in the next line
+      word = '';
+    } else if (quote) {
       if (character === quote) quote = '';
       else word += character;
     } else if (character === '\'' || character === '"') {
@@ -330,12 +336,20 @@ export function commandPieces(command) {
   return pieces;
 }
 
-// A program's flags as the forms its rules list: -lc is -l and -c (not for PowerShell's word flags); cmd's /cgit is /c.
+// A program's flags as the forms its rules list: -lc is -l and -c (not for PowerShell's word flags), up to a flag that
+// takes the rest as its value (-mpip is -m pip); cmd's /cgit is /c.
+// Short flags keep their case (python -I is no -i); PowerShell's and cmd's flags are compared in lower case.
 function flagForms(rules, word) {
-  const flag = word.toLowerCase();
-  if (rules.slashFlags) return [flag.slice(0, 2)];
-  if (!rules.wordFlags && /^-[a-z]{2,}$/i.test(word)) return [...word.slice(1)].map(letter => `-${letter}`);
-  return [flag];
+  if (rules.slashFlags) return [word.toLowerCase().replace(/^\/+/, '/').slice(0, 2)];
+  if (rules.wordFlags) return [word.toLowerCase()];
+  if (!/^-[a-z]{2,}/i.test(word)) return [word];
+  const forms = [];
+  for (const letter of word.slice(1)) {
+    const form = `-${letter}`;
+    forms.push(form);
+    if (rules.runFlags.includes(form) || (rules.valueFlags || []).includes(form) || !/[a-z]/i.test(letter)) break;
+  }
+  return forms;
 }
 
 // True when one of the flags is in the list; PowerShell also takes a flag's start (-Comm for -Command).

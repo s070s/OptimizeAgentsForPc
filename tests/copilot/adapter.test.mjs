@@ -164,11 +164,12 @@ test('keystrokeRefusalOf refuses a line left without Enter, keys that are no tex
 test('interactiveProgramIn finds a REPL a command starts, and lets inline code, scripts and piped input pass', () => {
   const repls = ['python', 'python3.exe', 'py -i x.py', 'python -', 'node', 'node --inspect', 'node -i -e 1', 'pwsh', 'pwsh -NoProfile',
     'pwsh -NoExit -Command x', 'powershell.exe -nop', 'cmd', 'cmd /k dir', 'bash', 'bash -i', 'wsl', 'irb', 'deno', 'deno repl',
-    'bun repl', 'ssh host', 'ssh -p 22 host', 'pwsh -NoProfile -ExecutionPolicy Bypass', 'pwsh -ex Bypass -wd C:/x', 'psql -U me db', 'sqlite3 x.db', 'git status; python', 'if ($x) { node }', '& "C:/Program Files/nodejs/node.exe"'];
+    'bun repl', 'ssh host', 'ssh -p 22 host', 'python -I', 'python -ic "x"', 'ssh -J jump host', 'pwsh -NoProfile -ExecutionPolicy Bypass', 'pwsh -ex Bypass -wd C:/x', 'psql -U me db', 'sqlite3 x.db', 'git status; python', 'if ($x) { node }', '& "C:/Program Files/nodejs/node.exe"'];
   for (const command of repls) assert.ok(adapter.interactiveProgramIn(command), command);
   const runs = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'node -v', 'pwsh -Command x',
     'pwsh -c x', 'pwsh -NoProfile -File x.ps1', 'pwsh x.ps1', 'pwsh -Comm x', 'cmd /c dir', 'cmd /cgit push', 'CMD /C dir', 'powershell git push', 'pwsh -e abc', 'pwsh -NoProfile –Command x',
-    'pwsh -ExecutionPolicy Bypass -File x.ps1', 'bash <<< "ls"', 'ssh -p 22 host ls', 'bash -lc "ls"', 'bash x.sh', 'wsl ls',
+    'pwsh -ExecutionPolicy Bypass -File x.ps1', 'bash <<< "ls"', 'ssh -p 22 host ls', 'python -mpip install x', 'python -Ic "x"',
+    'python -Im pip list', 'cmd //c "dir"', 'cat x | \\\n  bash', 'git status |\r\n python', 'git status | `\r\n python', 'bash -lc "ls"', 'bash x.sh', 'wsl ls',
     'deno run x.ts', 'bun install', 'ssh host ls', 'psql -c "select 1"', 'sqlite3 x.db ".tables"', 'Get-Content x.py | python',
     'Write-Output "use python; or node"', 'git status', 'npm test'];
   for (const command of runs) assert.equal(adapter.interactiveProgramIn(command), null, command);
