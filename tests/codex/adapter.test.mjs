@@ -381,6 +381,10 @@ const POWERSHELL_ASKS = {
 const BASH_ONLY_ASKS = {
   'g\\it push': 'in PowerShell g\\it is the relative path g\\it, not git',
   'g=git; $g push': 'PowerShell has no NAME=value assignment, so $g is empty there',
+  '{git,push}': 'PowerShell has no brace expansion: {git,push} is a script block it does not run',
+  'git push{,}': 'PowerShell has no brace expansion: push{,} is no push',
+  '`echo git` push': 'in PowerShell the backtick escapes the e: echo git push prints text',
+  '$IFS git push': 'PowerShell does not split $IFS, and a variable without & runs nothing',
 };
 
 // An ask either reaches Codex's prompt (no answer, and a prompt rule covers it) or is refused with the hint.

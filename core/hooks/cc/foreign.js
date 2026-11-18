@@ -587,5 +587,5 @@ function ownCopyHint() {
   return `this client's own config dir (${ownConfigDir()}) or temp folder (${paths.TEMP_DIR})`;
 }
 
-module.exports = { braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
+module.exports = { MAX_BRACE_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
   foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, ownCopyHint };
