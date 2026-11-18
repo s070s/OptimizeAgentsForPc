@@ -69,6 +69,10 @@ function textsOf(value, field, depth, found) {
   return found;
 }
 
+// A question tool (client.json questionTools: AskUserQuestion, wrap_up) only shows its text to the user and reads no
+// file, so its prose may name any folder (a recap about ~/.codex).
+const SHOWN_TEXT_TOOLS = new Set((lib.client.questionTools || []).map(tool => String(tool.name).toLowerCase()));
+
 // True for an MCP text that is prose or a web address, not a path (MCP_TOOL above).
 function isProse(value) {
   return /\s/.test(value) || (URL_SCHEME.test(value) && !FILE_URL.test(value));
@@ -141,6 +145,7 @@ lib.main(HOOK, input => {
   const toolInput = lib.field(input, 'tool_input');
   if (!toolInput || typeof toolInput !== 'object') return;
   const toolName = String(lib.field(input, 'tool_name') || '').toLowerCase();
+  if (SHOWN_TEXT_TOOLS.has(toolName)) return;
   const cwdField = lib.field(input, 'cwd');
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const textFields = TEXT_FIELDS[toolName] || new Set();

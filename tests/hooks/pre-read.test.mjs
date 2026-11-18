@@ -99,6 +99,9 @@ describeEachClient(ALL_CLIENTS, target => {
       { code: `fs.readFileSync(path.join(require('os').homedir(), ${FOREIGN_FROM_HOME.split('/').map(name => `'${name}'`).join(', ')}, 'auth.json'))` }, null, 2],
     ['an MCP docs text that names a folder like it plus a suffix', 'mcp__docs__fetch', { text: `see ${forward(FOREIGN_CONFIG)}-old/x for that` }, null, 0],
     ['an MCP web address that ends in the folder\'s name', 'mcp__web__fetch', { url: `https://example.com/${path.basename(FOREIGN_CONFIG)}` }, null, 0],
+    // a question tool only shows its text to the user: a recap may name any folder
+    ...(CLIENT.questionTools || []).map(tool => [`the question tool ${tool.name} with text naming another client's folder`, tool.name,
+      { recap: `installed into ${forward(FOREIGN_CONFIG)}/AGENTS.md`, question: `keep ${forward(FOREIGN_CONFIG)}/x?` }, null, 0]),
     // an administrative share of any host (this PC's LAN address too) is taken for the local drive
     ['Read through the c$ share of another host name', 'Read', { file_path: `\\\\192.0.2.1\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
     // the same disk folder through the loopback administrative share (\\localhost\c$, \\127.0.0.1\c$, \\?\UNC\...)
