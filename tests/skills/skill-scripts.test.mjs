@@ -7,7 +7,6 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
@@ -53,10 +52,14 @@ describeEachClient(ALL_CLIENTS, target => {
     return folder;
   }
 
+  function restoreVariable(name, value) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+
   before(() => {
-    const parent = path.join(SCRATCH_BASE, 'h5');
-    fs.mkdirSync(parent, { recursive: true });
-    scratchDir = fs.mkdtempSync(path.join(parent, 'run-'));
+    // One mkdtemp folder straight under the scratch base, so removing it leaves no empty parent behind.
+    scratchDir = fs.mkdtempSync(path.join(SCRATCH_BASE, 'skill-scripts-'));
     bashPath = findBash();
     pythonPath = findPython();
   });
@@ -72,13 +75,24 @@ describeEachClient(ALL_CLIENTS, target => {
 
     test(`${skillName}: the browser gets TEMP and TMP in browser-profiles, this process keeps its own`, async () => {
       const { browserLaunchOptions } = await import(pathToFileURL(path.join(scriptsDir, 'browser.mjs')).href);
-      const parentTemp = process.env.TEMP;
-      const options = browserLaunchOptions({ ...process.env, CHROME_PATH: 'fake-chrome', TEMP: 'C:/somewhere/else' });
-      const expected = path.join(os.tmpdir(), target.tempName, 'browser-profiles');
-      assert.equal(options.env.TEMP, expected);
-      assert.equal(options.env.TMP, expected);
-      assert.ok(fs.statSync(expected).isDirectory(), 'the profiles folder is created');
-      assert.equal(process.env.TEMP, parentTemp, 'the parent TEMP is unchanged');
+      // os.tmpdir() reads TEMP/TMP at call time: point them at the scratch folder so the profiles folder the script
+      // creates never lands in the real %TEMP%\<client>.
+      const savedTemp = process.env.TEMP;
+      const savedTmp = process.env.TMP;
+      const scratchTemp = makeFolder(`temp-${skillName}`);
+      process.env.TEMP = scratchTemp;
+      process.env.TMP = scratchTemp;
+      try {
+        const options = browserLaunchOptions({ ...process.env, CHROME_PATH: 'fake-chrome', TEMP: 'C:/somewhere/else' });
+        const expected = path.join(scratchTemp, target.tempName, 'browser-profiles');
+        assert.equal(options.env.TEMP, expected);
+        assert.equal(options.env.TMP, expected);
+        assert.ok(fs.statSync(expected).isDirectory(), 'the profiles folder is created');
+        assert.equal(process.env.TEMP, scratchTemp, 'the parent TEMP is unchanged');
+      } finally {
+        restoreVariable('TEMP', savedTemp);
+        restoreVariable('TMP', savedTmp);
+      }
     });
   }
 

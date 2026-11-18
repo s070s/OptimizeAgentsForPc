@@ -8,10 +8,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient, fullRunTest } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
   const SCRIPT = path.join(target.treeDir, 'scripts', 'land.mjs');
+  // every test runs against the full-run render; the others run only the tests of what differs between clients
+  const fullTest = fullRunTest(target);
   const RUN_TIMEOUT_MS = 60000;
   const FAILED_EXIT_CODE = 1;
   const USAGE_EXIT_CODE = 2;
@@ -123,7 +125,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(remoteBranchExists(fixture.origin, BRANCH), false);
   });
 
-  test('success without a branch on origin: no remote delete is attempted and nothing fails', () => {
+  fullTest('success without a branch on origin: no remote delete is attempted and nothing fails', () => {
     const fixture = makeFixture();
     const { status, json } = land(fixture, ['--gate', gatePass]);
     assert.equal(status, 0, JSON.stringify(json));
@@ -132,7 +134,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), false);
   });
 
-  test('success with --push-helper gh:<user> against a local origin and with --no-push', () => {
+  fullTest('success with --push-helper gh:<user> against a local origin and with --no-push', () => {
     const helperFixture = makeFixture();
     const helperRun = land(helperFixture, ['--gate', gatePass, '--push-helper', 'gh:some-user']);
     assert.equal(helperRun.status, 0, JSON.stringify(helperRun.json));
@@ -148,7 +150,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(noPushFixture.main, BRANCH), false);
   });
 
-  test('--push-helper with a user name that is not a plain name is a usage error', () => {
+  fullTest('--push-helper with a user name that is not a plain name is a usage error', () => {
     const fixture = makeFixture();
     const result = spawnSync(process.execPath, [SCRIPT, '--repo', fixture.main, '--branch', BRANCH, '--gate', gatePass,
       '--push-helper', 'gh:bad user; rm'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
@@ -156,7 +158,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
-  test('gate failure: main is untouched, worktree and branch stay, state says so', () => {
+  fullTest('gate failure: main is untouched, worktree and branch stay, state says so', () => {
     const fixture = makeFixture();
     const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
     const { status, json } = land(fixture, ['--gate', gateFail]);
@@ -170,7 +172,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
-  test('push failure: main holds the finished merge locally, nothing is deleted, no force push', () => {
+  fullTest('push failure: main holds the finished merge locally, nothing is deleted, no force push', () => {
     const fixture = makeFixture();
     git(fixture.main, 'push', '-q', 'origin', BRANCH);
     const hook = path.join(fixture.origin, 'hooks', 'pre-receive');
@@ -193,7 +195,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(remoteBranchExists(fixture.origin, BRANCH), true);
   });
 
-  test('post failure: pushed merge stays, worktree and branches are kept', () => {
+  fullTest('post failure: pushed merge stays, worktree and branches are kept', () => {
     const fixture = makeFixture();
     const { status, json } = land(fixture, ['--gate', gatePass, '--post', gateFail]);
     assert.equal(status, FAILED_EXIT_CODE);
@@ -206,7 +208,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
-  test('non-append conflict: the merge is aborted, main and the branch are unchanged, the gate does not run', () => {
+  fullTest('non-append conflict: the merge is aborted, main and the branch are unchanged, the gate does not run', () => {
     const fixture = makeFixture();
     commitFile(fixture.main, 'readme.txt', 'main edit\n', 'main edits line one');
     commitFile(fixture.worktree, 'readme.txt', 'branch edit\n', 'branch edits line one');
@@ -224,7 +226,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
-  test('append-only conflict: both sides are kept, the merge is finished and the branch lands', () => {
+  fullTest('append-only conflict: both sides are kept, the merge is finished and the branch lands', () => {
     const fixture = makeFixture();
     commitFile(fixture.main, 'readme.txt', 'one\nfrom main\n', 'main appends');
     commitFile(fixture.worktree, 'readme.txt', 'one\nfrom branch\n', 'branch appends');
@@ -238,7 +240,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(git(fixture.origin, 'rev-parse', 'main'), git(fixture.main, 'rev-parse', 'HEAD'));
   });
 
-  test('main moved after the branch was prepared (not an ancestor under the lock): exit 12', () => {
+  fullTest('main moved after the branch was prepared (not an ancestor under the lock): exit 12', () => {
     const fixture = makeFixture();
     // The gate itself moves main, as another landing would between the gate and the merge.
     const mover = path.join(fixture.root, 'move-main.mjs');
@@ -256,7 +258,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
-  test('the merge lock is <git common dir>/land.lock: a held lock stops the landing before the merge, a stale one is cleared', () => {
+  fullTest('the merge lock is <git common dir>/land.lock: a held lock stops the landing before the merge, a stale one is cleared', () => {
     const fixture = makeFixture();
     // every agent client's land.mjs takes this one lock in the repo, not one in its own temp folder
     const lockDir = path.join(fixture.main, '.git', 'land.lock');
@@ -277,7 +279,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(lockDir), false, 'the lock is released after the merge');
   });
 
-  test('a commit pushed to the branch during the gate is not merged: nothing lands, main is untouched', () => {
+  fullTest('a commit pushed to the branch during the gate is not merged: nothing lands, main is untouched', () => {
     const fixture = makeFixture();
     const committer = path.join(fixture.root, 'commit-on-branch.mjs');
     fs.writeFileSync(committer, [
@@ -304,7 +306,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   }
 
-  test('--timeout kills the whole gate tree: a grandchild of the gate is gone afterwards', async () => {
+  fullTest('--timeout kills the whole gate tree: a grandchild of the gate is gone afterwards', async () => {
     const fixture = makeFixture();
     const pidFile = path.join(fixture.root, 'grandchild.pid');
     const sleeper = path.join(fixture.root, 'spawn-sleeper.mjs');
@@ -332,7 +334,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('a lock whose owner process is dead is taken over at once; one whose owner lives is kept even when old', () => {
+  fullTest('a lock whose owner process is dead is taken over at once; one whose owner lives is kept even when old', () => {
     const fixture = makeFixture();
     const lockDir = path.join(fixture.main, '.git', 'land.lock');
     let deadPid = null;
@@ -358,7 +360,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(lockDir), false);
   });
 
-  test('a lock whose owner pid is alive but started over 30 minutes ago (pid reuse) is taken over', () => {
+  fullTest('a lock whose owner pid is alive but started over 30 minutes ago (pid reuse) is taken over', () => {
     const fixture = makeFixture();
     const lockDir = path.join(fixture.main, '.git', 'land.lock');
     fs.mkdirSync(lockDir);
@@ -369,7 +371,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(lockDir), false);
   });
 
-  test('main checkout switched to another branch during the gate: nothing is merged into it', () => {
+  fullTest('main checkout switched to another branch during the gate: nothing is merged into it', () => {
     const fixture = makeFixture();
     const switcher = path.join(fixture.root, 'switch-branch.mjs');
     fs.writeFileSync(switcher, [
@@ -386,7 +388,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
-  test('dirty main: refuses before anything runs', () => {
+  fullTest('dirty main: refuses before anything runs', () => {
     const fixture = makeFixture();
     fs.writeFileSync(path.join(fixture.main, 'readme.txt'), 'uncommitted\n');
     const gateMarkerFile = path.join(fixture.root, 'gate.txt');
@@ -400,7 +402,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(fixture.worktree), true);
   });
 
-  test('branch not ahead of main: refuses', () => {
+  fullTest('branch not ahead of main: refuses', () => {
     const fixture = makeFixture();
     git(fixture.worktree, 'reset', '-q', '--hard', 'main');
     const { status, json } = land(fixture, ['--gate', gatePass]);
@@ -410,7 +412,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(fixture.worktree), true);
   });
 
-  test('dirty worktree: refuses, the uncommitted file is kept', () => {
+  fullTest('dirty worktree: refuses, the uncommitted file is kept', () => {
     const fixture = makeFixture();
     fs.writeFileSync(path.join(fixture.worktree, 'unsaved.txt'), 'mine\n');
     const { status, json } = land(fixture, ['--gate', gatePass]);
@@ -420,7 +422,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.readFileSync(path.join(fixture.worktree, 'unsaved.txt'), 'utf8'), 'mine\n');
   });
 
-  test('cwd inside the worktree: the script leaves it before removing it, so the folder is gone', () => {
+  fullTest('cwd inside the worktree: the script leaves it before removing it, so the folder is gone', () => {
     const fixture = makeFixture();
     const { status, json } = land(fixture, ['--gate', gatePass], { cwd: fixture.worktree });
     assert.equal(status, 0, JSON.stringify(json));
@@ -442,7 +444,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return `node "${slash(script)}"`;
   }
 
-  test('origin branch with a commit that is not merged: the remote branch is kept and the problem is reported', () => {
+  fullTest('origin branch with a commit that is not merged: the remote branch is kept and the problem is reported', () => {
     const fixture = makeFixture();
     git(fixture.main, 'push', '-q', 'origin', BRANCH);
     const other = path.join(fixture.root, 'other');
@@ -462,14 +464,14 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(git(fixture.origin, 'rev-parse', 'main'), git(fixture.main, 'rev-parse', 'HEAD'));
   });
 
-  test('a passing gate that prints 2 MB is not reported as a failure', () => {
+  fullTest('a passing gate that prints 2 MB is not reported as a failure', () => {
     const fixture = makeFixture();
     const { status, json } = land(fixture, ['--gate', `node -e "process.stdout.write('x'.repeat(2 * 1024 * 1024))"`]);
     assert.equal(status, 0, JSON.stringify(json).slice(0, 500));
     assert.equal(json.gateExit, 0);
   });
 
-  test('gate and post run through bash: $HOME, ~ and single quotes work', () => {
+  fullTest('gate and post run through bash: $HOME, ~ and single quotes work', () => {
     const fixture = makeFixture();
     const { status, json } = land(fixture, [
       '--gate', `[ -n "$HOME" ] && [ -d ~ ] && [ 'a b' = "a b" ]`,
@@ -480,7 +482,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(json.postExit, 0);
   });
 
-  test('an unexpected error after the gate becomes a JSON line with failedStep internal, not a stack trace', () => {
+  fullTest('an unexpected error after the gate becomes a JSON line with failedStep internal, not a stack trace', () => {
     const fixture = makeFixture();
     // a full disk when the merge lock folder is created, right after the gate
     const fullDisk = path.join(fixture.root, 'full-disk.cjs');
@@ -500,7 +502,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(json.state, /main unchanged/);
   });
 
-  test('main gets an uncommitted change during the gate: the state keeps saying the branch has main merged in', () => {
+  fullTest('main gets an uncommitted change during the gate: the state keeps saying the branch has main merged in', () => {
     const fixture = makeFixture();
     const gate = mainMoverGate(fixture, 'dirty-main.mjs', 'fs.writeFileSync(path.join(main, "readme.txt"), "dirty\\n");');
     const { status, json } = land(fixture, ['--gate', gate]);
@@ -509,7 +511,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(json.state, /has main merged in/);
   });
 
-  test('a merge that fails inside main (untracked file in the way) leaves main clean and unchanged', () => {
+  fullTest('a merge that fails inside main (untracked file in the way) leaves main clean and unchanged', () => {
     const fixture = makeFixture();
     const gate = mainMoverGate(fixture, 'block-merge.mjs', 'fs.writeFileSync(path.join(main, "feature.txt"), "in the way\\n");');
     const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
@@ -522,14 +524,14 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.readFileSync(path.join(fixture.main, 'feature.txt'), 'utf8'), 'in the way\n');
   });
 
-  test('--repo in another letter case lands on Windows (paths compare case-insensitively there)', { skip: process.platform !== 'win32' }, () => {
+  fullTest('--repo in another letter case lands on Windows (paths compare case-insensitively there)', { skip: process.platform !== 'win32' }, () => {
     const fixture = makeFixture();
     const shouted = { ...fixture, main: fixture.main.toUpperCase() };
     const { status, json } = land(shouted, ['--gate', gatePass]);
     assert.equal(status, 0, JSON.stringify(json));
   });
 
-  test('a native parent (cmd) whose cwd is inside the worktree: the failed removal is reported with the command to run, no crash', { skip: process.platform !== 'win32' }, () => {
+  fullTest('a native parent (cmd) whose cwd is inside the worktree: the failed removal is reported with the command to run, no crash', { skip: process.platform !== 'win32' }, () => {
     const fixture = makeFixture();
     const run = spawnSync('cmd.exe', ['/d', '/c', 'node', SCRIPT, '--repo', fixture.main, '--branch', BRANCH, '--gate', 'true', '--no-push'], {
       cwd: fixture.worktree, encoding: 'utf8', timeout: RUN_TIMEOUT_MS,
@@ -544,7 +546,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(json.mergeSha);
   });
 
-  test('the gh credential helper, run through git credential fill with a fake gh, hands out the token', async () => {
+  fullTest('the gh credential helper, run through git credential fill with a fake gh, hands out the token', async () => {
     const { buildHelperArgs } = await import(pathToFileURL(SCRIPT).href);
     const fakeBin = path.join(testDir, 'fake-gh-bin');
     fs.mkdirSync(fakeBin, { recursive: true });

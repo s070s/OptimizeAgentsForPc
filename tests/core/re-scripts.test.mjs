@@ -11,9 +11,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SKILLS_DIR = path.join(REPO_DIR, 'core', 'skills');
@@ -28,9 +28,7 @@ const UV_AVAILABLE = spawnSync('uv', ['--version'], { encoding: 'utf8', shell: f
 const SKIP_REASON = UV_AVAILABLE ? false : 'uv is not installed (toolkit essential)';
 
 function makeTempDir() {
-  const base = path.join(os.tmpdir(), 'claude');
-  fs.mkdirSync(base, { recursive: true });
-  return fs.mkdtempSync(path.join(base, 'test-re-'));
+  return fs.mkdtempSync(path.join(SCRATCH_BASE, 'test-re-'));
 }
 
 function runPython(scriptPath, args) {

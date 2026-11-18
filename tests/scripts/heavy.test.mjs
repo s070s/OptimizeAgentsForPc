@@ -8,11 +8,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient, fullRunTest } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
   const HEAVY = path.join(target.treeDir, 'scripts', 'heavy.mjs');
   const SESSION_START = path.join(target.treeDir, 'hooks', 'cc', 'session-start.js');
+  // every test runs against the full-run render; the others run only the tests of what differs between clients
+  const fullTest = fullRunTest(target);
   const RUN_TIMEOUT_MS = 60000;
   const NO_SLOT_EXIT_CODE = 75;
   const DEAD_PID = 999991;
@@ -91,14 +93,14 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(JSON.parse(durations.at(-1)).exitCode, 3);
   });
 
-  test('heavy: runs PowerShell with --pwsh', () => {
+  fullTest('heavy: runs PowerShell with --pwsh', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const result = runHeavy(['--pwsh', '--', 'Write-Output ok-from-pwsh']);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /ok-from-pwsh/);
   });
 
-  test('heavy: keeps quoted words as passed', () => {
+  fullTest('heavy: keeps quoted words as passed', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const result = runHeavy(['--', 'printf', '[%s]\\n', 'a  b', 'c;d', "it's"]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -130,7 +132,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return { child, done };
   }
 
-  test('heavy: a lock whose PID now belongs to another node process does not hold the slot', async () => {
+  fullTest('heavy: a lock whose PID now belongs to another node process does not hold the slot', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
     const idle = startIdleNode(30);
@@ -147,7 +149,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: a lock whose owner started up slowly (antivirus) still holds the slot', async () => {
+  fullTest('heavy: a lock whose owner started up slowly (antivirus) still holds the slot', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
     const spawnedAt = Date.now();
@@ -165,7 +167,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: a durations lock a killed job left is cleared, and the run is still recorded', () => {
+  fullTest('heavy: a durations lock a killed job left is cleared, and the run is still recorded', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const durationsPath = path.join(tempDir, target.tempName, 'durations.jsonl');
     const durationsLock = `${durationsPath}.lock`;
@@ -178,7 +180,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(JSON.parse(fs.readFileSync(durationsPath, 'utf8').trim().split('\n').at(-1)).program, 'echo');
   });
 
-  test('heavy: a second job waits for the only slot, and gives up with 75 after the wait limit', async () => {
+  fullTest('heavy: a second job waits for the only slot, and gives up with 75 after the wait limit', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const first = spawn(process.execPath, [HEAVY, '--', 'sleep 8'], { env: testEnvironment(), stdio: 'ignore' });
     const firstDone = new Promise(resolve => first.on('close', resolve));
@@ -204,7 +206,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return [heavy, child];
   }
 
-  test('heavy: an older heavy.mjs of another agent client takes a slot, a newer one does not (PC-wide slots)', () => {
+  fullTest('heavy: an older heavy.mjs of another agent client takes a slot, a newer one does not (PC-wide slots)', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const older = writeProcessList('older-other', otherClientJob(HOUR_MS, true));
     const waits = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: older, HEAVY_MAX_WAIT_MS: '1500' });
@@ -222,7 +224,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(waitsToo.status, NO_SLOT_EXIT_CODE, waitsToo.stdout + waitsToo.stderr);
   });
 
-  test('heavy --gate: a gate goes ahead of older waiting jobs, never ahead of a running one, and waits longer', () => {
+  fullTest('heavy --gate: a gate goes ahead of older waiting jobs, never ahead of a running one, and waits longer', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     // an older job of another client that is still waiting: a plain job queues behind it and names its place
     const olderWaiting = writeProcessList('gate-older-waiting', otherClientJob(HOUR_MS, false));
@@ -259,7 +261,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return [outer, shell, testProcess];
   }
 
-  test('heavy: a heavy.mjs inside a running heavy job runs in its slot, even with an older job waiting, and counts once', () => {
+  fullTest('heavy: a heavy.mjs inside a running heavy job runs in its slot, even with an older job waiting, and counts once', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const twoHoursAgo = Date.now() - 2 * HOUR_MS;
     // W started after P but before the nested job, and waits for P
@@ -282,7 +284,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(runs.status, 0, runs.stdout + runs.stderr);
   });
 
-  test('heavy: a heavy.mjs ancestor that runs no job (a node shim) gives no slot', () => {
+  fullTest('heavy: a heavy.mjs ancestor that runs no job (a node shim) gives no slot', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const shim = { i: process.pid, pp: process.ppid, n: 'node.exe', c: 'node C:\\shim\\scripts\\heavy.mjs -- echo never', t: Date.now() - HOUR_MS };
     const list = writeProcessList('shim', [shim, ...otherClientJob(2 * HOUR_MS, false)]);
@@ -290,7 +292,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, NO_SLOT_EXIT_CODE, result.stdout + result.stderr);
   });
 
-  test('heavy: a job started through a node shim takes the shim\'s place in line, the one the others see', () => {
+  fullTest('heavy: a job started through a node shim takes the shim\'s place in line, the one the others see', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     // X started after the shim but before the real heavy.mjs: X waits for the shim, so the real one must not wait for X
     const shim = { i: process.pid, pp: process.ppid, n: 'node.exe', c: 'node C:\\shim\\scripts\\heavy.mjs -- echo ran', t: Date.now() - 2 * HOUR_MS };
@@ -300,7 +302,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /shim-ran/);
   });
 
-  test('heavy: a shim whose real heavy.mjs runs a job counts as running, so it lifts the CPU check', () => {
+  fullTest('heavy: a shim whose real heavy.mjs runs a job counts as running, so it lifts the CPU check', () => {
     writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
     const startedAt = Date.now() - HOUR_MS;
     const shim = { i: OTHER_HEAVY_PID + 30, pp: 4, n: 'node.exe', c: 'node C:\\shim\\scripts\\heavy.mjs -- npm test', t: startedAt };
@@ -312,7 +314,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
   });
 
-  test('heavy: a lock owner the process list shows is judged from the list, with no lookup of its own', () => {
+  fullTest('heavy: a lock owner the process list shows is judged from the list, with no lookup of its own', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
     // no such process exists: only the list can keep its lock alive
@@ -330,7 +332,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: an unreadable lock stays while the node process its name gives lives, however old, and goes once it has ended', async () => {
+  fullTest('heavy: an unreadable lock stays while the node process its name gives lives, however old, and goes once it has ended', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
     const idle = startIdleNode(30);
@@ -362,7 +364,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return check();
   }
 
-  test('heavy: a waiting job puts back its own lock when another job removed it', async () => {
+  fullTest('heavy: a waiting job puts back its own lock when another job removed it', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const busy = writeProcessList('busy-for-own-lock', otherClientJob(HOUR_MS, true));
     const environment = testEnvironment({ HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '300', HEAVY_MAX_WAIT_MS: '6000' });
@@ -379,7 +381,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: its own parent chain and other node scripts never take a slot', () => {
+  fullTest('heavy: its own parent chain and other node scripts never take a slot', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const longAgo = Date.now() - HOUR_MS;
     // this test process starts heavy.mjs: listed as a heavy.mjs job, as when a heavy job runs heavy.mjs again
@@ -396,7 +398,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, 0, result.stdout + result.stderr);
   });
 
-  test('heavy: a running job of another agent client lifts the CPU check, a waiting one does not', () => {
+  fullTest('heavy: a running job of another agent client lifts the CPU check, a waiting one does not', () => {
     writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
     // a 0 % limit: every CPU sample counts as busy
     const busyPc = { HEAVY_CPU_LIMIT_PERCENT: '0', HEAVY_MAX_WAIT_MS: '1500' };
@@ -409,7 +411,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(runs.status, 0, runs.stdout + runs.stderr);
   });
 
-  test('heavy: an unreadable process list counts only this client\'s jobs and says so', () => {
+  fullTest('heavy: an unreadable process list counts only this client\'s jobs and says so', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const broken = path.join(testDir, 'broken.processes.json');
     fs.writeFileSync(broken, '{not json');
@@ -439,7 +441,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return { pid: child.pid, done };
   }
 
-  test('heavy: names each log after its own job, so jobs started together never share one', async () => {
+  fullTest('heavy: names each log after its own job, so jobs started together never share one', async () => {
     writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
     const jobs = [startHeavy(['--', 'echo first']), startHeavy(['--', 'echo second'])];
     const logPaths = [];
@@ -470,7 +472,7 @@ describeEachClient(ALL_CLIENTS, target => {
     throw new Error(`the job of heavy.mjs ${pid} never started`);
   }
 
-  test('heavy: the CPU check holds a job back only while no other heavy job runs', async () => {
+  fullTest('heavy: the CPU check holds a job back only while no other heavy job runs', async () => {
     writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
     // a 0 % limit: every CPU sample counts as busy
     const busyPc = { HEAVY_CPU_LIMIT_PERCENT: '0', HEAVY_MAX_WAIT_MS: '1500' };
@@ -489,7 +491,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: an unknown option or a missing -- is a usage error, not part of the command', () => {
+  fullTest('heavy: an unknown option or a missing -- is a usage error, not part of the command', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     for (const args of [['--pwsh', 'Write-Output', 'x'], ['--bogus', '--', 'echo hi'], ['--'], []]) {
       const result = runHeavy(args);
@@ -498,7 +500,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: a shell that cannot start gives exit 127 and says why', () => {
+  fullTest('heavy: a shell that cannot start gives exit 127 and says why', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const emptyBin = path.join(testDir, 'empty-bin');
     fs.mkdirSync(emptyBin, { recursive: true });
@@ -510,7 +512,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /could not start pwsh/);
   });
 
-  test('heavy: durations.jsonl keeps the last lines and no command line', () => {
+  fullTest('heavy: durations.jsonl keeps the last lines and no command line', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const durationsPath = path.join(tempDir, target.tempName, 'durations.jsonl');
     // lines as an older heavy.mjs wrote them, with the whole command line
@@ -529,7 +531,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(newest.exitCode, 0);
   });
 
-  test('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {
+  fullTest('heavy: leaves alone a lock another job is still writing (its temporary name)', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
     // an empty file: the moment between creating the file and writing it; its writer (this test process) is alive
@@ -545,7 +547,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy: removes a temporary lock file whose writer is gone', () => {
+  fullTest('heavy: removes a temporary lock file whose writer is gone', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     fs.mkdirSync(lockDir(), { recursive: true });
     const leftover = path.join(lockDir(), `${DEAD_PID}.lock.tmp`);
@@ -555,7 +557,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(!fs.existsSync(leftover), 'a leftover temporary lock should be pruned');
   });
 
-  test('heavy: a background process that keeps the output pipes open does not hold the slot after the job ended', async () => {
+  fullTest('heavy: a background process that keeps the output pipes open does not hold the slot after the job ended', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const pidFile = path.join(testDir, 'sleeper.pid');
     fs.rmSync(pidFile, { force: true });
@@ -586,7 +588,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stderr, /heavy: internal error/);
   });
 
-  test('heavy: leading NAME=value words and env are not the program name', () => {
+  fullTest('heavy: leading NAME=value words and env are not the program name', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const result = runHeavy(['--', 'API_TOKEN=s3cret env OTHER=1 echo hi']);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -597,7 +599,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(JSON.parse(durations.at(-1)).program, 'echo');
   });
 
-  test('heavy: quoted and $env: assignments are not the program name', () => {
+  fullTest('heavy: quoted and $env: assignments are not the program name', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const cases = [
       { args: ['--pwsh', '--', "$env:TOKEN='abc'; echo hi"], word: 'abc' },
@@ -645,7 +647,7 @@ describeEachClient(ALL_CLIENTS, target => {
     return `echo ran >> '${countFile.split(path.sep).join('/')}'; echo suite-tail-line; exit ${exitCode}`;
   }
 
-  test('heavy --cache: a pass on a clean tree is reused, with its tail, without running again', () => {
+  fullTest('heavy --cache: a pass on a clean tree is reused, with its tail, without running again', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const { checkout, countFile } = makeCheckout('cache-hit');
     const first = runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
@@ -661,7 +663,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(runCount(countFile), 2);
   });
 
-  test('heavy --cache: a new commit, another cwd or another command runs again', () => {
+  fullTest('heavy --cache: a new commit, another cwd or another command runs again', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const { checkout, countFile } = makeCheckout('cache-miss');
     runHeavyIn(checkout, ['--cache', '--', countingCommand(countFile)]);
@@ -675,7 +677,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(runCount(countFile), 4, 'a changed tree is new code: it must run');
   });
 
-  test('heavy --cache: uncommitted or untracked files, a failure, an expired entry or HEAVY_NO_CACHE=1 never reuse a result', () => {
+  fullTest('heavy --cache: uncommitted or untracked files, a failure, an expired entry or HEAVY_NO_CACHE=1 never reuse a result', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const { checkout, countFile } = makeCheckout('cache-off');
     fs.writeFileSync(path.join(checkout, 'new.txt'), 'untracked\n');
@@ -696,7 +698,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(runCount(countFile), 7);
   });
 
-  test('heavy --cache: an untracked file is seen even when the repo hides untracked files from git status', () => {
+  fullTest('heavy --cache: an untracked file is seen even when the repo hides untracked files from git status', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const { checkout, countFile } = makeCheckout('cache-hidden-untracked');
     git(checkout, 'config', 'status.showUntrackedFiles', 'no');
@@ -705,7 +707,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(run.stdout, /cache off for this run \(uncommitted or untracked files\)/);
   });
 
-  test('heavy --cache: skip-worktree or assume-unchanged files turn the cache off, since git status hides their edits', () => {
+  fullTest('heavy --cache: skip-worktree or assume-unchanged files turn the cache off, since git status hides their edits', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     for (const [name, flag] of [['cache-skip-worktree', '--skip-worktree'], ['cache-assume-unchanged', '--assume-unchanged']]) {
       const { checkout, countFile } = makeCheckout(name);
@@ -718,7 +720,7 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('heavy --cache: a job that changes a tracked file is not cached, and outside git the cache is off', () => {
+  fullTest('heavy --cache: a job that changes a tracked file is not cached, and outside git the cache is off', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const { checkout, countFile } = makeCheckout('cache-edit');
     const editing = `${countingCommand(countFile).replace(/; exit 0$/, '')}; echo edited >> a.txt; exit 0`;

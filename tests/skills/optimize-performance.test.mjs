@@ -216,7 +216,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const STORE_APPS = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps');
   const hasStoreAlias = name => Boolean(process.env.LOCALAPPDATA) && fs.existsSync(STORE_APPS) && fs.readdirSync(STORE_APPS).includes(name);
 
-  test('plan: the Microsoft Store pwsh alias does not crash the planner', { skip: !hasStoreAlias('pwsh.exe') }, () => {
+  test('plan: the Microsoft Store pwsh alias does not crash the planner', { skip: hasStoreAlias('pwsh.exe') ? false : 'no Microsoft Store pwsh alias on this PC' }, () => {
     const powershell = stackBlock(runPlan(project('store-pwsh', { 'run.ps1': 'Write-Output 1' }), STORE_APPS), 'PowerShell in . (*.ps1)');
     assert.match(powershell, /analyze {3}(ready|missing) /);
   });
