@@ -60,6 +60,10 @@ Version: 2.0.29 (OpenCode Desktop's bundled `opencode-cli.exe`; plugin types `@o
 | Desktop app data | folder `%APPDATA%\ai.opencode.desktop` (exists); existence only. Listed in OpenCode's `ownedPaths` and the other clients' `foreignRoots` | probe of this PC, 2026-11-17 | run |
 | Config overrides | `OPENCODE_CONFIG` (a custom config file path) and `OPENCODE_CONFIG_DIR` (a custom config directory) move the config; both are in OpenCode's `ownedPaths` | OPENCODE-FACTS.md:24 | doc; not probed on 2.3 |
 | OpenCode 1 | 1.x configs are converted in memory by 2.x; 1.x rejects 2.x configs; repo targets 2 only | OPENCODE-FACTS.md:15-16 | run |
+| 2.3 events and sessions | event fields under `data` (2.0.29: `properties`); `session.created` `data.parentID` names a child session's parent; session hooks include `title` | OPENCODE-FACTS.md:93-95 (types of 2.3.0, 2026-11-18) | doc; not probed on 2.3 |
+| 2.3 tools | `shell {command, workdir?, timeout?, background?}`; MCP tools `<server>_<tool>`; `subagent {agent, description, prompt}` returns the child session id | OPENCODE-FACTS.md:96 (docs, 2026-11-18) | doc |
+| 2.3 skills | a `.md` file directly in `skills/` is a skill; the config dir's copy beats `~/.claude/skills` and `~/.agents/skills` on an id clash; no switch stops those scans; a `skill` deny rule hides a skill | OPENCODE-FACTS.md:97 (docs, 2026-11-18) | doc |
+| Config file order | global `opencode.json(c)`, then the project's root-to-folder files, then `.opencode/` configs; which of `.json` and `.jsonc` wins in one folder is not documented | OPENCODE-FACTS.md:98 (docs, 2026-11-18) | doc |
 
 ### Gaps and workarounds (OpenCode 2)
 - Skills from `~/.claude/skills` and `~/.agents/skills` are also loaded and cannot be switched off: keep OpenCode's skill ids a superset so its own copy wins; probe a 2.x opt-out (`.agents/project/DESIGN.md:33`).
