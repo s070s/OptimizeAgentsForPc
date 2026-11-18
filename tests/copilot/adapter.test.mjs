@@ -132,11 +132,45 @@ test('editPayloads gives one Edit per patched file (move targets included) and W
   assert.deepEqual(adapter.editPayloads({ input: patch }, cwd).length, 3);
 });
 
-test('toolKind sorts Copilot tool names, raw and Claude-shaped, into shell, edit and read', () => {
+test('toolKind sorts Copilot tool names into shell, edit, pass and read (every unknown or MCP tool is read)', () => {
   const kinds = Object.fromEntries(['Bash', 'powershell', 'write_powershell', 'Edit', 'apply_patch', 'create', 'Read', 'view',
-    'Grep', 'Glob', 'report_intent', 'task'].map(name => [name, adapter.toolKind(name)]));
+    'Grep', 'Glob', 'report_intent', 'ask_user', 'task', 'github-mcp-server-get_file_contents', ''].map(name => [name, adapter.toolKind(name)]));
   assert.deepEqual(kinds, { Bash: 'shell', powershell: 'shell', write_powershell: 'shell', Edit: 'edit', apply_patch: 'edit',
-    create: 'edit', Read: 'read', view: 'read', Grep: 'read', Glob: 'read', report_intent: null, task: null });
+    create: 'edit', Read: 'read', view: 'read', Grep: 'read', Glob: 'read', report_intent: 'pass', ask_user: 'pass', task: 'read',
+    'github-mcp-server-get_file_contents': 'read', '': 'read' });
+});
+
+test('isKeystrokeCall knows a keystroke call by a write_* shell name or by a shell id with text, whatever the name', () => {
+  assert.equal(adapter.isKeystrokeCall('write_powershell', { input: 'x' }), true);
+  assert.equal(adapter.isKeystrokeCall('send_keys', { shellId: 'a1', input: 'git push{enter}' }), true);
+  assert.equal(adapter.isKeystrokeCall('mystery', { shell_id: 3, text: 'x' }), true);
+  assert.equal(adapter.isKeystrokeCall('powershell', { command: 'git status' }), false);
+  assert.equal(adapter.isKeystrokeCall('read_powershell', { shellId: 'a1', delay: 5 }), false);
+  assert.equal(adapter.isKeystrokeCall('write_file', { path: 'a.txt', content: 'x' }), false);
+});
+
+test('keystrokeRefusalOf refuses a line left without Enter, keys that are no text and line-editing keys', () => {
+  assert.equal(adapter.keystrokeRefusalOf({ input: 'git status{enter}' }), null);
+  assert.equal(adapter.keystrokeRefusalOf({ input: 'git status\n' }), null);
+  assert.equal(adapter.keystrokeRefusalOf({ input: 'git status{enter}  ' }), null);
+  assert.equal(adapter.keystrokeRefusalOf({ input: '' }), null);
+  assert.equal(adapter.keystrokeRefusalOf({ input: 'git pu' }), adapter.PARTIAL_LINE_REFUSAL);
+  assert.equal(adapter.keystrokeRefusalOf({ input: 'git status{enter}git pu' }), adapter.PARTIAL_LINE_REFUSAL);
+  assert.equal(adapter.keystrokeRefusalOf({ input: ['git', 'push'] }), adapter.UNREADABLE_KEYS_REFUSAL);
+  assert.equal(adapter.keystrokeRefusalOf({ input: 'x{tab}{enter}' }), adapter.LINE_EDIT_REFUSAL);
+  assert.equal(adapter.shellTextOf('write_powershell', { input: 'git pu' }), null);
+});
+
+test('interactiveProgramIn finds a REPL a command starts, and lets inline code, scripts and piped input pass', () => {
+  const repls = ['python', 'python3.exe', 'py -i x.py', 'python -', 'node', 'node --inspect', 'node -i -e 1', 'pwsh', 'pwsh -NoProfile',
+    'pwsh -NoExit -Command x', 'powershell.exe -nop', 'cmd', 'cmd /k dir', 'bash', 'bash -i', 'wsl', 'irb', 'deno', 'deno repl',
+    'bun repl', 'ssh host', 'psql -U me db', 'sqlite3 x.db', 'git status; python', 'if ($x) { node }', '& "C:/Program Files/nodejs/node.exe"'];
+  for (const command of repls) assert.ok(adapter.interactiveProgramIn(command), command);
+  const runs = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'node -v', 'pwsh -Command x',
+    'pwsh -c x', 'pwsh -NoProfile -File x.ps1', 'pwsh x.ps1', 'pwsh -Comm x', 'cmd /c dir', 'bash -lc "ls"', 'bash x.sh', 'wsl ls',
+    'deno run x.ts', 'bun install', 'ssh host ls', 'psql -c "select 1"', 'sqlite3 x.db ".tables"', 'Get-Content x.py | python',
+    'Write-Output "use python; or node"', 'git status', 'npm test'];
+  for (const command of runs) assert.equal(adapter.interactiveProgramIn(command), null, command);
 });
 
 test('refusalOf turns exit 2, deny and ask into a refusal text, the ask with the hint, and lets the rest pass', () => {
@@ -193,7 +227,7 @@ test('the hooks template runs the adapter with node for each event it handles', 
     assert.deepEqual([entry.type, entry.exec, entry.args[0]], ['command', 'node', '<CFG>/hooks/copilot-adapter.mjs'], event);
     return entry.args[1];
   });
-  assert.deepEqual(events.sort(), ['post-tool', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
+  assert.deepEqual(events.sort(), ['post-tool', 'pre-compact', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
   const timeouts = Object.fromEntries(Object.values(template.hooks).map(([entry]) => [entry.args[1], entry.timeoutSec]));
   assert.deepEqual(timeouts, adapter.EVENT_TIMEOUT_SEC, 'the adapter\'s deadlines follow the template\'s timeoutSec');
 });
@@ -262,6 +296,37 @@ test('pre-tool reads the keys write_powershell types: git push{enter} is an ask,
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'x{ctrl+a}git push{enter}' }), 'edits the line or recalls history');
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git{tab}push{enter}' }), 'edits the line or recalls history');
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'Write-Output x{esc}git push{enter}' }), 'edits the line or recalls history');
+});
+
+test('pre-tool refuses keys that leave a line unfinished, since the next input would join it unseen', () => {
+  // "git pu" now and "sh{enter}" next would run git push, and neither call shows it whole
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git pu' }), 'not run yet');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git status{enter}git pu' }), 'not run yet');
+  assertAllowed(preTool('write_powershell', { shellId: '1', input: '' }));
+});
+
+test('pre-tool checks keys sent to a running shell by any tool name: a shell id with text is a keystroke call', () => {
+  assertDenied(preTool('send_shell_input', { shellId: '1', input: 'git push{enter}' }), adapter.ASK_HINT);
+  assertDenied(preTool('send_shell_input', { shell_id: '1', text: 'git pu' }), 'not run yet');
+  assertDenied(preTool('send_shell_input', { shellId: '1', input: { keys: 'git push' } }), 'not plain text');
+  assertAllowed(preTool('send_shell_input', { shellId: '1', input: 'git status{enter}' }));
+});
+
+test('pre-tool refuses a shell call or keys that start a REPL whose later input the guards would check as PowerShell', () => {
+  assertDenied(preTool('powershell', { command: 'python', mode: 'async' }), 'goes on reading input itself');
+  assertDenied(preTool('powershell', { command: 'pwsh -NoProfile', mode: 'async' }), 'goes on reading input itself');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'node{enter}' }), 'goes on reading input itself');
+  assertAllowed(preTool('powershell', { command: 'python -c "print(1)"', mode: 'async' }));
+  assertAllowed(preTool('powershell', { command: 'node server.js', mode: 'async' }));
+});
+
+test('pre-tool hands MCP and other unknown tools to pre-read: a foreign or secret path in their input is denied', () => {
+  assertDenied(preTool('github-mcp-server-get_file_contents', { path: FOREIGN_FILE }), FOREIGN_REFUSAL);
+  assertDenied(preTool('filesystem-read_file', { args: { files: [FOREIGN_FILE] } }), FOREIGN_REFUSAL);
+  assertDenied(preTool('some_tool', FOREIGN_FILE), FOREIGN_REFUSAL);
+  assertDenied(preTool('filesystem-read_file', { path: path.join(PROJECT_DIR, '.env') }), 'is a secret file');
+  assertAllowed(preTool('filesystem-read_file', { path: path.join(PROJECT_DIR, 'a.txt') }));
+  assertAllowed(preTool('ask_user', { question: `May I read ${FOREIGN_FILE}?` }));
 });
 
 test('pre-tool refuses a patch that deletes a file as it refuses rm: a deny with the ask hint', () => {
@@ -337,6 +402,17 @@ test('prompt answers with the user-prompt-submit note as additionalContext', () 
   const result = runAdapter('prompt', { hook_event_name: 'UserPromptSubmit', session_id: 'prompt-test', cwd: PROJECT_DIR, prompt: 'hi' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.answer.additionalContext, /^now /);
+});
+
+test('preCompact leaves the compact note for the session\'s next prompt only, which sends it as additionalContext', () => {
+  const compactNote = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'hooks', 'cc', 'client.json'), 'utf8')).compactNote;
+  const promptPayload = sessionId => ({ hook_event_name: 'UserPromptSubmit', session_id: sessionId, cwd: PROJECT_DIR, prompt: 'go on' });
+  assertAllowed(runAdapter('pre-compact', { sessionId: 'compact-test', cwd: PROJECT_DIR, timestamp: 1 }));
+  assert.ok(!runAdapter('prompt', promptPayload('other-session')).answer.additionalContext.includes(compactNote), 'another session');
+  const first = runAdapter('prompt', promptPayload('compact-test'));
+  assert.ok(first.answer.additionalContext.startsWith(`${compactNote}\nnow `), first.answer.additionalContext);
+  const second = runAdapter('prompt', promptPayload('compact-test'));
+  assert.ok(!second.answer.additionalContext.includes(compactNote), 'the note goes out once');
 });
 
 // A git project with one untracked file and a Copilot events.jsonl whose last turn ends with the given assistant text.

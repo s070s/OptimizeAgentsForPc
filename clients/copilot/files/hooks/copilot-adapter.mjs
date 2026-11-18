@@ -1,17 +1,25 @@
-// GitHub Copilot CLI hook adapter: hooks/optimize-agents.json runs `node <config dir>/hooks/copilot-adapter.mjs <event>`
+// GitHub Copilot CLI hook adapter: hooks/optimize-agents.json runs `<node> <config dir>/hooks/copilot-adapter.mjs <event>`
+// (install.ps1 fills in the node executable's full path)
 // for each hook event, and this file hands the payload to the guard scripts in hooks/cc/ (the decision code every
 // client shares, unchanged), then turns their answer into what Copilot understands (docs/CLIENT-FACTS.md, Copilot):
 //   pre-tool     PreToolUse (Claude-shaped payload: tool_name Bash/Read/Edit/Grep/Glob, tool_input). Shell commands go
-//                to pre-bash.js (then sweep.js --quick; the keys write_powershell types are turned into text first),
-//                edits to pre-edit-write.js (one payload per file; an Edit may carry a whole patch text, and a patch
-//                that deletes a file is refused as rm is), reads and searches to pre-read.js. A refusal (exit 2 +
+//                to pre-bash.js (then sweep.js --quick); the keys write_powershell (or any tool whose input names a
+//                shell id) types are turned into text first, and keys that edit the line, a line left without Enter
+//                and a command that starts a REPL (python, node, pwsh without -Command) are refused, since what is
+//                later typed into it cannot be checked as PowerShell. Edits go to pre-edit-write.js (one payload per
+//                file; an Edit may carry a whole patch text, and a patch that deletes a file is refused as rm is);
+//                reads, searches and every other tool (MCP tools included) but ask_user and report_intent go to
+//                pre-read.js. A refusal (exit 2 +
 //                stderr, or a deny decision) becomes stdout {"permissionDecision":"deny","permissionDecisionReason":...} with exit 0:
 //                Copilot does not forward the stderr of an exit 2 to the model. An "ask" becomes a deny with a hint,
 //                since Copilot cannot show a hook's question (in -p and autopilot an ask is a deny anyway).
 //   post-tool    PostToolUse of an edit: post-edit-write.js; its report goes back as additionalContext.
 //   session-start  SessionStart: session-start.js, the workflow line and this PC's rules/machine.md as
 //                {"additionalContext":...}; a startup also starts sweep.js --report in a process of its own.
-//   prompt       UserPromptSubmit: user-prompt-submit.js's note as {"additionalContext":...}.
+//   prompt       UserPromptSubmit: user-prompt-submit.js's note as {"additionalContext":...}, after a compaction with
+//                client.json's compactNote first.
+//   pre-compact  preCompact: leaves a marker for the session's next prompt (no preCompact answer is known to
+//                reach the model).
 //   stop         Stop: stop.js on the session's events.jsonl turned into the transcript shape stop.js reads; a refusal
 //                becomes {"decision":"block","reason":...}, which makes Copilot continue the turn.
 //   session-end  sessionEnd: sweep.js.
@@ -47,7 +55,8 @@ const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
 const DEFAULT_BUDGET_MS = 10000;
 // timeoutSec of each event in optimize-agents.hooks.json (the adapter test keeps the two equal)
-export const EVENT_TIMEOUT_SEC = { 'session-start': 45, prompt: 15, 'pre-tool': 30, 'post-tool': 75, stop: 30, 'session-end': 75 };
+export const EVENT_TIMEOUT_SEC = { 'session-start': 45, prompt: 15, 'pre-tool': 30, 'post-tool': 75, 'pre-compact': 15, stop: 30,
+  'session-end': 75 };
 // time kept back from each event's timeout for node's start, the answer and Copilot's own overhead
 const DEADLINE_MARGIN_MS = 3000;
 const REINSTALL_HINT = 'Use: reinstall this client (install.ps1 -Clients copilot)';
@@ -65,13 +74,57 @@ const SHELL_TOOL = /^(write_)?(bash|powershell|pwsh|shell)$/;
 // text than the hook checks, so an input with one is refused. Any other {Word} stays as text (a script block).
 // ${name} is a PowerShell variable.
 const KEYSTROKE_TOOL = /^write_/;
+// A keystroke call is also known by its input shape, whatever the tool's name: a running shell's id and the text typed
+// into it (CLIENT-FACTS: write_powershell {shellId, input}; the other field names are kept for a renamed tool).
+const SHELL_ID_FIELDS = ['shellId', 'shell_id', 'shellID'];
+const KEY_TEXT_FIELDS = ['command', 'input', 'text', 'keys', 'chars', 'data'];
 const ENTER_KEY = /\{enter\}/gi;
+const LINE_BREAK = /\r\n|\r|\n/;
 const LINE_EDIT_KEY = /(?<!\$)\{(tab|esc|escape|backspace|bs|delete|del|insert|ins|left|right|up|down|home|end|pgup|pgdn|pageup|pagedown|f\d{1,2}|shift\+[^}]*|ctrl\+[^}]*|alt\+[^}]*)\}/i;
 export const LINE_EDIT_REFUSAL = 'hook copilot-adapter: this input uses a key that edits the line or recalls history, so the '
   + 'command the shell runs is not the text the guards can check. Use: type the whole command as plain text';
+// Text after the last Enter is not run yet: the next call's text would join it into a line no call showed whole.
+export const PARTIAL_LINE_REFUSAL = 'hook copilot-adapter: this input ends with text that is not run yet (no {enter} after '
+  + 'it), so the line the shell finally runs would join it with the next input, which the guards never see whole. '
+  + 'Use: end the input with {enter}, one whole command per line';
+export const UNREADABLE_KEYS_REFUSAL = 'hook copilot-adapter: this input to a running shell is not plain text, so the guards '
+  + 'cannot check it. Use: send the command as plain text';
+// Programs that read their own input after they start (a REPL or an interactive shell): text later typed into the
+// shell goes to them, and the guards would check it as PowerShell. Per program: runFlags make it run given code and
+// exit, interactiveFlags keep it reading input anyway, minWords is how many plain words (a script, a host and command)
+// make it run and exit (Infinity: none do), scriptPattern a word that names a script (pwsh's positional -File).
+const INFO_FLAGS = new Set(['-v', '-V', '--version', '-version', '-h', '--help', '-help', '-?', '/?']);
+const INTERPRETERS = {
+  python: { runFlags: ['-c', '-m'], interactiveFlags: ['-i'], minWords: 1 },
+  node: { runFlags: ['-e', '--eval', '-p', '--print', '--test', '--check', '-c'], interactiveFlags: ['-i', '--interactive'], minWords: 1 },
+  deno: { runFlags: [], interactiveFlags: [], minWords: 1, replWords: ['repl'] },
+  bun: { runFlags: [], interactiveFlags: [], minWords: 0, replWords: ['repl'] },
+  pwsh: { runFlags: ['-c', '-command', '-f', '-file', '-encodedcommand', '-ec', '-commandwithargs', '-cwa'],
+    interactiveFlags: ['-noexit', '-noe'], minWords: Infinity, scriptPattern: /\.ps1$/i },
+  cmd: { runFlags: ['/c', '/r'], interactiveFlags: ['/k'], minWords: Infinity },
+  bash: { runFlags: ['-c'], interactiveFlags: ['-i'], minWords: 1 },
+  wsl: { runFlags: ['-e', '--exec', '--', '-l', '--list', '--status', '--shutdown', '--install', '--update'], interactiveFlags: [], minWords: 1 },
+  ruby: { runFlags: ['-e'], interactiveFlags: [], minWords: 1 },
+  irb: { runFlags: [], interactiveFlags: [], minWords: Infinity },
+  perl: { runFlags: ['-e', '-E'], interactiveFlags: [], minWords: 1 },
+  lua: { runFlags: ['-e'], interactiveFlags: ['-i'], minWords: 1 },
+  julia: { runFlags: ['-e', '-E', '--eval'], interactiveFlags: ['-i'], minWords: 1 },
+  ghci: { runFlags: ['-e'], interactiveFlags: [], minWords: Infinity },
+  ssh: { runFlags: [], interactiveFlags: [], minWords: 2 },
+  psql: { runFlags: ['-c', '--command', '-f', '--file', '-l', '--list'], interactiveFlags: [], minWords: Infinity },
+  mysql: { runFlags: ['-e', '--execute'], interactiveFlags: [], minWords: Infinity },
+  sqlite3: { runFlags: [], interactiveFlags: [], minWords: 2 },
+};
+const INTERPRETER_ALIASES = { python3: 'python', py: 'python', powershell: 'pwsh', sh: 'bash', zsh: 'bash' };
+const PROGRAM_EXTENSION = /\.(exe|cmd|bat)$/i;
+// PowerShell's statement and block boundaries (outside quotes): each piece starts a command of its own
+const SEGMENT_BREAK = new Set([';', '|', '{', '}', '(', ')', '\n', '\r']);
 const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
 const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['search', 'Grep'],
   ['rg', 'Grep'], ['ls', 'List'], ['list', 'List']]);
+// Copilot's tools that take only question or intent text and touch no file; every other tool that is no shell or edit
+// tool (MCP tools, a tool Copilot adds later) goes to pre-read.js with its input.
+const PASS_TOOLS = new Set(['ask_user', 'report_intent']);
 const PATCH_START = '*** Begin Patch';
 // session-start.js knows Claude's sources; Copilot names a new session "new"
 const SOURCE_NAMES = { new: 'startup' };
@@ -177,13 +230,14 @@ export function editPayloads(toolInput, directory, { includeDeleted = true } = {
   }];
 }
 
-// The kind of guard a tool needs: 'shell', 'edit', 'read' or null.
+// The kind of guard a tool needs: 'shell', 'edit', 'pass' (none) or 'read' (the read tools and every other tool).
+// A keystroke call is also known by its input (isKeystrokeCall).
 export function toolKind(toolName) {
   const name = String(toolName || '').toLowerCase();
   if (SHELL_TOOL.test(name)) return 'shell';
   if (EDIT_TOOLS.has(name)) return 'edit';
-  if (READ_TOOLS.has(name)) return 'read';
-  return null;
+  if (PASS_TOOLS.has(name)) return 'pass';
+  return 'read';
 }
 
 function shellCommandOf(toolInput) {
@@ -192,14 +246,124 @@ function shellCommandOf(toolInput) {
   return firstText(toolInput.command, toolInput.input) || '';
 }
 
-// The command text the shell sees from a tool's input: for write_* tools {enter} becomes a newline; null when a
-// line-editing key makes that text unknowable.
-export function shellTextOf(toolName, toolInput) {
-  const text = shellCommandOf(toolInput);
-  if (!KEYSTROKE_TOOL.test(String(toolName || '').toLowerCase())) return text;
-  if (LINE_EDIT_KEY.test(text)) return null;
-  return text.replace(ENTER_KEY, '\n');
+const hasValue = value => value !== undefined && value !== null && value !== '';
+
+// True for a call that types keys into a running shell: a write_* shell tool, or any tool whose input names a shell id
+// and carries text for it.
+export function isKeystrokeCall(toolName, toolInput) {
+  const name = String(toolName || '').toLowerCase();
+  if (SHELL_TOOL.test(name) && KEYSTROKE_TOOL.test(name)) return true;
+  if (!toolInput || typeof toolInput !== 'object') return false;
+  return SHELL_ID_FIELDS.some(field => hasValue(toolInput[field])) && KEY_TEXT_FIELDS.some(field => toolInput[field] !== undefined);
 }
+
+// The keys a keystroke call types: its first text field ('' when it has none); null when that field is no text.
+function keystrokeTextOf(toolInput) {
+  if (typeof toolInput === 'string') return toolInput;
+  if (!toolInput || typeof toolInput !== 'object') return '';
+  const field = KEY_TEXT_FIELDS.find(name => toolInput[name] !== undefined && toolInput[name] !== null);
+  if (field === undefined) return '';
+  return typeof toolInput[field] === 'string' ? toolInput[field] : null;
+}
+
+// Why the keys of a keystroke call cannot be checked as the command the shell runs, or null when they can.
+export function keystrokeRefusalOf(toolInput) {
+  const text = keystrokeTextOf(toolInput);
+  if (text === null) return UNREADABLE_KEYS_REFUSAL;
+  if (LINE_EDIT_KEY.test(text)) return LINE_EDIT_REFUSAL;
+  const pendingText = text.replace(ENTER_KEY, '\n').split(LINE_BREAK).pop();
+  return pendingText.trim() === '' ? null : PARTIAL_LINE_REFUSAL;
+}
+
+// The command text the shell sees from a tool's input: for a keystroke call {enter} becomes a newline; null when its
+// keys cannot be checked (keystrokeRefusalOf says why).
+export function shellTextOf(toolName, toolInput) {
+  if (!isKeystrokeCall(toolName, toolInput)) return shellCommandOf(toolInput);
+  if (keystrokeRefusalOf(toolInput) !== null) return null;
+  return keystrokeTextOf(toolInput).replace(ENTER_KEY, '\n');
+}
+
+// A PowerShell command text cut at statement and block boundaries outside quotes: [{ words, piped }], where the words
+// have their quotes removed and piped tells that the piece reads the pipe before it ("x" | python).
+export function commandPieces(command) {
+  const pieces = [];
+  let words = [];
+  let word = '';
+  let quote = '';
+  let piped = false;
+  const endWord = () => {
+    if (word !== '') words.push(word);
+    word = '';
+  };
+  const endPiece = separator => {
+    endWord();
+    if (words.length > 0) pieces.push({ words, piped });
+    words = [];
+    piped = separator === '|';
+  };
+  for (const character of String(command)) {
+    if (quote) {
+      if (character === quote) quote = '';
+      else word += character;
+    } else if (character === '\'' || character === '"') {
+      quote = character;
+    } else if (SEGMENT_BREAK.has(character) || character === '&') {
+      // && and || end a piece; a lone & is the call operator, which starts one
+      endPiece(character);
+    } else if (/\s/.test(character)) {
+      endWord();
+    } else {
+      word += character;
+    }
+  }
+  endPiece('');
+  return pieces;
+}
+
+// A program's flags as the forms its rules list: -lc is -l and -c (not for pwsh's and cmd's word flags).
+function flagForms(program, word) {
+  const flag = word.toLowerCase();
+  if (program !== 'pwsh' && program !== 'cmd' && /^-[a-z]{2,}$/i.test(word)) return [...word.slice(1)].map(letter => `-${letter}`);
+  return [flag];
+}
+
+// True when one of a program's flags is in the list; pwsh also takes a flag's start (-Comm for -Command).
+function hasFlag(program, flags, list) {
+  return flags.some(flag => list.includes(flag) || (program === 'pwsh' && flag.length >= 3 && list.some(name => name.startsWith(flag))));
+}
+
+// The interpreter one piece starts and leaves reading its own input, or null.
+function interactiveProgramOf(piece) {
+  if (piece.piped) return null;
+  const programWord = piece.words[0];
+  const baseName = programWord.split(/[\\/]/).pop().toLowerCase().replace(PROGRAM_EXTENSION, '');
+  const program = INTERPRETER_ALIASES[baseName] || baseName;
+  const rules = Object.hasOwn(INTERPRETERS, program) ? INTERPRETERS[program] : null;
+  if (!rules) return null;
+  const isFlag = word => word.startsWith('-') || (program === 'cmd' && word.startsWith('/'));
+  const argumentWords = piece.words.slice(1);
+  const flags = argumentWords.filter(isFlag).flatMap(word => flagForms(program, word));
+  const plainWords = argumentWords.filter(word => !isFlag(word));
+  if (hasFlag(program, flags, rules.interactiveFlags)) return programWord;
+  if (hasFlag(program, flags, rules.runFlags) || argumentWords.some(word => INFO_FLAGS.has(word))) return null;
+  if (rules.replWords && rules.replWords.includes(String(plainWords[0]).toLowerCase())) return programWord;
+  if (rules.scriptPattern) return plainWords.some(word => rules.scriptPattern.test(word)) ? null : programWord;
+  return plainWords.length >= rules.minWords ? null : programWord;
+}
+
+// The first interpreter a command starts that goes on reading input itself (python, node, pwsh without -Command, ...),
+// or null.
+export function interactiveProgramIn(command) {
+  for (const piece of commandPieces(command)) {
+    const program = interactiveProgramOf(piece);
+    if (program) return program;
+  }
+  return null;
+}
+
+const interactiveRefusal = program => `hook copilot-adapter: ${program} here goes on reading input itself, and what is later `
+  + 'typed into this shell (write_powershell) would go to it while the guards check it as PowerShell. '
+  + 'Use: pass the code inline (python -c, node -e, pwsh -Command) or run a script file';
 
 function budgetMs(key) {
   return (client && client.hookBudgetsMs[key]) || DEFAULT_BUDGET_MS;
@@ -295,22 +459,39 @@ function patchDeletion(toolInput, directory) {
   return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation. ${ASK_HINT}.`;
 }
 
+function preShell(payload, base) {
+  const keystrokes = isKeystrokeCall(payload.tool_name, payload.tool_input);
+  if (keystrokes) {
+    const keyRefusal = keystrokeRefusalOf(payload.tool_input);
+    if (keyRefusal) return deny(keyRefusal);
+  }
+  const command = shellTextOf(payload.tool_name, payload.tool_input);
+  if (command.trim() === '') return null;
+  // a REPL started by a call (or typed into a running shell) would read later write_powershell input itself
+  const interactiveProgram = interactiveProgramIn(command);
+  if (interactiveProgram) return deny(interactiveRefusal(interactiveProgram));
+  // mode "async" keeps the shell running after the call returns: pre-bash judges it as a background run
+  const toolInput = payload.tool_input;
+  const runsAsync = Boolean(toolInput) && typeof toolInput === 'object' && toolInput.mode === 'async';
+  const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
+  const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
+  if (refusal) return deny(refusal);
+  runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
+  return null;
+}
+
+// Reads, searches and every tool this adapter does not know (MCP tools, a tool Copilot adds later): pre-read.js checks
+// each text of the input as a path. pre-read.js skips a plain string input, so it goes in as { input }.
+function preRead(payload, base) {
+  const name = String(payload.tool_name).toLowerCase();
+  const toolInput = typeof payload.tool_input === 'string' ? { input: payload.tool_input } : payload.tool_input;
+  const refusal = guardVerdict('pre-read.js', { ...base, tool_name: READ_TOOLS.get(name) || payload.tool_name, tool_input: toolInput }, payload.cwd);
+  return refusal ? deny(refusal) : null;
+}
+
 function preTool(payload) {
   const kind = toolKind(payload.tool_name);
   const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: DEFAULT_MODE };
-  if (kind === 'shell') {
-    const command = shellTextOf(payload.tool_name, payload.tool_input);
-    if (command === null) return deny(LINE_EDIT_REFUSAL);
-    if (command.trim() === '') return null;
-    // mode "async" keeps the shell running after the call returns: pre-bash judges it as a background run
-    const toolInput = payload.tool_input;
-    const runsAsync = Boolean(toolInput) && typeof toolInput === 'object' && toolInput.mode === 'async';
-    const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
-    const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
-    if (refusal) return deny(refusal);
-    runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
-    return null;
-  }
   if (kind === 'edit') {
     for (const edit of editPayloads(payload.tool_input, payload.cwd)) {
       const refusal = guardVerdict('pre-edit-write.js', { ...base, ...edit }, payload.cwd);
@@ -319,12 +500,9 @@ function preTool(payload) {
     const deletion = patchDeletion(payload.tool_input, payload.cwd);
     return deletion ? deny(deletion) : null;
   }
-  if (kind === 'read' && payload.tool_input && typeof payload.tool_input === 'object') {
-    const readName = READ_TOOLS.get(String(payload.tool_name).toLowerCase());
-    const refusal = guardVerdict('pre-read.js', { ...base, tool_name: readName, tool_input: payload.tool_input }, payload.cwd);
-    if (refusal) return deny(refusal);
-  }
-  return null;
+  if (kind === 'shell' || isKeystrokeCall(payload.tool_name, payload.tool_input)) return preShell(payload, base);
+  if (kind === 'pass') return null;
+  return preRead(payload, base);
 }
 
 function postTool(payload) {
@@ -376,11 +554,39 @@ function sessionStart(payload) {
   return parts.length > 0 ? { additionalContext: parts.join('\n') } : null;
 }
 
+// The file preCompact leaves for the session's next prompt (the compact note goes out with it).
+function compactMarkerPath(sessionId) {
+  const safeId = String(sessionId).replace(/[^A-Za-z0-9_-]/g, '') || 'unknown';
+  return path.join(paths.TEMP_DIR, `copilot-compacted-${safeId}`);
+}
+
+// preCompact: no preCompact answer is known to reach the model (CLIENT-FACTS), so a marker file carries client.json's
+// compactNote to the session's next prompt, whose additionalContext reaches the model.
+function preCompact(payload) {
+  if (!paths) return null;
+  paths.ensureTempDir();
+  fs.writeFileSync(compactMarkerPath(payload.session_id), `${new Date().toISOString()}\n`);
+  return null;
+}
+
+// True once after a compaction of this session: the marker is removed as it is read.
+function takeCompactMarker(sessionId) {
+  if (!paths) return false;
+  try {
+    fs.rmSync(compactMarkerPath(sessionId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function prompt(payload) {
+  const compactNote = takeCompactMarker(payload.session_id) && client ? client.compactNote : '';
   const note = runGuard('user-prompt-submit.js', [], {
     session_id: payload.session_id, cwd: payload.cwd, permission_mode: DEFAULT_MODE, prompt: payload.prompt,
   }, payload.cwd).stdout.trim();
-  return note ? { additionalContext: note } : null;
+  const text = [compactNote, note].filter(Boolean).join('\n');
+  return text ? { additionalContext: text } : null;
 }
 
 // The tail of Copilot's events.jsonl as parsed events; partial and non-JSON lines are skipped.
@@ -473,7 +679,8 @@ function sessionEnd(payload) {
   return null;
 }
 
-const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
+const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, 'pre-compact': preCompact, stop,
+  'session-end': sessionEnd };
 
 // The answer for one event: the object to print on stdout, or null. Throws for an unknown event. `startedAt` is when
 // Copilot started the hook (Date.now() milliseconds): the event's deadline counts from there.
