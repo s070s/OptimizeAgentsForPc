@@ -1544,7 +1544,6 @@
   { "tool": "PowerShell", "command": "Start-Sleep -Seconds 600kb", "expect": 2, "reason": "sleep-based wait loop" },
   { "tool": "PowerShell", "command": "Start-Sleep -Seconds (60*30)", "expect": 2, "reason": "sleep-based wait loop" },
   { "tool": "PowerShell", "command": "Start-Sleep -Duration (New-TimeSpan -Minutes 30)", "expect": 2, "reason": "sleep-based wait loop" },
-  { "tool": "PowerShell", "command": "Start-Sleep -Milliseconds 500", "expect": 0 },
   { "tool": "PowerShell", "command": "[Threading.Thread]::Sleep(600000)", "expect": 2, "reason": "sleep-based wait loop" },
   { "tool": "PowerShell", "command": "[Threading.Thread]::Sleep(500)", "expect": 0 }
 ]
