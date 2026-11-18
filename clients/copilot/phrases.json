@@ -66,7 +66,7 @@
   "fresh-pc-setup-setup-ps1-3": "# MCP servers are switched on per project (copilot mcp enable <name>) when first needed, never here.",
   "fresh-pc-setup-shared-ps1-1": "",
   "owner-started-server": "in a terminal the owner starts (the shell tool waits for a command to end, so it cannot keep a server running; the {{agents:pre-bash-hook}} refuses it",
-  "gated-ship-1": "through `heavy.mjs` with its output in a `<temp>` log and poll the log at long intervals",
+  "gated-ship-1": "through `heavy.mjs` in the shell tool's async mode (`mode: \"async\"` on the powershell tool) and wait with read_powershell",
   "gated-ship-2": "with its output in a `<temp>` log; no tight",
   "optimize-performance-1": "Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: ask the owner to start them in their own terminal (the shell tool cannot keep one running), never a shell, and stop them by PID when done.",
   "optimize-performance-2": "{{agents:skills-dir}}/optimize-performance",

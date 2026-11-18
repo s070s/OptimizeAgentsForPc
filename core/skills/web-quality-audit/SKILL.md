@@ -41,7 +41,7 @@ visit; never submit a site's forms yourself. Third-party sites ("compare with X"
 1. Pick the checks the request needs. A full or "quick" audit = contrast + headings + fonts drawn on every page at the
    profile widths ("quick" shortens the report, not the coverage); font match, preview and sheet only when asked.
    Add a `--color-scheme dark` contrast run when the site has a dark theme or the profile's colour rules cover dark.
-   Run the page scans in the background for big sites. A request that mixes an in-scope check with out-of-scope work
+   Page scans of a big site take long: {{agents:background-mode}}. A request that mixes an in-scope check with out-of-scope work
    (performance, SEO, Lighthouse, changing the colours) runs the in-scope check in full — every page, the profile
    widths, dark when required — under the same report rules (step 7, WCAG and house-rule misses kept apart); name the
    out-of-scope part and the skill or tool that covers it, in one line.
