@@ -7,7 +7,7 @@ description: "Build the complete task list from the spec, every requirement cove
 
 Turns `SPEC.md` and `REQUIREMENTS.md` into the full set of task files in `.agents/project/tasks/`, so the project can be built from them alone. The file format, the import and the status commands are skill project-tasks; this skill decides what the tasks are and proves nothing is missing.
 
-`T` below = `node "{{agents:config-dir}}/scripts/tasks.mjs"`.
+`T` below = `node "{{agents:config-dir-home}}/scripts/tasks.mjs"`.
 
 ## Inputs
 `SPEC.md`, `REQUIREMENTS.md`, `STACK.md`, `CONVENTIONS.md`, `ARCHITECTURE.md` and `config.json` in `.agents/project/`, and the existing `tasks/` (extend, never duplicate). Missing spec or requirements → skill project-spec first.
