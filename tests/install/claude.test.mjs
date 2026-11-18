@@ -79,6 +79,8 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
       env: { MY_OWN_ENV: 'kept' },
       hooks: {
         PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) },
+          // a hooks/cc/ folder of the PC's own, outside the config dir: not the repo's
+          { matcher: 'Write', ...userHook('node "C:/mine/hooks/cc/my-guard.js"') },
           // one entry holding the PC's own handler and a repo one: the PC's handler must stay
           { matcher: 'Edit', hooks: [...userHook('node "C:/mine/mixed.js"').hooks, ...userHook(`node "${ownHookDir}/old-pre-edit.js"`).hooks] }],
         Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`),
@@ -93,6 +95,7 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
     assert.equal(settings.env.MY_OWN_ENV, 'kept');
     const preToolUse = hookCommands(settings.hooks.PreToolUse);
     assert.ok(preToolUse.includes('node "C:/mine/my-hook.js"'), first.output);
+    assert.ok(preToolUse.includes('node "C:/mine/hooks/cc/my-guard.js"'), 'a hooks/cc/ handler outside the config dir is the PC\'s own');
     assert.ok(preToolUse.some(command => command.endsWith('/hooks/cc/pre-bash.js"')), 'the repo\'s own pre-bash hook should be there');
     assert.ok(!preToolUse.some(command => command.includes('old-pre-bash.js')), 'the earlier copy of the repo hook should be gone');
     assert.ok(preToolUse.includes('node "C:/mine/mixed.js"'), 'the PC\'s handler in a mixed entry should stay');
