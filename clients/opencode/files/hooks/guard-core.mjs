@@ -28,10 +28,13 @@ const require = createRequire(import.meta.url);
 // (see inactiveGuards) instead of the plugin failing to load, which would leave OpenCode without any guard and no note.
 let client = null;
 let paths = null;
+// the patch parser every client shares (hooks/cc/patch.js); a missing file turns the guards off visibly, as client.json does
+let patch = null;
 let clientError = null;
 try {
   client = require('./cc/client.js');
   paths = require('./cc/paths.js');
+  patch = require('./cc/patch.js');
 } catch (error) {
   clientError = error;
 }
@@ -53,7 +56,12 @@ const CONFIG_FILE_NAMES = ['opencode.json', 'opencode.jsonc'];
 const PROJECT_CONFIG_FOLDER = '.opencode';
 // OPENCODE_CONFIG names a config file of its own, read after the config dir's (docs/OPENCODE-FACTS.md section 1).
 const CUSTOM_CONFIG_ENV = 'OPENCODE_CONFIG';
-const POWERSHELL_PROGRAM = /(?:^|[\\/"'])(?:pwsh|powershell)(?:\.exe)?(?=["'\s]|$)/i;
+// The program of a configured shell: a quoted path, a path up to its .exe (it may hold spaces), or the first word.
+const SHELL_PROGRAM = /^"([^"]+)"|^'([^']+)'|^(.+?\.exe)(?=\s|$)|^(\S+)/i;
+// The shells pre-bash reads, by program name (no extension): Git Bash and sh as Bash, pwsh and Windows PowerShell.
+const SHELL_DIALECTS = new Map([['bash', 'Bash'], ['sh', 'Bash'], ['pwsh', 'PowerShell'], ['powershell', 'PowerShell']]);
+export const OTHER_SHELL_REFUSAL = 'hook guard: this shell\'s syntax is not checked (the configured shell is neither Git Bash '
+  + 'nor pwsh), so the command was not run. Use: set shell to Git Bash or pwsh in opencode.json';
 // The guard dialects a command is checked in when the shell tool's program is unknown.
 const BOTH_DIALECTS = ['PowerShell', 'Bash'];
 const SHELL_TOOL = 'shell';
@@ -66,17 +74,27 @@ const INTERNAL_AGENTS = new Set(['title', 'summary', 'compaction']);
 // How far up a chain of parent sessions the plan mode is looked for (a subagent's subagent, ...).
 const MAX_PARENT_DEPTH = 10;
 const EDIT_TOOLS = new Set(['edit', 'write', 'patch']);
+// The permission action of the edit tools (it covers edit, write and patch: docs/OPENCODE-FACTS.md section 3).
+const EDIT_PERMISSION = 'edit';
 // The read-only file tools, as the tool names pre-read.js knows; their input goes to it as it is (only read's `path`
 // is recorded in docs/CLIENT-FACTS.md, so pre-read checks every text field).
 const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['list', 'List']]);
 // OpenCode's built-in tools that touch no file by path (docs/OPENCODE-FACTS.md section 9), so no guard runs for them.
 // Every other tool (an MCP server's <server>_<tool>, another plugin's) has its input checked by pre-read.js, so a
 // browser's file:///, say, cannot read another client's folders or a secret file.
-const UNGUARDED_TOOLS = new Set(['question', 'skill', 'subagent', 'execute', 'webfetch', 'websearch',
+const UNGUARDED_TOOLS = new Set(['question', 'skill', 'subagent', 'webfetch', 'websearch',
   'experimental_image_generate', 'todowrite', 'todoread', 'invalid']);
+// Tools that run code no guard reads: execute (Code Mode) runs a script whose own tool calls are not recorded to fire
+// execute.before (docs/OPENCODE-FACTS.md), so it is refused.
+const CODE_TOOLS = new Set(['execute']);
+export const CODE_TOOL_REFUSAL = 'hook guard: this tool runs code that no guard can check, so it was not run. Use: the shell '
+  + 'tool for commands and the edit, write or patch tools for edits';
+export const UNREADABLE_EDIT = 'hook guard: this edit names no file path the guard can read (no path, or a patch without a '
+  + '"*** Add/Update/Delete File:" line), so it was not run. Use: name the file in path, or write the patch with one such '
+  + 'header line per file';
 // Of such a tool's input only what may name a file goes to pre-read.js: the fields whose key names a path, and texts
 // that are wholly an absolute path, a ~/ path or a file: URL.
-const PATH_KEY = /path|file|dir|cwd|uri|url/i;
+const PATH_KEY = /path|file|dir|folder|cwd|uri|url|src|source|dest|target|root|location/i;
 const WHOLE_PATH = /^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|file:)/i;
 // nested input deeper than this is not a tool's input shape (pre-read.js keeps the same limit)
 const MAX_INPUT_DEPTH = 8;
@@ -220,30 +238,6 @@ export function contextOf(result) {
   return decision && typeof decision.additionalContext === 'string' ? decision.additionalContext : '';
 }
 
-// File paths and the added and removed lines of a patch text ("*** Update File: path", "*** Move to: path",
-// "+added", "-removed").
-export function parsePatch(patchText) {
-  const files = [];
-  let current = null;
-  for (const line of String(patchText || '').split(/\r?\n/)) {
-    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
-    if (header) {
-      current = { action: header[1], filePath: header[2].trim(), moveTo: null, added: [], removed: [] };
-      files.push(current);
-      continue;
-    }
-    const move = /^\*\*\* Move to: (.+)$/.exec(line);
-    if (move && current) {
-      current.moveTo = move[1].trim();
-      continue;
-    }
-    if (!current || line.startsWith('***') || line.startsWith('@@')) continue;
-    if (line.startsWith('+')) current.added.push(line.slice(1));
-    else if (line.startsWith('-')) current.removed.push(line.slice(1));
-  }
-  return files;
-}
-
 // A path as the tool means it: relative paths are relative to the project folder, not to OpenCode's own process folder.
 function resolveFrom(directory, filePath) {
   if (!directory || typeof filePath !== 'string' || filePath === '') return filePath;
@@ -256,20 +250,30 @@ function targetOf(input) {
 }
 
 // Claude-hook payloads (tool_name, tool_input) for one OpenCode edit-type tool call; one per file (a patch that moves a
-// file also yields one for the target).
-export function editPayloads(tool, input, directory) {
+// file also yields one for the target; includeDeleted = false leaves a patch's deleted files out). The patch text is
+// read from any field hooks/cc/patch.js knows (patchText, patch, ...).
+export function editPayloads(tool, input, directory, options = {}) {
   if (!input || typeof input !== 'object') return [];
   if (tool === 'edit') {
     return [{ tool_name: 'Edit', tool_input: { file_path: resolveFrom(directory, targetOf(input)), old_string: input.oldString, new_string: input.newString } }];
   }
   if (tool === 'write') return [{ tool_name: 'Write', tool_input: { file_path: resolveFrom(directory, targetOf(input)), content: input.content } }];
   if (tool === 'patch') {
-    return parsePatch(input.patchText).flatMap(file => [file.filePath, file.moveTo].filter(Boolean).map(target => ({
-      tool_name: 'Edit',
-      tool_input: { file_path: resolveFrom(directory, target), old_string: file.removed.join('\n'), new_string: file.added.join('\n') },
-    })));
+    const patchText = patch.patchTextOf(input);
+    return patchText === null ? [] : patch.editPayloads(patchText, directory, options);
   }
   return [];
+}
+
+const namesFile = payload => typeof payload.tool_input.file_path === 'string' && payload.tool_input.file_path !== '';
+
+// The ask for a patch that deletes a file (the shell's rm and Remove-Item need the user's confirmation, so this does
+// too), or null.
+export function patchDeletionAsk(input, directory) {
+  const patchText = patch.patchTextOf(input);
+  const deleted = patchText === null ? null : patch.parsePatch(patchText).find(file => file.action === 'Delete');
+  if (!deleted) return null;
+  return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation`;
 }
 
 // The transcript file stop.js reads, in the shape Claude Code writes: one JSON object per line. Entries are what the
@@ -300,7 +304,8 @@ export function isUserFacingAgent(agentName) {
 
 // True for a tool whose input pre-read.js checks: the read tools and every tool OpenCode does not ship (MCP tools).
 function isCheckedByPreRead(tool) {
-  return READ_TOOLS.has(tool) || (typeof tool === 'string' && tool !== SHELL_TOOL && !EDIT_TOOLS.has(tool) && !UNGUARDED_TOOLS.has(tool));
+  return READ_TOOLS.has(tool) || (typeof tool === 'string' && tool !== SHELL_TOOL && !EDIT_TOOLS.has(tool) && !UNGUARDED_TOOLS.has(tool)
+    && !CODE_TOOLS.has(tool));
 }
 
 // The texts of a value that may name a file: all of them under a path-like key, else only those that are wholly a path.
@@ -443,11 +448,15 @@ export function configuredShell(configDir, directory) {
   return shell;
 }
 
-// The guard dialect of the program the shell tool runs: PowerShell for pwsh and Windows PowerShell, Bash (Git Bash and
-// any other shell) otherwise. Without a configured shell, OpenCode runs Windows PowerShell 5.1 on Windows.
+// The guard dialect of the program the shell tool runs: PowerShell for pwsh and Windows PowerShell, Bash for bash (Git
+// Bash) and sh; null for any other shell (cmd.exe, zsh, ...), whose syntax pre-bash does not read. Without a configured
+// shell, OpenCode runs Windows PowerShell 5.1 on Windows.
 export function shellDialectOf(shell, platform = process.platform) {
   if (typeof shell !== 'string' || shell.trim() === '') return platform === 'win32' ? 'PowerShell' : 'Bash';
-  return POWERSHELL_PROGRAM.test(shell.trim()) ? 'PowerShell' : 'Bash';
+  const match = SHELL_PROGRAM.exec(shell.trim());
+  const program = match ? match.slice(1).find(Boolean) : '';
+  const name = path.win32.basename(program).toLowerCase().replace(/\.exe$/, '');
+  return SHELL_DIALECTS.get(name) || null;
 }
 
 // Without a valid hooks/cc/client.json no guard script can run: every tool call is refused with the reason, and every
@@ -468,24 +477,37 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   if (clientError) return inactiveGuards(ctx, clientError);
   const directory = ctx.location && ctx.location.directory;
   const sessions = new Map();
-  // pre-bash "ask" answers by tool call id, until that call's permission evaluation turns them into a dialog
+  // "ask" answers ({ action, reason }: pre-bash's for a shell call, a patch deletion's for an edit) by tool call id,
+  // until that call's permission evaluation of the same action turns them into a dialog
   const pendingAsks = new Map();
   let nodeMissing = false;
   // OpenCode reads its config once at start, and so does the plugin. null when the dialect is unknown (a config file
   // that cannot be read or parsed): every command is then checked as both, the stricter answer winning.
   let configuredDialect = null;
+  // a configured shell pre-bash cannot read: every shell call is refused
+  let unsupportedShell = false;
   try {
     configuredDialect = shellDialectOf(configuredShell(configDir, directory));
+    unsupportedShell = configuredDialect === null;
   } catch (error) {
     log(`shell dialect unknown, every command is checked as PowerShell and as Bash: ${describeError(error)}`);
   }
 
-  // The dialects a shell command is checked in.
+  // The dialects a shell command is checked in; null for a shell whose syntax no guard reads.
   function shellDialects() {
     const override = process.env[DIALECT_ENV];
     if (override === 'powershell') return ['PowerShell'];
     if (override === 'bash') return ['Bash'];
+    if (unsupportedShell) return null;
     return configuredDialect ? [configuredDialect] : BOTH_DIALECTS;
+  }
+
+  // Keeps an ask for the call's permission evaluation; returns it as a refusal when the call has no id that
+  // evaluation could name (the ask would never become a dialog, and the call would run unasked).
+  function holdAsk(callId, action, reason) {
+    if (typeof callId !== 'string' || callId === '') return reason;
+    pendingAsks.set(callId, { action, reason });
+    return null;
   }
 
   // parentID: the session that started this one (a subagent's), from its session.created event or the session lookup;
@@ -560,6 +582,59 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     return result;
   }
 
+  // A shell call's refusal, or null: a workdir is first checked as a path by pre-read.js (another client's folder is
+  // no place to run from), then the command by pre-bash.js from that folder; background: true is pre-bash's background
+  // run. An ask waits for the call's permission evaluation.
+  async function shellRefusal(event, input, mode) {
+    const dialects = shellDialects();
+    if (dialects === null) return OTHER_SHELL_REFUSAL;
+    const hasWorkdir = input.workdir !== undefined && input.workdir !== null;
+    if (hasWorkdir && (typeof input.workdir !== 'string' || input.workdir === '')) {
+      return 'hook guard: this shell call\'s workdir is no folder path the guard can read, so it was not run';
+    }
+    const workdir = hasWorkdir ? resolveFrom(directory, input.workdir) : directory;
+    if (hasWorkdir) {
+      const result = await run('pre-read.js', [], { tool_name: 'Read', tool_input: { path: workdir }, cwd: directory, session_id: event.sessionID });
+      const refusal = failureOf('pre-read.js', result) || refusalOf(result);
+      if (refusal) return refusal;
+    }
+    const toolInput = input.background === true ? { command: input.command, run_in_background: true } : { command: input.command };
+    const payloads = dialects.map(dialect => ({
+      tool_name: dialect,
+      tool_input: toolInput,
+      cwd: workdir,
+      permission_mode: mode,
+      session_id: event.sessionID,
+    }));
+    // a refusal of any dialect wins over an ask, an ask over a pass
+    const results = await Promise.all(payloads.map(payload => run('pre-bash.js', [], payload)));
+    const refusal = results.map(result => failureOf('pre-bash.js', result) || refusalOf(result)).find(Boolean);
+    if (refusal) return refusal;
+    const ask = results.map(askOf).find(Boolean);
+    const unaskable = ask ? holdAsk(event.id, SHELL_TOOL, `hook pre-bash: ${ask}`) : null;
+    if (unaskable) return unaskable;
+    await run('sweep.js', ['--quick'], payloads[0]);
+    return null;
+  }
+
+  // An edit call's refusal, or null: every file goes to pre-edit-write.js; an edit that names no file is refused, and a
+  // patch that deletes a file waits for the call's permission evaluation (of the edit action) as an ask.
+  async function editRefusal(event, input, mode, state) {
+    // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard refuses
+    if (mode === 'plan' && modeForAgent(state.agent) !== 'plan') {
+      return `hook guard: plan mode is read-only: this session was started from a plan session, so ${event.tool} was not run`;
+    }
+    const edits = editPayloads(event.tool, input, directory);
+    if (edits.length === 0 || !edits.every(namesFile)) return UNREADABLE_EDIT;
+    for (const payload of edits) {
+      const result = await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
+      const refusal = failureOf('pre-edit-write.js', result) || refusalOf(result);
+      if (refusal) return refusal;
+    }
+    const deletion = event.tool === 'patch' ? patchDeletionAsk(input, directory) : null;
+    return deletion ? holdAsk(event.id, EDIT_PERMISSION, deletion) : null;
+  }
+
   // Throws the refusal (a guard that did not answer or threw included); an "ask" waits for the call's permission
   // evaluation; any other problem (of a tool without a guard) is logged and the call goes ahead.
   async function beforeTool(event) {
@@ -573,29 +648,11 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       await learnLineage(event.sessionID);
       const mode = modeForSession(event.sessionID, event.agent);
       if (tool === SHELL_TOOL) {
-        const payloads = shellDialects().map(dialect => ({
-          tool_name: dialect,
-          tool_input: { command: input.command },
-          cwd: resolveFrom(directory, input.workdir) || directory,
-          permission_mode: mode,
-          session_id: event.sessionID,
-        }));
-        // a refusal of any dialect wins over an ask, an ask over a pass
-        const results = await Promise.all(payloads.map(payload => run('pre-bash.js', [], payload)));
-        refusal = results.map(result => failureOf('pre-bash.js', result) || refusalOf(result)).find(Boolean) || null;
-        const ask = refusal ? null : results.map(askOf).find(Boolean);
-        if (ask) pendingAsks.set(event.id, `hook pre-bash: ${ask}`);
-        if (!refusal) await run('sweep.js', ['--quick'], payloads[0]);
+        refusal = await shellRefusal(event, input, mode);
       } else if (EDIT_TOOLS.has(tool)) {
-        // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard refuses
-        if (mode === 'plan' && modeForAgent(state.agent) !== 'plan') {
-          refusal = `hook guard: plan mode is read-only: this session was started from a plan session, so ${tool} was not run`;
-        }
-        for (const payload of refusal ? [] : editPayloads(tool, input, directory)) {
-          const result = await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
-          refusal = failureOf('pre-edit-write.js', result) || refusalOf(result);
-          if (refusal) break;
-        }
+        refusal = await editRefusal(event, input, mode, state);
+      } else if (CODE_TOOLS.has(tool)) {
+        refusal = CODE_TOOL_REFUSAL;
       } else if (isCheckedByPreRead(tool)) {
         const toolInput = READ_TOOLS.has(tool) ? input : pathLikeInput(input);
         const payload = { tool_name: READ_TOOLS.get(tool) || tool, tool_input: toolInput, cwd: directory, session_id: event.sessionID };
@@ -617,12 +674,12 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // denies stays a denial; one that already asks keeps its dialog, now with the guard's reason.
   function evaluatePermission(event) {
     const callId = event.source && event.source.id;
-    if (!callId || !pendingAsks.has(callId) || event.action !== SHELL_TOOL) return;
-    const reason = pendingAsks.get(callId);
+    const pending = callId ? pendingAsks.get(callId) : undefined;
+    if (!pending || event.action !== pending.action) return;
     pendingAsks.delete(callId);
     if (event.effect === 'deny') return;
     event.effect = 'ask';
-    event.message = reason;
+    event.message = pending.reason;
   }
 
   // The lint/fix step of the project; a failure or finding is added to the tool's result, where the model reads it.
@@ -630,7 +687,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     pendingAsks.delete(event.id);
     if (!EDIT_TOOLS.has(event.tool) || event.status !== 'completed' || !event.result) return;
     try {
-      for (const payload of editPayloads(event.tool, event.input, directory)) {
+      for (const payload of editPayloads(event.tool, event.input, directory, { includeDeleted: false })) {
         const result = await run('post-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
         const text = result.status === EXIT_BLOCK ? result.stderr.trim() : contextOf(result);
         if (!text) continue;

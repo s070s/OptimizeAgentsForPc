@@ -96,6 +96,9 @@ const SHELL_TOOLS = new Set(['bash', 'shell', 'shell_command', 'local_shell', 'e
   'pwsh', 'write_stdin']);
 // write_stdin types its chars into a running tty session: only plain text and line breaks can be checked as a command
 const STDIN_TOOL = 'write_stdin';
+// where write_stdin's text may be (chars is Codex's name: docs/CLIENT-FACTS.md, Codex), and its fields that hold none
+const STDIN_TEXT_FIELDS = ['chars', 'input', 'text'];
+const STDIN_KNOWN_FIELDS = new Set([...STDIN_TEXT_FIELDS, 'session_id', 'yield_time_ms', 'max_output_tokens']);
 const UNCHECKABLE_INPUT = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
 const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
 // tools that run code no guard reads (js_repl: JavaScript in a node process with file and process access)
@@ -190,11 +193,23 @@ export function editPayloads(toolInput, directory, options = {}) {
   return [{ tool_name: 'Edit', tool_input: { ...toolInput, file_path: path.resolve(directory, toolInput.file_path) } }];
 }
 
+// The text write_stdin types: chars (Codex's name), else input or text (a renamed field); undefined when none is set.
+const stdinTextOf = toolInput => (toolInput && typeof toolInput === 'object'
+  ? STDIN_TEXT_FIELDS.map(name => toolInput[name]).find(value => value !== undefined && value !== null) : undefined);
+
+// True when a write_stdin call carries a field that is neither a text the adapter reads nor one of Codex's own
+// non-text fields: its text may be there, under a name no guard reads.
+const hasUnreadStdinField = toolInput => Boolean(toolInput) && typeof toolInput === 'object'
+  && Object.entries(toolInput).some(([name, value]) => !STDIN_KNOWN_FIELDS.has(name) && hasInput(value));
+
 // The text a shell tool runs: for write_stdin the chars (line breaks separate commands); null when the chars hold a
-// control key (Ctrl-C, Tab, Escape ...), which would make the shell run other text than the hook checks.
+// control key (Ctrl-C, Tab, Escape ...), which would make the shell run other text than the hook checks, are no text,
+// or are missing while another field carries something.
 export function shellTextOf(toolName, toolInput) {
   if (String(toolName || '').toLowerCase() !== STDIN_TOOL) return shellCommandOf(toolInput);
-  const chars = toolInput && typeof toolInput === 'object' && typeof toolInput.chars === 'string' ? toolInput.chars : '';
+  const chars = stdinTextOf(toolInput);
+  if (chars === undefined) return hasUnreadStdinField(toolInput) ? null : '';
+  if (typeof chars !== 'string') return null;
   return UNCHECKABLE_INPUT.test(chars) ? null : chars.replace(/\r\n?/g, '\n');
 }
 
@@ -296,6 +311,8 @@ const UNCHECKABLE_INPUT_REFUSAL = 'hook codex-adapter: this input holds a contro
   + 'shell would run is unknown and it was not sent. Use: plain text and line breaks only';
 const UNREADABLE_SHELL = 'the Codex guard adapter found no command text in this shell call (tool_input.command or cmd), '
   + 'so it was not run: tell the user, the Codex tool input may have changed';
+const UNREADABLE_STDIN = 'the Codex guard adapter found no text it can read in this write_stdin call (chars), so it was '
+  + 'not sent: tell the user, the Codex tool input may have changed';
 const NO_TOOL_NAME = 'the Codex guard adapter found no tool name in this call (tool_name), so it was not run: tell the user, '
   + 'the Codex hook input may have changed';
 const CODE_TOOL_REFUSAL = 'hook codex-adapter: this tool runs code that no guard can check, so it was not run. Use: the shell '
@@ -367,8 +384,8 @@ function checkShellPatch(command, base, directory) {
 
 function preShell(payload, guardBase) {
   const command = shellTextOf(payload.tool_name, payload.tool_input);
-  if (command === null) return deny(UNCHECKABLE_INPUT_REFUSAL);
   const isStdin = String(payload.tool_name).toLowerCase() === STDIN_TOOL;
+  if (command === null) return deny(isStdin && typeof stdinTextOf(payload.tool_input) !== 'string' ? UNREADABLE_STDIN : UNCHECKABLE_INPUT_REFUSAL);
   if (!isStdin && payload.tool_input && payload.tool_input.tty === true) return deny(TTY_SHELL_REFUSAL);
   if (!isStdin && !runsPowerShell(payload.tool_input)) return deny(OTHER_SHELL_REFUSAL);
   if (command.trim() === '') return hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null;

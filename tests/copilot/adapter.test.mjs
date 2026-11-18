@@ -106,17 +106,30 @@ test('normalizePayload reads camelCase payloads and parses a JSON toolArgs text'
   assert.equal(adapter.normalizePayload({ tool_name: 'Edit', tool_input: patch }).tool_input, patch);
 });
 
-test('parsePatch lists each file with its action, move target and changed lines', () => {
-  const files = adapter.parsePatch([
-    '*** Begin Patch', '*** Update File: C:\\p\\a.txt', '@@', '-old', '+new', ' same',
-    '*** Add File: b.txt', '+hello', '*** Delete File: c.txt', '*** Update File: d.txt', '*** Move to: e.txt', '@@', '-x', '+y',
-    '*** End Patch', '',
-  ].join('\n'));
-  assert.deepEqual(files.map(file => [file.action, file.filePath, file.moveTo]), [
-    ['Update', 'C:\\p\\a.txt', null], ['Add', 'b.txt', null], ['Delete', 'c.txt', null], ['Update', 'd.txt', 'e.txt'],
-  ]);
-  assert.deepEqual([files[0].removed, files[0].added], [['old'], ['new']]);
-  assert.deepEqual(files[1].added, ['hello']);
+// The adapter had its own patch parser: a header with leading spaces named no file, so the edit reached no guard. It
+// now uses hooks/cc/patch.js (tests/core/patch.test.mjs).
+test('pre-tool reads space-led patch headers through the shared parser', () => {
+  const foreign = path.join(os.homedir(), '.codex', 'config.toml').replace(/\\/g, '/');
+  assertDenied(preTool('Edit', `*** Begin Patch\n *** Update File: ${foreign}\n@@\n-a\n+b\n*** End Patch\n`), FOREIGN_REFUSAL);
+  const deleted = path.join(PROJECT_DIR, 'gone.txt');
+  const result = preTool('apply_patch', { input: `*** Begin Patch\n  *** Delete File: ${deleted.replace(/\\/g, '/')}\n*** End Patch\n` });
+  assertDenied(result, `hook pre-edit-write: deleting ${deleted} needs`);
+});
+
+// An edit under a key the adapter does not read (file) reached no guard.
+test('pre-tool refuses an edit that names no file path the guard can read', () => {
+  const foreign = path.join(os.homedir(), '.codex', 'config.toml').replace(/\\/g, '/');
+  assertDenied(preTool('edit', { file: foreign, old_str: 'a', new_str: 'b' }), 'names no file path the guard can read');
+  assertDenied(preTool('Edit', 'replace a with b'), 'names no file path the guard can read');
+  assertDenied(preTool('apply_patch', { input: '*** Begin Patch\n*** End Patch\n' }), 'names no file path the guard can read');
+});
+
+// A shell call with its command under another key (script) ran unchecked.
+test('pre-tool refuses a shell call with input but no command text; an empty call passes', () => {
+  assertDenied(preTool('powershell', { script: 'git push' }), adapter.UNREADABLE_SHELL);
+  assertDenied(preTool('powershell', { command: '', description: 'push' }), adapter.UNREADABLE_SHELL);
+  assertAllowed(preTool('powershell', {}));
+  assertAllowed(preTool('write_powershell', { shellId: '1', input: '' }));
 });
 
 test('editPayloads gives one Edit per patched file (move targets included) and Write for a created file', () => {

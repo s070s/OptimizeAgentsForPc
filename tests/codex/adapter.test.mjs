@@ -376,6 +376,17 @@ test('pre-tool refuses every tty call, and checks or refuses write_stdin input',
   assertAllowed(preTool('write_stdin', { session_id: 1, chars: 'git status\n' }));
   assertAllowed(preTool('write_stdin', { session_id: 1, chars: '' }));
   assertAllowed(preTool('write_stdin', { session_id: 1 }));
+  assertAllowed(preTool('write_stdin', { session_id: 1, yield_time_ms: 500, max_output_tokens: 100 }));
+});
+
+// write_stdin text under input (not chars) was never read: git push went into a running shell unchecked.
+test('pre-tool reads write_stdin text from chars, input or text, and refuses one whose text is under no field it reads', () => {
+  assertDenied(preTool('write_stdin', { session_id: 1, input: 'git push\n' }), 'hook pre-bash');
+  assertDenied(preTool('write_stdin', { session_id: 1, text: 'Get-ChildItem -Recurse\n' }), 'Use: fd');
+  assertDenied(preTool('write_stdin', { session_id: 1, keys: 'git push\n' }), 'found no text it can read in this write_stdin call');
+  assertDenied(preTool('write_stdin', { session_id: 1, chars: ['git push\n'] }), 'found no text it can read in this write_stdin call');
+  assert.equal(adapter.shellTextOf('write_stdin', { session_id: 1, input: 'ls\r\n' }), 'ls\n');
+  assert.equal(adapter.shellTextOf('write_stdin', { session_id: 1, data: 'git push\n' }), null);
 });
 
 test('pre-tool refuses every ask given as an argv list, since Codex matches no prompt rule for it', () => {

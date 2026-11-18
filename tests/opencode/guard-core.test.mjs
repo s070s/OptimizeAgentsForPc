@@ -323,7 +323,8 @@ test('the shell tool\'s dialect comes from the shell of the config files, the pr
   assert.equal(core.shellDialectOf(null, 'win32'), 'PowerShell', 'OpenCode\'s own default on Windows: Windows PowerShell 5.1');
   assert.equal(core.shellDialectOf(null, 'linux'), 'Bash');
   for (const shell of ['pwsh', 'pwsh.exe', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '"C:\\x\\powershell.exe" -NoLogo']) assert.equal(core.shellDialectOf(shell), 'PowerShell', shell);
-  for (const shell of [GIT_BASH, '/bin/zsh', 'C:\\tools\\pwsh-wrapper\\bash.exe']) assert.equal(core.shellDialectOf(shell), 'Bash', shell);
+  for (const shell of [GIT_BASH, 'C:\\tools\\pwsh-wrapper\\bash.exe', '/bin/sh', '"C:\\Program Files\\Git\\bin\\bash.exe" --login']) assert.equal(core.shellDialectOf(shell), 'Bash', shell);
+  for (const shell of ['cmd.exe', 'C:\\Windows\\System32\\cmd.exe', '/bin/zsh', 'nu']) assert.equal(core.shellDialectOf(shell), null, shell);
   assert.deepEqual(core.parseJsonc('{ "a": "x // y", /* c */ "b": [1, 2,], }'), { a: 'x // y', b: [1, 2] });
   assert.deepEqual(core.parseJsonc('{ "a": "q\\" ,}" }'), { a: 'q" ,}' });
 });
@@ -379,7 +380,10 @@ test('the permission hook leaves other calls alone, keeps a denial, and forgets 
   guards.hooks['permission.evaluate'](again);
   assert.equal(again.effect, 'allow', 'the pending ask was used by the first evaluation');
   // an external_directory check of the same call (a workdir outside the project) comes first and leaves the ask waiting
-  const outside = await beforeCall(guards, 'shell', { command: 'git push', workdir: testDir });
+  // (testDir itself holds the scratch temp folder's other-client folders, which the workdir check refuses)
+  const outsideDir = path.join(testDir, 'outside');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outside = await beforeCall(guards, 'shell', { command: 'git push', workdir: outsideDir });
   const directoryCheck = evaluation(outside.id, 'allow', 'external_directory');
   guards.hooks['permission.evaluate'](directoryCheck);
   assert.equal(directoryCheck.effect, 'allow');
@@ -728,18 +732,91 @@ test('MCP tools: only path-like fields and texts that are wholly a path go to th
   await assert.rejects(beforeCall(guards, 'my-server_open', { target: path.join(projectDir, '.env') }), /secret file/);
   const foreignUrl = `file:///${path.join(os.homedir(), '.claude', 'settings.json').replace(/\\/g, '/')}`;
   await assert.rejects(beforeCall(guards, 'my-server_open', { target: foreignUrl }), /belongs to another agent client/);
+  // source, dest, folder, root and location name files too (fs_copy {source: ".env"} copied a secret unchecked)
+  await assert.rejects(beforeCall(guards, 'fs_copy', { source: '.env', target: 'out.txt' }), /secret file/);
+  await assert.rejects(beforeCall(guards, 'fs_copy', { src: 'a.txt', dest: '.env' }), /secret file/);
+  await assert.rejects(beforeCall(guards, 'fs_list', { folder: '~/.claude' }), /belongs to another agent client/);
   assert.deepEqual(core.pathLikeInput({ body: 'see ~/.claude', cwd: 'sub', uri: 'x', nested: { dir: ['a', 'b'], note: 'C:\\x\\y', text: 'not /a path' } }),
     { cwd: 'sub', uri: 'x', nested: ['a', 'b', 'C:\\x\\y'] });
 });
 
-test('parsePatch lists files with their added and removed lines', () => {
-  const files = core.parsePatch('*** Begin Patch\n*** Add File: a.txt\n+one\n+two\n*** Update File: b.txt\n@@ x\n-old\n+new\n context\n*** Delete File: c.txt\n*** End Patch');
-  assert.deepEqual(files.map(file => [file.action, file.filePath, file.added, file.removed]), [
-    ['Add', 'a.txt', ['one', 'two'], []],
-    ['Update', 'b.txt', ['new'], ['old']],
-    ['Delete', 'c.txt', [], []],
-  ]);
-  assert.deepEqual(core.parsePatch(undefined), []);
+// The plugin had its own patch parser: a header with leading spaces named no file, and a patch under the key `patch`
+// was not read, so neither reached the edit guard. It now uses hooks/cc/patch.js (tests/core/patch.test.mjs).
+test('patch: the shared parser reads space-led headers and any patch field; a patch that names no file is refused', async () => {
+  const guards = await newGuards();
+  const foreign = path.join(os.homedir(), '.codex', 'config.toml').replace(/\\/g, '/');
+  const spaced = `*** Begin Patch\n *** Update File: ${foreign}\n@@\n-a\n+b\n*** End Patch`;
+  await assert.rejects(beforeCall(guards, 'patch', { patchText: spaced }), /belongs to another agent client/);
+  const deleting = `*** Begin Patch\n  *** Delete File: ${foreign}\n*** End Patch`;
+  await assert.rejects(beforeCall(guards, 'patch', { patchText: deleting }), /belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'patch', { patch: spaced }), /belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'patch', { patchText: '*** Begin Patch\n*** End Patch' }), /names no file path the guard can read/);
+  await assert.rejects(beforeCall(guards, 'patch', { diff: spaced }), /names no file path the guard can read/);
+  await assert.rejects(beforeCall(guards, 'edit', { oldString: 'a', newString: 'b' }), /names no file path the guard can read/);
+  await assert.rejects(beforeCall(guards, 'write', { file: 'x.txt', content: 'x' }), /names no file path the guard can read/);
+});
+
+// A patch that deleted a file ran with no question, while rm and Remove-Item ask.
+test('patch: deleting a file becomes the dialog of the call\'s edit permission; a call without an id is refused', async () => {
+  const guards = await newGuards();
+  const target = path.join(projectDir, 'readme.md');
+  const patchText = `*** Begin Patch\n*** Delete File: ${target.replace(/\\/g, '/')}\n*** End Patch`;
+  const call = await beforeCall(guards, 'patch', { patchText });
+  const shellCheck = evaluation(call.id);
+  guards.hooks['permission.evaluate'](shellCheck);
+  assert.equal(shellCheck.effect, 'allow', 'only the edit evaluation of the call takes the ask');
+  const editCheck = evaluation(call.id, 'allow', 'edit');
+  guards.hooks['permission.evaluate'](editCheck);
+  assert.equal(editCheck.effect, 'ask');
+  assert.equal(editCheck.message, `hook pre-edit-write: deleting ${target} needs the user's confirmation`);
+  const update = await beforeCall(guards, 'patch', { patchText: '*** Begin Patch\n*** Update File: readme.md\n@@\n-x\n+y\n*** End Patch' });
+  const plainEdit = evaluation(update.id, 'allow', 'edit');
+  guards.hooks['permission.evaluate'](plainEdit);
+  assert.equal(plainEdit.effect, 'allow');
+  // no call id: no permission evaluation can find the ask, so it is a refusal
+  const noId = { tool: 'patch', sessionID: 's1', agent: 'build', messageID: 'm', input: { patchText } };
+  await assert.rejects(guards.hooks['tool.execute.before'](noId), /deleting .* needs the user's confirmation/);
+});
+
+// An ask kept under a missing call id never became a dialog: git push ran unasked.
+test('a shell ask of a call without a usable id is refused', async () => {
+  const guards = await newGuards();
+  for (const id of [undefined, '', 7]) {
+    const event = { tool: 'shell', sessionID: 's1', agent: 'build', messageID: 'm', id, input: { command: 'git push origin main' } };
+    await assert.rejects(guards.hooks['tool.execute.before'](event), /hook pre-bash: .*git push/, String(id));
+  }
+});
+
+// A workdir in another client's folder ran the command from there unchecked (Get-Content auth.json read Codex's sign-in).
+test('the shell tool: a workdir is checked by the read guard first, then the command runs from it', async () => {
+  const guards = await newGuards();
+  const foreignConfig = path.join(os.homedir(), '.codex').replace(/\\/g, '/');
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'cat auth.json', workdir: foreignConfig }), /hook pre-read: .*belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'ls', workdir: 7 }), /workdir is no folder path/);
+  await beforeCall(guards, 'shell', { command: 'ls', workdir: 'sub' });
+});
+
+// background: true was not passed on, so a long sleep in a background shell was refused as a wait loop.
+test('the shell tool: background: true is a background run for pre-bash', async () => {
+  const guards = await newGuards();
+  await beforeCall(guards, 'shell', { command: 'sleep 300', background: true });
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'sleep 300' }), /long sleep/);
+});
+
+// execute (Code Mode) was left unguarded: its script read any file.
+test('execute (Code Mode) is refused: no guard reads its code', async () => {
+  const guards = await newGuards();
+  await assert.rejects(beforeCall(guards, 'execute', { code: 'await fs.readFile("x")' }), /runs code that no guard can check/);
+});
+
+// cmd.exe was read as Bash: set X=push&& git %X% ran git push unasked.
+test('a configured shell that is neither Bash nor PowerShell refuses every shell call', async () => {
+  const cmdProject = path.join(testDir, 'cmd-project');
+  fs.mkdirSync(cmdProject, { recursive: true });
+  fs.writeFileSync(path.join(cmdProject, 'opencode.json'), JSON.stringify({ shell: 'cmd.exe' }));
+  const guards = await newGuards({ directory: cmdProject });
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'set X=push&& git %X%' }), /this shell's syntax is not checked/);
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'dir' }), /set shell to Git Bash or pwsh/);
 });
 
 test('editPayloads maps each OpenCode 2 edit tool to the Claude hook payload', () => {
@@ -826,7 +903,6 @@ test('relative paths resolve against the project folder, and a patch move target
   const [payload] = core.editPayloads('edit', { path: 'src/a.ts', oldString: 'a', newString: 'b' }, projectDir);
   assert.equal(payload.tool_input.file_path, path.resolve(projectDir, 'src', 'a.ts'));
   const patchText = '*** Begin Patch\n*** Update File: src/old.ts\n*** Move to: yarn.lock\n@@\n-a\n+b\n*** End Patch';
-  assert.equal(core.parsePatch(patchText)[0].moveTo, 'yarn.lock');
   const payloads = core.editPayloads('patch', { patchText }, projectDir);
   assert.deepEqual(payloads.map(entry => path.basename(entry.tool_input.file_path)), ['old.ts', 'yarn.lock']);
   const guards = await newGuards();
