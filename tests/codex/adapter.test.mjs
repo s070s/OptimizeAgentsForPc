@@ -514,6 +514,11 @@ const BASH_ONLY_ASKS = {
   'git push{,}': 'PowerShell has no brace expansion: push{,} is no push',
   '`echo git` push': 'in PowerShell the backtick escapes the e: echo git push prints text',
   '$IFS git push': 'PowerShell does not split $IFS, and a variable without & runs nothing',
+  'x=push; bash -c "git $x"': 'PowerShell has no NAME=value assignment: $x is unknown, so bash -c runs computed text (refused)',
+  "git `echo -e 'p\\x75sh'`": 'in PowerShell the backtick escapes the e: git gets the text echo -e p\\x75sh',
+  'x=\'git push\'; $x""': 'PowerShell has no NAME=value assignment, and a variable without & runs nothing',
+  'IFS=,; x=git,push; $x': 'PowerShell has no NAME=value assignment, and a variable without & runs nothing',
+  'IFS=$y; x=git; $x': 'PowerShell has no NAME=value assignment, and a variable without & runs nothing',
 };
 
 // An ask either reaches Codex's prompt (no answer, and a prompt rule covers it) or is refused with the hint.
