@@ -171,6 +171,29 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   }
 
+  // The installed guards (<config dir>/hooks/ and the client's guardFiles in client.json) are built by install.ps1:
+  // no edit switches one off, in any mode; the rest of the config dir (memory files, ...) stays editable.
+  const CONFIG_ROOT = path.join(TEMP_ROOT, 'config-dir');
+  fs.mkdirSync(path.join(CONFIG_ROOT, 'hooks', 'cc'), { recursive: true });
+  const GUARD_REFUSAL = /is an installed guard file\. Use: change its source in the set-up repo and run install\.ps1, or ask me/;
+  const GUARD_CASES = [
+    ['an installed hook', path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-bash.js'), 2],
+    ['an installed hook in other case and with forward slashes', `${CONFIG_ROOT.replace(/\\/g, '/')}/HOOKS/cc/client.json`, 2],
+    ['a new file in the hooks folder', path.join(CONFIG_ROOT, 'hooks', 'new.js'), 2],
+    ...(CLIENT.guardFiles || []).map(name => [`the guard file ${name}`, path.join(CONFIG_ROOT, ...name.split('/'), name.endsWith('/') ? 'x' : ''), 2]),
+    ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/'))
+      .map(name => [`the guard file ${name} with a trailing dot`, `${path.join(CONFIG_ROOT, ...name.split('/'))}.`, 2]),
+    ['a memory file of the config dir', path.join(CONFIG_ROOT, 'projects', 'p', 'memory', 'wip.md'), 0],
+    ['a file named like the hooks folder plus a suffix', path.join(CONFIG_ROOT, 'hooks-notes.md'), 0],
+  ];
+  for (const [name, filePath, expect] of GUARD_CASES) {
+    test(`guard: ${name} -> ${expect}`, () => {
+      const result = runHook({ file_path: filePath, content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT });
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, GUARD_REFUSAL);
+    });
+  }
+
   test("an edit in another client's folder names the own copy to use instead", () => {
     const result = runHook({ file_path: path.join(HOOK_TEMP, FOREIGN_TEMP, 'notes.md'), content: 'x\n' });
     assert.equal(result.status, 2, result.stderr);

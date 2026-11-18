@@ -297,6 +297,12 @@ describeEachClient(ALL_CLIENTS, target => {
     ['devServerHint.rule', client => { delete client.devServerHint.rule; }],
     ['devServerHint.use', client => { delete client.devServerHint.use; }],
     ['hookBudgetsMs.pre-bash.js', client => { client.hookBudgetsMs['pre-bash.js'] = '10000'; }],
+    // guardFiles is optional; when present, config-dir-relative forward-slash names
+    ['guardFiles', client => { client.guardFiles = 'settings.json'; }],
+    ['guardFiles[0]', client => { client.guardFiles = ['../settings.json']; }],
+    ['guardFiles[0]', client => { client.guardFiles = ['C:/x/settings.json']; }],
+    ['guardFiles[1]', client => { client.guardFiles = ['settings.json', 'rules\\x.rules']; }],
+    ['guardFiles[0]', client => { client.guardFiles = ['']; }],
   ];
 
   test('client.js refuses a client.json with any one field missing or of the wrong type, and names it', () => {

@@ -54,5 +54,6 @@
   "ownedPaths": [
     "~/.claude.json", "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
     "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
-  ]
+  ],
+  "guardFiles": ["settings.json"]
 }

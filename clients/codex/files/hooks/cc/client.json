@@ -43,5 +43,6 @@
     "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
     "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
-  "ownedPaths": ["~/.agents/skills"]
+  "ownedPaths": ["~/.agents/skills"],
+  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules"]
 }

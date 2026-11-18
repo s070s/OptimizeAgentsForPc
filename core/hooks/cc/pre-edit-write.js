@@ -1,7 +1,8 @@
 'use strict';
 // PreToolUse for Edit, MultiEdit, Write and NotebookEdit (a client with other edit tools has its plugin map
 // their arguments to file_path, old_string, new_string and content): blocks lockfiles, secret files,
-// generated files, check-silencing code and files in another agent client's folders (client.json foreignRoots).
+// generated files, check-silencing code, files in another agent client's folders (client.json foreignRoots) and the
+// installed guards (<config dir>/hooks/, client.json guardFiles).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -148,6 +149,23 @@ function exemptPrefixes() {
   return roots.map(root => canonical(path.join(root, 'x')).replace(/x$/, ''));
 }
 
+// The installed guards: <config dir>/hooks/ (core/hooks as install.ps1 copies it) and the native config files that wire
+// the hooks and permissions (client.json guardFiles; a name ending in / is a folder). install.ps1 builds them from the
+// set-up repo, so no edit changes one, in any mode: Bypass approves every dialog, and an edited guard would let the
+// next command through unchecked.
+const INSTALLED_HOOKS_FOLDER = 'hooks/';
+// Windows drops trailing dots and spaces of a name (settings.json. is settings.json)
+const TRAILING_DOTS_AND_SPACES = /[. ]+$/;
+
+function isInstalledGuard(target) {
+  const names = [INSTALLED_HOOKS_FOLDER, ...(lib.client.guardFiles || [])];
+  const file = target.replace(TRAILING_DOTS_AND_SPACES, '');
+  return names.some(name => {
+    const guard = canonical(path.join(lib.configDir(), ...name.split('/'), name.endsWith('/') ? 'x' : ''));
+    return name.endsWith('/') ? file.startsWith(guard.replace(/x$/, '')) : file === guard;
+  });
+}
+
 function isGitIgnored(filePath) {
   const directory = nearestExistingDir(filePath);
   if (!directory) return false;
@@ -179,6 +197,9 @@ lib.main(HOOK, input => {
     stop(`${filePath} belongs to another agent client`, foreign.ownCopyHint());
   }
   const target = canonical(filePath);
+  if (isInstalledGuard(target)) {
+    stop(`${filePath} is an installed guard file`, 'change its source in the set-up repo and run install.ps1, or ask me');
+  }
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
 
   const name = path.basename(lib.normalizeSlashes(filePath));
