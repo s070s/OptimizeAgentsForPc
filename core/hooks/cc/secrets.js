@@ -3,10 +3,13 @@
 // pre-edit-write, and through them every client's adapter): .env and .env.* (not the templates), .envrc,
 // mise.local.toml, *.pem, *.key and the SSH private keys id_rsa, id_dsa, id_ecdsa, id_ed25519 (their -sk and
 // suffixed forms; the .pub halves are public). Names are compared in lower case: Windows file names ignore case.
-// Node built-ins only.
+// Node built-ins and foreign.js (brace groups) only.
+
+const foreign = require('./foreign');
 
 // A file name that holds secrets; in .env* a glob character may follow .env (cat .env*).
-const SECRET_NAME = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.pub$).*)$/;
+// An id_rsa name with a code or text extension (id_rsa.go, id_rsa_test.go) is a source file about keys, not a key.
+const SECRET_NAME = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.(pub|go|js|ts|py|rs|cs|md|txt)$).*)$/;
 // .env templates hold no secrets and stay readable and editable
 const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
 // Sample secret and everyday names: a glob that matches a secret but no everyday file is read as a secret path.
@@ -16,10 +19,33 @@ const SECRET_NAME_SAMPLES = ['.env', '.env.local', '.env.production', '.envrc', 
 // so it stays a secret read; name the files instead.
 const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.json', 'notes.txt', 'config.yaml',
   'styles.css', 'app.ts'];
-const GLOB_CHARACTER = /[*?]/;
+// * and ?, a [...] class ([.]env) and a {a,b} group (*.{env,local})
+const GLOB_CHARACTER = /[*?[{]/;
 
-// Shell glob match (* any run, ? one character), case-insensitive, over the whole name. A two-pointer match that
-// backtracks only to the last *, so a word of many stars stays linear instead of the exponential cost of a regex.
+// The [...] class of a glob at `index`: { end, negated, body }, or null when no ] closes it (then [ is a character).
+function classAt(pattern, index) {
+  const end = pattern.indexOf(']', index + 2);
+  if (end < 0) return null;
+  const body = pattern.slice(index + 1, end);
+  const negated = body.startsWith('!') || body.startsWith('^');
+  return { end, negated, body: negated ? body.slice(1) : body };
+}
+
+// True when the class holds the character (a-z ranges included), or does not when it is negated ([!x], [^x]).
+function classMatches(glyphClass, char) {
+  const body = glyphClass.body;
+  let found = false;
+  for (let index = 0; index < body.length; index++) {
+    const isRange = body[index + 1] === '-' && index + 2 < body.length;
+    if (isRange ? char >= body[index] && char <= body[index + 2] : body[index] === char) found = true;
+    if (isRange) index += 2;
+  }
+  return found !== glyphClass.negated;
+}
+
+// Shell glob match (* any run, ? one character, [...] one of a class), case-insensitive, over the whole name. A
+// two-pointer match that backtracks only to the last *, so a word of many stars stays linear instead of the
+// exponential cost of a regex.
 function globMatches(glob, name) {
   const pattern = glob.toLowerCase();
   const text = name.toLowerCase();
@@ -29,7 +55,11 @@ function globMatches(glob, name) {
   let starTextIndex = 0;
   while (textIndex < text.length) {
     const char = pattern[patternIndex];
-    if (char === '?' || (char !== undefined && char !== '*' && char === text[textIndex])) {
+    const glyphClass = char === '[' ? classAt(pattern, patternIndex) : null;
+    if (glyphClass && classMatches(glyphClass, text[textIndex])) {
+      patternIndex = glyphClass.end + 1;
+      textIndex++;
+    } else if (!glyphClass && (char === '?' || (char !== undefined && char !== '*' && char === text[textIndex]))) {
       patternIndex++;
       textIndex++;
     } else if (char === '*') {
@@ -46,17 +76,22 @@ function globMatches(glob, name) {
   return patternIndex === pattern.length;
 }
 
-// The last part of a path, in lower case: C:\Users\x\.ssh\ID_RSA gives id_rsa.
+// The last part of a path, in lower case, as Windows opens it: C:\Users\x\.ssh\ID_RSA gives id_rsa, and an NTFS
+// stream (.env::$DATA, .env:) and trailing dots and spaces (".env ", ".env.") are dropped.
 function baseNameOf(filePath) {
-  return String(filePath).split(/[\\/]/).pop().toLowerCase();
+  return String(filePath).split(/[\\/]/).pop().toLowerCase().replace(/:.*$/, '').replace(/[. ]+$/, '');
 }
 
-// True when a glob name (.e*, id_*, *.pem) could match a secret name but no everyday file, so a catch-all such as *
-// or .* is not taken for a secret.
+// True when a glob name (.e*, id_*, *.pem, [.]env, *.{env,local}) could match a secret name but no everyday file, so
+// a catch-all such as * or .* is not taken for a secret. Each {a,b} alternative is checked; too many count as a
+// secret.
 function globCouldMatchSecret(name) {
   if (!GLOB_CHARACTER.test(name)) return false;
-  return SECRET_NAME_SAMPLES.some(sample => globMatches(name, sample))
-    && !NON_SECRET_NAME_SAMPLES.some(sample => globMatches(name, sample));
+  const alternatives = name.includes('{') ? foreign.braceAlternatives(name) : [name];
+  if (alternatives.truncated) return true;
+  const matchesSecret = glob => SECRET_NAME.test(glob) && !ENV_TEMPLATES.has(glob);
+  return alternatives.some(glob => matchesSecret(glob) || (SECRET_NAME_SAMPLES.some(sample => globMatches(glob, sample))
+    && !NON_SECRET_NAME_SAMPLES.some(sample => globMatches(glob, sample))));
 }
 
 // True when the path's file name is a secret one (a template is not).

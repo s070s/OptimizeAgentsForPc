@@ -1,6 +1,6 @@
 // Checks the Claude Code native config of a scratch render of the claude tree against the shared hooks and skills:
 // settings.json hook timeouts equal lib.js's time budgets, it has no ask rules, its deny rules leave the read-only git stash forms to
-// pre-bash, the matchers run pre-edit-write and pre-read for the tools they guard, and the Claude-only Workflow script
+// pre-bash and refuse reads of the usual .env files, the matchers run pre-edit-write and pre-read for the tools they guard, and the Claude-only Workflow script
 // of worktree-item-pipeline (item-pipeline.js) sets model and effort on every agent call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,6 +62,16 @@ test('settings.json deny rules leave the read-only git stash list and show to th
       assert.deepEqual(denying, [], `${tool} ${command}`);
     }
   }
+});
+
+test('settings.json deny rules refuse a Read of the usual .env files and leave the templates readable', () => {
+  const denyRules = SETTINGS.permissions.deny;
+  const denies = name => denyRules.some(rule => ruleMatches(rule.replace('**/', '*/'), 'Read', `C:/p/${name}`));
+  for (const name of ['.env', '.env.local', '.env.development.local', '.env.development', '.env.production', '.env.test',
+    '.env.staging', '.envrc']) {
+    assert.ok(denies(name), name);
+  }
+  for (const name of ['.env.example', '.env.sample', '.env.template']) assert.ok(!denies(name), name);
 });
 
 function preToolGroupRunning(script) {

@@ -207,7 +207,8 @@
       "reason": "git worktree remove --force",
       "native": [
         { "argv": ["git", "worktree", "remove", ["-f", "--force"]] },
-        { "glob": "git worktree remove *-f*" }
+        { "glob": "git worktree remove * -f*" },
+        { "glob": "git worktree remove * --force*" }
       ]
     },
     {
@@ -224,10 +225,11 @@
       "id": "gh-api-merge",
       "commands": ["gh"],
       "words": [["api"]],
-      "argPattern": "(^|/)pulls/[^/]+/merge$|(^|/)merges$",
+      "argPattern": "(^|/)pulls/[^/]+/merge/?(\\?|$)|(^|/)merges/?(\\?|$)|mergePullRequest|enablePullRequestAutoMerge",
       "reason": "gh api merge",
       "native": [
-        { "glob": "gh api *merge*" }
+        { "glob": "gh api *merge*" },
+        { "glob": "gh api *Merge*" }
       ]
     },
     {
@@ -281,12 +283,18 @@
       "argPattern": "^//?(mir|purge|mov|move)$",
       "reason": "robocopy /MIR, /PURGE or /MOVE (deletes files)",
       "native": [
-        { "glob": "robocopy */MIR*" },
-        { "glob": "robocopy */mir*" },
-        { "glob": "robocopy */PURGE*" },
-        { "glob": "robocopy */purge*" },
-        { "glob": "robocopy */MOV*" },
-        { "glob": "robocopy */mov*" }
+        { "glob": "robocopy * /MIR*" },
+        { "glob": "robocopy * /mir*" },
+        { "glob": "robocopy * /PURGE*" },
+        { "glob": "robocopy * /purge*" },
+        { "glob": "robocopy * /MOV*" },
+        { "glob": "robocopy * /mov*" },
+        { "glob": "robocopy * //MIR*" },
+        { "glob": "robocopy * //mir*" },
+        { "glob": "robocopy * //PURGE*" },
+        { "glob": "robocopy * //purge*" },
+        { "glob": "robocopy * //MOV*" },
+        { "glob": "robocopy * //mov*" }
       ]
     },
     {

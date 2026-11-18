@@ -356,6 +356,17 @@ describeEachClient(ALL_CLIENTS, target => {
       policy.ask[0].words = 'push';
       return JSON.stringify(policy);
     }],
+    // an empty argPattern would match every argument of the command
+    ['malformed (an empty argPattern)', text => {
+      const policy = JSON.parse(text);
+      policy.ask[0].argPattern = '';
+      return JSON.stringify(policy);
+    }],
+    ['malformed (argNotLast is no boolean)', text => {
+      const policy = JSON.parse(text);
+      policy.ask[0].argNotLast = 'yes';
+      return JSON.stringify(policy);
+    }],
   ];
   for (const [label, edit] of BROKEN_POLICIES) {
     test(`a ${label} shell-policy.json: every block still runs and every command needs confirmation`, () => {

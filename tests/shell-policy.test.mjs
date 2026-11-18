@@ -47,6 +47,7 @@ function entryProblems(entry) {
     problems.push(`${where}: module needs names and then`);
   }
   if (entry.argPattern !== undefined && !isRegExpText(entry.argPattern)) problems.push(`${where}: argPattern must be a regular expression`);
+  if (entry.argNotLast !== undefined && typeof entry.argNotLast !== 'boolean') problems.push(`${where}: argNotLast must be true or false`);
   if (entry.unless !== undefined && !isStringList(entry.unless)) problems.push(`${where}: unless must list arguments`);
   if (typeof entry.reason !== 'string' || entry.reason === '') problems.push(`${where}: reason missing`);
   for (const [, name] of String(entry.reason).matchAll(PLACEHOLDERS)) {

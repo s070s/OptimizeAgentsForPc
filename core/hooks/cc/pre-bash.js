@@ -45,9 +45,9 @@ function isValidAskEntry(entry) {
     && isOptional(options.shortValueLetters, letters => typeof letters === 'string'));
 }
 
-// An argPattern: a regular expression's text that compiles.
+// An argPattern: a regular expression's text that compiles (an empty one would match every argument).
 function isPattern(value) {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || value === '') return false;
   try {
     new RegExp(value, 'i');
     return true;
@@ -240,8 +240,11 @@ const NPM_EXEC_CALL_FLAGS = new Set(['-c', '--call']);
 // uvx, uv tool run and uv run run the command after their flags; the flags that take a value.
 const UV_RUN_VALUE_FLAGS = ['--from', '--with', '--with-editable', '--with-requirements', '-p', '--python', '--project',
   '--directory', '--package', '--extra', '--group', '--env-file', '--index', '--default-index', '-w'];
+// uv's global flags that take a value (uv --directory x run git push)
+const UV_GLOBAL_VALUE_FLAGS = ['--directory', '--project', '--cache-dir', '--config-file', '--color', '-p', '--python',
+  '--python-preference', '--allow-insecure-host', '--index', '--default-index'];
 // corepack <package manager> runs that package manager
-const COREPACK_TOOLS = new Set(['npm', 'pnpm', 'yarn', 'pnpx', 'yarnpkg']);
+const COREPACK_TOOLS = new Set(['npm', 'npx', 'pnpm', 'yarn', 'pnpx', 'yarnpkg']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
 const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn']);
 const RG_VALUE_FLAGS = new Set(['-e', '-f', '-g', '-t', '-T', '-m', '-M', '-C', '-A', '-B', '-j', '-d', '-r', '-E',
@@ -358,6 +361,10 @@ const READABLE_VARIABLES = new Set(['home', 'userprofile', 'temp', 'tmp', 'tmpdi
   'null', 'pshome', 'psscriptroot', 'homedrive', 'homepath']);
 const DEFAULT_IFS = ' \t\n';
 const DEFAULT_IFS_SPLIT = /[ \t\n]+/;
+// a bash number range ({1..100}, {0..20..5}), its first number kept
+const NUMBER_SEQUENCE = /\{(-?\d+)\.\.-?\d+(?:\.\.-?\d+)?\}/g;
+// IFS= : a pattern that matches nothing
+const NO_SPLIT = /(?!)/;
 // the operators before a statement that still run it whatever came before (a group closing, ;, a new line), and the
 // first operator after one that runs it in a pipe or in the background
 const SURE_RUN_OPERATORS = new Set([';', '\n', ')', '}']);
@@ -1638,21 +1645,26 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
       }
     } else if (word === 'xargs') {
       index = skipFlags(words, index + 1, XARGS_VALUE_FLAGS);
-    } else if (['npx', 'bunx', 'pnpx'].includes(word)) {
-      index = skipFlags(words, index + 1, ['-p', '--package']);
-    } else if ((PACKAGE_EXEC_SUBCOMMANDS.get(commandName(word)) || new Set()).has((words[index + 1] || '').toLowerCase())) {
-      const callIndex = commandName(word) === 'npm' ? words.findIndex(item => NPM_EXEC_CALL_FLAGS.has(item)) : -1;
-      if (callIndex > index) {
-        // npm exec -c 'git push': the value is a command line
-        if (wrapped) Object.assign(wrapped, { text: words[callIndex + 1] || '', dialect: 'posix' });
+    } else if (['npx', 'bunx', 'pnpx'].includes(commandName(word))) {
+      // npx -c 'git push': the value is a command line
+      const callText = commandName(word) === 'npx' ? npmCallText(words, index + 1) : null;
+      if (callText !== null) {
+        if (wrapped) Object.assign(wrapped, { text: callText, dialect: 'posix' });
         return words.length;
       }
-      index = skipFlags(words, index + 2, PACKAGE_EXEC_VALUE_FLAGS);
+      index = skipFlags(words, index + 1, ['-p', '--package']);
+    } else if (packageExecIndex(words, index) >= 0) {
+      const subcommand = packageExecIndex(words, index);
+      const callText = commandName(word) === 'npm' ? npmCallText(words, subcommand + 1) : null;
+      if (callText !== null) {
+        if (wrapped) Object.assign(wrapped, { text: callText, dialect: 'posix' });
+        return words.length;
+      }
+      index = skipFlags(words, subcommand + 1, PACKAGE_EXEC_VALUE_FLAGS);
     } else if (commandName(word) === 'uvx') {
       index = skipFlags(words, index + 1, UV_RUN_VALUE_FLAGS);
-    } else if (commandName(word) === 'uv' && (words[index + 1] === 'run'
-      || (words[index + 1] === 'tool' && words[index + 2] === 'run'))) {
-      index = skipFlags(words, index + (words[index + 1] === 'run' ? 2 : 3), UV_RUN_VALUE_FLAGS);
+    } else if (commandName(word) === 'uv' && uvRunIndex(words, index) >= 0) {
+      index = skipFlags(words, uvRunIndex(words, index) + 1, UV_RUN_VALUE_FLAGS);
     } else if (commandName(word) === 'corepack' && COREPACK_TOOLS.has(commandName(words[index + 1] || ''))) {
       index++;
     } else {
@@ -1667,6 +1679,44 @@ function commandName(word) {
   // PowerShell finds npm.ps1 (and a .com) on the PATH by its bare name; a path to a script is that script
   const bareName = parts.length === 0 ? base.replace(/\.(ps1|com)$/, '') : base;
   return bareName.replace(/\.(exe|cmd|bat)$/, '').replace(/(.)@.*$/, '$1');
+}
+
+// npm --yes exec, pnpm -r exec, yarn workspace web exec, bun --cwd x x: the index of the package manager's exec
+// subcommand after its flags (a PACKAGE_VALUE_FLAGS flag takes the next word) and yarn's workspace <name>; -1 when the
+// subcommand is no exec one.
+function packageExecIndex(words, index) {
+  const name = commandName(words[index] || '');
+  const subcommands = PACKAGE_EXEC_SUBCOMMANDS.get(name);
+  if (!subcommands) return -1;
+  const valueFlags = PACKAGE_VALUE_FLAGS.get(name);
+  let position = index + 1;
+  while (position < words.length) {
+    const word = words[position];
+    if (name === 'yarn' && word === 'workspace') position += 2;
+    else if (word.startsWith('-') && word.length > 1) position += valueFlags.has(word) ? 2 : 1;
+    else break;
+  }
+  return subcommands.has((words[position] || '').toLowerCase()) ? position : -1;
+}
+
+// npm exec -c 'git push', npx --call='git push': the command line of the -c/--call value among the flags from `from`
+// on; null without one.
+function npmCallText(words, from) {
+  for (let position = from; position < words.length; position++) {
+    const word = words[position];
+    if (word === '--' || !word.startsWith('-')) return null;
+    if (NPM_EXEC_CALL_FLAGS.has(word)) return words[position + 1] ?? '';
+    if (word.startsWith('--call=')) return word.slice('--call='.length);
+    if (PACKAGE_EXEC_VALUE_FLAGS.includes(word)) position++;
+  }
+  return null;
+}
+
+// uv --directory x run, uv tool run: the index of run after uv's global flags; -1 when uv runs no command.
+function uvRunIndex(words, index) {
+  let position = skipFlags(words, index + 1, UV_GLOBAL_VALUE_FLAGS);
+  if (words[position] === 'tool') position = skipFlags(words, position + 1, UV_GLOBAL_VALUE_FLAGS);
+  return words[position] === 'run' ? position : -1;
 }
 
 // A PowerShell parameter word (-Arg, -ArgumentList, -File:x) is an unambiguous prefix of `full`.
@@ -1690,7 +1740,8 @@ function startProcessInner(words, index) {
   const positionals = [];
   for (let position = 0; position < rest.length; position++) {
     const word = rest[position];
-    if (word.startsWith('-') && word.length > 1) {
+    // Start-Process pwsh '-c git push': a quoted argument list with spaces is no parameter
+    if (word.startsWith('-') && word.length > 1 && !/\s/.test(word)) {
       const valueParam = START_PROCESS_VALUE_PARAMS.find(param => psParameterPrefix(word, param));
       if (valueParam === '-filepath' && rest[position + 1] !== undefined) filePath = rest[++position];
       else if ((psParameterPrefix(word, '-argumentlist') || psParameterPrefix(word, '-args'))
@@ -2667,10 +2718,18 @@ function isNestedCommandFlag(shell, word) {
 // pwsh/powershell take any unambiguous prefix of -Command (-c, -com, ...) and of -EncodedCommand (-e, -ec, -enc, ...).
 // -Command is followed by the command text; -EncodedCommand by base64 (UTF-16LE) that decodes to it.
 function powershellCommandFlag(word) {
-  const flag = word.toLowerCase();
+  const flag = powershellSwitch(word).toLowerCase();
   if (flag.length >= 2 && '-command'.startsWith(flag)) return 'command';
   if (flag.length >= 2 && '-encodedcommand'.startsWith(flag)) return 'encoded';
   return null;
+}
+
+// powershell /c, pwsh /Command and powershell <en dash>c: powershell.exe and pwsh read a leading / or Unicode dash
+// of an argument as the - of a parameter.
+const POWERSHELL_SWITCH_START = new RegExp(`^(?:/|${POWERSHELL_DASH.source}).`);
+
+function powershellSwitch(word) {
+  return POWERSHELL_SWITCH_START.test(word) ? `-${word.slice(1)}` : word;
 }
 
 // Decodes a -EncodedCommand base64 (UTF-16LE) argument and analyses it as PowerShell.
@@ -2707,7 +2766,8 @@ function analyzeNestedShell(command, words, context, depth) {
     if (nested.glued !== undefined) tokens[0] = { value: nested.glued };
     const texts = wordTextVariants(tokens);
     if (texts === null) stopComputedText(form);
-    texts.forEach(text => analyzeText(text, context, depth + 1, shellDialect(nested.shell)));
+    // the nested shell is a process of its own: what its text sets ends with it
+    texts.forEach(text => withOwnKnownValues(context, () => analyzeText(text, context, depth + 1, shellDialect(nested.shell))));
   }
 }
 
@@ -2760,7 +2820,7 @@ function nestedShellCommand(words, dialect) {
 // its command text; -1 when a -Command, -EncodedCommand, -File or - (standard input) comes first, or none is bare.
 function windowsPowershellCommandIndex(args) {
   for (let index = 0; index < args.length; index++) {
-    const arg = args[index];
+    const arg = powershellSwitch(args[index]);
     if (!arg.startsWith('-')) return index;
     if (arg === '-' || powershellCommandFlag(arg) || psParameterPrefix(arg, WINDOWS_POWERSHELL_FILE_PARAM)) return -1;
     // -ExecutionPolicy:Bypass holds its value
@@ -2987,13 +3047,19 @@ function concatenatedTexts(command, isChecked, context) {
   const link = previous ? command.before : '';
   const current = {
     quoted: (previous ? previous.quoted : '') + link
-      + tokens.map(token => (token.quoted ? `'${token.value}'` : token.value)).join(' '),
+      // (Resolve-Path ~).Path + '\.x' joins the home folder (the lexer's unquoted ~) to the quoted text
+      + tokens.map(token => (token.value === '~' && !token.quoted ? '$HOME' : token.quoted ? `'${token.value}'` : token.value))
+        .join(' '),
     plain: (previous ? previous.plain : '') + link + tokens.map(token => token.value).join(' '),
     plus: Boolean(previous && previous.plus) || tokens.some(token => token.value === '+' || (previous && token.value.endsWith(','))),
   };
   const continues = GROUP_LINKS.has(command.after) && current.quoted.length <= MAX_CONCATENATION;
   context.concatenation = continues ? current : null;
   return current.plus ? [current.quoted, current.plain] : [];
+}
+
+function foreignRootOfCandidate(candidate, directories, options) {
+  return foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options);
 }
 
 function refuseForeign(text) {
@@ -3022,8 +3088,15 @@ function checkForeignRoots(command, words, start, wrapped, context) {
   const options = { dotNamesHidden: context.dialect === 'posix' };
   for (const candidate of candidates) {
     stopWhenOutOfTime();
-    const found = foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options);
-    if (found === foreign.TOO_MANY_ALTERNATIVES) stopTooManyAlternatives();
+    const found = foreignRootOfCandidate(candidate, directories, options);
+    if (found === foreign.TOO_MANY_ALTERNATIVES) {
+      // {1..100}: number ranges make the same names but for their digits, so one of them stands for all
+      const sample = candidate.replace(NUMBER_SEQUENCE, '$1');
+      const sampleFound = sample === candidate ? found : foreignRootOfCandidate(sample, directories, options);
+      if (sampleFound === foreign.TOO_MANY_ALTERNATIVES) stopTooManyAlternatives();
+      if (sampleFound) refuseForeign(candidate);
+      continue;
+    }
     if (found) refuseForeign(candidate);
   }
   for (const concatenated of concatenatedTexts(command, isChecked, context)) {
@@ -3113,8 +3186,14 @@ function literalOutput(body, dialect) {
 // escape the hook does not read (\x70, \165, \c) may change it: echo -e and printf turn them into other characters.
 function producerText(name, args) {
   if (!SHELL_TEXT_PRODUCERS.has(name)) return null;
-  const flags = args.filter(arg => /^-[neE]+$/.test(arg));
-  const text = args.filter(arg => !(arg.startsWith('-') && arg.length > 1)).join(' ');
+  // echo takes only leading -n, -e and -E groups as flags and prints any other word (echo --hard); Write-Output and
+  // Write-Host take -Parameters
+  let flagCount = 0;
+  if (name === 'echo') while (flagCount < args.length && /^-[neE]+$/.test(args[flagCount])) flagCount++;
+  const flags = args.slice(0, flagCount);
+  const printed = name === 'echo' ? args.slice(flagCount)
+    : args.filter(arg => !(arg.startsWith('-') && arg.length > 1));
+  const text = printed.join(' ');
   const interpretsEscapes = name === 'printf' || (name === 'echo' && flags.some(flag => flag.includes('e')));
   if (interpretsEscapes && UNREAD_ESCAPE.test(text)) return null;
   return applyTextEscapes(text);
@@ -3136,7 +3215,8 @@ function resolveWord(token, context, dialect) {
     if (ref.offset < cursor) continue;
     addLiteral(token.value.slice(cursor, ref.offset));
     cursor = ref.offset;
-    const splits = dialect === 'posix' && !ref.quoted && !token.quoted;
+    // only an unquoted expansion splits, also in a word quoted elsewhere ($x"")
+    const splits = dialect === 'posix' && !ref.quoted;
     if (ref.kind === 'substitution') {
       const output = literalOutput(ref.body, dialect);
       const written = token.value.slice(ref.offset, ref.offset + ref.length);
@@ -3162,10 +3242,10 @@ function resolveWord(token, context, dialect) {
   if (splitter === null) unresolved = true;
   const fields = splitter === null ? [value] : wordFields(pieces, splitter, {});
   const loopNames = [...new Set(pieces.filter(piece => piece.loop).map(piece => piece.loop))];
-  if (loopNames.length === 0) return { value, fields, changed, unresolved, variants: null };
+  if (loopNames.length === 0) return { value, fields, splitUnknown: splitter === null, changed, unresolved, variants: null };
   // count the combinations before making them: one per pass of every loop variable
   const combinations = loopNames.reduce((count, name) => count * pieces.find(piece => piece.loop === name).values.length, 1);
-  if (combinations > MAX_LOOP_VALUES || splitter === null) return { value, fields, changed, unresolved: true, variants: null };
+  if (combinations > MAX_LOOP_VALUES || splitter === null) return { value, fields, splitUnknown: splitter === null, changed, unresolved: true, variants: null };
   let passes = [{}];
   loopNames.forEach(name => {
     const values = pieces.find(piece => piece.loop === name).values;
@@ -3173,16 +3253,20 @@ function resolveWord(token, context, dialect) {
   });
   const variantFields = passes.map(pass => wordFields(pieces, splitter, pass));
   // a loop value the shell splits into more words is not followed: the word stays unknown
-  if (variantFields.some(words => words.length !== 1)) return { value, fields, changed, unresolved: true, variants: null };
-  return { value, fields, changed, unresolved, variants: variantFields.map(words => words[0]) };
+  if (variantFields.some(words => words.length !== 1)) return { value, fields, splitUnknown: splitter === null, changed, unresolved: true, variants: null };
+  return { value, fields, splitUnknown: splitter === null, changed, unresolved, variants: variantFields.map(words => words[0]) };
 }
 
-// The characters bash splits unquoted expansions at: bash's default IFS (also when IFS is unset in the line); null
-// when the word has an unquoted expansion and IFS is set to other or computed text.
+// The characters bash splits unquoted expansions at: bash's default IFS (also when IFS is unset in the line), or the
+// characters of an IFS set to literal text (IFS=, splits at commas; IFS= splits nowhere); null when the word has an
+// unquoted expansion and IFS is computed.
 function splitPattern(context, pieces) {
   if (!pieces.some(piece => piece.splits)) return DEFAULT_IFS_SPLIT;
   const ifs = variableValue('IFS', context, 'posix');
-  return ifs.value === DEFAULT_IFS ? DEFAULT_IFS_SPLIT : null;
+  if (ifs.value === undefined) return null;
+  if (ifs.value === DEFAULT_IFS) return DEFAULT_IFS_SPLIT;
+  if (ifs.value === '') return NO_SPLIT;
+  return new RegExp(`[${[...ifs.value].map(char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}]+`);
 }
 
 // The words bash makes of a word's pieces: the text of an unquoted expansion splits at the IFS characters, literal
@@ -3251,14 +3335,16 @@ function expandCommandWords(command, context, dialect) {
     // loop values are followed in one word only; a word the shell splits or brace-expands as well stays unknown
     const variants = values.length === 1 && !tooMany ? resolved.variants : null;
     const unresolved = resolved.unresolved || tooMany || (resolved.variants !== null && values.length > 1);
+    // IFS set to computed text: bash may split the word anywhere
+    const splitUnknown = Boolean(resolved.splitUnknown);
     if (!resolved.changed && values.length === 1 && values[0] === token.value) {
       const marked = unresolved || variants;
-      words.push(marked ? { ...token, unresolved, variants } : token);
+      words.push(marked ? { ...token, unresolved, variants, splitUnknown } : token);
       if (marked) changed = true;
       return;
     }
     changed = true;
-    values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants }));
+    values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants, splitUnknown }));
   });
   // the words as written keep the asks a computed word gets (analyzeCommand): a value the hook reads only adds checks
   return changed ? { ...command, words, writtenWords: command.writtenWords || command.words } : command;
@@ -3298,17 +3384,23 @@ function recordKnownValues(command, context, dialect) {
   // source and . run a file in this shell; declare -n makes a name stand for another variable
   const namesReference = DECLARE_COMMANDS.has(name) && values.some(value => /^-[A-Za-z]*n/.test(value));
   if (name === 'source' || name === '.' || namesReference) context.unknownValues.add('posix');
-  const first = values[0];
+  // do for y in c d; then x=1: the statement after its keywords
+  let keywords = 0;
+  while (keywords < values.length - 1 && STATEMENT_KEYWORDS.has(values[keywords]) && values[keywords] !== 'builtin') keywords++;
+  const statement = words.slice(keywords);
+  const statementValues = values.slice(keywords);
+  const first = statementValues[0];
   let assignments = [];
-  if (values.every(value => ASSIGNMENT.test(value) || /^[A-Za-z_]\w*\+=/.test(value))) assignments = words;
-  else if (DECLARE_COMMANDS.has(first)) assignments = words.slice(1).filter(token => /^[A-Za-z_]\w*\+?=/.test(token.value));
-  else if (VARIABLE_READ_COMMANDS.has(first)) values.slice(1).filter(word => /^[A-Za-z_]\w*$/.test(word)).forEach(word => context.knownValues.set(word, null));
-  else if (first === 'for' && /^[A-Za-z_]\w*$/.test(values[1] || '')) context.knownValues.set(values[1], uncertain ? null : forLoopValues(words));
-  else if (first === 'unset') values.slice(1).forEach(word => context.knownValues.delete(word));
+  if (statementValues.every(value => ASSIGNMENT.test(value) || /^[A-Za-z_]\w*\+=/.test(value))) assignments = statement;
+  else if (DECLARE_COMMANDS.has(first)) assignments = statement.slice(1).filter(token => /^[A-Za-z_]\w*\+?=/.test(token.value));
+  else if (VARIABLE_READ_COMMANDS.has(first)) statementValues.slice(1).filter(word => /^[A-Za-z_]\w*$/.test(word)).forEach(word => context.knownValues.set(word, null));
+  else if (first === 'for' && /^[A-Za-z_]\w*$/.test(statementValues[1] || '')) context.knownValues.set(statementValues[1], uncertain ? null : forLoopValues(statement));
+  else if (first === 'unset') statementValues.slice(1).forEach(word => context.knownValues.delete(word));
   assignments.forEach(token => {
     const [, variable, append, value] = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(token.value);
     const glued = command.after === '$(' && token === words[words.length - 1] && !token.substituted;
-    const computed = append || token.unresolved || glued || uncertain;
+    // after then, do or else the assignment may not run (the variable keeps a value from before the line)
+    const computed = append || token.unresolved || token.variants || glued || uncertain || keywords > 0;
     context.knownValues.set(variable, computed ? null : value);
   });
 }
@@ -3328,7 +3420,8 @@ function ambiguousVariables(raw) {
     count(`ps:${match[1].toLowerCase()}`);
   }
   for (const match of raw.matchAll(/\bforeach\s*\(\s*\$([A-Za-z_]\w*)/gi)) ambiguous.add(`ps:${match[1].toLowerCase()}`);
-  for (const match of raw.matchAll(/\bprintf\s+(?:\S+\s+)*?-v\s*([A-Za-z_]\w*)/g)) ambiguous.add(match[1]);
+  // a few flags may come before -v (bounded, so a long line stays a linear scan)
+  for (const match of raw.matchAll(/\bprintf\s+(?:\S+\s+){0,4}?-v\s*([A-Za-z_]\w*)/g)) ambiguous.add(match[1]);
   for (const match of raw.matchAll(/\bgetopts\s+\S+\s+([A-Za-z_]\w*)/g)) ambiguous.add(match[1]);
   for (const match of raw.matchAll(/\b(?:read|mapfile|readarray)\b([^;&|\n)]*)/g)) {
     match[1].split(/\s+/).filter(word => /^[A-Za-z_]\w*$/.test(word)).forEach(word => ambiguous.add(word));
@@ -3398,14 +3491,13 @@ function writtenWordsReason(command, callsName, context) {
 // command (`after`) is a computed argument too.
 function computedArgReason(name, args, after) {
   const askEntries = askEntriesByCommand();
-  const entries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.argRegExp);
+  // cp $x y (argNotLast) overwrites y with whatever $x is, /dev/null or not: an unknown source adds nothing to ask
+  const entries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.argRegExp && !entry.argNotLast);
   if (entries.length === 0) return null;
   const allArgs = GROUP_OPENERS.has(after) ? [...args, '$(...)'] : args;
   const parsed = policyWords(name, allArgs);
-  const entry = entries.find(candidate => {
-    const patternArgs = candidate.argNotLast ? parsed.options.slice(0, -1) : parsed.options;
-    return patternArgs.some(isComputedWord) && matchesPolicyEntry({ ...candidate, argRegExp: null }, allArgs, parsed);
-  });
+  const entry = entries.find(candidate => parsed.options.some(isComputedWord)
+    && matchesPolicyEntry({ ...candidate, argRegExp: null }, allArgs, parsed));
   if (!entry) return null;
   const shown = allArgs.slice(0, allArgs.findIndex(isComputedWord) + 1).map(word => (word.startsWith('@(') ? '@(...)' : word));
   return `${name} ${shown.join(' ')} (a computed word; the command may need confirmation)`;
@@ -3431,7 +3523,7 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
   const dotNetRun = context.dialect === 'powershell' ? dotNetRunText(command, context) : null;
   if (dotNetRun && dotNetRun.computed) stopComputedText(dotNetRun.form);
-  if (dotNetRun) analyzeText(dotNetRun.text, context, depth + 1, 'powershell');
+  if (dotNetRun) withOwnKnownValues(context, () => analyzeText(dotNetRun.text, context, depth + 1, 'powershell'));
   if (start < words.length) {
     const name = commandName(words[start]);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
@@ -3456,6 +3548,10 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     if (!context.confirmation) context.confirmation = computedArgReason(name, policyArgs, command.after);
     // a value the hook reads for a variable or a $( ) only adds checks: the words as written keep their asks
     if (!context.confirmation && command.writtenWords) context.confirmation = writtenWordsReason(command, callsName, context);
+    // IFS=$y; $x: the command name may split into any command and its words
+    if (!context.confirmation && callsName && command.words[start].splitUnknown) {
+      context.confirmation = `${words[start]} (split at an IFS the hook cannot read; the command may need confirmation)`;
+    }
     if (!context.confirmation && context.dialect === 'powershell') context.confirmation = aliasReason(name, args);
     if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
     // TEMP=x TMP=y before bash -c, eval or heavy.mjs -- "<text>" also hold for the commands in that text
@@ -3464,9 +3560,11 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     // eval runs its arguments, and the output of any $( ) in them: heredocs there are scripts too. Text it gets from
     // a variable or a command ($x, "$(cmd)", $(cmd)) is unknown to the hook.
     if (name === 'eval') {
-      const groupAfter = command.after === '$(' && !command.afterResolved;
-      if (command.words.slice(start + 1).some(token => token.unresolved) || groupAfter) stopComputedText('eval');
-      const texts = wordTextVariants(command.words.slice(start + 1));
+      // eval "$(ssh-agent -s)", eval $(opam env): the shell set-up a tool prints
+      const textTokens = command.words.slice(start + 1).filter(token => !isEnvSetupWord(token));
+      const groupAfter = command.after === '$(' && !command.afterResolved && !command.afterEnvSetup;
+      if (textTokens.some(token => token.unresolved) || groupAfter) stopComputedText('eval');
+      const texts = wordTextVariants(textTokens);
       if (texts === null) stopComputedText('eval');
       texts.forEach(text => analyzeText(text, context, depth + 1, 'posix', true));
     }
@@ -3477,14 +3575,21 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
       analyzeText(textTokens.map(token => hereStringBody(token.value)).join(' '), context, depth + 1, 'powershell');
     }
   }
-  if (wrapped.text !== null) analyzeText(wrapped.text, context, depth + 1, wrapped.dialect);
-  analyzeHeredocBodies(command, runsAsScript, context, depth);
+  if (wrapped.text !== null) withOwnKnownValues(context, () => analyzeText(wrapped.text, context, depth + 1, wrapped.dialect));
+  withOwnKnownValues(context, () => analyzeHeredocBodies(command, runsAsScript, context, depth));
   // an ask or function definition found through the copy (do bash -c 'git push', TEMP=x bash -c ...) holds for the
   // whole command line
   if (context !== lineContext) {
     lineContext.confirmation = lineContext.confirmation || context.confirmation;
     lineContext.definesFunction = lineContext.definesFunction || context.definesFunction;
   }
+}
+
+// A word that is one $( ) printing shell set-up ("$(ssh-agent -s)", "$(mise activate bash)").
+function isEnvSetupWord(token) {
+  const refs = token.refs || [];
+  if (refs.length !== 1 || refs[0].kind !== 'substitution') return false;
+  return refs[0].offset === 0 && refs[0].length === token.value.length && ENV_SETUP_BODY.test(refs[0].body.trim());
 }
 
 // -C, -Co, ..., -Command: the parameter of Invoke-Expression that holds the text
