@@ -284,6 +284,11 @@ const TASKKILL_FILTER_FLAGS = new Set(['/fi', '//fi', '-fi']);
 const TASKKILL_PID_FILTER = /^pid\s+eq\s+\d+$/i;
 // bash kill: -s and -n take the signal
 const KILL_VALUE_FLAGS = new Set(['-s', '-n']);
+const BARE_REPO_ENTRIES = ['HEAD', 'objects', 'refs'];
+// Folders that hold global config or programs: a shell write outside temp never goes there (isProtectedFolder).
+const PROTECTED_FOLDER_VARIABLES = ['APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'SystemRoot'];
+// Stop-Process switches: they take no value, so the word after one is a target.
+const POWERSHELL_STOP_SWITCHES = ['-force', '-passthru', '-whatif', '-confirm', '-verbose', '-debug'];
 // a PID, a comma list of PIDs, a variable ($pid, $process.Id) or a bash job spec (%1)
 const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 // Only numeric PIDs (a comma list included): a kill whose targets are all numbers is a literal, safe kill.
@@ -364,7 +369,7 @@ const ANYWHERE_RULES = [
   { pattern: /\bdotnet\s+watch\b/i, rule: 'watch mode never ends', use: 'run once' },
   { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
   // following a log polls it until the call's timeout: one bounded read, or the run's own completion notice
-  { pattern: /\btail\b[^\n;|&]*\s(?:-[a-zA-Z]*[fF]|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
+  { pattern: /\btail\b[^\n;|&]*\s(?:-[a-eg-zA-EG-Z]*[fF](?![\w-])|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
     rule: 'following a log never ends and polls until the timeout', use: 'tail -n 20 <log> once, or wait for the run\'s completion notice' },
 ];
 
@@ -372,9 +377,13 @@ const ANYWHERE_RULES = [
 // its caller when the text it waits for never comes (a run that never started, a deleted log). Checked on the raw
 // command, so a loop inside bash -c '…' or a Start-Job { } block counts too. Each loop is judged by its own text and
 // the statements that enclose it, found in single passes (a long command must not cost the hook its time budget).
-// A for/foreach over a list (group 1) ends by itself: only a foreground one is refused (it polls all the same).
-const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?|\b(for(?:each)?)\b/gi;
+// A for/foreach/ForEach-Object/% { } over a list (group 1 or 2) ends by itself: only a foreground one is refused (it
+// polls all the same).
+const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?|\b(for(?:each(?:-object)?)?)\b|(?<![\w$%])(%)(?=\s*\{)/gi;
 const WAIT_WORD = /\b(?:start-)?sleep\b|\bping(?:\.exe)?\s+-n\b|\bwait-event\b|\btimeout(?:\.exe)?\s+\/t\b/i;
+// Where a statement starts: a wait word there is a wait (rg -c sleep "$f" in a loop only names the word).
+const STATEMENT_START = String.raw`(?:^|[;&|\n({]|\b(?:do|then|else))\s*(?:(?:command|builtin|env|exec)\s+)?`;
+const WAIT_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\b|ping(?:\\.exe)?\\s+-n\\b|wait-event\\b|timeout(?:\\.exe)?\\s+\\/t\\b)`, 'i');
 // do and done as keywords start a statement (a path such as /tmp/x/done is no loop end)
 const POSIX_LOOP_KEYWORD = /(?:^|[;&|\n])\s*(do|done)\b/gi;
 const POWERSHELL_CONDITION_OPENER = /^\s*\(/;
@@ -383,11 +392,15 @@ const POWERSHELL_TAIL_CONDITION = /^\s*(?:while|until)\s*\(/i;
 const POWERSHELL_TAIL_SPAN = 64;
 const MAX_WAIT_LOOPS = 64;
 const FOREGROUND_WAIT_RULE = 'a sleep-based wait loop or long sleep polls instead of waiting for the job';
-const FOREGROUND_WAIT_USE = 'run the job itself in the background and wait for its completion notice (or in the foreground with a timeout); read its log with one bounded command such as tail -n 20';
-// A lone sleep longer than this, outside the background, is a wait too (sleep 119; tail log).
+const FOREGROUND_WAIT_USE = 'wait for the job itself (background mode and its completion notice where this client has one, else the foreground with a timeout); read its log once with a bounded command such as tail -n 20; wait for a server with one curl --retry 30 --retry-delay 2 --retry-connrefused';
+// Sleeps adding up to more than this, outside the background, are a wait too (sleep 119; tail log).
 const MAX_FOREGROUND_SLEEP_SECONDS = 30;
-const SLEEP_STATEMENT = /(?:^|[;&|\n({]|\b(?:do|then|else))\s*(?:start-)?sleep\s+(?:-s(?:econds)?\s+)?(\d+(?:\.\d+)?)([smhd]?)(?![\w.])/gi;
+// sleep 90, Start-Sleep -Seconds 90, Start-Sleep -Milliseconds 90000 (group 1 = the parameter), timeout /t 90 (group 4),
+// ping -n 91 (group 5, one second per echo after the first).
+const SLEEP_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\s+(?:-(s(?:econds)?|m(?:illiseconds)?)\\s+)?(\\d+(?:\\.\\d+)?)([smhd]?)(?![\\w.])`
+  + `|timeout(?:\\.exe)?\\s+\\/t\\s+(\\d+)|ping(?:\\.exe)?\\s+-n\\s+(\\d+))`, 'gi');
 const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
+const MILLISECONDS_PER_SECOND = 1000;
 // Detached: a job or process start in a statement that encloses the loop, or a lone & ending the loop's statement.
 const DETACH_WORD = /\b(?:nohup|setsid|start-job|start-threadjob|start-process)\b/i;
 // sticky: tried at one position of the text, without copying it
@@ -607,7 +620,7 @@ function waitLoopStarts(command) {
   WAIT_LOOP_START.lastIndex = 0;
   for (let match = WAIT_LOOP_START.exec(command); match && starts.length < MAX_WAIT_LOOPS; match = WAIT_LOOP_START.exec(command)) {
     starts.push({ index: match.index, matchEnd: match.index + match[0].length, opensBlock: /^do/i.test(match[0]),
-      finite: match[1] !== undefined });
+      finite: match[1] !== undefined || match[2] !== undefined });
   }
   return starts;
 }
@@ -621,7 +634,7 @@ function checkWaitLoop(command, runsInBackground) {
   for (const start of starts) {
     const end = waitLoopEnd(command, start, closers);
     const loopText = end === -1 ? '' : command.slice(start.index, end);
-    if (!WAIT_WORD.test(loopText)) continue;
+    if (!WAIT_STATEMENT.test(loopText)) continue;
     const found = enclosing.get(start.index);
     if (!found) continue;
     const { statements, closers: outer } = found;
@@ -636,14 +649,21 @@ function checkWaitLoop(command, runsInBackground) {
   }
 }
 
-// sleep 119; tail log: a lone long sleep in the foreground waits for a job the way a loop does.
+// The seconds one SLEEP_STATEMENT match waits.
+function sleepSeconds(match) {
+  const [, parameter, amount, unit, timeoutSeconds, pingCount] = match;
+  if (timeoutSeconds !== undefined) return Number(timeoutSeconds);
+  if (pingCount !== undefined) return Math.max(Number(pingCount) - 1, 0);
+  if (parameter && parameter.toLowerCase().startsWith('m')) return Number(amount) / MILLISECONDS_PER_SECOND;
+  return Number(amount) * SLEEP_UNIT_SECONDS[unit.toLowerCase()];
+}
+
+// sleep 119; tail log: long sleeps in the foreground (sleep 25 && sleep 25 adds up) wait for a job the way a loop does.
 function checkLongSleep(command, runsInBackground) {
   if (runsInBackground) return;
-  SLEEP_STATEMENT.lastIndex = 0;
-  for (const match of command.matchAll(SLEEP_STATEMENT)) {
-    const seconds = Number(match[1]) * SLEEP_UNIT_SECONDS[match[2].toLowerCase()];
-    if (seconds > MAX_FOREGROUND_SLEEP_SECONDS) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
-  }
+  let total = 0;
+  for (const match of command.matchAll(SLEEP_STATEMENT)) total += sleepSeconds(match);
+  if (total > MAX_FOREGROUND_SLEEP_SECONDS) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
 }
 
 // Set while the value of a git alias is checked, so that a block names the alias as its cause.
@@ -1587,13 +1607,34 @@ function isFreeWorkFolderTarget(target, cwd) {
   if (/[$%`*?{}]/.test(windowsTarget) || windowsTarget.startsWith('/')) return false;
   const isAbsolute = /^[a-z]:\//i.test(windowsTarget);
   if (!isAbsolute && !cwd) return false;
-  const full = path.resolve(isAbsolute ? windowsTarget : path.join(cwd, windowsTarget));
+  // resolved, so an 8.3 short name (CLAUDE~1) or a junction is judged by the folder it leads to
+  const full = foreign.canonical(path.resolve(isAbsolute ? windowsTarget : path.join(cwd, windowsTarget)));
   const directory = path.dirname(full);
-  if (!fs.existsSync(directory) || foreign.isOwnClientPath(full)) return false;
+  if (!fs.existsSync(directory) || foreign.isOwnClientPath(full) || isProtectedFolder(directory)) return false;
   for (let folder = directory; ; folder = path.dirname(folder)) {
-    if (fs.existsSync(path.join(folder, '.git'))) return false;
+    if (isRepoFolder(folder)) return false;
     if (path.dirname(folder) === folder) return true;
   }
+}
+
+// A work tree (.git folder or file) or a bare repo (HEAD, objects and refs).
+function isRepoFolder(folder) {
+  if (fs.existsSync(path.join(folder, '.git'))) return true;
+  return BARE_REPO_ENTRIES.every(entry => fs.existsSync(path.join(folder, entry)));
+}
+
+// The home folder and every folder above it, a dot-folder of home (.ssh, .config, ~/.bashrc sits in home itself),
+// and the app-data, program and Windows folders: global config, never a work folder.
+function isProtectedFolder(directory) {
+  const home = foreign.canonical(os.homedir());
+  if (foreign.isWithin(home, directory)) return true;
+  const fromHome = path.relative(home, directory);
+  const insideHome = fromHome !== '' && !fromHome.startsWith('..') && !path.isAbsolute(fromHome);
+  if (insideHome && fromHome.split(/[\\/]/)[0].startsWith('.')) return true;
+  // the Windows temp folder sits in LOCALAPPDATA and holds every program's scratch, no config
+  const windowsTemp = process.env.LOCALAPPDATA && foreign.canonical(path.join(process.env.LOCALAPPDATA, 'Temp'));
+  if (windowsTemp && foreign.isWithin(directory, windowsTemp)) return false;
+  return PROTECTED_FOLDER_VARIABLES.some(name => process.env[name] && foreign.isWithin(directory, foreign.canonical(process.env[name])));
 }
 
 // Both readings must be safe: a backslash is a path separator for Windows tools and an escape for bash,
@@ -1924,11 +1965,20 @@ function namesProcessParameter(word) {
     || (parameter.length >= 3 && '-processname'.startsWith(parameter));
 }
 
-// True for a separate PowerShell parameter (-Id 5, -InputObject $p) whose value is no process name.
+// True for a PowerShell parameter that takes the next word as its value: every Stop-Process parameter but its
+// switches (-Force, -PassThru, -WhatIf, -Confirm, -Verbose, -Debug, or any prefix of one) and a glued -Name:value.
+// -ErrorAction SilentlyContinue and -InputObject $p skip their value; an ambiguous prefix (-W) counts as a switch, so
+// the word after it stays a target.
 function takesProcessValue(word) {
   const parameter = word.toLowerCase();
-  return (parameter.length >= 3 && '-id'.startsWith(parameter))
-    || (parameter.length >= 3 && '-inputobject'.startsWith(parameter));
+  if (parameter.includes(':')) return false;
+  return !POWERSHELL_STOP_SWITCHES.some(name => parameter.length >= 2 && name.startsWith(parameter));
+}
+
+// The PIDs one PowerShell word holds: a list such as 1,2 or @(1, 2) is split, and its commas and brackets are no
+// targets (-Id 1 , 2 gives the words 1 , 2).
+function powershellIdParts(word) {
+  return word.replace(/^@?\(/, '').replace(/\)$/, '').split(',').map(part => part.trim()).filter(Boolean);
 }
 
 // Arguments that name the processes to stop: the words left after the flags and their values.
@@ -1948,7 +1998,7 @@ function stopTargets(args, powershell) {
     const takesValue = powershell ? takesProcessValue(arg) : KILL_VALUE_FLAGS.has(arg);
     if (takesValue) index++;
   }
-  return targets;
+  return powershell ? targets.flatMap(powershellIdParts) : targets;
 }
 
 // taskkill /IM <name>, or /FI with any filter but "PID eq <n>".

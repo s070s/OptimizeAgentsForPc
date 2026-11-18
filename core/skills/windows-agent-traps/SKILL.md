@@ -41,7 +41,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 | `robocopy` exit 1-7 | success codes; only >= 8 is failure |
 | `git add a b c` with one path that does not exist | stages NOTHING; check `git status` after every add |
 | `cmd | tail; echo $?`, `a && b &` | status of `tail`; the whole chain backgrounded untracked: capture `rc=$?` directly, background one command |
-| A long job started with `&` or `nohup` | nobody is told when it ends and it may outlive the session: use the shell tool's own background mode ({{agents:background-mode}}) and wait for its completion notice |
+| A long job started with `&` or `nohup` | nobody is told when it ends and it may outlive the session: {{agents:background-mode}} |
 | `bash script.sh \| head -1` where the script keeps writing and calls native tools: `echo: write error` after `head` exits, then the call hung until its timeout (twice, 2026-10-25) | redirect to a file under `<temp>` and `head` the file; run scripts that call native tools with `< /dev/null` |
 | A loop that spawns one process per file (`wc` over a repo) | slow process start on Windows: timed out at 2 min; use one Python (or PowerShell `[IO.File]::ReadAllText`) pass |
 

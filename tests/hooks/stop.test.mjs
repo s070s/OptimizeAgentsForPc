@@ -233,8 +233,11 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('every background task finished plus uncommitted changes -> 2', { skip: backgroundSkip }, () => {
     const repo = dirtyRepo('bg-finished');
-    const transcript = writeEntries('bg-finished', [userText, shellLaunch('bq3'), agentLaunch('a4d5'), waitText,
-      taskNotice('bq3'), taskNotice('a4d5'), assistantText('Both finished; the work is done.')]);
+    // a task stopped with TaskStop gets no completion notice, only the stop's own tool result
+    const stopResult = id => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 's1',
+      content: `{"message":"Successfully stopped task: ${id} (npm test)","task_id":"${id}"}` }] } });
+    const transcript = writeEntries('bg-finished', [userText, shellLaunch('bq3'), agentLaunch('a4d5'), shellLaunch('bq4'), waitText,
+      taskNotice('bq3'), taskNotice('a4d5'), stopResult('bq4'), assistantText('All finished; the work is done.')]);
     const result = runStop({ cwd: repo, session_id: 'bg-finished', transcript_path: transcript });
     assert.equal(result.status, 2, 'finished tasks must not disable the checks');
     assert.match(result.stderr, /uncommitted changes/);

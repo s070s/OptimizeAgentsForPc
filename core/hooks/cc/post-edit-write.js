@@ -121,24 +121,48 @@ function wipSizeNote(filePath) {
 }
 
 // A file the repo does not track yet, written with LF only, in a folder whose tracked files are committed with CRLF:
-// the Write tool's LF would make it the odd one out, so it gets CRLF like its neighbours. Tracked files keep theirs.
+// the Write tool's LF would make it the odd one out, so it gets CRLF like its neighbours of the same extension.
+// Tracked files keep theirs; a shell script never gets CRLF (bash fails on \r). Bytes, not text: a file that is no
+// UTF-8 keeps every byte.
 const EOL_NEIGHBOURS_CHECKED = 20;
+const LF_ONLY_EXTENSIONS = new Set(['.sh', '.bash', '.zsh']);
+const BYTE = { lf: 0x0a, cr: 0x0d, nul: 0x00 };
+
+function isShellScript(filePath, bytes) {
+  return LF_ONLY_EXTENSIONS.has(path.extname(filePath).toLowerCase()) || bytes.subarray(0, 2).toString('latin1') === '#!';
+}
+
+// The bytes with every LF turned into CRLF.
+function withCrlf(bytes) {
+  const lineCount = bytes.reduce((count, byte) => count + (byte === BYTE.lf ? 1 : 0), 0);
+  const converted = Buffer.alloc(bytes.length + lineCount);
+  let offset = 0;
+  for (const byte of bytes) {
+    if (byte === BYTE.lf) converted[offset++] = BYTE.cr;
+    converted[offset++] = byte;
+  }
+  return converted;
+}
 
 function matchNeighbourLineEndings(root, filePath) {
   const folder = path.dirname(filePath);
+  const extension = path.extname(filePath).toLowerCase();
   if (lib.run('git', ['-C', folder, 'ls-files', '--error-unmatch', '--', path.basename(filePath)]).status === 0) return null;
   const listing = lib.run('git', ['-C', folder, 'ls-files', '--eol', '--', '.']);
   if (listing.status !== 0) return null;
-  const sameFolder = listing.stdout.split(/\r?\n/).filter(line => line.trim() !== '' && !line.split('\t').pop().includes('/'));
-  const indexEndings = sameFolder.slice(0, EOL_NEIGHBOURS_CHECKED).map(line => (/^i\/(\S+)/.exec(line) || [])[1]).filter(Boolean);
+  const sameKind = listing.stdout.split(/\r?\n/).filter(line => {
+    const name = line.split('\t').pop();
+    return line.trim() !== '' && !name.includes('/') && path.extname(name).toLowerCase() === extension;
+  });
+  const indexEndings = sameKind.slice(0, EOL_NEIGHBOURS_CHECKED).map(line => (/^i\/(\S+)/.exec(line) || [])[1]).filter(Boolean);
   const crlf = indexEndings.filter(ending => ending === 'crlf').length;
   if (indexEndings.length === 0 || crlf * 2 <= indexEndings.length) return null;
   // an eol or text attribute (.gitattributes) already decides how git stores the file
   const attributes = lib.run('git', ['-C', folder, 'check-attr', 'eol', 'text', '--', path.basename(filePath)]);
   if (attributes.status !== 0 || /: (?:eol|text): (?!unspecified)/.test(attributes.stdout)) return null;
-  const text = fs.readFileSync(filePath, 'utf8');
-  if (text.includes('\r') || text.includes('\0') || !text.includes('\n')) return null;
-  fs.writeFileSync(filePath, text.replace(/\n/g, '\r\n'));
+  const bytes = fs.readFileSync(filePath);
+  if (bytes.includes(BYTE.cr) || bytes.includes(BYTE.nul) || !bytes.includes(BYTE.lf) || isShellScript(filePath, bytes)) return null;
+  fs.writeFileSync(filePath, withCrlf(bytes));
   return `${path.relative(root, filePath)}: line endings set to CRLF like the tracked files of its folder`;
 }
 

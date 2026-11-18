@@ -113,6 +113,18 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.writeFileSync(fresh, 'x\ny\n');
     runHook(fresh, repo);
     assert.equal(fs.readFileSync(fresh, 'utf8'), 'x\r\ny\r\n');
+    // a byte that is no UTF-8 (Windows-1252 é) stays as it is
+    const latin = path.join(repo, 'docs', 'latin.md');
+    fs.writeFileSync(latin, Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+    runHook(latin, repo);
+    assert.deepEqual([...fs.readFileSync(latin)], [0x63, 0x61, 0x66, 0xe9, 0x0d, 0x0a]);
+    // a shell script, a #! file and a file of another extension than the CRLF neighbours keep LF
+    for (const [name, text] of [['build.sh', 'echo x\n'], ['run.md', '#!/usr/bin/env node\nx\n'], ['notes.txt', 'x\n']]) {
+      const file = path.join(repo, 'docs', name);
+      fs.writeFileSync(file, text);
+      runHook(file, repo);
+      assert.equal(fs.readFileSync(file, 'utf8'), text, name);
+    }
     // a tracked file keeps what it has
     fs.writeFileSync(path.join(repo, 'docs', 'a.md'), 'lf\n');
     runHook(path.join(repo, 'docs', 'a.md'), repo);

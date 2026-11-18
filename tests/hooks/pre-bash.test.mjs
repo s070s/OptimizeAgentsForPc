@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
@@ -177,6 +178,17 @@ describeEachClient(BASH_CLIENTS, target => {
     checkResult(runHook('echo x > f.txt', { cwd: `${repo}/src` }), 2, 'shell writes to');
     checkResult(runHook(`echo x > "${work}/missing/out.txt"`), 2, 'shell writes to');
     checkResult(runHook(`echo x > "${work}/$NAME.txt"`), 2, 'shell writes to');
+    // a bare repo, a junction that leads into a repo, the home folder itself and the app-data folder
+    const bare = path.join(scratch, 'bare.git');
+    for (const entry of ['objects', 'refs']) fs.mkdirSync(path.join(bare, entry), { recursive: true });
+    fs.writeFileSync(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
+    checkResult(runHook(`echo x > "${bare.replace(/\\/g, '/')}/hooks-probe"`), 2, 'shell writes to');
+    if (process.platform === 'win32') {
+      fs.symlinkSync(repo, path.join(work, 'link'), 'junction');
+      checkResult(runHook(`echo x > "${work}/link/src/f.txt"`), 2, 'shell writes to');
+    }
+    checkResult(runHook(`echo x > "${os.homedir().replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
+    if (process.env.APPDATA) checkResult(runHook(`echo x > "${process.env.APPDATA.replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
   });
 
   // A duplicate adds run time and no coverage, and hides which of two copies a later edit was meant for.

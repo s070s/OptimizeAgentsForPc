@@ -254,7 +254,8 @@ function ownFolders() {
 // folders), or lies below one: places only the client's own tools and installer change.
 function isOwnClientPath(absolute) {
   const owned = [ownConfigDir(), ...client.ownedPaths.flatMap(entry => resolveEntry(entry).absolutes)].filter(Boolean);
-  return owned.some(folder => isWithin(absolute, folder));
+  const resolved = canonical(absolute);
+  return owned.some(folder => isWithin(absolute, folder) || isWithin(resolved, canonical(folder)));
 }
 
 // The existing part of an absolute path resolved (8.3 short names expanded, junctions and links followed), the rest
@@ -587,4 +588,4 @@ function ownCopyHint() {
 }
 
 module.exports = { braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, isOwnClientPath, mayLeadToForeign, ownCopyHint };
+  foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, ownCopyHint };

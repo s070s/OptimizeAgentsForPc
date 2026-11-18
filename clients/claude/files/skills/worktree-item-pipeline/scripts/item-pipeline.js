@@ -1,6 +1,6 @@
 export const meta = {
   name: 'item-pipeline',
-  description: 'Implement items in isolated worktrees, review adversarially (max 3 rounds), then rebase, test and merge each into main under a lock',
+  description: 'Implement items in isolated worktrees, review adversarially (one review, one re-review after a rejection), then rebase, test and merge each into main under a lock',
   phases: [
     { title: 'Implement', detail: 'one worktree per item, verify the claim, red test first' },
     { title: 'Review', detail: 'fresh adversarial reviewer re-runs the tests' },
@@ -86,13 +86,15 @@ const INTEG = {
 
 const implPrompt = it => `${RULES}\n\n${PARTEXT}\n\nYOU ARE IN AN ISOLATED GIT WORKTREE created from main. First: report 'git rev-parse --abbrev-ref HEAD' and 'pwd'; run 'git merge --ff-only main' (worktrees can start from a STALE commit) and verify HEAD == main; then: ${A.BOOTSTRAP}.\n\nITEM ${it.id}: ${it.title}\n${it.notes || ''}\n\nMETHOD: read the spec, verify it against current code, write the regression test FIRST and record its red run, fix at the root, run it green in every mode, run every test that references what you changed, commit atomically, update docs the spec names. Before returning, map every spec line and acceptance criterion to evidence (test, command and result, or file:line) in the evidence field; verify each claim that has none or list it in not_verified. Return the structured report.`
 
-// Round 1 reads the whole diff and reports every problem at once; later rounds judge only the earlier problems and the
+// One review per item, and one re-review after its fix round (a rejection always holds a blocker or major).
+const MAX_REVIEW_ROUNDS = 2
+// Round 1 reads the whole diff and reports every problem at once; the re-review judges only the earlier problems and the
 // fix diff, so a re-review cannot open a new loop on code the fix did not touch (loops of 5 and 6 rounds, 2026-11-15).
 const reviewScope = (impl, previous) => previous
   ? `This is a RE-REVIEW. Judge only (a) whether each earlier problem below is fixed and (b) whether the fix diff adds a defect: 'git -C ${impl.worktree_path} diff <R>..HEAD', where <R> is the newest of the already reviewed commits ${previous.reviewedShas.join(' ') || 'main'} (find it with 'git log --format=%H main..HEAD'). A problem in code the fix did not touch is a late problem: list it, but it blocks approval only as a blocker. Earlier problems:\n${JSON.stringify(previous.review.problems, null, 1)}\n`
   : `Read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec in full before reporting, and report every problem at once: a problem held back to a later round costs a whole round. `
 
-const reviewPrompt = (it, impl, round, previous) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}. ${reviewScope(impl, previous)}Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). RE-RUN the key tests yourself through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' (a pass the implementer already got on this commit is reprinted, not rerun). Approve unless a blocker or major problem remains; minor problems alone are an approval with the minors listed (the integrator fixes them).\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
+const reviewPrompt = (it, impl, round, previous) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}. ${reviewScope(impl, previous)}Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). Run only the tests the implementer did not pass on this commit, through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' (a pass of the same commit is reprinted, not rerun). Approve unless a blocker or major problem remains; minor problems alone are an approval with the minors listed (the integrator fixes them).\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
 
 const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every problem of every severity in this one round, at the root, red-then-green for missed defects, add NEW commits (no history rewrite), then rerun the item's tests in every mode on the committed tree through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' so the reviewer reuses that pass. Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
 
@@ -137,11 +139,11 @@ const results = await pipeline(
     if (impl.status !== 'done') return { item: it, status: impl.status, impl }
     if (impl.preapproved) return { item: it, status: 'approved', impl, rounds: 0 }
     let cur = impl, rev = null, previous = null
-    for (let round = 1; round <= 3; round++) {
+    for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
       rev = await agent(reviewPrompt(it, cur, round, previous),{ phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, ...MODELS.review })
       if (!rev) break
       if (rev.approve) return { item: it, status: 'approved', impl: cur, review: rev, rounds: round }
-      if (round === 3) break
+      if (round === MAX_REVIEW_ROUNDS) break
       const fixed = await agent(fixPrompt(it, cur, rev), { phase: 'Fix', label: `fix:${it.id}:r${round}`, schema: IMPL, ...MODELS.implement, ...withAgent(it) })
       if (!fixed) break
       // the re-review reads only what this fix added on top of the reviewed head
