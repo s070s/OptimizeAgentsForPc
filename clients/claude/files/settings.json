@@ -141,6 +141,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "^mcp__",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/pre-read.js\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PermissionRequest": [
