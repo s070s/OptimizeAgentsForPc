@@ -319,6 +319,21 @@ test('the shell tool\'s dialect comes from the shell of the config files, the pr
   assert.deepEqual(core.parseJsonc('{ "a": "q\\" ,}" }'), { a: 'q" ,}' });
 });
 
+// A trailing comma that a comment followed was kept, JSON.parse threw and the file was skipped: the shell dialect came
+// from the config dir's Git Bash, and Start-Process git stash ran unchecked.
+test('parseJsonc drops a trailing comma that a comment follows; such a project file sets the shell dialect', async () => {
+  const shell = 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
+  assert.deepEqual(core.parseJsonc(`{ "shell": "${shell}", // my shell\n}`), { shell });
+  assert.deepEqual(core.parseJsonc('[1, /* x */ ]'), [1]);
+  assert.deepEqual(core.parseJsonc('{ "a": "x, }", /* c, ] */ "b": [2, // two\n ], }'), { a: 'x, }', b: [2] });
+  const commentedProject = path.join(testDir, 'commented-comma-project');
+  fs.mkdirSync(commentedProject, { recursive: true });
+  fs.writeFileSync(path.join(commentedProject, 'opencode.jsonc'), `{ "shell": "${shell}", // my shell\n}\n`);
+  assert.equal(core.configuredShell(configDir, commentedProject), shell);
+  const guards = await newGuards({ directory: commentedProject });
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'Start-Process git stash' }), /hook pre-bash: /);
+});
+
 test('the permission hook leaves other calls alone, keeps a denial, and forgets an ask once it is used', async () => {
   const guards = await newGuards();
   const call = await beforeCall(guards, 'shell', { command: 'git push' });

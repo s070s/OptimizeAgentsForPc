@@ -306,9 +306,14 @@ export function readShellEnv(configDir) {
   }
 }
 
-// A JSON or JSONC text as data: comments and trailing commas outside strings are dropped first.
+// A JSON or JSONC text as data: comments outside strings are dropped first, then trailing commas (in two passes, so a
+// comma that only a comment separates from its } or ] goes too).
 export function parseJsonc(text) {
-  const source = String(text).replace(/^﻿/, '');
+  return JSON.parse(withoutTrailingCommas(withoutComments(String(text).replace(/^﻿/, ''))));
+}
+
+// The text with its // and /* */ comments outside strings dropped (a block comment becomes a space).
+function withoutComments(source) {
   let plain = '';
   let index = 0;
   while (index < source.length) {
@@ -324,14 +329,30 @@ export function parseJsonc(text) {
       const end = source.indexOf('*/', index + 2);
       index = end === -1 ? source.length : end + 2;
       plain += ' ';
-    } else if (character === ',' && /^\s*[}\]]/.test(source.slice(index + 1))) {
-      index += 1;
     } else {
       plain += character;
       index += 1;
     }
   }
-  return JSON.parse(plain);
+  return plain;
+}
+
+// The text without each comma outside a string that only whitespace separates from a } or ].
+function withoutTrailingCommas(source) {
+  let plain = '';
+  let index = 0;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === '"') {
+      const end = stringEnd(source, index);
+      plain += source.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (character !== ',' || !/^\s*[}\]]/.test(source.slice(index + 1))) plain += character;
+    index += 1;
+  }
+  return plain;
 }
 
 // The index just past the JSON string that starts at `start` (its closing quote included).
