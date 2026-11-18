@@ -5,6 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const lib = require('./boot').loadLib('session-start', 'context');
+// loaded by lib.js already (boot.js reports a missing one); lib.js does not re-export the per-repo snapshot path
+const git = require('./git');
 
 // Lines per section (its `$ command` header included), so a long git status or task list cannot push out the git log:
 // the four context lines above the sections plus these stay within 60 lines.
@@ -79,10 +81,12 @@ lib.main('session-start', input => {
 
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   if (topLevel.status === 0) {
-    // what is already uncommitted now, so the Stop hook only blocks for changes made later
-    const snapshotFile = lib.snapshotFilePath(sessionId);
+    // what is already uncommitted in this repo now, so the Stop hook only blocks for changes made later; one file per
+    // repo (a stop in another repo finds none and goes by the session start time instead)
+    const root = topLevel.stdout.trim();
+    const snapshotFile = git.repoSnapshotFilePath(sessionId, root);
     if (source !== 'compact' && snapshotFile && !fs.existsSync(snapshotFile)) {
-      lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, topLevel.stdout.trim())));
+      lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, root)));
     }
     const statusLines = ['$ git status -sb', ...outputLines(lib.run('git', ['-C', cwd, '-c', 'color.ui=never', 'status', '-sb']))];
     lines.push(...cappedSection(statusLines, STATUS_MAX_LINES));

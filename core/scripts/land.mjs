@@ -132,6 +132,16 @@ function findWorktree(repo, branch) {
   return null;
 }
 
+// The worktree is removed with --force after the merge, so anything it holds that is not committed would be lost.
+// The flags list untracked files and submodule changes whatever status.showUntrackedFiles or diff.ignoreSubmodules say.
+const CLEAN_TREE_STATUS = ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'];
+
+function requireCleanWorktree(step, state, worktree) {
+  if (gitOrStop(step, state, worktree, CLEAN_TREE_STATUS) !== '') {
+    throw new Stop(step, state, `the worktree ${worktree} has uncommitted or untracked files: commit them or move them away`);
+  }
+}
+
 function runChecks(options) {
   const { repo, branch, baseBranch, remote } = options;
   const toplevel = gitOrStop('checks', 'nothing changed', repo, ['rev-parse', '--show-toplevel']);
@@ -151,9 +161,7 @@ function runChecks(options) {
   }
   const worktree = findWorktree(repo, branch);
   if (!worktree || samePath(worktree, repo)) throw new Stop('checks', 'nothing changed', `${branch} is not checked out in a separate worktree`);
-  if (gitOrStop('checks', 'nothing changed', worktree, ['status', '--porcelain']) !== '') {
-    throw new Stop('checks', 'nothing changed', `the worktree ${worktree} has uncommitted or untracked files: commit them or move them away`);
-  }
+  requireCleanWorktree('checks', 'nothing changed', worktree);
   if (!options.noPush && git(repo, ['remote', 'get-url', remote]).status !== 0) {
     throw new Stop('checks', 'nothing changed', `no remote ${remote} in ${repo} (use --no-push to land without a push)`);
   }
@@ -459,6 +467,8 @@ async function land(options) {
   const gate = await runShell(options.gate, worktree, options.timeoutMinutes);
   result.gateExit = gate.status;
   if (gate.status !== 0) throw new Stop('gate', result.state, `gate exited ${gate.status}: ${gate.output}`);
+  // a file the gate (or someone during it) left in the worktree would be deleted with it
+  requireCleanWorktree('gate', result.state, worktree);
 
   result.mergeSha = mergeIntoBase(options, gatedSha);
   result.state = `merged locally, not pushed: ${options.baseBranch} holds the merge ${result.mergeSha}`;
