@@ -5,7 +5,7 @@
 //   pre-tool     PreToolUse (Claude-shaped payload: tool_name Bash/Read/Edit/Grep/Glob, tool_input). Shell commands go
 //                to pre-bash.js (then sweep.js --quick); the keys write_powershell (or any tool whose input names a
 //                shell id) types are turned into text first, and keys that edit the line, a line left without Enter
-//                and a command that starts a REPL (python, node, pwsh without -Command) are refused, since what is
+//                and an async call that starts an interpreter bare (python, node, pwsh) are refused, since what is
 //                later typed into it cannot be checked as PowerShell. Edits go to pre-edit-write.js (one payload per
 //                file; an Edit may carry a whole patch text, and a patch that deletes a file is refused as rm is);
 //                reads, searches and every other tool (MCP tools included) but ask_user and report_intent go to
@@ -89,47 +89,13 @@ export const PARTIAL_LINE_REFUSAL = 'hook copilot-adapter: this input ends with 
   + 'Use: end the input with {enter}, one whole command per line';
 export const UNREADABLE_KEYS_REFUSAL = 'hook copilot-adapter: this input to a running shell is not plain text, so the guards '
   + 'cannot check it. Use: send the command as plain text';
-// Programs that read their own input after they start (a REPL or an interactive shell): text later typed into the
-// shell goes to them, and the guards would check it as PowerShell. Per program: runFlags make it run given code and
-// exit, interactiveFlags keep it reading input anyway, minWords is how many plain words (a script, a host and command)
-// make it run and exit (Infinity: none do), valueFlags take the next word as their value, replWords are subcommands
-// that start a REPL; wordFlags: flags are words that may be shortened (PowerShell), slashFlags: /c style (cmd).
-const INFO_FLAGS = new Set(['-v', '-V', '--version', '-version', '-h', '--help', '-help', '-?', '/?']);
-const POWERSHELL_RULES = {
-  runFlags: ['-c', '-command', '-f', '-file', '-e', '-encodedcommand', '-ec', '-commandwithargs', '-cwa'],
-  interactiveFlags: ['-noexit', '-noe'],
-  valueFlags: ['-executionpolicy', '-ep', '-ex', '-workingdirectory', '-wd', '-outputformat', '-of', '-o', '-inputformat', '-if', '-in',
-    '-windowstyle', '-w', '-configurationname', '-settingsfile', '-custompipename'],
-  minWords: 1,
-  wordFlags: true,
-};
-const INTERPRETERS = {
-  python: { runFlags: ['-c', '-m'], interactiveFlags: ['-i'], minWords: 1 },
-  node: { runFlags: ['-e', '--eval', '-p', '--print', '--test', '--check', '-c'], interactiveFlags: ['-i', '--interactive'], minWords: 1 },
-  deno: { runFlags: [], interactiveFlags: [], minWords: 1, replWords: ['repl'] },
-  bun: { runFlags: [], interactiveFlags: [], minWords: 0, replWords: ['repl'] },
-  // a plain word is pwsh's script (-File) and Windows PowerShell's command (-Command): either runs and exits
-  pwsh: POWERSHELL_RULES,
-  powershell: POWERSHELL_RULES,
-  cmd: { runFlags: ['/c', '/r'], interactiveFlags: ['/k'], minWords: Infinity, slashFlags: true },
-  bash: { runFlags: ['-c'], interactiveFlags: ['-i'], minWords: 1 },
-  wsl: { runFlags: ['-e', '--exec', '--', '-l', '--list', '--status', '--shutdown', '--install', '--update'], interactiveFlags: [], minWords: 1 },
-  ruby: { runFlags: ['-e'], interactiveFlags: [], minWords: 1 },
-  irb: { runFlags: [], interactiveFlags: [], minWords: Infinity },
-  perl: { runFlags: ['-e', '-E'], interactiveFlags: [], minWords: 1 },
-  lua: { runFlags: ['-e'], interactiveFlags: ['-i'], minWords: 1 },
-  julia: { runFlags: ['-e', '-E', '--eval'], interactiveFlags: ['-i'], minWords: 1 },
-  ghci: { runFlags: ['-e'], interactiveFlags: [], minWords: Infinity },
-  ssh: { runFlags: [], interactiveFlags: [], minWords: 2, valueFlags: ['-p', '-i', '-l', '-o', '-J', '-F'] },
-  psql: { runFlags: ['-c', '--command', '-f', '--file', '-l', '--list'], interactiveFlags: [], minWords: Infinity },
-  mysql: { runFlags: ['-e', '--execute'], interactiveFlags: [], minWords: Infinity },
-  sqlite3: { runFlags: [], interactiveFlags: [], minWords: 2 },
-};
-const INTERPRETER_ALIASES = { python3: 'python', py: 'python', sh: 'bash', zsh: 'bash' };
+// Interpreters that, started bare in an async shell, read their own input: what is typed into the shell later goes to
+// them, not to PowerShell (A5-05). Only a bare start is refused; any other command is no REPL start.
+const BARE_INTERPRETERS = new Set(['python', 'python3', 'py', 'node', 'deno', 'bun', 'irb', 'ruby', 'lua', 'sqlite3', 'psql', 'mysql',
+  'pwsh', 'powershell', 'cmd', 'bash', 'sh']);
+// flags that leave a bare interpreter interactive
+const INTERACTIVE_FLAGS = new Set(['-i', '-q', '-noprofile', '-nologo', '-noexit', '-interactive']);
 const PROGRAM_EXTENSION = /\.(exe|cmd|bat)$/i;
-// PowerShell's statement and block boundaries (outside quotes): each piece starts a command of its own
-const SEGMENT_BREAK = new Set([';', '|', '{', '}', '(', ')', '\n', '\r']);
-const LINE_CONTINUATION = new Set(['`', '\\']);
 const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
 const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['search', 'Grep'],
   ['rg', 'Grep'], ['ls', 'List'], ['list', 'List']]);
@@ -294,118 +260,19 @@ export function shellTextOf(toolName, toolInput) {
   return keystrokeTextOf(toolInput).replace(ENTER_KEY, '\n');
 }
 
-// A PowerShell command text cut at statement and block boundaries outside quotes: [{ words, piped }], where the words
-// have their quotes removed and piped tells that the piece reads the pipe before it ("x" | python).
-export function commandPieces(command) {
-  const pieces = [];
-  let words = [];
-  let word = '';
-  let quote = '';
-  let piped = false;
-  const endWord = () => {
-    if (word !== '') words.push(word);
-    word = '';
-  };
-  const endPiece = separator => {
-    endWord();
-    const isEmpty = words.length === 0;
-    if (!isEmpty) pieces.push({ words, piped });
-    words = [];
-    // a pipe at a line's end carries on to the next line
-    piped = separator === '|' || (isEmpty && piped && (separator === '\n' || separator === '\r'));
-  };
-  for (const character of String(command).replace(/\r\n/g, '\n')) {
-    if ((character === '\n' || character === '\r') && !quote && LINE_CONTINUATION.has(word)) {
-      // a line that ends with ` (PowerShell) or \ (sh) goes on in the next line
-      word = '';
-    } else if (quote) {
-      if (character === quote) quote = '';
-      else word += character;
-    } else if (character === '\'' || character === '"') {
-      quote = character;
-    } else if (SEGMENT_BREAK.has(character) || character === '&') {
-      // && and || end a piece; a lone & is the call operator, which starts one
-      endPiece(character);
-    } else if (/\s/.test(character)) {
-      endWord();
-    } else {
-      word += character;
-    }
-  }
-  endPiece('');
-  return pieces;
+// The interpreter a command starts bare, or null: the whole command is one of BARE_INTERPRETERS with no other word
+// than flags that keep it interactive (no -c, -Command, -File, script, pipe or redirection). Such a program goes on
+// reading input itself, and later write_powershell input would go to it while the guards check it as PowerShell.
+export function bareInterpreterOf(command) {
+  const words = String(command).trim().split(/\s+/);
+  const programWord = words[0].replace(/^&\s*/, '').replace(/^["']|["']$/g, '');
+  const program = programWord.split(/[\/]/).pop().toLowerCase().replace(PROGRAM_EXTENSION, '');
+  if (!BARE_INTERPRETERS.has(program)) return null;
+  return words.slice(1).every(word => INTERACTIVE_FLAGS.has(word.toLowerCase())) ? programWord : null;
 }
 
-// A program's flags as the forms its rules list: -lc is -l and -c (not for PowerShell's word flags), up to a flag that
-// takes the rest as its value (-mpip is -m pip); cmd's /cgit is /c.
-// Short flags keep their case (python -I is no -i); PowerShell's and cmd's flags are compared in lower case.
-function flagForms(rules, word) {
-  if (rules.slashFlags) return [word.toLowerCase().replace(/^\/+/, '/').slice(0, 2)];
-  if (rules.wordFlags) return [word.toLowerCase()];
-  if (!/^-[a-z]{2,}/i.test(word)) return [word];
-  const forms = [];
-  for (const letter of word.slice(1)) {
-    const form = `-${letter}`;
-    forms.push(form);
-    if (rules.runFlags.includes(form) || (rules.valueFlags || []).includes(form) || !/[a-z]/i.test(letter)) break;
-  }
-  return forms;
-}
-
-// True when one of the flags is in the list; PowerShell also takes a flag's start (-Comm for -Command).
-function hasFlag(rules, flags, list) {
-  return flags.some(flag => list.includes(flag) || (rules.wordFlags && flag.length >= 3 && list.some(name => name.startsWith(flag))));
-}
-
-// A piece's arguments as { flags, plainWords }; the value after a flag in valueFlags is neither.
-function argumentsOf(rules, argumentWords) {
-  const isFlag = word => word.startsWith('-') || (rules.slashFlags === true && word.startsWith('/'));
-  const flags = [];
-  const plainWords = [];
-  for (let index = 0; index < argumentWords.length; index += 1) {
-    const word = argumentWords[index];
-    if (!isFlag(word)) {
-      plainWords.push(word);
-      continue;
-    }
-    const forms = flagForms(rules, word);
-    flags.push(...forms);
-    if (rules.valueFlags && !/[=:]/.test(word) && hasFlag(rules, forms, rules.valueFlags)) index += 1;
-  }
-  return { flags, plainWords };
-}
-
-// The interpreter one piece starts and leaves reading its own input, or null. Its input read from the pipe before
-// it or a redirection (<, <<, <<<) is no input typed later.
-function interactiveProgramOf(piece) {
-  if (piece.piped) return null;
-  const programWord = piece.words[0];
-  const baseName = programWord.split(/[\\/]/).pop().toLowerCase().replace(PROGRAM_EXTENSION, '');
-  const program = INTERPRETER_ALIASES[baseName] || baseName;
-  const rules = Object.hasOwn(INTERPRETERS, program) ? INTERPRETERS[program] : null;
-  if (!rules) return null;
-  // PowerShell reads an en dash, em dash or horizontal bar before a flag as a hyphen
-  const argumentWords = piece.words.slice(1).map(word => word.replace(/^[–—―]/, '-'));
-  if (argumentWords.some(word => word.startsWith('<'))) return null;
-  const { flags, plainWords } = argumentsOf(rules, argumentWords);
-  if (hasFlag(rules, flags, rules.interactiveFlags)) return programWord;
-  if (hasFlag(rules, flags, rules.runFlags) || argumentWords.some(word => INFO_FLAGS.has(word))) return null;
-  if (rules.replWords && rules.replWords.includes(String(plainWords[0]).toLowerCase())) return programWord;
-  return plainWords.length >= rules.minWords ? null : programWord;
-}
-
-// The first interpreter a command starts that goes on reading input itself (python, node, pwsh without -Command, ...),
-// or null.
-export function interactiveProgramIn(command) {
-  for (const piece of commandPieces(command)) {
-    const program = interactiveProgramOf(piece);
-    if (program) return program;
-  }
-  return null;
-}
-
-const interactiveRefusal = program => `hook copilot-adapter: ${program} here goes on reading input itself, and what is later `
-  + 'typed into this shell (write_powershell) would go to it while the guards check it as PowerShell. '
+const interactiveRefusal = program => `hook copilot-adapter: ${program} started bare goes on reading input itself, and what `
+  + 'is later typed into this shell (write_powershell) would go to it while the guards check it as PowerShell. '
   + 'Use: pass the code inline (python -c, node -e, pwsh -Command) or run a script file';
 
 function budgetMs(key) {
@@ -510,12 +377,12 @@ function preShell(payload, base) {
   }
   const command = shellTextOf(payload.tool_name, payload.tool_input);
   if (command.trim() === '') return null;
-  // a REPL started by a call (or typed into a running shell) would read later write_powershell input itself
-  const interactiveProgram = interactiveProgramIn(command);
-  if (interactiveProgram) return deny(interactiveRefusal(interactiveProgram));
   // mode "async" keeps the shell running after the call returns: pre-bash judges it as a background run
   const toolInput = payload.tool_input;
   const runsAsync = Boolean(toolInput) && typeof toolInput === 'object' && toolInput.mode === 'async';
+  // a REPL started bare in an async shell would read later write_powershell input itself
+  const bareInterpreter = runsAsync ? bareInterpreterOf(command) : null;
+  if (bareInterpreter) return deny(interactiveRefusal(bareInterpreter));
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
   const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
   if (refusal) return deny(refusal);

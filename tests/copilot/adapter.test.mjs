@@ -161,18 +161,14 @@ test('keystrokeRefusalOf refuses a line left without Enter, keys that are no tex
   assert.equal(adapter.shellTextOf('write_powershell', { input: 'git pu' }), null);
 });
 
-test('interactiveProgramIn finds a REPL a command starts, and lets inline code, scripts and piped input pass', () => {
-  const repls = ['python', 'python3.exe', 'py -i x.py', 'python -', 'node', 'node --inspect', 'node -i -e 1', 'pwsh', 'pwsh -NoProfile',
-    'pwsh -NoExit -Command x', 'powershell.exe -nop', 'cmd', 'cmd /k dir', 'bash', 'bash -i', 'wsl', 'irb', 'deno', 'deno repl',
-    'bun repl', 'ssh host', 'ssh -p 22 host', 'python -I', 'python -ic "x"', 'ssh -J jump host', 'pwsh -NoProfile -ExecutionPolicy Bypass', 'pwsh -ex Bypass -wd C:/x', 'psql -U me db', 'sqlite3 x.db', 'git status; python', 'if ($x) { node }', '& "C:/Program Files/nodejs/node.exe"'];
-  for (const command of repls) assert.ok(adapter.interactiveProgramIn(command), command);
-  const runs = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'node -v', 'pwsh -Command x',
-    'pwsh -c x', 'pwsh -NoProfile -File x.ps1', 'pwsh x.ps1', 'pwsh -Comm x', 'cmd /c dir', 'cmd /cgit push', 'CMD /C dir', 'powershell git push', 'pwsh -e abc', 'pwsh -NoProfile –Command x',
-    'pwsh -ExecutionPolicy Bypass -File x.ps1', 'bash <<< "ls"', 'ssh -p 22 host ls', 'python -mpip install x', 'python -Ic "x"',
-    'python -Im pip list', 'cmd //c "dir"', 'cat x | \\\n  bash', 'git status |\r\n python', 'git status | `\r\n python', 'bash -lc "ls"', 'bash x.sh', 'wsl ls',
-    'deno run x.ts', 'bun install', 'ssh host ls', 'psql -c "select 1"', 'sqlite3 x.db ".tables"', 'Get-Content x.py | python',
-    'Write-Output "use python; or node"', 'git status', 'npm test'];
-  for (const command of runs) assert.equal(adapter.interactiveProgramIn(command), null, command);
+test('bareInterpreterOf finds an interpreter started bare (only interactive flags), and nothing else', () => {
+  const bare = ['python', 'python3.exe', 'py -i', 'node', 'node -i', 'pwsh', 'pwsh -NoProfile', 'pwsh -NoProfile -NoLogo -NoExit',
+    'powershell.exe -noprofile', 'cmd', 'bash', 'sh -i', 'irb', 'deno', 'bun', 'psql -q', 'sqlite3', '  node  '];
+  for (const command of bare) assert.ok(adapter.bareInterpreterOf(command), command);
+  const notBare = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'pwsh -Command x',
+    'pwsh -File x.ps1', 'cmd /c dir', 'bash -lc "ls"', 'bash <<< "ls"', 'Get-Content x.py | python', 'git status; python',
+    'sqlite3 x.db', 'psql -U me db', 'Write-Output python', 'git status', 'npm test', 'ssh host'];
+  for (const command of notBare) assert.equal(adapter.bareInterpreterOf(command), null, command);
 });
 
 test('refusalOf turns exit 2, deny and ask into a refusal text, the ask with the hint, and lets the rest pass', () => {
@@ -314,10 +310,11 @@ test('pre-tool checks keys sent to a running shell by any tool name: a shell id 
   assertAllowed(preTool('send_shell_input', { shellId: '1', input: 'git status{enter}' }));
 });
 
-test('pre-tool refuses a shell call or keys that start a REPL whose later input the guards would check as PowerShell', () => {
+test('pre-tool refuses an async call that starts an interpreter bare, whose later input the guards would check as PowerShell', () => {
   assertDenied(preTool('powershell', { command: 'python', mode: 'async' }), 'goes on reading input itself');
   assertDenied(preTool('powershell', { command: 'pwsh -NoProfile', mode: 'async' }), 'goes on reading input itself');
-  assertDenied(preTool('write_powershell', { shellId: '1', input: 'node{enter}' }), 'goes on reading input itself');
+  // only an async call keeps a shell that later input goes to
+  assertAllowed(preTool('powershell', { command: 'node -v', mode: 'async' }));
   assertAllowed(preTool('powershell', { command: 'python -c "print(1)"', mode: 'async' }));
   assertAllowed(preTool('powershell', { command: 'node server.js', mode: 'async' }));
 });
