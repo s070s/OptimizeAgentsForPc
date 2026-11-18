@@ -155,10 +155,64 @@ function exemptPrefixes() {
 // the agent does not rebuild the guards itself: install.ps1 is the owner's step
 const GUARD_HINT = 'ask me (install.ps1 rebuilds it from the set-up repo)';
 
-// True when an edit turns on a guard switch (client.json guardSwitches, set to true) more often than the text had it.
-function addsGuardSwitch(before, after) {
-  const pattern = foreign.guardSwitchPattern();
-  return Boolean(pattern) && (after.match(pattern) || []).length > (before.match(pattern) || []).length;
+// The file's text after this tool call: a Write's content, or the current text with each edit applied in turn (an
+// old_string the text lacks changes nothing, as the client then refuses the edit). Line ends are compared as \n.
+function resultingText(toolInput, current) {
+  if (typeof toolInput.content === 'string') return toolInput.content;
+  const unixLines = text => text.replace(/\r\n/g, '\n');
+  const edits = Array.isArray(toolInput.edits) ? toolInput.edits : [toolInput];
+  let text = unixLines(current);
+  for (const edit of edits) {
+    if (!edit || typeof edit !== 'object' || typeof edit.old_string !== 'string' || typeof edit.new_string !== 'string') continue;
+    const oldText = unixLines(edit.old_string);
+    const newText = unixLines(edit.new_string);
+    if (oldText === '') text = `${newText}${text}`;
+    else if (edit.replace_all === true) text = text.split(oldText).join(newText);
+    else if (text.includes(oldText)) text = text.replace(oldText, () => newText);
+  }
+  return text;
+}
+
+// The guard switches (client.json guardSwitches) a settings text sets to true; null when the text is no JSON.
+function switchesOn(text) {
+  try {
+    const settings = JSON.parse(text.replace(/^﻿/, ''));
+    return lib.client.guardSwitches.filter(name => settings && typeof settings === 'object' && settings[name] === true);
+  } catch {
+    return null;
+  }
+}
+
+// True when a text that is no JSON still names a guard switch (\uXXXX escapes read as their characters).
+function namesGuardSwitch(text) {
+  const decoded = text.replace(/\\u([0-9a-f]{4})/gi, (match, code) => String.fromCharCode(parseInt(code, 16))).toLowerCase();
+  return lib.client.guardSwitches.some(name => decoded.includes(name.toLowerCase()));
+}
+
+// True when the tool call leaves a settings file with a guard switch set to true that was not before. The resulting
+// file is parsed as JSON, so escapes ("disableAllHooks") and an edit of the value alone (false -> true) count;
+// a result that does not parse but names a switch is refused too.
+function addsGuardSwitch(toolInput, filePath) {
+  if ((lib.client.guardSwitches || []).length === 0) return false;
+  const before = readCurrentContent(filePath);
+  const afterText = resultingText(toolInput, before);
+  const after = switchesOn(afterText);
+  if (after === null) return namesGuardSwitch(afterText);
+  const wasOn = switchesOn(before) || [];
+  return after.some(name => !wasOn.includes(name));
+}
+
+// How the client opens a file path: ~ is the home folder, /c/... is drive C (the Git Bash form), a set environment
+// variable (%NAME%, ${NAME}, $NAME) is its value, and a relative path lies in the session's folder.
+function clientPath(filePath, cwd) {
+  const expanded = filePath
+    .replace(/%([A-Za-z_]\w*)%|\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (match, ...names) => {
+      const value = process.env[names.slice(0, 3).find(Boolean)];
+      return value === undefined || value === '' ? match : value;
+    })
+    .replace(/^~(?=[\\/]|$)/, os.homedir())
+    .replace(/^[\\/]([a-z])(?=[\\/]|$)/i, '$1:');
+  return path.isAbsolute(expanded) || typeof cwd !== 'string' || cwd === '' ? expanded : path.resolve(cwd, expanded);
 }
 
 function isGitIgnored(filePath) {
@@ -185,24 +239,27 @@ function isGenerated(filePath, name) {
 lib.main(HOOK, input => {
   const toolInput = lib.field(input, 'tool_input');
   // NotebookEdit names its file notebook_path
-  const filePath = lib.field(toolInput, 'file_path') || lib.field(toolInput, 'notebook_path');
-  if (typeof filePath !== 'string' || filePath === '') return;
+  const givenPath = lib.field(toolInput, 'file_path') || lib.field(toolInput, 'notebook_path');
+  if (typeof givenPath !== 'string' || givenPath === '') return;
+  // every check sees the file the client opens: ~, /c/ and variables expanded
+  const filePath = clientPath(givenPath, lib.field(input, 'cwd'));
   // \\?\ prefixes, 8.3 short names and junctions are resolved first
   if (foreign.foreignRootOfPath(filePath)) {
-    stop(`${filePath} belongs to another agent client`, foreign.ownCopyHint());
+    stop(`${givenPath} belongs to another agent client`, foreign.ownCopyHint());
   }
   // the same path handling: \\?\, the loopback share, 8.3 short names, trailing dots, an NTFS stream
-  if (foreign.guardRootOfPath(filePath)) stop(`${filePath} is an installed guard file`, GUARD_HINT);
+  if (foreign.guardRootOfPath(filePath)) stop(`${givenPath} is an installed guard file`, GUARD_HINT);
   // a project's settings file wins over the user's: a guard switch turned on there switches every guard off
-  if (foreign.isSwitchSettingsFile(filePath) && changedTexts(toolInput, filePath).some(([before, after]) => addsGuardSwitch(before, after))) {
-    stop(`${filePath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
+  if (foreign.isSwitchSettingsFile(filePath) && addsGuardSwitch(toolInput, filePath)) {
+    stop(`${givenPath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
   }
   const target = canonical(filePath);
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
 
   const name = path.basename(lib.normalizeSlashes(filePath));
   if (LOCKFILES.has(name.toLowerCase())) stop('lockfiles are generated', 'regenerate with the package manager');
-  if (lib.secrets.isSecretPath(name)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
+  // the whole path: an 8.3 short name (ENV~1) is resolved and a trailing \ or \. dropped
+  if (lib.secrets.isSecretPath(filePath)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
   if (isGenerated(filePath, name)) stop('generated or ignored file', 'regenerate instead');
 
   if (!CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return;

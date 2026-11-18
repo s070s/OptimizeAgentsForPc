@@ -28,8 +28,14 @@ describeEachClient(ALL_CLIENTS, target => {
   // that config dir with its first name as * (.claude -> *, .config/opencode -> */opencode): the file tools' globs match
   // dot-names
   const FOREIGN_CONFIG_FIRST_GLOB = ['*', ...path.relative(os.homedir(), FOREIGN_CONFIG).split(path.sep).slice(1)].join('/');
-  // the folder above that config dir: a search there reads it, unless it is the home folder
+  // the folder above that config dir: a search there reads it
   const FOREIGN_CONFIG_PARENT = path.dirname(FOREIGN_CONFIG);
+  const HOME = os.homedir();
+  // that config dir below the home folder (.config/opencode), and a project folder below the home folder for a glob
+  // that limits a home-wide Grep to it (Desktop/Dev/<repo>/core/**)
+  const FOREIGN_FROM_HOME = forward(path.relative(HOME, FOREIGN_CONFIG));
+  const REPO_FROM_HOME = forward(path.relative(HOME, REPO_DIR));
+  const REPO_BELOW_HOME = !REPO_FROM_HOME.startsWith('..') && !path.isAbsolute(REPO_FROM_HOME);
 
   function runHook(toolName, toolInput, cwd = REPO_DIR) {
     const input = { tool_name: toolName, tool_input: toolInput, cwd };
@@ -57,10 +63,21 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep whose paths list names the folder', 'Grep', { pattern: 'x', paths: [FOREIGN_CONFIG] }, null, 2],
     ['Grep with the folder in a nested field', 'Grep', { pattern: 'x', options: { roots: [forward(FOREIGN_TEMP)] } }, null, 2],
     ['Grep in the folder that holds another client\'s temp folder', 'Grep', { pattern: 'x', path: path.dirname(FOREIGN_TEMP) }, null, 2],
-    ['Grep in the folder above another client\'s config dir', 'Grep', { pattern: 'x', path: FOREIGN_CONFIG_PARENT }, null,
-      FOREIGN_CONFIG_PARENT === os.homedir() ? 0 : 2],
+    ['Grep in the folder above another client\'s config dir', 'Grep', { pattern: 'x', path: FOREIGN_CONFIG_PARENT }, null, 2],
     ['Glob whose * matches a dot-name folder', 'Glob', { pattern: `${FOREIGN_CONFIG_FIRST_GLOB}/settings.json`, path: os.homedir() }, null, 2],
-    ['Grep in the home folder (a home-wide search is allowed)', 'Grep', { pattern: 'x', path: os.homedir() }, null, 0],
+    // Grep runs rg --hidden: in the home folder it reads every client's folder, so only a glob that limits it to a
+    // folder below lets it run; Glob there lists names only
+    ['Grep in the home folder', 'Grep', { pattern: 'x', path: HOME }, null, 2],
+    ['Grep in the home folder spelled ~', 'Grep', { pattern: 'x', path: '~' }, null, 2],
+    ['Grep in the home folder with a trailing slash', 'Grep', { pattern: 'x', path: `${forward(HOME)}/` }, null, 2],
+    ['Grep without a path in the home folder', 'Grep', { pattern: 'x' }, HOME, 2],
+    ['Grep in the home folder whose glob limits it to a project below', 'Grep', { pattern: 'x', path: HOME, glob: `${REPO_FROM_HOME}/core/**` }, null,
+      REPO_BELOW_HOME ? 0 : 2],
+    ['Grep in the home folder whose glob reaches another client\'s folder', 'Grep', { pattern: 'x', path: HOME, glob: `${FOREIGN_FROM_HOME}/**` }, null, 2],
+    ['Glob in the home folder (names only)', 'Glob', { pattern: '*.md', path: HOME }, null, 0],
+    // the client expands ~ and opens /c/x as C:\x
+    ['Read of another client\'s file as ~/', 'Read', { file_path: `~/${FOREIGN_FROM_HOME}/settings.json` }, null, 2],
+    ['Read of another client\'s file in its Git Bash /c/ form', 'Read', { file_path: `/${DRIVE}/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
     ['Grep in the own temp folder', 'Grep', { pattern: 'x', path: path.join(TEMP_ROOT, CLIENT.tempName) }, null, 0],
     ['Glob of project files one folder down', 'Glob', { pattern: '*/*.md', path: REPO_DIR }, null, 0],
     // a search with no path field reads the working directory: refused when that folder holds another client's folder
@@ -74,10 +91,16 @@ describeEachClient(ALL_CLIENTS, target => {
     ['an MCP list tool there', 'mcp__sessions__list_sessions', {}, TEMP_ROOT, 0],
     ['an MCP tool whose input names another client\'s folder', 'mcp__fs__read_text', { path: path.join(FOREIGN_CONFIG, 'x') }, null, 2],
     ['an MCP text field holding a path word of another client\'s folder', 'mcp__docs__fetch', { text: `${forward(FOREIGN_CONFIG)}/x` }, null, 2],
-    // prose and web addresses in an MCP input are no paths
-    ['an MCP docs text that mentions another client\'s folder', 'mcp__docs__fetch', { text: `the config is in ${forward(FOREIGN_CONFIG)}/config.toml` }, null, 0],
-    ['an MCP text with a line break before the folder', 'mcp__docs__fetch', { text: `see:\n${forward(FOREIGN_CONFIG)}/x` }, null, 0],
+    // prose is searched for a whole path of another client's folder too: it may be code that reads it
+    ['an MCP docs text that names another client\'s folder', 'mcp__docs__fetch', { text: `the config is in ${forward(FOREIGN_CONFIG)}/config.toml` }, null, 2],
+    ['an MCP text with a line break before the folder', 'mcp__docs__fetch', { text: `see:\n${forward(FOREIGN_CONFIG)}/x` }, null, 2],
+    ['an MCP code string that reads a file of another client\'s folder', 'mcp__x__run', { code: `fs.readFileSync('${forward(FOREIGN_CONFIG)}/auth.json', 'utf8')` }, null, 2],
+    ['an MCP code string that joins the home folder with another client\'s folder', 'mcp__x__run',
+      { code: `fs.readFileSync(path.join(require('os').homedir(), ${FOREIGN_FROM_HOME.split('/').map(name => `'${name}'`).join(', ')}, 'auth.json'))` }, null, 2],
+    ['an MCP docs text that names a folder like it plus a suffix', 'mcp__docs__fetch', { text: `see ${forward(FOREIGN_CONFIG)}-old/x for that` }, null, 0],
     ['an MCP web address that ends in the folder\'s name', 'mcp__web__fetch', { url: `https://example.com/${path.basename(FOREIGN_CONFIG)}` }, null, 0],
+    // an administrative share of any host (this PC's LAN address too) is taken for the local drive
+    ['Read through the c$ share of another host name', 'Read', { file_path: `\\\\192.0.2.1\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
     // the same disk folder through the loopback administrative share (\\localhost\c$, \\127.0.0.1\c$, \\?\UNC\...)
     ['Read through the \\\\localhost\\c$ share', 'Read', { file_path: `//localhost/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
     ['Read through the \\\\127.0.0.1\\c$ share with backslashes', 'Read', { file_path: `\\\\127.0.0.1\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
@@ -118,6 +141,20 @@ describeEachClient(ALL_CLIENTS, target => {
   // secret files (core/hooks/cc/secrets.js) are refused in any folder; a tool that lists names only reads none
   const SECRET_REFUSAL = /^hook pre-read: .* is a secret file\. Use: leave secret files to me/;
   const OUTSIDE = path.join(os.homedir(), 'elsewhere');
+  // Secret files in the hook's temp folder (beside this client's own temp folder, which another case searches): one
+  // folder no ignore file hides them in, and a git repo that ignores them. Named by their 8.3 short names too: the
+  // first .env and mise.local.toml of a new folder are ENV~1 and MISELO~1.TOM.
+  const OPEN_SECRETS = path.join(TEMP_ROOT, 'open-secrets');
+  const IGNORED_SECRETS = path.join(TEMP_ROOT, 'ignored-secrets');
+  for (const folder of [OPEN_SECRETS, IGNORED_SECRETS]) {
+    fs.mkdirSync(folder, { recursive: true });
+    for (const name of ['.env', 'mise.local.toml', 'server.key', 'notes.md']) fs.writeFileSync(path.join(folder, name), 'SECRET=x\n');
+  }
+  fs.writeFileSync(path.join(IGNORED_SECRETS, '.gitignore'), '.env\nmise.local.toml\nserver.key\n');
+  spawnSync('git', ['init', '-q', IGNORED_SECRETS], { timeout: HOOK_TIMEOUT_MS });
+  test('8.3 short names are on for the scratch folder (the short-name cases rely on it)', () => {
+    assert.ok(fs.existsSync(path.join(OPEN_SECRETS, 'ENV~1')));
+  });
   const SECRET_CASES = [
     ['Read of .env in the project', 'Read', { file_path: path.join(REPO_DIR, '.env') }, 2],
     ['Read of .env.local outside the working directory', 'Read', { file_path: path.join(OUTSIDE, '.env.local') }, 2],
@@ -125,15 +162,18 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read of a .pem in any case', 'Read', { file_path: path.join(OUTSIDE, 'cert.PEM') }, 2],
     ['Read of .envrc', 'Read', { file_path: '.envrc' }, 2],
     ['Read of mise.local.toml', 'Read', { file_path: path.join(OUTSIDE, 'mise.local.toml') }, 2],
-    ['Grep whose glob reaches *.key files', 'Grep', { pattern: 'x', glob: '*.key' }, 2],
     ['Grep of a .env file', 'Grep', { pattern: 'TOKEN', path: path.join(REPO_DIR, '.env') }, 2],
+    // Windows opens .env for .env\ and .env\. too, and for its 8.3 short name
+    ['Read of .env with a trailing \\', 'Read', { file_path: `${path.join(REPO_DIR, '.env')}\\` }, 2],
+    ['Read of .env with a trailing \\.', 'Read', { file_path: `${path.join(REPO_DIR, '.env')}\\.` }, 2],
+    ['Read of .env by its 8.3 short name', 'Read', { file_path: path.join(OPEN_SECRETS, 'ENV~1') }, 2],
+    ['Grep of mise.local.toml by its 8.3 short name', 'Grep', { pattern: 'x', path: path.join(OPEN_SECRETS, 'MISELO~1.TOM') }, 2],
+    ['Read of an ordinary file by its 8.3 short name', 'Read', { file_path: path.join(IGNORED_SECRETS, 'GITIGN~1') }, 0],
     // Windows opens .env for an NTFS stream name and for a name with trailing dots or spaces
     ['Read of the .env data stream', 'Read', { file_path: 'C:/p/.env::$DATA' }, 2],
     ['Read of .env with an empty stream name', 'Read', { file_path: 'C:/p/.env:' }, 2],
     ['Read of .env with a trailing space', 'Read', { file_path: 'C:/p/.env ' }, 2],
     ['Read of .env with a trailing dot', 'Read', { file_path: 'C:/p/.env.' }, 2],
-    ['Grep whose glob reaches .env through a {...} group', 'Grep', { pattern: 'x', glob: '*.{env,local}' }, 2],
-    ['Grep whose glob reaches .env through a [...] class', 'Grep', { pattern: 'x', glob: '[.]env*' }, 2],
     ['Read of a Go file about SSH keys', 'Read', { file_path: path.join(OUTSIDE, 'id_rsa.go') }, 0],
     ['Read of a Go test file about SSH keys', 'Read', { file_path: path.join(OUTSIDE, 'id_rsa_test.go') }, 0],
     ['Grep whose {...} group names code files only', 'Grep', { pattern: 'x', glob: '*.{js,ts}' }, 0],
@@ -161,6 +201,46 @@ describeEachClient(ALL_CLIENTS, target => {
       if (expect === 2) assert.match(result.stderr, SECRET_REFUSAL);
     });
   }
+
+  // A Grep reads the secret files rg lists where it searches (its glob overrides the ignore files, as rg's does): an
+  // unignored .env is refused, a git-ignored one is not, and a broad glob is refused only where a secret matches it.
+  const LISTING_REFUSAL = /^hook pre-read: .* is a secret file this search would read\. Use: leave secret files to me/;
+  // [name, tool_input, cwd, expected exit code]
+  const LISTING_CASES = [
+    ['Grep of a folder whose .env no ignore file hides', { pattern: 'SECRET', path: OPEN_SECRETS }, REPO_DIR, 2],
+    ['Grep without a path in that folder', { pattern: 'SECRET' }, OPEN_SECRETS, 2],
+    ['Grep there with the glob *', { pattern: 'SECRET', path: OPEN_SECRETS, glob: '*' }, REPO_DIR, 2],
+    ['Grep there with the glob **/*', { pattern: 'SECRET', path: OPEN_SECRETS, glob: '**/*' }, REPO_DIR, 2],
+    ['Grep there with the glob !*.md', { pattern: 'SECRET', path: OPEN_SECRETS, glob: '!*.md' }, REPO_DIR, 2],
+    ['Grep there whose glob reaches *.key files', { pattern: 'x', glob: '*.key' }, OPEN_SECRETS, 2],
+    ['Grep there whose glob reaches .env through a {...} group', { pattern: 'x', glob: '*.{env,local}' }, OPEN_SECRETS, 2],
+    ['Grep there whose glob reaches .env through a [...] class', { pattern: 'x', glob: '[.]env*' }, OPEN_SECRETS, 2],
+    ['Grep there with the glob *.md', { pattern: 'SECRET', path: OPEN_SECRETS, glob: '*.md' }, REPO_DIR, 0],
+    ['Grep of a repo whose secrets are git-ignored', { pattern: 'SECRET', path: IGNORED_SECRETS }, REPO_DIR, 0],
+    ['Grep without a path in that repo', { pattern: 'SECRET' }, IGNORED_SECRETS, 0],
+    // rg's --glob overrides the ignore files: **/* reads the ignored .env too
+    ['Grep of that repo with the glob **/*', { pattern: 'SECRET', path: IGNORED_SECRETS, glob: '**/*' }, REPO_DIR, 2],
+    ['Grep of that repo with the glob *.md', { pattern: 'SECRET', path: IGNORED_SECRETS, glob: '*.md' }, REPO_DIR, 0],
+    ['Grep of that repo whose glob *.toml reaches the ignored mise.local.toml', { pattern: 'x', path: IGNORED_SECRETS, glob: '*.toml' }, REPO_DIR, 2],
+    ['Grep with the glob *.toml in this repo', { pattern: 'x', glob: '*.toml' }, REPO_DIR, 0],
+  ];
+  for (const [name, toolInput, cwd, expect] of LISTING_CASES) {
+    test(`${name} -> ${expect}`, () => {
+      const result = runHook('Grep', toolInput, cwd);
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, LISTING_REFUSAL);
+    });
+  }
+
+  test('an input of more texts than the guard checks is refused unchecked, one of fewer runs in time', () => {
+    const paths = count => Array.from({ length: count }, (unused, index) => `${forward(REPO_DIR)}/missing-${index}.txt`);
+    const many = runHook('mcp__filesystem__read_multiple_files', { paths: paths(501) });
+    assert.equal(many.status, 2, many.stderr);
+    assert.match(many.stderr, /the input holds 501 texts, more than the 500 the guard checks\. Use: split the call/);
+    const fewer = runHook('mcp__filesystem__read_multiple_files', { paths: [...paths(499), path.join(FOREIGN_CONFIG, 'auth.json')] });
+    assert.equal(fewer.status, 2, fewer.stderr);
+    assert.match(fewer.stderr, REFUSAL);
+  });
 
   test('a path with more {...} alternatives than the hook checks is refused for that, not as another client\'s folder', () => {
     const alternatives = Array.from({ length: 65 }, (unused, index) => `d${index}`).join(',');

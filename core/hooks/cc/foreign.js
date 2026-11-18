@@ -10,7 +10,8 @@
 //                                drives, relative to the working directories, . and .., globs, 8.3 short names), and
 //                                compared with the roots folder by folder
 //   foreignRootOfPath(path)      one absolute path with its existing part resolved (short names, junctions, links)
-//   foreignRootBelow(folder)     a root inside a folder a tool searches recursively (the home folder excepted)
+//   foreignRootBelow(folder)     a root inside a folder a tool searches recursively (the home folder excepted unless
+//                                the caller reads contents there)
 // guardRootIn, guardRootOfWord and guardRootOfPath are the same checks against the installed guards instead: this
 // client's <config dir>/hooks/, its client.json guardFiles and the config dir itself (only as a whole, as rm -r or mv of
 // it takes the guards with it). pre-bash refuses a command that writes, moves, deletes or links one; pre-edit-write an
@@ -67,20 +68,13 @@ function numberRangeGlob(text) {
   return String(text).replace(NUMBER_SEQUENCE, '*');
 }
 
-// The administrative share of a local drive (\\localhost\c$, \\127.0.0.1\c$, \\[::1]\c$, \\<this PC>\c$, and the
-// \\?\UNC\ forms of those) is the drive itself. Worked out on the slashed text, before doubled slashes are joined.
-// IPv6 loopback in every spelling Windows takes: ::1, [::1], 0::1, ::0:0:0:0:0:0:1, 0:0:0:0:0:0:0:1, a dotted tail
-// (::0.0.0.1) and the ipv6-literal.net name.
-const LOCAL_HOST_NAMES = String.raw`localhost|127(?:\.\d{1,3}){1,3}|\[?(?:0{0,4}:){2,8}(?:0{0,3}1|0{1,3}\.0{1,3}\.0{1,3}\.0{0,2}1)\]?|(?:0{0,4}-){2,8}0{0,3}1\.ipv6-literal\.net`;
-let cachedLocalShare = null;
+// The administrative share of a drive (\\<host>\c$ and its \\?\UNC\ form) is taken for that drive itself, whatever the
+// host: loopback, this PC's name and every LAN address of this PC (\\192.168.1.249\c$) reach the local disk, and no
+// list of them is complete. Worked out on the slashed text, before doubled slashes are joined.
+const ADMIN_SHARE = /(^|[^\w.$%~:/-])\/\/(?:\?\/unc\/)?[^/\s'"`]+\/([a-z])\$(?=\/|$)/g;
 
 function localShare() {
-  if (!cachedLocalShare) {
-    const computerNames = unique([process.env.COMPUTERNAME, os.hostname()].filter(Boolean).map(name => name.toLowerCase()));
-    const hosts = [LOCAL_HOST_NAMES, ...computerNames.map(spellings.escapeRegExp)].join('|');
-    cachedLocalShare = new RegExp(String.raw`(^|[^\w.$%~:/-])//(?:\?/unc/)?(?:${hosts})/([a-z])\$(?=/|$)`, 'g');
-  }
-  return cachedLocalShare;
+  return ADMIN_SHARE;
 }
 
 // Windows drops the dots and spaces that end a folder name (.codex./x is .codex/x); a name of dots only stays.
@@ -531,7 +525,10 @@ function withoutStream(text) {
 function foreignRootOfPath(filePath, set = FOREIGN_SET) {
   const raw = String(filePath);
   if (DEVICE_PATH.test(raw) || PIPE_CLIMB.test(raw)) return DEVICE_ENTRY;
-  const plain = raw.replace(/^[\\/]{2}\?[\\/]unc[\\/]/i, '//').replace(/^[\\/]{2}[?.][\\/]/, '');
+  // an administrative share is taken for its drive (localShare), so it is resolved on the local disk: no network call
+  // to the share's host, which may hang past the hook's timeout
+  const plain = raw.replace(/^[\\/]{2}\?[\\/]unc[\\/]/i, '//').replace(/^[\\/]{2}[?.][\\/]/, '')
+    .replace(/^[\\/]{2}[^\\/\s]+[\\/]([a-z])\$(?=[\\/]|$)/i, '$1:');
   const stream = withoutStream(plain);
   return foreignRootOfAbsolute(path.resolve(plain), true, DOT_NAMES_HIDDEN, set)
     || (stream ? foreignRootOfAbsolute(path.resolve(stream), true, DOT_NAMES_HIDDEN, set) : null);
@@ -636,14 +633,21 @@ function rootOfValue(value, directories, options, set) {
   return null;
 }
 
+// A root's folders as written and resolved, worked out once (a tool input of many paths checks each against them).
+function folderAbsolutesOf(root) {
+  if (!root.folderAbsolutes) root.folderAbsolutes = unique([...root.absolutes, ...root.absolutes.map(canonical)]);
+  return root.folderAbsolutes;
+}
+
 // The foreignRoots entry whose folder lies inside `folder` (a search of a root's parent folder reads the root), else
-// null. The home folder itself is left out: every home root lies in it, and a search there is the user's own.
-function foreignRootBelow(folder) {
+// null. With `homeExempt` the home folder itself is left out: every home root lies in it, and a tool that only lists
+// names there reads none of their contents. A content search (Grep) passes false.
+function foreignRootBelow(folder, homeExempt = true) {
   const plain = path.resolve(String(folder).replace(/^[\\/]{2}[?.][\\/]/, ''));
   const home = comparable(path.resolve(os.homedir())).replace(/\/$/, '');
   const folders = unique([plain, canonical(plain)]);
-  if (folders.some(candidate => comparable(candidate).replace(/\/$/, '') === home)) return null;
-  const root = foreignRoots().find(entry => [...entry.absolutes, ...entry.absolutes.map(canonical)]
+  if (homeExempt && folders.some(candidate => comparable(candidate).replace(/\/$/, '') === home)) return null;
+  const root = foreignRoots().find(entry => folderAbsolutesOf(entry)
     .some(absolute => folders.some(candidate => isWithin(absolute, candidate))));
   return root ? root.entry : null;
 }
@@ -699,12 +703,15 @@ function projectSettingsFolder() {
 
 const PROJECT_SETTINGS_NAME = /^settings(?:\.local)?\.json$/i;
 
+// The separators, dots and spaces that end a path, which Windows drops (settings.json\. opens settings.json).
+const TRAILING_SEPARATORS_DOTS_SPACES = /[\\/. ]+$/;
+
 // True for a settings file (settings.json, settings.local.json) in a folder of that name, where a guard switch turns
-// the hooks off; a trailing dot or space and an NTFS stream are dropped first.
+// the hooks off; . and .. segments, trailing separators, dots and spaces and an NTFS stream are dropped first.
 function isSwitchSettingsFile(filePath) {
   const folder = projectSettingsFolder();
-  const text = String(filePath).replace(/\\/g, '/');
-  const parts = (withoutStream(text) || text).replace(/[. ]+$/, '').split('/');
+  const text = path.win32.normalize(String(filePath)).replace(TRAILING_SEPARATORS_DOTS_SPACES, '').replace(/\\/g, '/');
+  const parts = (withoutStream(text) || text).replace(TRAILING_SEPARATORS_DOTS_SPACES, '').split('/');
   const name = parts.pop() || '';
   return folder !== null && PROJECT_SETTINGS_NAME.test(name) && (parts.pop() || '').toLowerCase() === folder.toLowerCase();
 }
@@ -722,6 +729,6 @@ const guardRootIn = text => foreignRootIn(text, GUARD_SET);
 const guardRootOfWord = (word, directories, options = DOT_NAMES_HIDDEN) => foreignRootOfWord(word, directories, options, GUARD_SET);
 const guardRootOfPath = filePath => foreignRootOfPath(filePath, GUARD_SET);
 
-module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
+module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, expandWord, foreignRootBelow, foreignRootIn, foreignRootOfPath,
   foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, guardSwitchPattern, isOwnClientPath, isSwitchSettingsFile,
   isWithin, mayLeadToForeign, namesSwitchSettingsFile, numberRangeGlob, numberRangeSample, ownCopyHint };

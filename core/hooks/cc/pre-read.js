@@ -28,13 +28,21 @@ const TOOL_GLOBS = { dotNamesHidden: false };
 // nested input deeper than this is not a tool's input shape; its texts are still checked up to this depth
 const MAX_INPUT_DEPTH = 8;
 // An MCP tool's input mixes paths with prose, search queries, typed text and web addresses. A text with a space or a
-// line break, or a URL other than file:, is no path: it is checked as a path only, never searched for a client's
-// folder spelling or a secret's name. A bare name (.env, server.key) counts as a file only in a field named for one.
+// line break, or a URL other than file:, is prose: it is searched for a client's folder spelled as a whole path (code
+// such as readFileSync('~/.client/auth.json')), never for a secret's name. A bare name (.env, server.key) counts as a
+// file only in a field named for one.
 const MCP_TOOL = /^mcp__/;
 const URL_SCHEME = /^[a-z][\w+.-]*:\/\//i;
 const FILE_URL = /^file:/i;
 const BARE_NAME = /^[^/\\~$%]+$/;
 const PATH_FIELD = /path|file|dir|folder|cwd|root|uri|location|source|target|dest/i;
+const GREP_TOOL = 'grep';
+// more texts than this in one input are refused unchecked; checking stops when less than MIN_REMAINING_MS is left
+const MAX_INPUT_TEXTS = 500;
+const MIN_REMAINING_MS = 1000;
+// the rg listing of a Grep's files ends this long before the hook's own time, and never runs longer than the max
+const LISTING_RESERVE_MS = 1000;
+const LISTING_MAX_MS = 5000;
 
 function stop(rule, replacement) {
   lib.block(HOOK, rule, replacement);
@@ -73,9 +81,25 @@ function shownText(value) {
   return value.replace(/[\u0000-\u001f\u007f]/g, character => JSON.stringify(character).slice(1, -1));
 }
 
-function refusalOf(value, directories, prose) {
+// A Grep of `folder` narrowed by its glob: the literal folder names the glob starts with move into the folder
+// (Desktop/Dev/** in the home folder searches <home>/Desktop/Dev with **). Several globs, or one that starts with a
+// pattern, a negation (!x) or .., leave both as they are. The rest of the glob may match deeper than rg's anchored
+// glob would, so the narrowed search covers at least the files the Grep reads.
+function narrowedSearch(folder, glob) {
+  const whole = { folder, glob };
+  if (!glob || grepGlobs(glob).length !== 1) return whole;
+  const names = glob.replace(/\\/g, '/').replace(/^\/+/, '').split('/');
+  let literal = 0;
+  while (literal < names.length - 1 && !/[*?[{!,]/.test(names[literal]) && !['', '.', '..'].includes(names[literal])) literal++;
+  if (literal === 0) return whole;
+  return { folder: path.posix.join(folder, ...names.slice(0, literal)), glob: names.slice(literal).join('/') };
+}
+
+// `search`: { homeExempt, glob } of foreign.foreignRootBelow and narrowedSearch above. Code strings in prose count
+// (fs.readFileSync('C:/Users/x/.client/auth.json')): foreignRootIn finds a root's spelling only as a whole path.
+function refusalOf(value, directories, search) {
   const shown = shownText(value);
-  const found = (prose ? null : foreign.foreignRootIn(value)) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS)
+  const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS)
     || (!GLOB_CHARACTER.test(value) && path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null);
   if (found === foreign.TOO_MANY_ALTERNATIVES) {
     stop(`${shown} has a {...} group of more than ${foreign.MAX_BRACE_ALTERNATIVES} alternatives to check`, 'name the paths');
@@ -83,8 +107,34 @@ function refusalOf(value, directories, prose) {
   if (found) return `${shown} belongs to another agent client`;
   if (GLOB_CHARACTER.test(value)) return null;
   const folder = foreign.directoryOf(value, directories);
-  const below = folder ? foreign.foreignRootBelow(folder) : null;
+  const below = folder ? foreign.foreignRootBelow(narrowedSearch(folder, search.glob).folder, search.homeExempt) : null;
   return below ? `${shown} holds another agent client's folder (${below}); search a folder below it` : null;
+}
+
+// Grep's glob field split as the client passes it to rg: at spaces, and at commas outside a {...} group.
+function grepGlobs(glob) {
+  if (typeof glob !== 'string') return [];
+  return glob.split(/\s+/).flatMap(part => (part.includes('{') ? [part] : part.split(','))).filter(Boolean);
+}
+
+// The secret files (secrets.js) a Grep reads: rg lists the files the search covers as Grep runs it (hidden files
+// included, the ignore files honoured, its glob and type applied; a glob overrides the ignore files), and the secret
+// ones are picked out. A git-ignored .env is thus no reason to refuse; an unignored one, or *.toml reaching an ignored
+// mise.local.toml, is. Null when rg could not list them in time.
+function secretFilesSearched(folder, toolInput) {
+  const search = narrowedSearch(folder, typeof toolInput.glob === 'string' ? toolInput.glob : '');
+  const args = ['--files', '--hidden', ...grepGlobs(search.glob).flatMap(glob => ['--glob', glob])];
+  if (typeof toolInput.type === 'string' && toolInput.type !== '') args.push('--type', toolInput.type);
+  const timeout = Math.min(LISTING_MAX_MS, lib.remainingMs() - LISTING_RESERVE_MS);
+  const result = lib.run('rg', [...args, '--', search.folder], { timeout });
+  if (result.status === -1) return null;
+  return result.stdout.split(/\r?\n/).filter(line => line !== '' && lib.secrets.isSecretPath(line));
+}
+
+function refuseSecretsSearched(folder, toolInput) {
+  const found = secretFilesSearched(folder, toolInput);
+  if (found === null) stop(`the files ${folder} holds could not be listed in time for secret files (rg)`, 'search a smaller folder or name a glob');
+  if (found.length > 0) stop(`${shownText(found[0])} is a secret file this search would read`, `${SECRET_HINT}, or a glob that leaves it out`);
 }
 
 lib.main(HOOK, input => {
@@ -96,20 +146,30 @@ lib.main(HOOK, input => {
   const textFields = TEXT_FIELDS[toolName] || new Set();
   // .env, *.pem, id_rsa (secrets.js) are never read, wherever they are; Grep's glob *.key would read them too
   const readsContents = !NAME_LIST_TOOL.test(toolName);
+  const isGrep = toolName === GREP_TOOL;
+  // Grep reads every file's contents (rg --hidden): the home folder is no exemption for it, unless its glob limits it
+  // to a folder below (Desktop/**); a name listing (Glob, List) reads no contents there
+  const search = { homeExempt: !isGrep, glob: isGrep && typeof toolInput.glob === 'string' ? toolInput.glob : '' };
   const directories = readDirectories(toolInput, cwd);
   // a search with no folder field reads the working directory: refused when that folder holds another client's folder
-  const namesFolder = FOLDER_FIELDS.some(name => typeof toolInput[name] === 'string' && toolInput[name] !== '');
-  const cwdRoot = namesFolder || !SEARCH_TOOL.test(toolName) ? null : foreign.foreignRootBelow(cwd);
+  const folderField = FOLDER_FIELDS.find(name => typeof toolInput[name] === 'string' && toolInput[name] !== '');
+  const cwdRoot = folderField || !SEARCH_TOOL.test(toolName) ? null
+    : foreign.foreignRootBelow(narrowedSearch(foreign.directoryOf(cwd, []) || cwd, search.glob).folder, search.homeExempt);
   if (cwdRoot) stop(`${cwd} holds another agent client's folder (${cwdRoot}); give the search a path`, foreign.ownCopyHint());
   const mcpTool = MCP_TOOL.test(toolName);
-  for (const [name, fieldValue] of Object.entries(toolInput)) {
-    if (textFields.has(name)) continue;
-    for (const { value, field } of textsOf(fieldValue, name, 0, [])) {
-      const prose = mcpTool && isProse(value);
-      const namesFile = !(mcpTool && BARE_NAME.test(value) && !PATH_FIELD.test(field));
-      if (readsContents && !prose && namesFile && lib.secrets.mayNameSecret(value)) stop(`${shownText(value)} is a secret file`, SECRET_HINT);
-      const refusal = refusalOf(value, directories, prose);
-      if (refusal) stop(refusal, foreign.ownCopyHint());
-    }
+  const texts = Object.entries(toolInput).filter(([name]) => !textFields.has(name))
+    .flatMap(([name, fieldValue]) => textsOf(fieldValue, name, 0, []));
+  // each text costs a few disk lookups: an input of thousands would run past the client's timeout, which lets it through
+  if (texts.length > MAX_INPUT_TEXTS) stop(`the input holds ${texts.length} texts, more than the ${MAX_INPUT_TEXTS} the guard checks`, 'split the call');
+  for (const { value, field } of texts) {
+    if (lib.remainingMs() < MIN_REMAINING_MS) stop('the input could not be checked in time', 'split the call');
+    const prose = mcpTool && isProse(value);
+    const namesFile = !(mcpTool && BARE_NAME.test(value) && !PATH_FIELD.test(field));
+    // Grep's glob reads a secret only when one is on disk where it searches (refuseSecretsSearched below)
+    const checksName = readsContents && !prose && namesFile && !(isGrep && field === 'glob');
+    if (checksName && lib.secrets.mayNameSecret(value, cwd)) stop(`${shownText(value)} is a secret file`, SECRET_HINT);
+    const refusal = refusalOf(value, directories, search);
+    if (refusal) stop(refusal, foreign.ownCopyHint());
   }
+  if (isGrep) refuseSecretsSearched(folderField ? foreign.directoryOf(toolInput[folderField], directories) || toolInput[folderField] : cwd, toolInput);
 }, { failClosed: true });

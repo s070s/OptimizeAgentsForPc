@@ -5,6 +5,8 @@
 // suffixed forms; the .pub halves are public). Names are compared in lower case: Windows file names ignore case.
 // Node built-ins and foreign.js (brace groups) only.
 
+const fs = require('fs');
+const path = require('path');
 const foreign = require('./foreign');
 
 // A file name that holds secrets; in .env* a glob character may follow .env (cat .env*).
@@ -21,6 +23,10 @@ const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.js
   'styles.css', 'app.ts'];
 // * and ?, a [...] class ([.]env) and a {a,b} group (*.{env,local})
 const GLOB_CHARACTER = /[*?[{]/;
+// the separators, dots and spaces that end a path, which Windows drops (.env\. opens .env)
+const TRAILING_SEPARATORS_DOTS_SPACES = /[\\/. ]+$/;
+// an 8.3 short name somewhere in a path (ENV~1, MISELO~1.TOM)
+const SHORT_NAME_PART = /~\d/;
 
 // The [...] class of a glob at `index`: { end, negated, body }, or null when no ] closes it (then [ is a character).
 function classAt(pattern, index) {
@@ -76,12 +82,34 @@ function globMatches(glob, name) {
   return patternIndex === pattern.length;
 }
 
-// The last part of a path, in lower case, as Windows opens it: C:\Users\x\.ssh\ID_RSA gives id_rsa, and an NTFS
-// stream (.env::$DATA, .env:) and trailing dots and spaces (".env ", ".env.") are dropped.
+// The last part of a path, in lower case, as Windows opens it: C:\Users\x\.ssh\ID_RSA gives id_rsa; . and ..
+// segments, trailing separators (.env\, .env\.), an NTFS stream (.env::$DATA, .env:) and trailing dots and spaces
+// (".env ", ".env.") are dropped. path.basename would give . for .env\. instead.
 function baseNameOf(filePath) {
+  const trimmed = path.win32.normalize(String(filePath)).replace(TRAILING_SEPARATORS_DOTS_SPACES, '');
   // C:.env is .env in drive C's current folder: the drive goes before the stream part
-  return String(filePath).split(/[\\/]/).pop().toLowerCase().replace(/^[a-z]:/, '').replace(/:.*$/, '')
+  return trimmed.split(/[\\/]/).pop().toLowerCase().replace(/^[a-z]:/, '').replace(/:.*$/, '')
     .replace(/[. ]+$/, '');
+}
+
+// The long name of an existing file a path names by an 8.3 short name (ENV~1 for .env, MISELO~1.TOM for
+// mise.local.toml), in lower case; null when the path has no short name or does not exist. A relative path is
+// resolved against `directory` (else the hook's own folder); ~ and set variables are expanded as a shell would.
+function longBaseNameOf(filePath, directory) {
+  const text = String(filePath);
+  if (!SHORT_NAME_PART.test(text)) return null;
+  const expanded = foreign.expandWord(text.replace(TRAILING_SEPARATORS_DOTS_SPACES, '')) || text;
+  try {
+    return baseNameOf(fs.realpathSync.native(path.resolve(directory || '.', expanded)));
+  } catch {
+    return null;
+  }
+}
+
+// The names a path's file is opened by: its own name and, for an 8.3 short name, the long one.
+function namesOf(filePath, directory) {
+  const longName = longBaseNameOf(filePath, directory);
+  return longName ? [baseNameOf(filePath), longName] : [baseNameOf(filePath)];
 }
 
 // True when a glob name (.e*, id_*, *.pem, [.]env, *.{env,local}) could match a secret name but no everyday file, so
@@ -97,16 +125,17 @@ function globCouldMatchSecret(name) {
     && !NON_SECRET_NAME_SAMPLES.some(sample => globMatches(glob, sample))));
 }
 
-// True when the path's file name is a secret one (a template is not).
-function isSecretPath(filePath) {
-  const name = baseNameOf(filePath);
-  return !ENV_TEMPLATES.has(name) && SECRET_NAME.test(name);
+const isSecretName = name => !ENV_TEMPLATES.has(name) && SECRET_NAME.test(name);
+
+// True when the path's file name is a secret one (a template is not), by its own or its long name.
+function isSecretPath(filePath, directory) {
+  return namesOf(filePath, directory).some(isSecretName);
 }
 
 // True when the path's file name is a secret one, or a glob that could match one.
-function mayNameSecret(filePath) {
+function mayNameSecret(filePath, directory) {
   const name = baseNameOf(filePath);
-  return !ENV_TEMPLATES.has(name) && (SECRET_NAME.test(name) || globCouldMatchSecret(name));
+  return isSecretPath(filePath, directory) || (!ENV_TEMPLATES.has(name) && globCouldMatchSecret(name));
 }
 
 module.exports = { globMatches, isSecretPath, mayNameSecret };
