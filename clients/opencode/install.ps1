@@ -194,8 +194,9 @@ function Get-EffectStrictness($Rule) {
     return -1
 }
 
-# The PC's own rules by target, first one per target, in the PC's order: without the rules the last install took from
-# the repo ($Installed, the rule record; $null when the PC has none), and without the retired rules while it has none.
+# The PC's own rules by target, in the PC's order: the position of a target's first rule and the effect of its last
+# (OpenCode applies the last match). Without the rules the last install took from the repo ($Installed, the rule
+# record; $null when the PC has none), and without the retired rules while it has none.
 function Get-OwnRule($Existing, $Installed) {
     $installedKeys = [System.Collections.Generic.HashSet[string]]::new()
     foreach ($rule in @($Installed | Where-Object { $null -ne $_ })) { [void]$installedKeys.Add((Get-RuleKey $rule)) }
@@ -204,8 +205,8 @@ function Get-OwnRule($Existing, $Installed) {
         $key = Get-RuleKey $rule
         if ($installedKeys.Contains($key)) { continue }
         if ($null -eq $Installed -and $key -in $RetiredRuleKeys) { continue }
-        $target = Get-RuleTarget $rule
-        if (-not $own.Contains($target)) { $own[$target] = $rule }
+        # an ordered dictionary keeps a key's first position when its value is replaced
+        $own[(Get-RuleTarget $rule)] = $rule
     }
     return $own
 }

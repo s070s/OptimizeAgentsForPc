@@ -162,6 +162,19 @@ test('install opencode removes the edit and external_directory rules an install 
   assert.equal(nativeKeys[nativeKeys.length - 1], 'my_action|*|deny');
 });
 
+// The PC's rule was taken from its first match, but OpenCode applies the last: allow followed by ask (in effect: ask)
+// lost the ask.
+test('install opencode takes the PC\'s rule for a target from its last match, in the place of its first', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'last-match');
+  writeJson(path.join(layout.opencode, 'opencode.json'), { permissions: [ruleOf('shell', '*', 'allow'), ruleOf('my_action', '*', 'deny'), ruleOf('shell', '*', 'ask'), ruleOf('my_action', '*', 'allow')] });
+  const result = installOpenCode(layout);
+  assert.equal(result.status, 0, result.output);
+  const keys = ruleKeys(path.join(layout.opencode, 'opencode.json'));
+  assert.equal(keys.find(entry => entry.startsWith('shell|*|')), 'shell|*|ask', 'the PC asks for every command: it keeps asking');
+  assert.ok(!keys.includes('shell|*|allow'));
+  assert.deepEqual(keys.filter(entry => entry.startsWith('my_action|')), ['my_action|*|allow'], 'one rule per target, its last effect');
+});
+
 // The merge kept the repo's rule for a target both had, so a stricter rule of the PC's lost to the repo's.
 test('install opencode tells the repo\'s earlier rules (the rule record) from the PC\'s own: the record\'s are replaced or go, the PC\'s stay', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'rule-record');
