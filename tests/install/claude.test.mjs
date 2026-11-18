@@ -112,8 +112,8 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
   });
 
 // The repo wins each inner key it defines; the PC's other inner keys stay. A marketplace only a plugin nobody chose
-// needs is neither added nor kept from an earlier run.
-test('install claude merges nested settings key by key and adds only the marketplaces chosen plugins need',
+// needs is neither added nor kept from an earlier run; a deprecated key an earlier run wrote goes.
+test('install claude merges nested settings key by key, adds only the marketplaces chosen plugins need, drops includeCoAuthoredBy',
   { skip: noPwsh }, () => {
     const layout = newHome(scratchRoot, 'nested');
     const ownMarketplace = { source: { source: 'github', repo: 'me/my-plugins' } };
@@ -131,6 +131,7 @@ test('install claude merges nested settings key by key and adds only the marketp
     assert.deepEqual(settings.modelSettings['my-model'], { autoCompactWindow: 1 });
     assert.deepEqual(settings.modelSettings['claude-opus-5-5'], { myKey: 'kept', autoCompactWindow: 400000 });
     assert.deepEqual(settings.attribution, { myKey: 'kept', commit: '', pr: '', sessionUrl: false });
+    assert.ok(!Object.prototype.hasOwnProperty.call(settings, 'includeCoAuthoredBy'), 'the deprecated key should be gone');
   });
 
 test('install claude leaves a settings.json with comments alone and reports it', { skip: noPwsh }, () => {

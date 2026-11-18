@@ -23,6 +23,9 @@ $RetiredDenyRules += foreach ($form in $RetiredStashForms) { "Bash($form)"; "Pow
 # Former env values: a 10-minute default command timeout and 50,000 chars of command output per call cost time and
 # context; Claude Code's defaults (2 minutes, 30,000 chars) apply instead. Removed only while they hold these values.
 $RetiredEnvValues = @{ BASH_DEFAULT_TIMEOUT_MS = '600000'; BASH_MAX_OUTPUT_LENGTH = '50000' }
+# Former settings values: includeCoAuthoredBy is deprecated (attribution replaces it, docs/CLIENT-FACTS.md). Removed only
+# while they hold these values.
+$RetiredSettingValues = @{ includeCoAuthoredBy = $false }
 
 # A plugin in plugins.json that the inventory lacks (sync can add one) is an optional item without a group.
 function Add-ClientInventoryItem {
@@ -112,7 +115,7 @@ function Merge-HookSetting($Existing, $Incoming) {
 }
 
 # Existing keys stay; the repo wins per key it defines, inside objects too (Merge-NestedSetting); permission lists are
-# unioned; hooks as Merge-HookSetting says.
+# unioned; hooks as Merge-HookSetting says; retired values go.
 function Merge-Setting($Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($key in @($Incoming.Keys)) {
@@ -141,6 +144,9 @@ function Merge-Setting($Existing, $Incoming) {
             }
             default { $merged[$key] = Merge-NestedSetting $existingValue $Incoming[$key] }
         }
+    }
+    foreach ($name in @($RetiredSettingValues.Keys)) {
+        if ($merged.Contains($name) -and $merged[$name] -is [bool] -and $merged[$name] -eq $RetiredSettingValues[$name]) { $merged.Remove($name) }
     }
     return $merged
 }
