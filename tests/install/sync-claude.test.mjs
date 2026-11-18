@@ -131,6 +131,25 @@ test('sync claude: leaves token values out of settings.json everywhere, not only
   for (const token of [statusToken, helperToken, hookToken]) assert.ok(!fresh.output.includes(token), 'a secret value was printed');
 });
 
+test('sync claude: leaves a list item that holds a token out (a permissions.allow rule), and install keeps the PC\'s own', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const ruleToken = `ghp${'_'}${'f'.repeat(36)}`;
+  const secretRule = `Bash(curl -H "Authorization: Bearer ${ruleToken}" https://api.example)`;
+  writeLiveSettings(scratch, { permissions: { allow: ['Bash(git status)', secretRule, 'Read(x)'] } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settingsText = fs.readFileSync(path.join(scratch.repoFiles, 'settings.json'), 'utf8');
+  assert.ok(!settingsText.includes(ruleToken), 'the token reached the repo');
+  assert.deepEqual(JSON.parse(settingsText).permissions.allow, ['Bash(git status)', 'Read(x)']);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.meta.json')).secretSettingKeys, ['permissions.allow.1']);
+
+  const again = runInstall(scratch.layout, ['-Clients', 'claude', '-Set', 'Essentials', '-TreeDir', scratch.repoFiles]);
+  assert.equal(again.status, 0, again.output);
+  assert.ok(readJson(path.join(scratch.configDir, 'settings.json')).permissions.allow.includes(secretRule), 'the PC\'s own rule went');
+  assert.doesNotMatch(again.output, /sync\.ps1 keeps secret values out of the repo/);
+  assert.ok(!again.output.includes(ruleToken), 'a secret value was printed');
+});
+
 test('sync claude then install on the same PC keeps one copy of the PC\'s own hook entries', { skip: noPwsh }, () => {
   const scratch = newCase();
   const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'node own-stop.js' }] }], PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node own-pre.js' }] }] };
