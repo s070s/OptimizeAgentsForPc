@@ -131,12 +131,30 @@ function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List
             if ($Node[$key] -is [string]) {
                 if (Test-SecretValue $Node[$key] $false) { $Node.Remove($key); $Removed.Add("$Path.$key".TrimStart('.')) }
             }
+            elseif ($Node[$key] -is [System.Collections.IList]) { $Node[$key] = Get-TokenFreeList -List $Node[$key] -Path "$Path.$key" -Removed $Removed }
             else { Clear-TokenValue -Node $Node[$key] -Path "$Path.$key" -Removed $Removed }
         }
     }
     elseif ($Node -is [System.Collections.IList]) {
         for ($index = 0; $index -lt $Node.Count; $index++) { Clear-TokenValue -Node $Node[$index] -Path "$Path.$index" -Removed $Removed }
     }
+}
+
+# A copy of a list without its string items that carry a token (a permissions.allow rule with a Bearer token); their
+# dotted paths (the index in the original list) go to $Removed, and the other items are walked as Clear-TokenValue does.
+function Get-TokenFreeList($List, [string]$Path, [System.Collections.Generic.List[string]]$Removed) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    for ($index = 0; $index -lt $List.Count; $index++) {
+        $item = $List[$index]
+        $itemPath = "$Path.$index"
+        if ($item -is [string]) {
+            if (Test-SecretValue $item $false) { $Removed.Add($itemPath.TrimStart('.')); continue }
+        }
+        elseif ($item -is [System.Collections.IList]) { $item = Get-TokenFreeList -List $item -Path $itemPath -Removed $Removed }
+        else { Clear-TokenValue -Node $item -Path $itemPath -Removed $Removed }
+        $kept.Add($item)
+    }
+    return , $kept
 }
 
 # The repo copy of a file sync rebuilds (what the last sync wrote, or a pull); $null when there is none.

@@ -375,14 +375,17 @@ function buildGuardRoots() {
   const configDir = ownConfigDir();
   if (!configDir) return [];
   const names = [INSTALLED_HOOKS_FOLDER, ...(client.guardFiles || []).map(name => name.replace(/\/+$/, ''))];
-  // clients.json too: an agent that edits it would take the other clients' folders out of every guard
+  // clients.json too: an agent that edits it would take the other clients' folders out of every guard; its folder as
+  // an exact root, so a move or delete of the whole folder takes it away no more
   const clientsFile = clientsFilePath();
   return [
     ...configDirEntries(configDir).flatMap(base => [
       preparedRoot(resolveEntry(base), true),
       ...names.map(name => preparedRoot(resolveEntry(`${base}/${name}`))),
     ]),
-    ...(clientsFile ? [preparedRoot(resolveEntry(clientsFile))] : []),
+    ...(clientsFile
+      ? [preparedRoot(resolveEntry(clientsFile)), preparedRoot(resolveEntry(path.dirname(clientsFile)), true)]
+      : []),
   ];
 }
 
