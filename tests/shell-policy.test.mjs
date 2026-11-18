@@ -5,13 +5,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandArgv, nativePatterns, openCodeShellAsks, readShellPolicy } from '../tools/generators.mjs';
 
-const ENTRY_KEYS = new Set(['id', 'commands', 'words', 'options', 'noArgs', 'module', 'reason', 'native']);
-const OPTION_KEYS = new Set(['exact', 'withValue', 'shortLetters', 'shortValueLetters']);
+const ENTRY_KEYS = new Set(['id', 'commands', 'words', 'options', 'noArgs', 'module', 'argPattern', 'unless', 'reason', 'native']);
+const OPTION_KEYS = new Set(['exact', 'withValue', 'prefixOf', 'shortLetters', 'shortValueLetters']);
 const PLACEHOLDERS = /\{(\w+)\}/g;
 const KNOWN_PLACEHOLDERS = new Set(['command', 'word']);
 
 function isStringList(value) {
   return Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string' && item !== '');
+}
+
+function isRegExpText(value) {
+  if (typeof value !== 'string' || value === '') return false;
+  try {
+    new RegExp(value, 'i');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isArgvPosition(position) {
@@ -36,6 +46,8 @@ function entryProblems(entry) {
   if (entry.module !== undefined && !(isStringList(entry.module.names) && typeof entry.module.then === 'string')) {
     problems.push(`${where}: module needs names and then`);
   }
+  if (entry.argPattern !== undefined && !isRegExpText(entry.argPattern)) problems.push(`${where}: argPattern must be a regular expression`);
+  if (entry.unless !== undefined && !isStringList(entry.unless)) problems.push(`${where}: unless must list arguments`);
   if (typeof entry.reason !== 'string' || entry.reason === '') problems.push(`${where}: reason missing`);
   for (const [, name] of String(entry.reason).matchAll(PLACEHOLDERS)) {
     if (!KNOWN_PLACEHOLDERS.has(name)) problems.push(`${where}: unknown placeholder {${name}}`);

@@ -36,10 +36,23 @@ function isValidAskEntry(entry) {
   if (!isOptional(entry.noArgs, noArgs => typeof noArgs === 'boolean')) return false;
   const isModule = module => isPlainObject(module) && isStringList(module.names) && typeof module.then === 'string';
   if (!isOptional(entry.module, isModule)) return false;
+  if (!isOptional(entry.argPattern, isPattern) || !isOptional(entry.unless, isStringList)) return false;
   return isOptional(entry.options, options => isPlainObject(options)
     && isOptional(options.exact, isStringList) && isOptional(options.withValue, isStringList)
+    && isOptional(options.prefixOf, isStringList)
     && isOptional(options.shortLetters, letters => typeof letters === 'string')
     && isOptional(options.shortValueLetters, letters => typeof letters === 'string'));
+}
+
+// An argPattern: a regular expression's text that compiles.
+function isPattern(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    new RegExp(value, 'i');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readAskEntries() {
@@ -49,6 +62,8 @@ function readAskEntries() {
   if (invalidIndex >= 0) throw new Error(`ask entry ${invalidIndex} is malformed`);
   const byCommand = new Map();
   for (const entry of policy.ask) {
+    // compiled once: an argument matching it is the entry's condition (case does not matter: robocopy /mir is /MIR)
+    if (entry.argPattern !== undefined) entry.argRegExp = new RegExp(entry.argPattern, 'i');
     for (const command of entry.commands) {
       if (!byCommand.has(command)) byCommand.set(command, []);
       byCommand.get(command).push(entry);
@@ -201,6 +216,31 @@ const PACKAGE_VALUE_FLAGS = new Map([
   ['yarn', new Set(['--cwd'])],
   ['bun', new Set(['--cwd', '--filter', '-F'])],
 ]);
+// Short flags of other ask commands that take the next word as their value (gh -R o/r pr merge, mise -C dir use).
+const COMMAND_VALUE_FLAGS = new Map([
+  ['gh', ['-R', '-X', '-H', '-f', '-F']],
+  ['mise', ['-C', '-E', '-j']],
+  ['uv', ['-p']],
+]);
+// git takes any unambiguous start of a long flag (--del for --delete); --x is the shortest one checked
+const MIN_LONG_FLAG_PREFIX = 3;
+// Flags that only print (yarn --version): a command with these and no words does not install.
+const INFO_FLAGS = new Set(['--version', '-v', '-V', '--help', '-h']);
+// Package runner subcommands that run another command (npm exec -- git push, pnpm dlx x, bun x y) and the flags whose
+// value they take; -c / --call of npm exec holds a command line of its own.
+const PACKAGE_EXEC_SUBCOMMANDS = new Map([
+  ['npm', new Set(['exec', 'x'])],
+  ['pnpm', new Set(['dlx', 'exec'])],
+  ['yarn', new Set(['dlx', 'exec'])],
+  ['bun', new Set(['x'])],
+]);
+const PACKAGE_EXEC_VALUE_FLAGS = ['-p', '--package', '-w', '--workspace'];
+const NPM_EXEC_CALL_FLAGS = new Set(['-c', '--call']);
+// uvx, uv tool run and uv run run the command after their flags; the flags that take a value.
+const UV_RUN_VALUE_FLAGS = ['--from', '--with', '--with-editable', '--with-requirements', '-p', '--python', '--project',
+  '--directory', '--package', '--extra', '--group', '--env-file', '--index', '--default-index', '-w'];
+// corepack <package manager> runs that package manager
+const COREPACK_TOOLS = new Set(['npm', 'pnpm', 'yarn', 'pnpx', 'yarnpkg']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
 const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn']);
 const RG_VALUE_FLAGS = new Set(['-e', '-f', '-g', '-t', '-T', '-m', '-M', '-C', '-A', '-B', '-j', '-d', '-r', '-E',
@@ -344,6 +384,8 @@ const SUBSTITUTION_TEXT = /\$\(|`/;
 
 // The watch flag as a whole argument word, quoted or not (--watch=false stays allowed, as below).
 const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
+// --headed, --ui and --ui=<value> open a test runner's browser or UI
+const INTERACTIVE_TEST_FLAG = /^--(headed|ui)(=|$)/;
 // Commands whose arguments are search patterns, text or messages: a quoted "--watch" there is no watch mode.
 const TEXT_ARGUMENT_COMMANDS = new Set(['rg', 'grep', 'egrep', 'fgrep', 'git', 'echo', 'printf', 'sed', 'awk', 'gawk',
   'ast-grep', 'sg', 'fd', 'write-output', 'write-host']);
@@ -384,15 +426,11 @@ const FOREIGN_WORD_SHOWN = 120;
 const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C', '-c', '--reuse-message',
   '--reedit-message', '--author', '--date', '--template', '-t', '--fixup', '--squash', '--trailer', '--cleanup']);
 
-// "Anywhere" rules: tested on the command text with quoted parts blanked out.
+// "Anywhere" rules: tested on the command text with quoted parts blanked out. Get-ChildItem -Recurse, Select-String,
+// --no-verify, dotnet watch and the interactive test UI are checked per command (checkCommand), so a search
+// pattern, an echo or a name such as sls-app stays text; a followed log is caught anywhere, since ssh host tail -f
+// and docker exec c tail -f follow one through another command.
 const ANYWHERE_RULES = [
-  // -Recurse:$false turns the switch off
-  { pattern: /\b(get-childitem|gci)\b[^\n;|]*\s-r(ec\w*)?\b(?!:\s*\$false\b)/i, rule: 'Get-ChildItem -Recurse is blocked', use: 'fd' },
-  { pattern: /\b(select-string|sls)\b/i, rule: 'Select-String is blocked', use: 'rg' },
-  { pattern: /(^|\s)--no-verify\b/i, rule: '--no-verify skips the hooks', use: 'fix the hook failure' },
-  // a --watch word is checked per command (checkCommand), so echo hello --watch stays text
-  { pattern: /\bdotnet\s+watch\b/i, rule: 'watch mode never ends', use: 'run once' },
-  { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
   // following a log polls it until the call's timeout: one bounded read, or the run's own completion notice
   { pattern: /\btail\b[^\n;|&]*\s(?:-[a-eg-zA-EG-Z]*[fF](?![\w-])|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
     rule: 'following a log never ends and polls until the timeout', use: 'tail -n 20 <log> once, or wait for the run\'s completion notice' },
@@ -1569,6 +1607,21 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
       index = skipFlags(words, index + 1, XARGS_VALUE_FLAGS);
     } else if (['npx', 'bunx', 'pnpx'].includes(word)) {
       index = skipFlags(words, index + 1, ['-p', '--package']);
+    } else if ((PACKAGE_EXEC_SUBCOMMANDS.get(commandName(word)) || new Set()).has((words[index + 1] || '').toLowerCase())) {
+      const callIndex = commandName(word) === 'npm' ? words.findIndex(item => NPM_EXEC_CALL_FLAGS.has(item)) : -1;
+      if (callIndex > index) {
+        // npm exec -c 'git push': the value is a command line
+        if (wrapped) Object.assign(wrapped, { text: words[callIndex + 1] || '', dialect: 'posix' });
+        return words.length;
+      }
+      index = skipFlags(words, index + 2, PACKAGE_EXEC_VALUE_FLAGS);
+    } else if (commandName(word) === 'uvx') {
+      index = skipFlags(words, index + 1, UV_RUN_VALUE_FLAGS);
+    } else if (commandName(word) === 'uv' && (words[index + 1] === 'run'
+      || (words[index + 1] === 'tool' && words[index + 2] === 'run'))) {
+      index = skipFlags(words, index + (words[index + 1] === 'run' ? 2 : 3), UV_RUN_VALUE_FLAGS);
+    } else if (commandName(word) === 'corepack' && COREPACK_TOOLS.has(commandName(words[index + 1] || ''))) {
+      index++;
     } else {
       return index;
     }
@@ -1576,8 +1629,11 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
 }
 
 function commandName(word) {
-  const base = word.split(/[\\/]/).pop().toLowerCase();
-  return base.replace(/\.(exe|cmd|bat)$/, '').replace(/(.)@.*$/, '$1');
+  const parts = word.split(/[\\/]/);
+  const base = parts.pop().toLowerCase();
+  // PowerShell finds npm.ps1 (and a .com) on the PATH by its bare name; a path to a script is that script
+  const bareName = parts.length === 0 ? base.replace(/\.(ps1|com)$/, '') : base;
+  return bareName.replace(/\.(exe|cmd|bat)$/, '').replace(/(.)@.*$/, '$1');
 }
 
 // A PowerShell parameter word (-Arg, -ArgumentList, -File:x) is an unambiguous prefix of `full`.
@@ -1847,8 +1903,8 @@ function writeCommandTargets(name, args, dialect) {
 
 // The words of a package manager command from its subcommand on: flag values are skipped and
 // yarn workspace <name> is dropped, so pnpm --filter web add react and yarn workspace web add react read as add.
-function packageWords(name, args) {
-  const words = positionals(args, PACKAGE_VALUE_FLAGS.get(name));
+function packageWords(name, args, extraValueFlags = []) {
+  const words = positionals(args, new Set([...PACKAGE_VALUE_FLAGS.get(name), ...extraValueFlags]));
   return name === 'yarn' && words[0] === 'workspace' ? words.slice(2) : words;
 }
 
@@ -2198,36 +2254,92 @@ function stopsProcessByName(name, args, dialect) {
 // (see packageWords); for any other command its arguments that do not start with '-', and all of its arguments.
 function policyWords(name, args) {
   if (name === 'git') {
+    // the subcommand, then the words after it that are no flags (git worktree remove)
     const index = gitSubcommandIndex(args);
-    return { words: args.slice(index, index + 1), options: args.slice(index + 1) };
+    const rest = args.slice(index + 1);
+    const words = [...args.slice(index, index + 1), ...rest.filter(arg => !arg.startsWith('-'))];
+    return { words, readings: [words], options: rest };
   }
-  if (PACKAGE_RUNNERS.has(name)) return { words: packageWords(name, args), options: args };
-  return { words: args.filter(arg => !arg.startsWith('-')), options: args };
+  // npm --registry x install y, gh --repo o/r pr merge: a --flag the hook does not know may take the next word as its
+  // value, so the words are read both ways and either reading counts
+  const unknownLongFlags = args.filter(arg => /^--[^=]+$/.test(arg) && arg !== '--');
+  if (PACKAGE_RUNNERS.has(name)) {
+    const words = packageWords(name, args);
+    return { words, readings: [words, packageWords(name, args, unknownLongFlags)], options: args };
+  }
+  const words = args.filter(arg => !arg.startsWith('-'));
+  const valueFlags = new Set([...(COMMAND_VALUE_FLAGS.get(name) || []), ...unknownLongFlags]);
+  return { words, readings: [words, positionals(args, valueFlags)], options: args };
 }
 
-// True when one argument is one of the entry's options: an exact flag, a long flag alone or as --flag=value, or a short
-// flag letter in a group (-xa) before any letter that takes a value (in fd -tx the x is the type, not --exec).
+// True when one argument is one of the entry's options: an exact flag, a long flag alone or as --flag=value, a
+// shortened long flag git takes (--del for --delete), or a short flag letter in a group (-xa) before any letter that
+// takes a value (in fd -tx the x is the type, not --exec).
 function hasPolicyOption(options, args) {
   const exact = options.exact || [];
   const withValue = options.withValue || [];
   if (args.some(arg => exact.includes(arg) || withValue.some(flag => arg === flag || arg.startsWith(`${flag}=`)))) return true;
+  const prefixOf = options.prefixOf || [];
+  const isPrefix = arg => {
+    const flag = arg.split('=')[0];
+    return flag.startsWith('--') && flag.length >= MIN_LONG_FLAG_PREFIX && prefixOf.some(full => full.startsWith(flag));
+  };
+  if (args.some(isPrefix)) return true;
   const valueLetters = options.shortValueLetters || '';
   return [...(options.shortLetters || '')].some(letter => shortGroupHas(args, letter, valueLetters));
 }
 
-// python -m pip install: the module after -m is one of module.names and module.then follows it.
-function runsPolicyModule(module, args) {
-  const moduleIndex = args.indexOf('-m');
-  return moduleIndex >= 0 && module.names.includes(args[moduleIndex + 1]) && args.slice(moduleIndex + 2).includes(module.then);
+// python -m pip, python -mpip and python -Im pip: the module a python command runs and the index of the word after
+// it; null when it runs none (a script, -c code or - first).
+function pythonModule(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg === '-' || arg === '--') return null;
+    // switches may come before the m in one group; -c, -W and -X take the rest as their own value
+    const group = /^-([A-Za-z]*?)m(.*)$/.exec(arg);
+    if (group && !/[cWX]/.test(group[1])) {
+      return group[2] !== '' ? { name: group[2], next: index + 1 } : { name: args[index + 1], next: index + 2 };
+    }
+    if (/^-[A-Za-z]*c/.test(arg)) return null;
+    if (PYTHON_VALUE_OPTIONS.has(arg)) index++;
+  }
+  return null;
 }
 
-// Every condition the entry names holds: the leading words, an option, no arguments at all, a python module.
+// python -m pip install: the module is one of module.names and module.then follows it.
+function runsPolicyModule(module, args) {
+  const found = pythonModule(args);
+  return Boolean(found) && module.names.includes(found.name) && args.slice(found.next).includes(module.then);
+}
+
+// The reading of the command's words that the entry's words start (all of them when it names none); null when none.
+function matchingWords(entry, parsed) {
+  if (!entry.words) return parsed.words;
+  const startsReading = reading => entry.words.every((choices, index) => choices.includes(reading[index]));
+  return parsed.readings.find(startsReading) || null;
+}
+
+// yarn with no words (only flags such as --frozen-lockfile, or --cwd web) installs; yarn --version does not.
+function hasNoPolicyWords(args, parsed) {
+  return parsed.readings.some(reading => reading.length === 0) && !args.some(arg => INFO_FLAGS.has(arg));
+}
+
+// Every condition the entry names holds: the leading words, an option, an argument matching its argPattern, no words
+// at all, a python module, and none of its `unless` arguments.
 function matchesPolicyEntry(entry, args, parsed) {
-  if (entry.words && !entry.words.every((choices, index) => choices.includes(parsed.words[index]))) return false;
+  if (matchingWords(entry, parsed) === null) return false;
   if (entry.options && !hasPolicyOption(entry.options, parsed.options)) return false;
-  if (entry.noArgs && args.length > 0) return false;
+  if (entry.argRegExp && !parsed.options.some(arg => entry.argRegExp.test(arg))) return false;
+  if (entry.noArgs && !hasNoPolicyWords(args, parsed)) return false;
   if (entry.module && !runsPolicyModule(entry.module, args)) return false;
+  if (entry.unless && args.some(arg => entry.unless.includes(arg))) return false;
   return true;
+}
+
+// The entry's reason with {command} and {word} filled in.
+function policyReason(entry, name, parsed) {
+  const words = matchingWords(entry, parsed) || parsed.words;
+  return entry.reason.replace('{command}', name).replace('{word}', words[0]);
 }
 
 // Commands that need your confirmation outside bypassPermissions mode (the "ask" list of policy/shell-policy.json, the
@@ -2240,7 +2352,7 @@ function confirmationReason(name, args) {
   const parsed = policyWords(name, args);
   const entry = entries.find(candidate => matchesPolicyEntry(candidate, args, parsed));
   if (!entry) return null;
-  return entry.reason.replace('{command}', name).replace('{word}', parsed.words[0]);
+  return policyReason(entry, name, parsed);
 }
 
 // A word whose value is only known when the command runs: a variable ($c, $(...) kept in a bash word), a PowerShell
@@ -2261,7 +2373,7 @@ function computedCommandReason(target, args) {
     const entry = entries.find(candidate => (candidate.words || candidate.options || candidate.module)
       && matchesPolicyEntry(candidate, args, parsed));
     if (entry) {
-      const reason = entry.reason.replace('{command}', name).replace('{word}', parsed.words[0]);
+      const reason = policyReason(entry, name, parsed);
       return `${reason} (run through ${target}, a command name the hook cannot see)`;
     }
   }
@@ -2469,6 +2581,19 @@ function stopGitBashTmp(dialect) {
     + `os.environ["TEMP"] in the code, or "$(cygpath -m /tmp/${lib.client.tempName}/x)" (forward slashes; backslashes break JS and Python strings)`);
 }
 
+// Select-String (sls only in PowerShell: in bash it is the serverless CLI), --no-verify, dotnet watch and an
+// interactive test UI (--headed, --ui, show-report) as the words of a command, not as text an rg or echo holds.
+function checkCommandWords(name, args, dialect) {
+  if (name === 'select-string' || (name === 'sls' && dialect === 'powershell')) stop('Select-String is blocked', 'rg');
+  if (TEXT_ARGUMENT_COMMANDS.has(name)) return;
+  const lowerArgs = args.map(arg => arg.toLowerCase());
+  if (lowerArgs.some(arg => arg === '--no-verify' || arg.startsWith('--no-verify='))) stop('--no-verify skips the hooks', 'fix the hook failure');
+  if (name === 'dotnet' && lowerArgs.find(arg => !arg.startsWith('-')) === 'watch') stop('watch mode never ends', 'run once');
+  if (lowerArgs.some(arg => INTERACTIVE_TEST_FLAG.test(arg) || arg === 'show-report')) {
+    stop('interactive test UI is blocked', 'headless, --reporter');
+  }
+}
+
 function checkCommand(name, args, context, argTokens = []) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
@@ -2501,6 +2626,7 @@ function checkCommand(name, args, context, argTokens = []) {
   // the anywhere rules see only unquoted text; a quoted "--watch" reaches the program all the same
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
+  checkCommandWords(name, args, context.dialect);
   if (name === 'tsc' && args.includes('-w')) stop('watch mode never ends', 'tsc once (no -w)');
   if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
@@ -2890,9 +3016,9 @@ function checkForeignRoots(command, words, start, wrapped, context) {
   const options = { dotNamesHidden: context.dialect === 'posix' };
   for (const candidate of candidates) {
     stopWhenOutOfTime();
-    if (foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options)) {
-      refuseForeign(candidate);
-    }
+    const found = foreign.foreignRootIn(candidate) || foreign.foreignRootOfWord(candidate, directories, options);
+    if (found === foreign.TOO_MANY_ALTERNATIVES) stopTooManyAlternatives();
+    if (found) refuseForeign(candidate);
   }
   for (const concatenated of concatenatedTexts(command, isChecked, context)) {
     if (foreign.foreignRootIn(concatenated)) refuseForeign(concatenated);

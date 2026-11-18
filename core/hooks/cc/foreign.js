@@ -42,6 +42,8 @@ const MAX_PATH_WORD = 1024;
 const MAX_PARENT_PASSES = 20;
 // Bash expands {a,b} into separate words; more alternatives than this are not checked one by one.
 const MAX_BRACE_ALTERNATIVES = 64;
+// what foreignRootOfWord returns for a word with more alternatives: the callers refuse it with its own message
+const TOO_MANY_ALTERNATIVES = `a {...} group of more than ${MAX_BRACE_ALTERNATIVES} alternatives`;
 // Longer texts are code, not one command line: their braces are blocks and object literals, not bash expansions.
 const MAX_BRACE_TEXT = 4096;
 
@@ -508,7 +510,7 @@ function foreignRootOfWord(word, directories, options = DOT_NAMES_HIDDEN) {
   if (word.length > MAX_PATH_WORD || word.includes('\n') || word.includes('://')) return null;
   const alternatives = braceAlternatives(word);
   // the alternatives past the cap are not checked, so the word is refused as if it named a root
-  if (alternatives.truncated) return `a {...} group of more than ${MAX_BRACE_ALTERNATIVES} alternatives`;
+  if (alternatives.truncated) return TOO_MANY_ALTERNATIVES;
   for (const alternative of alternatives) {
     const found = foreignRootOfOneWord(alternative, directories, options);
     if (found) return found;
@@ -587,5 +589,5 @@ function ownCopyHint() {
   return `this client's own config dir (${ownConfigDir()}) or temp folder (${paths.TEMP_DIR})`;
 }
 
-module.exports = { MAX_BRACE_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
+module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
   foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, ownCopyHint };

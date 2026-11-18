@@ -407,6 +407,18 @@ const POWERSHELL_ASKS = {
   'fd-exec': ['fd -e tmp -x rm', 'fd -X rm', 'fd --exec rm', 'fd.exe -x rm'],
   'rg-pre': ['rg --pre cat x', 'rg.exe --pre=cat x'],
   'git-output': ['git diff --output=x', 'git log --output x', 'git show --output=x', 'git format-patch --output x'],
+  'git-rm-force': ['git rm -f x', 'git rm -rf x', 'git rm --force x'],
+  'git-worktree-remove-force': ['git worktree remove --force ../w', 'git worktree remove -f ../w'],
+  'git-update-ref-delete': ['git update-ref -d refs/heads/x'],
+  'gh-api-merge': ['gh api -X PUT repos/o/r/pulls/3/merge', 'gh api repos/o/r/merges -f base=main -f head=x'],
+  'clear-content': ['Clear-Content x.txt', 'clc x.txt'],
+  'shred-truncate': ['shred x', 'truncate -s 0 x'],
+  'dd-output': ['dd if=x of=y'],
+  'cp-dev-null': ['cp /dev/null x.log'],
+  'rsync-delete': ['rsync -a --delete a/ b/', 'rsync -a --delete-after a/ b/'],
+  'robocopy-mirror': ['robocopy a b /MIR', 'robocopy a b /purge'],
+  'land-push': ['node land.mjs --message x', 'node C:/x/scripts/land.mjs'],
+  'gated-push': ['node gated-push.mjs', 'node C:/x/gated-ship/scripts/gated-push.mjs --remote origin'],
 };
 // Ask cases of pre-bash.cases.json written for Git Bash whose PowerShell meaning is another command.
 const BASH_ONLY_ASKS = {

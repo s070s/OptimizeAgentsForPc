@@ -50,6 +50,9 @@ function refusalOf(value, directories) {
   const shown = value.replace(/[\u0000-\u001f\u007f]/g, character => JSON.stringify(character).slice(1, -1));
   const found = foreign.foreignRootIn(value) || foreign.foreignRootOfWord(value, directories, TOOL_GLOBS)
     || (!GLOB_CHARACTER.test(value) && path.isAbsolute(value) ? foreign.foreignRootOfPath(value) : null);
+  if (found === foreign.TOO_MANY_ALTERNATIVES) {
+    stop(`${shown} has a {...} group of more than ${foreign.MAX_BRACE_ALTERNATIVES} alternatives to check`, 'name the paths');
+  }
   if (found) return `${shown} belongs to another agent client`;
   if (GLOB_CHARACTER.test(value)) return null;
   const folder = foreign.directoryOf(value, directories);

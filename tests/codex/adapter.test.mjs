@@ -376,7 +376,23 @@ const POWERSHELL_ASKS = {
   'fd-exec': ['fd -e tmp -x rm', 'fd -X rm', 'fd --exec rm', 'fd.exe -x rm'],
   'rg-pre': ['rg --pre cat x', 'rg.exe --pre=cat x'],
   'git-output': ['git diff --output=x', 'git log --output x', 'git show --output=x', 'git format-patch --output x'],
+  'git-rm-force': ['git rm -f x', 'git rm -rf x', 'git rm --force x'],
+  'git-worktree-remove-force': ['git worktree remove --force ../w', 'git worktree remove -f ../w'],
+  'git-update-ref-delete': ['git update-ref -d refs/heads/x'],
+  'gh-api-merge': ['gh api -X PUT repos/o/r/pulls/3/merge', 'gh api repos/o/r/merges -f base=main -f head=x'],
+  'clear-content': ['Clear-Content x.txt', 'clc x.txt'],
+  'shred-truncate': ['shred x', 'truncate -s 0 x'],
+  'dd-output': ['dd if=x of=y'],
+  'cp-dev-null': ['cp /dev/null x.log'],
+  'rsync-delete': ['rsync -a --delete a/ b/', 'rsync -a --delete-after a/ b/'],
+  'robocopy-mirror': ['robocopy a b /MIR', 'robocopy a b /purge'],
+  'land-push': ['node land.mjs --message x', 'node C:/x/scripts/land.mjs'],
+  'gated-push': ['node gated-push.mjs', 'node C:/x/gated-ship/scripts/gated-push.mjs --remote origin'],
 };
+// The ids whose native forms are globs only: Codex has no prompt rule for them, so the adapter refuses every form.
+const GLOB_ONLY_ASKS = new Set(readShellPolicy().ask
+  .filter(entry => !entry.native.some(item => Array.isArray(item.argv) && !(item.withArgs === false && item.argv.length === 1)))
+  .map(entry => entry.id));
 // Ask cases of pre-bash.cases.json written for Git Bash whose PowerShell meaning is another command.
 const BASH_ONLY_ASKS = {
   'g\\it push': 'in PowerShell g\\it is the relative path g\\it, not git',
@@ -408,7 +424,7 @@ test('every shell-policy ask has PowerShell forms in this test', () => {
 for (const [id, commands] of Object.entries(POWERSHELL_ASKS)) {
   test(`policy ask ${id}: every PowerShell form reaches Codex's prompt or is refused with the ask hint`, () => {
     const outcomes = commands.map(command => assertAskHandled(command));
-    if (id !== 'yarn-bare' && !id.endsWith('-exec') && id !== 'rg-pre' && id !== 'git-output') {
+    if (!GLOB_ONLY_ASKS.has(id)) {
       assert.ok(outcomes.includes('covered'), `${id}: no plain form reaches Codex's prompt`);
     }
   });

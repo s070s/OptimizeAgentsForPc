@@ -17,7 +17,7 @@
       "id": "git-branch-delete",
       "commands": ["git"],
       "words": [["branch"]],
-      "options": { "exact": ["-d", "-D", "--delete"] },
+      "options": { "exact": ["-d", "-D", "--delete"], "shortLetters": "dD", "shortValueLetters": "u", "prefixOf": ["--delete"] },
       "reason": "git branch delete",
       "native": [
         { "argv": ["git", "branch", ["-D", "-d", "--delete"]] }
@@ -35,10 +35,10 @@
     {
       "id": "mise-use",
       "commands": ["mise"],
-      "words": [["use"]],
-      "reason": "mise use",
+      "words": [["use", "u"]],
+      "reason": "mise {word}",
       "native": [
-        { "argv": ["mise", "use"] }
+        { "argv": ["mise", ["use", "u"]] }
       ]
     },
     {
@@ -187,6 +187,125 @@
         { "glob": "git log *--output*" },
         { "glob": "git show *--output*" },
         { "glob": "git format-patch *--output*" }
+      ]
+    },
+    {
+      "id": "git-rm-force",
+      "commands": ["git"],
+      "words": [["rm"]],
+      "options": { "exact": ["-f", "--force"], "shortLetters": "f", "prefixOf": ["--force"] },
+      "reason": "git rm --force",
+      "native": [
+        { "argv": ["git", "rm", ["-f", "--force", "-rf", "-fr"]] }
+      ]
+    },
+    {
+      "id": "git-worktree-remove-force",
+      "commands": ["git"],
+      "words": [["worktree"], ["remove"]],
+      "options": { "exact": ["-f", "--force"], "shortLetters": "f", "prefixOf": ["--force"] },
+      "reason": "git worktree remove --force",
+      "native": [
+        { "argv": ["git", "worktree", "remove", ["-f", "--force"]] },
+        { "glob": "git worktree remove *-f*" }
+      ]
+    },
+    {
+      "id": "git-update-ref-delete",
+      "commands": ["git"],
+      "words": [["update-ref"]],
+      "options": { "exact": ["-d"] },
+      "reason": "git update-ref -d",
+      "native": [
+        { "argv": ["git", "update-ref", "-d"] }
+      ]
+    },
+    {
+      "id": "gh-api-merge",
+      "commands": ["gh"],
+      "words": [["api"]],
+      "argPattern": "(^|/)pulls/[^/]+/merge$|(^|/)merges$",
+      "reason": "gh api merge",
+      "native": [
+        { "glob": "gh api *merge*" }
+      ]
+    },
+    {
+      "id": "clear-content",
+      "commands": ["clear-content", "clc"],
+      "reason": "Clear-Content",
+      "native": [
+        { "argv": [["Clear-Content", "clc"]] }
+      ]
+    },
+    {
+      "id": "shred-truncate",
+      "commands": ["shred", "truncate"],
+      "reason": "{command}",
+      "native": [
+        { "argv": [["shred", "truncate"]] }
+      ]
+    },
+    {
+      "id": "dd-output",
+      "commands": ["dd"],
+      "argPattern": "^of=",
+      "reason": "dd of= (writes a file)",
+      "native": [
+        { "glob": "dd *of=*" }
+      ]
+    },
+    {
+      "id": "cp-dev-null",
+      "commands": ["cp"],
+      "argPattern": "^/dev/null$",
+      "reason": "cp /dev/null (empties a file)",
+      "native": [
+        { "argv": ["cp", "/dev/null"] }
+      ]
+    },
+    {
+      "id": "rsync-delete",
+      "commands": ["rsync"],
+      "argPattern": "^--(del|delete|delete-[a-z]+|remove-source-files)$",
+      "reason": "rsync --delete (deletes files)",
+      "native": [
+        { "glob": "rsync *--del*" },
+        { "glob": "rsync *--remove-source-files*" }
+      ]
+    },
+    {
+      "id": "robocopy-mirror",
+      "commands": ["robocopy"],
+      "argPattern": "^//?(mir|purge|mov|move)$",
+      "reason": "robocopy /MIR, /PURGE or /MOVE (deletes files)",
+      "native": [
+        { "glob": "robocopy */MIR*" },
+        { "glob": "robocopy */mir*" },
+        { "glob": "robocopy */PURGE*" },
+        { "glob": "robocopy */purge*" },
+        { "glob": "robocopy */MOV*" },
+        { "glob": "robocopy */mov*" }
+      ]
+    },
+    {
+      "id": "land-push",
+      "commands": ["node"],
+      "argPattern": "(^|[\\\\/])land\\.mjs$",
+      "unless": ["--no-push"],
+      "reason": "land.mjs (pushes the branch)",
+      "native": [
+        { "glob": "node *land.mjs*" }
+      ]
+    },
+    {
+      "id": "gated-push",
+      "commands": ["node"],
+      "argPattern": "(^|[\\\\/])gated-push\\.mjs$",
+      "unless": ["--dry-run"],
+      "reason": "gated-push.mjs (pushes the branch)",
+      "native": [
+        { "glob": "node *gated-push.mjs*" }
       ]
     }
   ]
