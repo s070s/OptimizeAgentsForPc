@@ -9,6 +9,7 @@
   "targets": {
     "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "AGENTS.md",
+    "skills/SKILLS-INDEX.md": "SKILLS-INDEX.md",
     "rules/csharp.md": "skills/rules-csharp/SKILL.md",
     "rules/justfile.md": "skills/rules-justfile/SKILL.md",
     "rules/powershell.md": "skills/rules-powershell/SKILL.md",

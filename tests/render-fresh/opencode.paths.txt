@@ -1,4 +1,5 @@
 AGENTS.md
+SKILLS-INDEX.md
 agents/implementer.md
 agents/reviewer.md
 agents/searcher.md
@@ -49,7 +50,6 @@ scripts/land.mjs
 scripts/merge-keep-both.mjs
 scripts/tasks.mjs
 scripts/workflow.mjs
-skills/SKILLS-INDEX.md
 skills/ast-grep/SKILL.md
 skills/audit-swarm-to-fix-batches/SKILL.md
 skills/audit-swarm-to-fix-batches/adapters/cyberjank.md

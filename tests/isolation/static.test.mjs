@@ -144,14 +144,31 @@ test('isolation: each client.json foreignRoots lists every other client\'s folde
   assert.deepEqual(missing, []);
 });
 
-// OpenCode also loads ~/.agents/skills (Codex's skill folder) and has no switch to stop it; its own copy wins on a
-// name clash, so every Codex skill must have a same-named OpenCode skill, or a Codex-only skill would load into OpenCode.
-const skillIds = rendered => new Set([...rendered.keys()].filter(key => key.startsWith('skills/')).map(key => key.split('/')[1]));
+// OpenCode also loads ~/.claude/skills (Claude Code's) and ~/.agents/skills (Codex's) and has no switch to stop it; its
+// own copy wins on a name clash, so every Claude and Codex skill must have a same-named OpenCode skill or be hidden by
+// a skill deny rule of OpenCode's opencode.json, or that client's skill would load into OpenCode
+// (docs/OPENCODE-FACTS.md section 9). A skill is skills/<id>/SKILL.md or a Markdown file directly in skills/.
+const SKILL_PATH = /^skills\/(?:([^/]+)\/SKILL\.md|([^/]+)\.md)$/;
+const skillIds = rendered => new Set([...rendered.keys()].map(key => SKILL_PATH.exec(key)).filter(Boolean).map(match => match[1] || match[2]));
 
-test('isolation: every Codex skill has a same-named OpenCode skill', { skip: !(RENDERS.has('codex') && RENDERS.has('opencode')) }, () => {
-  const openCodeSkills = skillIds(RENDERS.get('opencode'));
-  const codexOnly = [...skillIds(RENDERS.get('codex'))].filter(id => !openCodeSkills.has(id));
-  assert.deepEqual(codexOnly, []);
+// The effect of the last skill rule of OpenCode's opencode.json that matches the id (`*` any text, case ignored).
+function openCodeSkillEffect(id) {
+  const rules = JSON.parse(RENDERS.get('opencode').get('opencode.json').toString('utf8')).permissions;
+  const matches = rule => new RegExp(`^${rule.resource.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 'i').test(id);
+  return rules.filter(rule => (rule.action === 'skill' || rule.action === '*') && matches(rule)).map(rule => rule.effect).pop() || null;
+}
+
+for (const other of ['claude', 'codex']) {
+  test(`isolation: every ${other} skill has a same-named OpenCode skill or is hidden from OpenCode`, { skip: !(RENDERS.has(other) && RENDERS.has('opencode')) }, () => {
+    const openCodeSkills = skillIds(RENDERS.get('opencode'));
+    const loadedIntoOpenCode = [...skillIds(RENDERS.get(other))].filter(id => !openCodeSkills.has(id) && openCodeSkillEffect(id) !== 'deny');
+    assert.deepEqual(loadedIntoOpenCode, []);
+  });
+}
+
+// OpenCode reads a Markdown file directly in skills/ as a skill: the skills index is no skill.
+test('isolation: the OpenCode render has no Markdown file directly in skills/', { skip: !RENDERS.has('opencode') }, () => {
+  assert.deepEqual([...RENDERS.get('opencode').keys()].filter(key => /^skills\/[^/]+\.md$/.test(key)), []);
 });
 
 // The patterns themselves, on the spellings the rules and scripts use (lower-cased, backslashes as slashes).
