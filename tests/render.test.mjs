@@ -6,16 +6,16 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, readManifest, readPhrases, renderFiles, renderTo } from '../tools/render.mjs';
+import { SCRATCH_BASE } from './support/rendered-clients.mjs';
 
 const BOM = '﻿';
 let scratchDir;
 let fileNumber = 0;
 
 before(() => {
-  scratchDir = path.join(os.tmpdir(), 'claude', `test-${crypto.randomBytes(6).toString('hex')}`);
+  scratchDir = path.join(SCRATCH_BASE, `test-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(scratchDir, { recursive: true });
 });
 

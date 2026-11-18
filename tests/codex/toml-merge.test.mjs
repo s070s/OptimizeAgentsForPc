@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { END_MARKER, START_MARKER, TomlDateTime, TomlError, exportManagedBlock, mergeManagedBlock, parseToml } from '../../tools/toml-merge.mjs';
+import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TOOL = path.join(REPO_DIR, 'tools', 'toml-merge.mjs');
@@ -241,7 +241,7 @@ test('exportManagedBlock leaves out a long random word in an inline table or an 
 });
 
 test('the command line prints merge and check results as JSON', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toml-merge-'));
+  const dir = fs.mkdtempSync(path.join(SCRATCH_BASE, 'toml-merge-'));
   try {
     const live = path.join(dir, 'config.toml');
     const block = path.join(dir, 'block.toml');

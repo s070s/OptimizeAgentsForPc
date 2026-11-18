@@ -5,9 +5,9 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { REPO_DIR } from '../../tools/render.mjs';
+import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const SCRIPT_TIMEOUT_MS = 60_000;
 let scratch;
@@ -16,9 +16,7 @@ let env;
 let project;
 
 before(() => {
-  const base = process.env.AGENTS_TEST_SCRATCH_DIR || os.tmpdir();
-  fs.mkdirSync(base, { recursive: true });
-  scratch = fs.mkdtempSync(path.join(base, 'search-roots-'));
+  scratch = fs.mkdtempSync(path.join(SCRATCH_BASE, 'search-roots-'));
   const render = path.join(scratch, 'render');
   const result = spawnSync(process.execPath, [path.join(REPO_DIR, 'tools', 'render.mjs'), 'claude', render], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);

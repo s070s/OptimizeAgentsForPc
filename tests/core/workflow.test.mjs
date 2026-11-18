@@ -1,13 +1,13 @@
 // core/scripts/workflow.mjs: presets, validation, precedence, show/line output, reset and --root. Each test works in
-// its own <tmp>/claude/test-<random> folder, removed in finally.
+// its own <scratch>/test dir-<random> folder (tests/support/rendered-clients.mjs SCRATCH_BASE), removed in finally.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'core', 'scripts', 'workflow.mjs');
 const DEFAULTS = {
@@ -36,7 +36,7 @@ const PRESET_VALUES = {
 
 function withSandbox(testBody) {
   return (t) => {
-    const sandboxDir = path.join(os.tmpdir(), 'claude', `test dir-${crypto.randomBytes(6).toString('hex')}`);
+    const sandboxDir = path.join(SCRATCH_BASE, `test dir-${crypto.randomBytes(6).toString('hex')}`);
     const configDir = path.join(sandboxDir, 'config');
     const rootDir = path.join(sandboxDir, 'project');
     fs.mkdirSync(configDir, { recursive: true });

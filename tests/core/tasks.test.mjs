@@ -3,16 +3,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { migrateTask } from "../../core/scripts/tasks.mjs";
+import { SCRATCH_BASE } from "../support/rendered-clients.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TOOL = path.join(REPO, "core", "scripts", "tasks.mjs");
 const TEMPLATE_JSONC = path.join(REPO, "core", "project", "task-template.jsonc");
-const TEMP_BASE = path.join(process.env.TEMP ?? os.tmpdir(), "claude");
+const TEMP_BASE = SCRATCH_BASE;
 const COMMAND_TIMEOUT_MS = 60000;
 const IGNORE_PATTERN = ".agents/project/";
 
