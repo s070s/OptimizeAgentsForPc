@@ -1562,6 +1562,7 @@
   { "tool": "Bash", "command": "git update-index --add .env && git diff --cached", "expect": 2, "reason": "never read secrets from the shell" },
   { "tool": "Bash", "command": "ls -a | grep -x .env | xargs cat", "expect": 2, "reason": "never read secrets from the shell" },
   { "tool": "Bash", "command": "fd -H | xargs cat", "expect": 2, "reason": "never read secrets from the shell" },
+  { "tool": "Bash", "command": "fd -H -I -g '*.bak-*' src | sed 's/x//'", "expect": 0 },
   { "tool": "Bash", "command": "ls -A | xargs cat", "expect": 0 },
   { "tool": "Bash", "command": "ls | xargs cat", "expect": 0 },
   { "tool": "Bash", "command": "fd -e js | xargs rg x", "expect": 0 },

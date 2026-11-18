@@ -2454,7 +2454,9 @@ function listsSecretFile(name, args, context) {
   const hiddenLetter = name === 'fd' ? /^-[a-zA-Z]*[Hu]/ : /^-[a-zA-Z]*[aA]/;
   const showsHidden = args.some(arg => (powershell && name !== 'fd' && name !== 'eza' ? POWERSHELL_HIDDEN_FLAG.test(arg)
     : /^--(?:all|almost-all|hidden|unrestricted)$/.test(arg) || hiddenLetter.test(arg)));
-  if (name === 'fd') return showsHidden;
+  // fd -H -g '*.bak-*' or -e js prints only matches of a glob or extension that names no secret (one that does is
+  // refused as a named secret)
+  if (name === 'fd') return showsHidden && !args.some(arg => /^(?:-g|--glob|-e|--extension)(?:=|$)/.test(arg));
   if (!FOLDER_LISTERS.has(name)) return false;
   const showsDotNames = showsHidden || powershell;
   const cwd = context.cwd || context.inputCwd;
