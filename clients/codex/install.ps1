@@ -69,10 +69,11 @@ function Get-ForwardPath([string]$Path) {
     return $Path.Replace('\', '/')
 }
 
-# A text file of the rendered tree; $null (with a line) when the tree lacks it.
+# A text file of the rendered tree; $null when the tree lacks it (the caller says so: a line written here would join
+# the returned value).
 function Read-TreeText([string]$Name) {
     $path = Join-Path $ClientTree $Name
-    if (-not (Test-Path -LiteralPath $path)) { Write-Output "absent in repo: $Name"; return $null }
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
     return [IO.File]::ReadAllText($path) -replace "`r`n", "`n"
 }
 
@@ -99,7 +100,7 @@ function Get-OmittedServerKey {
 function Install-CodexConfig {
     Write-Output '--- config.toml'
     $template = Read-TreeText $ConfigTemplateName
-    if ($null -eq $template) { return }
+    if ($null -eq $template) { Write-Output "absent in repo: $ConfigTemplateName"; return }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $Issues.Add('config.toml: node is not on PATH, so it was not merged'); return }
     $block = $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
     $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
@@ -161,7 +162,7 @@ function Merge-CodexHook($Existing, $Incoming) {
 function Install-CodexHook {
     Write-Output '--- hooks.json'
     $template = Read-TreeText $HookTemplateName
-    if ($null -eq $template) { return }
+    if ($null -eq $template) { Write-Output "absent in repo: $HookTemplateName"; return }
     # PowerShell reads the typographic single quotes as quote marks too, so each is doubled like '
     $quotePattern = "['$(-join ([char[]](0x2018, 0x2019, 0x201A, 0x201B)))]"
     $quotedConfigDir = (Get-ForwardPath $ConfigDir) -replace $quotePattern, '$0$0'
@@ -247,7 +248,7 @@ function Merge-CodexInstruction([string]$Live, [string]$Block) {
 function Install-CodexInstruction {
     Write-Output "--- $InstructionFileName"
     $rules = Read-TreeText $InstructionFileName
-    if ($null -eq $rules) { return }
+    if ($null -eq $rules) { Write-Output "absent in repo: $InstructionFileName"; return }
     $machine = Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames $Selection.chosen
     $block = "$InstructionStartMarker`n$($rules.TrimEnd())`n`n$($machine.TrimEnd())`n$InstructionEndMarker`n"
     $targetPath = Join-Path $ConfigDir $InstructionFileName

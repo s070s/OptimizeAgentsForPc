@@ -56,10 +56,11 @@ function Install-CopilotApp {
     $Issues.Add("GitHub Copilot CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
 }
 
-# A rendered tree's JSON file with the config-dir tokens filled in; $null when the tree lacks it.
+# A rendered tree's JSON file with the config-dir tokens filled in; $null when the tree lacks it (the caller says so:
+# a line written here would join the returned value).
 function Read-TreeJson([string]$Name) {
     $path = Join-Path $ClientTree $Name
-    if (-not (Test-Path -LiteralPath $path)) { Write-Output "absent in repo: $Name"; return $null }
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
     return ConvertFrom-PortableNode (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
 }
 
@@ -111,7 +112,7 @@ function Merge-CopilotMcpConfig($Existing, $Incoming) {
 function Install-CopilotMcpConfig {
     Write-Output '--- mcp-config.json'
     $incoming = Read-TreeJson 'mcp-config.json'
-    if (-not $incoming) { return }
+    if ($null -eq $incoming) { Write-Output 'absent in repo: mcp-config.json'; return }
     $targetPath = Join-Path $ConfigDir 'mcp-config.json'
     $live = Read-LiveJson $targetPath 'mcp-config.json'
     if (-not $live) { return }
@@ -156,7 +157,7 @@ function Merge-CopilotSetting($Existing, $Incoming, [string[]]$NewlyDisabledServ
 function Install-CopilotSetting {
     Write-Output '--- settings.json'
     $incoming = Read-TreeJson 'settings.json'
-    if (-not $incoming) { return }
+    if ($null -eq $incoming) { Write-Output 'absent in repo: settings.json'; return }
     $targetPath = Join-Path $ConfigDir 'settings.json'
     $live = Read-LiveJson $targetPath 'settings.json'
     if (-not $live) { return }
@@ -211,7 +212,7 @@ function Resolve-HookNodePath($Hooks) {
 function Install-CopilotHook {
     Write-Output '--- hooks'
     $hooks = Read-TreeJson $HookTemplateName
-    if (-not $hooks) { return }
+    if ($null -eq $hooks) { Write-Output "absent in repo: $HookTemplateName"; return }
     Resolve-HookNodePath $hooks
     $text = ($hooks | ConvertTo-Json -Depth 50) + "`n"
     Install-GeneratedFile -Path (Join-Path $ConfigDir $HookFileRelativePath) -Text $text -Label ($HookFileRelativePath.Replace('\', '/'))
