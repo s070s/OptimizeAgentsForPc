@@ -1,4 +1,4 @@
-// Checks hooks/cc/permission-request.js (which dialogs Bypass and plan mode approve) and the Bypass line of
+// Checks hooks/cc/permission-request.js (which dialogs Bypass and plan mode approve: plan mode only the read tools) and the Bypass line of
 // user-prompt-submit.js in a scratch render of the claude tree. TEMP/TMP point to a scratch folder, so hooks.log and
 // session files stay there.
 import { test, before, after } from 'node:test';
@@ -53,10 +53,13 @@ function assertSilent(result, label) {
 const APPROVED = [
   ['bypassPermissions', 'Bash'], ['bypassPermissions', 'PowerShell'], ['bypassPermissions', 'Edit'],
   ['bypassPermissions', 'Write'], ['bypassPermissions', 'WebFetch'], ['bypassPermissions', 'mcp__docs__update'],
-  ['plan', 'Bash'], ['plan', 'PowerShell'], ['plan', 'WebFetch'], ['plan', 'WebSearch'], ['plan', 'mcp__docs__read'],
-  ['plan', 'Agent'],
+  ['plan', 'Read'], ['plan', 'Glob'], ['plan', 'Grep'], ['plan', 'WebFetch'], ['plan', 'WebSearch'], ['plan', 'Agent'],
 ];
+// plan mode is read-only: a shell command or an MCP tool may change things (pre-bash refuses only the ask-first
+// commands), so its dialog stays
 const SHOWN = [
+  ['plan', 'Bash'], ['plan', 'PowerShell'], ['plan', 'mcp__docs__read'], ['plan', 'mcp__docs__update'],
+  ['plan', 'SomeNewTool'],
   ['plan', 'Edit'], ['plan', 'MultiEdit'], ['plan', 'Write'], ['plan', 'NotebookEdit'],
   ['plan', 'AskUserQuestion'], ['bypassPermissions', 'AskUserQuestion'],
   ['plan', 'ExitPlanMode'], ['bypassPermissions', 'ExitPlanMode'],

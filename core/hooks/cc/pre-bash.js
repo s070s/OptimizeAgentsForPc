@@ -300,7 +300,7 @@ const POWERSHELL_ENV_TARGET = /^\$env:([A-Za-z_][A-Za-z0-9_]*)$/i;
 const EXPORT_COMMANDS = new Set(['export', 'declare', 'typeset']);
 // Settings "ask" rules prompt even in bypassPermissions mode, so these confirmations live here instead.
 const MODE_WITHOUT_CONFIRMATIONS = 'bypassPermissions';
-// Plan mode is read-only and permission-request.js approves its dialogs, so a confirmation there is a refusal.
+// Plan mode is read-only, so a confirmation there is a refusal (until the plan is approved).
 const READ_ONLY_MODE = 'plan';
 const PYTHON_COMMANDS = new Set(['python', 'python3', 'py']);
 // Git Bash turns a plain /tmp/x argument into a Windows path, but not one inside the code string of node -e,
