@@ -106,12 +106,55 @@ function plannedSteps(root, filePath) {
   return steps;
 }
 
+// A session's wip.md is re-read on every resume: past these sizes it is a log, not the in-flight table it should be.
+const WIP_FILE = /[\\/]memory[\\/]wip\.md$/i;
+const WIP_MAX_BYTES = 8 * 1024;
+const WIP_MAX_LINE_CHARS = 400;
+
+function wipSizeNote(filePath) {
+  if (!WIP_FILE.test(filePath)) return null;
+  const text = fs.readFileSync(filePath, 'utf8');
+  const longLines = text.split(/\r?\n/).filter(line => line.length > WIP_MAX_LINE_CHARS).length;
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes <= WIP_MAX_BYTES && longLines === 0) return null;
+  return `wip.md is ${Math.round(bytes / 1024)} KB with ${longLines} line(s) over ${WIP_MAX_LINE_CHARS} characters: keep only the in-flight table (edited in place, about 300 characters per row), Done (one short line per landed task), Next, Decisions, Blockers; move history to git or the handoff files (skill program-ledger)`;
+}
+
+// A file the repo does not track yet, written with LF only, in a folder whose tracked files are committed with CRLF:
+// the Write tool's LF would make it the odd one out, so it gets CRLF like its neighbours. Tracked files keep theirs.
+const EOL_NEIGHBOURS_CHECKED = 20;
+
+function matchNeighbourLineEndings(root, filePath) {
+  const folder = path.dirname(filePath);
+  if (lib.run('git', ['-C', folder, 'ls-files', '--error-unmatch', '--', path.basename(filePath)]).status === 0) return null;
+  const listing = lib.run('git', ['-C', folder, 'ls-files', '--eol', '--', '.']);
+  if (listing.status !== 0) return null;
+  const sameFolder = listing.stdout.split(/\r?\n/).filter(line => line.trim() !== '' && !line.split('\t').pop().includes('/'));
+  const indexEndings = sameFolder.slice(0, EOL_NEIGHBOURS_CHECKED).map(line => (/^i\/(\S+)/.exec(line) || [])[1]).filter(Boolean);
+  const crlf = indexEndings.filter(ending => ending === 'crlf').length;
+  if (indexEndings.length === 0 || crlf * 2 <= indexEndings.length) return null;
+  // an eol or text attribute (.gitattributes) already decides how git stores the file
+  const attributes = lib.run('git', ['-C', folder, 'check-attr', 'eol', 'text', '--', path.basename(filePath)]);
+  if (attributes.status !== 0 || /: (?:eol|text): (?!unspecified)/.test(attributes.stdout)) return null;
+  const text = fs.readFileSync(filePath, 'utf8');
+  if (text.includes('\r') || text.includes('\0') || !text.includes('\n')) return null;
+  fs.writeFileSync(filePath, text.replace(/\n/g, '\r\n'));
+  return `${path.relative(root, filePath)}: line endings set to CRLF like the tracked files of its folder`;
+}
+
 lib.main(HOOK, input => {
   const filePath = lib.field(lib.field(input, 'tool_input'), 'file_path');
   if (typeof filePath !== 'string' || !fs.existsSync(filePath)) return;
+  const wipNote = wipSizeNote(filePath);
+  if (wipNote) {
+    lib.writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: wipNote } }));
+    return;
+  }
   const topLevel = lib.run('git', ['-C', path.dirname(filePath), 'rev-parse', '--show-toplevel']);
   if (topLevel.status !== 0) return;
   const root = topLevel.stdout.trim();
+  const eolNote = matchNeighbourLineEndings(root, filePath);
+  if (eolNote) lib.log(HOOK, eolNote);
 
   const findings = [];
   for (const [executable, args, reportsFindings] of plannedSteps(root, filePath)) {

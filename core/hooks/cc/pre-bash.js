@@ -363,13 +363,17 @@ const ANYWHERE_RULES = [
   // a --watch word is checked per command (checkCommand), so echo hello --watch stays text
   { pattern: /\bdotnet\s+watch\b/i, rule: 'watch mode never ends', use: 'run once' },
   { pattern: /(^|\s)(--headed|--ui)(?![\w-])|\bshow-report\b/i, rule: 'interactive test UI is blocked', use: 'headless, --reporter' },
+  // following a log polls it until the call's timeout: one bounded read, or the run's own completion notice
+  { pattern: /\btail\b[^\n;|&]*\s(?:-[a-zA-Z]*[fF]|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
+    rule: 'following a log never ends and polls until the timeout', use: 'tail -n 20 <log> once, or wait for the run\'s completion notice' },
 ];
 
 // A wait loop (until/while … sleep, PowerShell while/do/for(;;) … Start-Sleep) started detached from the call outlives
 // its caller when the text it waits for never comes (a run that never started, a deleted log). Checked on the raw
 // command, so a loop inside bash -c '…' or a Start-Job { } block counts too. Each loop is judged by its own text and
 // the statements that enclose it, found in single passes (a long command must not cost the hook its time budget).
-const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?/gi;
+// A for/foreach over a list (group 1) ends by itself: only a foreground one is refused (it polls all the same).
+const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?|\b(for(?:each)?)\b/gi;
 const WAIT_WORD = /\b(?:start-)?sleep\b|\bping(?:\.exe)?\s+-n\b|\bwait-event\b|\btimeout(?:\.exe)?\s+\/t\b/i;
 // do and done as keywords start a statement (a path such as /tmp/x/done is no loop end)
 const POSIX_LOOP_KEYWORD = /(?:^|[;&|\n])\s*(do|done)\b/gi;
@@ -378,6 +382,12 @@ const POWERSHELL_BODY_OPENER = /^\s*\{/;
 const POWERSHELL_TAIL_CONDITION = /^\s*(?:while|until)\s*\(/i;
 const POWERSHELL_TAIL_SPAN = 64;
 const MAX_WAIT_LOOPS = 64;
+const FOREGROUND_WAIT_RULE = 'a sleep-based wait loop or long sleep polls instead of waiting for the job';
+const FOREGROUND_WAIT_USE = 'run the job itself in the background and wait for its completion notice (or in the foreground with a timeout); read its log with one bounded command such as tail -n 20';
+// A lone sleep longer than this, outside the background, is a wait too (sleep 119; tail log).
+const MAX_FOREGROUND_SLEEP_SECONDS = 30;
+const SLEEP_STATEMENT = /(?:^|[;&|\n({]|\b(?:do|then|else))\s*(?:start-)?sleep\s+(?:-s(?:econds)?\s+)?(\d+(?:\.\d+)?)([smhd]?)(?![\w.])/gi;
+const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
 // Detached: a job or process start in a statement that encloses the loop, or a lone & ending the loop's statement.
 const DETACH_WORD = /\b(?:nohup|setsid|start-job|start-threadjob|start-process)\b/i;
 // sticky: tried at one position of the text, without copying it
@@ -596,7 +606,8 @@ function waitLoopStarts(command) {
   const starts = [];
   WAIT_LOOP_START.lastIndex = 0;
   for (let match = WAIT_LOOP_START.exec(command); match && starts.length < MAX_WAIT_LOOPS; match = WAIT_LOOP_START.exec(command)) {
-    starts.push({ index: match.index, matchEnd: match.index + match[0].length, opensBlock: /^do/i.test(match[0]) });
+    starts.push({ index: match.index, matchEnd: match.index + match[0].length, opensBlock: /^do/i.test(match[0]),
+      finite: match[1] !== undefined });
   }
   return starts;
 }
@@ -610,16 +621,28 @@ function checkWaitLoop(command, runsInBackground) {
   for (const start of starts) {
     const end = waitLoopEnd(command, start, closers);
     const loopText = end === -1 ? '' : command.slice(start.index, end);
-    if (!WAIT_WORD.test(loopText) || LOOP_BOUND.test(loopText)) continue;
+    if (!WAIT_WORD.test(loopText)) continue;
     const found = enclosing.get(start.index);
     if (!found) continue;
     const { statements, closers: outer } = found;
-    if (statements.some(statement => TIMEOUT_PREFIX.test(statement))) continue;
     const detached = runsInBackground || statements.some(statement => DETACH_WORD.test(statement))
       || endsDetached(command, end, outer);
-    if (!detached) continue;
+    // a foreground wait loop, bounded or not, holds the call (and its agent) polling until the text comes or the
+    // call times out
+    if (!detached) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
+    if (start.finite || LOOP_BOUND.test(loopText) || statements.some(statement => TIMEOUT_PREFIX.test(statement))) continue;
     lib.block(HOOK, 'a background wait loop with no time limit keeps running after this session when the text it waits for never comes',
       'wait for the completion notice, or bound the loop: timeout <seconds> before it, a counter (-lt 30) or a Get-Date deadline');
+  }
+}
+
+// sleep 119; tail log: a lone long sleep in the foreground waits for a job the way a loop does.
+function checkLongSleep(command, runsInBackground) {
+  if (runsInBackground) return;
+  SLEEP_STATEMENT.lastIndex = 0;
+  for (const match of command.matchAll(SLEEP_STATEMENT)) {
+    const seconds = Number(match[1]) * SLEEP_UNIT_SECONDS[match[2].toLowerCase()];
+    if (seconds > MAX_FOREGROUND_SLEEP_SECONDS) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
   }
 }
 
@@ -1556,6 +1579,23 @@ function checkReservedName(target) {
   if (RESERVED_NAME.test(lastSegment)) stop(`"${lastSegment}" is a reserved device name`, '/dev/null');
 }
 
+// The existing folder a write target lands in when that folder is outside every git work tree and outside this
+// client's own config dir and owned paths (a work folder such as ~/project-work/out): shell writes there cannot drift a
+// repo file's line endings or encoding. False for a target with a variable, glob or POSIX-only path, or an unknown cwd.
+function isFreeWorkFolderTarget(target, cwd) {
+  const windowsTarget = lib.normalizeSlashes(toWindowsPath(lib.normalizeSlashes(target)));
+  if (/[$%`*?{}]/.test(windowsTarget) || windowsTarget.startsWith('/')) return false;
+  const isAbsolute = /^[a-z]:\//i.test(windowsTarget);
+  if (!isAbsolute && !cwd) return false;
+  const full = path.resolve(isAbsolute ? windowsTarget : path.join(cwd, windowsTarget));
+  const directory = path.dirname(full);
+  if (!fs.existsSync(directory) || foreign.isOwnClientPath(full)) return false;
+  for (let folder = directory; ; folder = path.dirname(folder)) {
+    if (fs.existsSync(path.join(folder, '.git'))) return false;
+    if (path.dirname(folder) === folder) return true;
+  }
+}
+
 // Both readings must be safe: a backslash is a path separator for Windows tools and an escape for bash,
 // where /tmp/<temp name>/\.\./x means /tmp/<temp name>/../x.
 function checkWriteTarget(target, cwd) {
@@ -1563,8 +1603,9 @@ function checkWriteTarget(target, cwd) {
   checkReservedName(target);
   checkReservedName(bashTarget);
   const bashClimbs = bashTarget.split('/').includes('..');
-  if (!isUnderTemp(target, cwd) || (bashClimbs && !isUnderTemp(bashTarget, cwd))) {
-    stop(`shell writes to ${target}`, `${TOOL_NAMES.edit} tool, or redirect into <temp>`);
+  const allowed = candidate => isUnderTemp(candidate, cwd) || isFreeWorkFolderTarget(candidate, cwd);
+  if (!allowed(target) || (bashClimbs && !allowed(bashTarget))) {
+    stop(`shell writes to ${target} (a repo or this client's own files)`, `${TOOL_NAMES.edit} tool, or redirect into <temp> or a work folder outside every repo`);
   }
 }
 
@@ -2948,7 +2989,9 @@ lib.main(HOOK, input => {
     lib.block(HOOK, `the command nests brackets more than ${MAX_BRACKET_DEPTH} deep, too deep to check before the hook times out`,
       'split it into smaller commands');
   }
-  checkWaitLoop(command, lib.field(lib.field(input, 'tool_input'), 'run_in_background') === true);
+  const runsInBackground = lib.field(lib.field(input, 'tool_input'), 'run_in_background') === true;
+  checkWaitLoop(command, runsInBackground);
+  checkLongSleep(command, runsInBackground);
   const cwd = lib.field(input, 'cwd');
   const startDirectory = typeof cwd === 'string' ? cwd : process.cwd();
   // profileVariables: TEMP and TMP once a statement has set them to the browser-profiles folder

@@ -237,7 +237,10 @@ test('pre-tool turns a pre-bash ask into a deny with the hint, for Claude-shaped
 test('pre-tool judges a powershell call with mode async as a background run: an unbounded wait loop is denied', () => {
   const loop = 'while (-not (Test-Path x)) { Start-Sleep 5 }';
   assertDenied(preTool('powershell', { command: loop, mode: 'async' }), 'background wait loop');
-  assertAllowed(preTool('powershell', { command: loop, mode: 'sync' }));
+  // in the foreground any sleep-based wait loop polls: denied too, with its own reason
+  assertDenied(preTool('powershell', { command: loop, mode: 'sync' }), 'sleep-based wait loop');
+  const boundedLoop = 'foreach ($i in 1..10) { if (Test-Path x) { break }; Start-Sleep 5 }';
+  assertAllowed(preTool('powershell', { command: boundedLoop, mode: 'async' }));
 });
 
 test('pre-tool reads the keys write_powershell types: git push{enter} is an ask, so a deny with the hint', () => {

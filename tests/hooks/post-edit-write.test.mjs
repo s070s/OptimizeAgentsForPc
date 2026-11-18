@@ -80,4 +80,59 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(toolsRunAfterEdit({ 'package.json': '{"name":"x"}' }, { outerFiles, lowerCaseDrive: true }), []);
     assert.deepEqual(toolsRunAfterEdit({ '.prettierrc': '{}' }, { outerFiles, lowerCaseDrive: true }), ['prettier']);
   });
+
+  function runHook(filePath, cwd) {
+    const input = JSON.stringify({ tool_input: { file_path: filePath }, session_id: 'post-edit-test' });
+    const result = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP), cwd });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+
+  function git(repo, args) {
+    const result = spawnSync('git', ['-C', repo, '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  // A repo whose docs/ files are committed with CRLF (core.autocrlf off in the repo, so the index keeps CRLF).
+  function crlfRepo(attributes) {
+    const repo = fs.mkdtempSync(path.join(HOOK_TEMP, 'eol-'));
+    git(repo, ['init', '-q']);
+    git(repo, ['config', 'core.autocrlf', 'false']);
+    fs.mkdirSync(path.join(repo, 'docs'));
+    fs.writeFileSync(path.join(repo, 'docs', 'a.md'), 'one\r\ntwo\r\n');
+    fs.writeFileSync(path.join(repo, 'docs', 'b.md'), 'three\r\n');
+    if (attributes) fs.writeFileSync(path.join(repo, '.gitattributes'), attributes);
+    git(repo, ['add', '.']);
+    git(repo, ['-c', 'user.email=t@example.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'init']);
+    return repo;
+  }
+
+  test('post-edit-write gives a new LF file the CRLF of its folder\'s tracked files; tracked files and attributes decide for themselves', () => {
+    const repo = crlfRepo();
+    const fresh = path.join(repo, 'docs', 'new.md');
+    fs.writeFileSync(fresh, 'x\ny\n');
+    runHook(fresh, repo);
+    assert.equal(fs.readFileSync(fresh, 'utf8'), 'x\r\ny\r\n');
+    // a tracked file keeps what it has
+    fs.writeFileSync(path.join(repo, 'docs', 'a.md'), 'lf\n');
+    runHook(path.join(repo, 'docs', 'a.md'), repo);
+    assert.equal(fs.readFileSync(path.join(repo, 'docs', 'a.md'), 'utf8'), 'lf\n');
+    // an eol attribute already decides
+    const withAttributes = crlfRepo('*.md eol=lf\n');
+    const attributed = path.join(withAttributes, 'docs', 'new.md');
+    fs.writeFileSync(attributed, 'x\n');
+    runHook(attributed, withAttributes);
+    assert.equal(fs.readFileSync(attributed, 'utf8'), 'x\n');
+  });
+
+  test('post-edit-write notes a wip.md that grew into a log; a short one gets no note', () => {
+    const memory = path.join(fs.mkdtempSync(path.join(HOOK_TEMP, 'wip-')), 'memory');
+    fs.mkdirSync(memory);
+    const wip = path.join(memory, 'wip.md');
+    fs.writeFileSync(wip, '| Task | State |\n|---|---|\n| T1 | building |\n');
+    assert.equal(runHook(wip, memory), '');
+    fs.writeFileSync(wip, `| Task | State |\n|---|---|\n| T1 | ${'long note '.repeat(60)} |\n`);
+    const note = JSON.parse(runHook(wip, memory)).hookSpecificOutput.additionalContext;
+    assert.match(note, /^wip\.md is \d+ KB with 1 line\(s\) over 400 characters: keep only the in-flight table/);
+  });
 });

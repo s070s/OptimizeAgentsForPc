@@ -250,6 +250,13 @@ function ownFolders() {
   return [ownConfigDir(), paths.TEMP_DIR].filter(Boolean);
 }
 
+// True when an absolute path is this client's own config dir or one of its ownedPaths (its state files and app
+// folders), or lies below one: places only the client's own tools and installer change.
+function isOwnClientPath(absolute) {
+  const owned = [ownConfigDir(), ...client.ownedPaths.flatMap(entry => resolveEntry(entry).absolutes)].filter(Boolean);
+  return owned.some(folder => isWithin(absolute, folder));
+}
+
 // The existing part of an absolute path resolved (8.3 short names expanded, junctions and links followed), the rest
 // appended; the path as it is when nothing of it exists or it cannot be resolved.
 function canonical(absolute) {
@@ -580,4 +587,4 @@ function ownCopyHint() {
 }
 
 module.exports = { braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, mayLeadToForeign, ownCopyHint };
+  foreignRootOfWord, isOwnClientPath, mayLeadToForeign, ownCopyHint };

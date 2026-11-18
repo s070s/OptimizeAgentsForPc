@@ -161,6 +161,24 @@ describeEachClient(BASH_CLIENTS, target => {
     });
   }
 
+  // Shell writes outside the temp folder: allowed into an existing work folder outside every git work tree, refused
+  // inside a repo, into a folder that does not exist, or into this client's own config dir.
+  test('a shell write into a work folder outside every repo -> 0; into a repo, a missing folder or the config dir -> 2', () => {
+    const scratch = makeScratchTemp('pre-bash-work');
+    const work = path.join(scratch, 'work').replace(/\\/g, '/');
+    const repo = path.join(scratch, 'repo').replace(/\\/g, '/');
+    fs.mkdirSync(work, { recursive: true });
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    checkResult(runHook(`echo x > "${work}/out.txt"`), 0);
+    checkResult(runHook('echo x > out.txt && echo y >> notes.md', { cwd: work }), 0);
+    checkResult(runHook(`node build.js | tee "${work}/build.log"`), 0);
+    checkResult(runHook(`echo x > "${repo}/src/f.txt"`), 2, 'shell writes to');
+    checkResult(runHook('echo x > f.txt', { cwd: `${repo}/src` }), 2, 'shell writes to');
+    checkResult(runHook(`echo x > "${work}/missing/out.txt"`), 2, 'shell writes to');
+    checkResult(runHook(`echo x > "${work}/$NAME.txt"`), 2, 'shell writes to');
+  });
+
   // A duplicate adds run time and no coverage, and hides which of two copies a later edit was meant for.
   test('pre-bash.cases.json holds no case twice', () => {
     const seen = new Map();

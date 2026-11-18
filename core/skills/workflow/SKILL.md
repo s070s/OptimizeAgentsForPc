@@ -56,7 +56,7 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 | | off | write no new tests; run the existing ones as `tests` says |
 | review | off | no review |
 | | self | review your own diff |
-| | agent | `reviewer` pass, fix every finding; re-review only after a Critical/High/Medium fix (global Agents rules) |
+| | agent | one `reviewer` pass per task, fix every finding; re-review only after a Critical/High fix, at most once (global Agents rules) |
 | | strict | same, plus a re-review after every fix round, at most 2, then the main session |
 | review_at | auto | as `flow` says (per-task: after each task; batch: once over the whole diff) |
 | | task | after each task, before its commit |

@@ -1,7 +1,7 @@
 // Runs one CPU-heavy job (build, test suite, browser, benchmark) the way the rules ask, with no reasoning needed:
 // waits for a free heavy slot and a calm PC, runs at below-normal priority, writes the full output to a log in
 // <temp>/{{agents:temp-name}}/logs and prints only a short summary. Usage:
-//   node {{agents:config-dir}}/scripts/heavy.mjs [--pwsh] -- <command>
+//   node {{agents:config-dir}}/scripts/heavy.mjs [--pwsh] [--cache] [--gate] -- <command>
 // --pwsh runs the command in PowerShell 7; otherwise it runs in Git Bash. Exit code: the command's own, 75 when no
 // slot came free within the wait limit, 2 for a usage error (no --, an unknown option), 70 for an internal heavy.mjs
 // error (not the job's), 127 when the shell could not be started.
@@ -9,6 +9,8 @@
 // no uncommitted or untracked files, a pass (exit 0) is stored under the checkout's tree hash, the cwd inside it and
 // the command; the same command on the same clean tree within CACHE_MAX_AGE_MS then prints the stored result again
 // without running. The same code, already tested, is not tested twice (implementer, reviewer, landing gate).
+// --gate (landing gates, full suites, e2e): waits ahead of every job without it and up to MAX_GATE_WAIT_MS; a job
+// already running keeps its slot. Every waiting job prints its place in line.
 // The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
 // otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
 // free-RAM floor applies always.
@@ -44,6 +46,9 @@ const CPU_SAMPLE_MS = 1000;
 const CPU_BUSY_LIMIT_PERCENT = numberFromEnvironment('HEAVY_CPU_LIMIT_PERCENT', 70);
 const POLL_MS = numberFromEnvironment('HEAVY_POLL_MS', 30 * 1000);
 const MAX_WAIT_MS = numberFromEnvironment('HEAVY_MAX_WAIT_MS', 5 * 60 * 1000);
+// --gate (a landing gate, full suite or e2e run whose result the work waits on): it goes ahead of every waiting job
+// without --gate and waits this long for a slot, so scoped runs cannot starve it into exit 75
+const MAX_GATE_WAIT_MS = numberFromEnvironment('HEAVY_GATE_MAX_WAIT_MS', 30 * 60 * 1000);
 // spawnSync stops a child whose output passes 1 MB: the file list of a big repo needs more
 const GIT_LIST_MAX_BYTES = 512 * 1024 * 1024;
 const NO_SLOT_EXIT_CODE = 75;
@@ -51,8 +56,8 @@ const USAGE_EXIT_CODE = 2;
 const INTERNAL_ERROR_EXIT_CODE = 70;
 // what shells return for a command they cannot find
 const START_FAILED_EXIT_CODE = 127;
-const KNOWN_OPTIONS = ['--pwsh', '--cache'];
-const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] [--cache] -- <command>';
+const KNOWN_OPTIONS = ['--pwsh', '--cache', '--gate'];
+const USAGE_TEXT = 'usage: node heavy.mjs [--pwsh] [--cache] [--gate] -- <command>';
 const CACHE_DIR = path.join(lib.TEMP_DIR, 'heavy-cache');
 const HOUR_MS = 60 * 60 * 1000;
 // A day: long enough for the review and the landing of one task, short enough that a date-dependent test runs again.
@@ -120,9 +125,18 @@ function parseArguments(argv) {
   const words = argv.slice(separator + 1);
   const usePwsh = options.includes('--pwsh');
   const useCache = options.includes('--cache') && process.env.HEAVY_NO_CACHE !== '1';
+  const isGate = options.includes('--gate');
   const command = words.length === 1 ? words[0].trim() : words.map(word => quoteWord(word, usePwsh)).join(' ');
   if (!command) return { error: 'no command after --' };
-  return { usePwsh, useCache, command };
+  return { usePwsh, useCache, isGate, command };
+}
+
+// Whether a listed heavy.mjs process was started with --gate (an option before its --), so every client's heavy.mjs
+// sees the same gates, including those of clients whose locks it cannot read.
+function isGateCommandLine(commandLine) {
+  const words = String(commandLine || '').match(/"[^"]*"|\S+/g) || [];
+  const separator = words.indexOf('--');
+  return (separator === -1 ? words : words.slice(0, separator)).includes('--gate');
 }
 
 function readLimits() {
@@ -448,11 +462,12 @@ function heavyJobs(locks, processes) {
     ownerPid: lock.ownerPid,
     order: (lock.ownerPid === process.pid && shim?.t) || processesById.get(lock.ownerPid)?.t || lock.takenAt,
     running: lock.running === true || runningHeavy.has(lock.ownerPid),
+    gate: lock.gate === true || isGateCommandLine(processesById.get(lock.ownerPid)?.c),
     unlocked: false,
   }));
   for (const entry of processes || []) {
     if (!heavyPids.has(entry.i) || lockedPids.has(entry.i) || entry.i === process.pid) continue;
-    jobs.push({ ownerPid: entry.i, order: entry.t, running: runningHeavy.has(entry.i), unlocked: true });
+    jobs.push({ ownerPid: entry.i, order: entry.t, running: runningHeavy.has(entry.i), gate: isGateCommandLine(entry.c), unlocked: true });
   }
   return jobs
     .filter(job => job.ownerPid === process.pid || !insideOtherHeavy(job.ownerPid))
@@ -468,7 +483,8 @@ function slotState(limits, processes) {
   const heavyParent = heavyParentPid();
   if (jobs.some(job => job.ancestor && (job.running || job.ownerPid === heavyParent))) return { reason: null, otherJobRuns: true };
   // the parent chain is not in line (it waits for this job), but its running job still counts for the CPU check
-  const line = jobs.filter(job => !job.ancestor).sort((first, second) => first.order - second.order || first.ownerPid - second.ownerPid);
+  const line = jobs.filter(job => !job.ancestor).sort((first, second) => lineRank(first) - lineRank(second)
+    || first.order - second.order || first.ownerPid - second.ownerPid);
   const place = line.findIndex(job => job.ownerPid === process.pid);
   const otherJobRuns = jobs.some(job => job.ownerPid !== process.pid && job.running);
   if (place !== -1 && place < limits.slots) return { reason: null, otherJobRuns };
@@ -476,7 +492,15 @@ function slotState(limits, processes) {
   const unlockedAhead = ahead.filter(job => job.unlocked).length;
   // jobs with no lock here: another client's, or one of this client's that has not written its lock yet
   const others = unlockedAhead > 0 ? `, ${unlockedAhead} of them by heavy.mjs jobs seen only in the process list` : '';
-  return { reason: `all ${limits.slots} heavy slot(s) in use${others}`, otherJobRuns };
+  const gatesAhead = ahead.filter(job => job.gate && !job.running).length;
+  const placeText = place === -1 ? '' : `; place ${place + 1} in line${gatesAhead > 0 ? `, ${gatesAhead} waiting gate(s) ahead` : ''}`;
+  return { reason: `all ${limits.slots} heavy slot(s) in use${others}${placeText}`, otherJobRuns };
+}
+
+// Running jobs keep their slots; among the waiting ones gates go first, each group by start time.
+function lineRank(job) {
+  if (job.running) return 0;
+  return job.gate ? 1 : 2;
 }
 
 async function waitReason(limits) {
@@ -495,12 +519,16 @@ async function waitReason(limits) {
   return slotState(limits, processes).reason;
 }
 
+function waitLimitMs(isGate) {
+  return isGate ? Math.max(MAX_GATE_WAIT_MS, MAX_WAIT_MS) : MAX_WAIT_MS;
+}
+
 // Waits for a slot; once it has one, marks its lock as running, so other jobs skip the CPU check.
-async function takeSlot(lockPath, limits) {
-  const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false };
+async function takeSlot(lockPath, limits, isGate) {
+  const lock = { ownerPid: process.pid, startedAt: ownStartTime(), takenAt: Date.now(), running: false, gate: isGate };
   ownLock = lock;
   writeLock(lockPath, lock);
-  const deadline = Date.now() + MAX_WAIT_MS;
+  const deadline = Date.now() + waitLimitMs(isGate);
   let reason = await waitReason(limits);
   while (reason) {
     if (Date.now() + POLL_MS > deadline) return reason;
@@ -767,7 +795,7 @@ function printCachedPass(entry) {
 }
 
 async function main() {
-  const { usePwsh, useCache, command, error } = parseArguments(process.argv.slice(2));
+  const { usePwsh, useCache, isGate, command, error } = parseArguments(process.argv.slice(2));
   if (error) {
     console.error(`heavy: ${error}\n${USAGE_TEXT}`);
     return USAGE_EXIT_CODE;
@@ -793,9 +821,9 @@ async function main() {
     process.exit(130);
   });
   try {
-    const reason = await takeSlot(lockPath, limits);
+    const reason = await takeSlot(lockPath, limits, isGate);
     if (reason) {
-      console.log(`heavy: not started after ${Math.round(MAX_WAIT_MS / 1000)} s (${reason}); ask before running it anyway`);
+      console.log(`heavy: not started after ${Math.round(waitLimitMs(isGate) / 1000)} s (${reason}); ask before running it anyway`);
       return NO_SLOT_EXIT_CODE;
     }
     const logPath = logPathFor(command);

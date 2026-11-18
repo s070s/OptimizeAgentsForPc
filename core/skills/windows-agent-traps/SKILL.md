@@ -33,6 +33,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 |---|---|
 | Git Bash rewrites a leading-slash argument into a Windows path (`git grep '/root/X'` matches nothing) | `MSYS_NO_PATHCONV=1`, or drop the leading slash (`-e root/X`) |
 | A bare `/` argument is rewritten too: `rg --path-separator /` received `C:/Program Files/Git/` and failed (2026-10-25) | double it (`//`), or `MSYS_NO_PATHCONV=1` |
+| `$HOME/...` or `~/...` under `MSYS_NO_PATHCONV=1`: the program gets `/c/Users/<user>/...` unconverted and reads `C:\c\Users\...` (2026-11-17) | write the home path as `C:/Users/<user>/...` (or `"$(cygpath -m ~)"/...`) in that command |
 | Git Bash `/tmp` is not the Windows `/tmp` Python sees | use `<temp>` (`{{agents:temp}}`); pass `"$(cygpath -w "$p")"` to native tools |
 | `/tmp/...` inside the quoted code of `node -e`, `python -c` or `pwsh -Command`: Git Bash converts plain arguments only, so the program reads `C:\tmp\...` (ENOENT, 2026-11-10; the {{agents:pre-bash-hook}} blocks it) | pass it as a plain argument (`node -e "...process.argv[1]" {{agents:temp-git-bash}}/x`, Git Bash converts it), read `process.env.TEMP` / `os.environ['TEMP']` in the code, or `"$(cygpath -m {{agents:temp-git-bash}}/x)"` (forward slashes); never `$TEMP` or `cygpath -w` inside the string: its backslashes are escapes (JS ENOENT, Python `unicodeescape` SyntaxError) |
 | PowerShell vs Bash syntax mixed up (`rm -rf` in PowerShell, `$env:X` in Bash) | check which tool runs the command; PowerShell: `Remove-Item -Recurse -Force`, Bash: `rm -rf` |
@@ -40,6 +41,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 | `robocopy` exit 1-7 | success codes; only >= 8 is failure |
 | `git add a b c` with one path that does not exist | stages NOTHING; check `git status` after every add |
 | `cmd | tail; echo $?`, `a && b &` | status of `tail`; the whole chain backgrounded untracked: capture `rc=$?` directly, background one command |
+| A long job started with `&` or `nohup` | nobody is told when it ends and it may outlive the session: use the shell tool's own background mode ({{agents:background-mode}}) and wait for its completion notice |
 | `bash script.sh \| head -1` where the script keeps writing and calls native tools: `echo: write error` after `head` exits, then the call hung until its timeout (twice, 2026-10-25) | redirect to a file under `<temp>` and `head` the file; run scripts that call native tools with `< /dev/null` |
 | A loop that spawns one process per file (`wc` over a repo) | slow process start on Windows: timed out at 2 min; use one Python (or PowerShell `[IO.File]::ReadAllText`) pass |
 

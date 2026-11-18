@@ -222,6 +222,34 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(waitsToo.status, NO_SLOT_EXIT_CODE, waitsToo.stdout + waitsToo.stderr);
   });
 
+  test('heavy --gate: a gate goes ahead of older waiting jobs, never ahead of a running one, and waits longer', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    // an older job of another client that is still waiting: a plain job queues behind it and names its place
+    const olderWaiting = writeProcessList('gate-older-waiting', otherClientJob(HOUR_MS, false));
+    const plain = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: olderWaiting, HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(plain.status, NO_SLOT_EXIT_CODE, plain.stdout + plain.stderr);
+    assert.match(plain.stdout, /all 1 heavy slot\(s\) in use, 1 of them by heavy\.mjs jobs seen only in the process list; place 2 in line\)/);
+    const gate = runHeavy(['--gate', '--', 'echo gate-ran'], { HEAVY_PROCESS_LIST_FILE: olderWaiting, HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(gate.status, 0, gate.stdout + gate.stderr);
+    assert.match(gate.stdout, /gate-ran/);
+    // an older waiting gate of another client (seen by its --gate in the process list) stays ahead of a newer gate
+    const [otherGate, otherGateChild] = otherClientJob(HOUR_MS, false);
+    otherGate.c = 'node C:\\other-client\\scripts\\heavy.mjs --gate --cache -- npm test';
+    const olderGate = writeProcessList('gate-older-gate', [otherGate, otherGateChild]);
+    const newerGate = runHeavy(['--gate', '--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: olderGate, HEAVY_MAX_WAIT_MS: '500', HEAVY_GATE_MAX_WAIT_MS: '1500' });
+    assert.equal(newerGate.status, NO_SLOT_EXIT_CODE, newerGate.stdout + newerGate.stderr);
+    assert.match(newerGate.stdout, /place 2 in line, 1 waiting gate\(s\) ahead\)/);
+    assert.match(newerGate.stdout, /not started after 2 s/, 'a gate waits HEAVY_GATE_MAX_WAIT_MS, not HEAVY_MAX_WAIT_MS');
+    // a running job keeps its slot; a --gate after the -- is the command's, not heavy.mjs's
+    const running = writeProcessList('gate-running', otherClientJob(HOUR_MS, true));
+    const blocked = runHeavy(['--gate', '--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: running, HEAVY_GATE_MAX_WAIT_MS: '1500' });
+    assert.equal(blocked.status, NO_SLOT_EXIT_CODE, blocked.stdout + blocked.stderr);
+    const [commandGate, commandGateChild] = otherClientJob(HOUR_MS, false);
+    commandGate.c = 'node C:\\other-client\\scripts\\heavy.mjs -- npm test --gate';
+    const notAGate = runHeavy(['--gate', '--', 'echo command-gate-ran'], { HEAVY_PROCESS_LIST_FILE: writeProcessList('gate-in-command', [commandGate, commandGateChild]) });
+    assert.equal(notAGate.status, 0, notAGate.stdout + notAGate.stderr);
+  });
+
   // A heavy.mjs P that runs its job (a Git Bash child), and the test process as a process of that job: a heavy.mjs the
   // test starts then runs inside P's job, like a suite that runs heavy.mjs again.
   function runningOuterJob(startedAt, chained = true) {

@@ -47,7 +47,8 @@ there a system Chrome. Write the profile and continue.
   the worktree.
 - **Headless Chrome:** playwright-core loaded with `createRequire` from the npm cache (`npx playwright --version`
   caches it) + `executablePath` of the system Chrome; no browser download. The in-app browser pane pauses animations
-  and scrolling while hidden — use headless Chrome for anything timing-related.
+  and scrolling while hidden — use headless Chrome for anything timing-related. It refuses `about:blank`, and closing
+  its last tab closes the pane: park an idle tab on `data:,` instead (2026-11-17).
 
 ## Done checklist
 - [ ] Edited files keep their line endings (full `git diff` shows only the intended lines)

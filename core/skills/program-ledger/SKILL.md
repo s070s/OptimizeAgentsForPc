@@ -49,6 +49,7 @@ The top of the ledger (and of a session's `wip.md`) is one table of what is runn
 
 - Add the row in the same message as the agent launch; update it with the result; delete it when the task lands and add one `Done` line (`ID sha, rounds`).
 - `wip.md` keeps only this table, `Done`, `Next`, `Decisions`, `Blockers` and one `Updated: <time>, usage <n>%` line; history belongs in git and the handoff files, not in a growing timestamp log that every resume re-reads.
+- Size: about 300 characters per row or line, the whole file under 8 KB (the post-edit hook notes a bigger one: a 244-line wip with 3-5 KB lines cost every resume, 2026-11-17); `Done` keeps the last 10 lines, older ones are in git and the handoff files.
 
 ## Decisions (D-nn)
 
