@@ -288,14 +288,33 @@ const SECRET_SAFE_COMMANDS = new Set(['ls', 'dir', 'eza', 'stat', 'file', 'du', 
   'basename', 'dirname', 'realpath', 'readlink', 'cygpath', 'cd', 'pushd', 'set-location', 'sl', 'git']);
 const PROVIDER_PATH_WORD = /\$\{[a-z]:([^}]+)\}/gi;
 const DOTNET_FILE_READ = /\[\s*(?:system\.)?io\.(?:file|fileinfo|streamreader|filestream)\s*\]\s*::\s*(?:read\w*|open\w*|copy|move|replace|new)\s*\(\s*(['"]?)([^'",)]*)\1/gi;
-// Safe commands that print a file's name or item: a secret's name they hand on (into a pipe, a $( ), a variable or a
-// method call on the item) reaches a reader all the same (ls .env | xargs cat, (Get-Item .env).OpenText()).
+// ([IO.StreamReader]'.env').ReadToEnd() and New-Object System.IO.StreamReader('.env') open the file as well
+const DOTNET_FILE_CAST = /\[\s*(?:system\.)?io\.(?:fileinfo|streamreader|filestream|binaryreader)\s*\]\s*(['"])([^'"]*)\1/gi;
+const DOTNET_FILE_NEW_OBJECT = /new-object\s+(?:-typename\s+)?(?:system\.)?io\.(?:streamreader|filestream|fileinfo|binaryreader)\b[^;|\n]*?(['"])([^'"]*)\1/gi;
+// Safe commands that print a file's name or item: a secret's name they hand on (into a pipe, a $( ), a variable, a
+// file, an outer command or a method call on the item) reaches a reader all the same (ls .env | xargs cat,
+// gc (gi .env), (Get-Item .env).OpenText()).
 const SECRET_NAME_PRINTERS = new Set(['ls', 'dir', 'eza', 'fd', 'realpath', 'readlink', 'cygpath', 'basename', 'get-item',
-  'gi', 'get-childitem', 'gci']);
+  'gi', 'get-childitem', 'gci', 'stat', 'du', 'file']);
+// Name printers that list a folder: with a show-hidden flag (or in PowerShell, whose listing shows dot names) the
+// names of the secret files in it are printed too (ls -A | xargs cat).
+const FOLDER_LISTERS = new Set(['ls', 'dir', 'eza', 'get-childitem', 'gci']);
+const POWERSHELL_HIDDEN_FLAG = /^-(?:fo|for|forc|force|h|hi|hid|hidd|hidde|hidden)(?::\S*)?$/i;
+const FD_EXEC_FLAGS = new Set(['-x', '-X', '--exec', '--exec-batch']);
+// Commands that pass names on or only count, sort or show them: a name printer's output that reaches only these is
+// never used as a path (ls .env | head, Get-ChildItem .env | Select-Object Length); grep and rg only without paths.
+const NAME_ONLY_FILTERS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'grep', 'rg', 'tee', 'tee-object',
+  'select-object', 'select', 'measure-object', 'measure', 'where-object', 'where', '?', 'sort-object', 'out-string',
+  'format-table', 'format-list', 'format-wide', 'format-custom', 'ft', 'fl', 'fw']);
+// PowerShell keywords whose ( ) is a condition, not an argument of a command: if ((Get-Item .env).Length -gt 0)
+const POWERSHELL_CONDITION_KEYWORDS = new Set(['if', 'elseif', 'while', 'until', 'switch', 'foreach', 'for']);
 // git subcommands that show or store a file's contents (git diff .env, git grep x -- .env, git blame .env, and
-// git add -f .env, whose staged copy git diff --cached shows)
+// git add -f .env or git update-index --add .env, whose staged copy git diff --cached shows)
 const GIT_SECRET_READ_SUBCOMMANDS = new Set(['grep', 'blame', 'diff', 'cat-file', 'archive', 'mv', 'add', 'stage',
-  'hash-object']);
+  'hash-object', 'update-index']);
+// git log -p -- .env and git log -L1,2:.env show the file's changes; git log --oneline -- .env only its commits
+const GIT_PATCH_LOG_SUBCOMMANDS = new Set(['log', 'whatchanged']);
+const GIT_PATCH_FLAG = /^(?:-p|-u|--patch|-L.*)$/;
 const GREP_SYNTAX = {
   valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
     '--after-context', '--before-context']),
@@ -1547,6 +1566,8 @@ function splitCommands(tokens, dialect = 'posix') {
       // the guard check looks at what follows a ( ): (Get-Item x).Length reads a property of it
       previous.next = item;
     }
+    // the command before, for a PowerShell ( ) that is an argument of it: gc (gi .env)
+    item.previous = previous;
     if (previous || operators.length > 0) item.before = link;
     item.beforeOperators = operators;
     // PowerShell's call operator & right before the command ($g = 'git'; & $g stash links it by ; and &)
@@ -2303,6 +2324,9 @@ function checkGit(args, context) {
     secretReadBlocked();
   }
   if (subcommand === 'show' && rest.some(arg => arg.includes(':') && secretRevArg(arg))) secretReadBlocked();
+  if (GIT_PATCH_LOG_SUBCOMMANDS.has(subcommand) && rest.some(arg => GIT_PATCH_FLAG.test(arg)) && rest.some(secretRevArg)) {
+    secretReadBlocked();
+  }
   if (subcommand === 'config') checkGitConfig(rest, context);
   if (subcommand !== undefined && !GIT_COMMANDS.has(subcommand) && !isComputedWord(subcommand)) {
     checkGitAliasUse(subcommand, rest, context);
@@ -2363,19 +2387,92 @@ function secretReadCandidates(name, args) {
 // opens, copies and moves take the path as their first argument.
 function checkPowershellSecretReads(text) {
   for (const match of text.matchAll(PROVIDER_PATH_WORD)) if (isSecretFile(match[1])) secretReadBlocked();
-  for (const match of text.matchAll(DOTNET_FILE_READ)) if (isSecretFile(match[2])) secretReadBlocked();
+  for (const pattern of [DOTNET_FILE_READ, DOTNET_FILE_CAST, DOTNET_FILE_NEW_OBJECT]) {
+    for (const match of text.matchAll(pattern)) if (isSecretFile(match[2])) secretReadBlocked();
+  }
 }
 
-// A name printer (SECRET_NAME_PRINTERS) that names a secret file and hands its output on reads it: into a pipe, a
-// $( ) or backticks, a PowerShell assignment, or a ( ) whose item gets a method call ((Get-Item .env).Length passes).
+// A name printer (SECRET_NAME_PRINTERS) that prints a secret file's name and hands its output on reads it: into a
+// pipe that reaches a command using the names as paths, a $( ) or backticks, a PowerShell assignment, an outer
+// command of a ( ) (gc (gi .env)), a ( ) whose item gets a method call ((Get-Item .env).Length passes), fd -x, or a
+// file (ls .env > l.txt). It prints one when its words name one, a filter after it does (ls -a | grep -x .env), or it
+// lists a folder that holds one (ls -A | xargs cat).
 function checkSecretNamesHandedOn(command, name, args, words, start, context) {
-  if (!SECRET_NAME_PRINTERS.has(name) || !args.some(isSecretFile)) return;
+  if (!SECRET_NAME_PRINTERS.has(name)) return;
   const { dialect } = context;
-  const callsItem = dialect === 'powershell' && command.after === ')' && !readsMember(command.next);
-  if (context.outputHandedOn || PIPE_LINKS.has(command.after) || SUBSTITUTION_OPENERS.has(command.before)
-    || assignsOutput(words, start, dialect) || callsItem) {
-    secretReadBlocked();
+  const pipe = followNamesPipe(command, dialect);
+  const namesSecret = args.some(isSecretFile) || pipe.filterNamesSecret;
+  const powershell = dialect === 'powershell';
+  const callsItem = powershell && command.after === ')' && !readsMember(command.next);
+  const execs = name === 'fd' && args.some(arg => FD_EXEC_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg));
+  const handedOn = context.outputHandedOn || pipe.reachesPathUser || SUBSTITUTION_OPENERS.has(command.before)
+    || assignsOutput(words, start, dialect) || callsItem || (powershell && isArgumentGroup(command)) || execs;
+  const writesNames = command.redirectTargets.some(target => !NULL_TARGETS.has(target.toLowerCase())
+    && !isCmdNullDevice(target, dialect));
+  if (namesSecret && (handedOn || writesNames)) secretReadBlocked();
+  if (!namesSecret && handedOn && listsSecretFile(name, args, context)) secretReadBlocked();
+}
+
+// Follows a pipe from a name printer past NAME_ONLY_FILTERS: reachesPathUser when another command gets the names
+// (xargs cat, Get-Content, while read) or a filter hands them into a block; filterNamesSecret when a filter's words
+// name a secret file (grep -x .env). grep x file reads its own file, not the names.
+function followNamesPipe(command, dialect) {
+  let current = command;
+  let filterNamesSecret = false;
+  while (PIPE_LINKS.has(current.after) && current.next) {
+    const nextWords = current.next.words.map(token => token.value);
+    const nextStart = commandStart(nextWords, null, dialect);
+    const nextName = commandName(nextWords[nextStart] || '');
+    const nextArgs = nextWords.slice(nextStart + 1);
+    if (!NAME_ONLY_FILTERS.has(nextName)) return { reachesPathUser: true, filterNamesSecret };
+    if (nextArgs.some(isSecretFile)) filterNamesSecret = true;
+    const searchesFiles = (nextName === 'grep' || nextName === 'rg')
+      && secretReadCandidates(nextName, nextArgs).some(arg => !arg.startsWith('-'));
+    if (searchesFiles) return { reachesPathUser: false, filterNamesSecret };
+    current = current.next;
   }
+  const endsChain = current === command || MEMBER_READ_ENDS.has(current.after);
+  return { reachesPathUser: !endsChain, filterNamesSecret };
+}
+
+// A PowerShell ( ) that is an argument of the command before it: gc (gi .env), Get-Content -Path (gci x).FullName;
+// not one that starts the statement ((Get-Item .env).Length) or a condition (if ((gi x).Length -gt 0)).
+function isArgumentGroup(command) {
+  const operators = command.beforeOperators || [];
+  if (!command.previous || operators.length === 0 || !operators.every(operator => operator === '(' || operator === '$(')) {
+    return false;
+  }
+  const previousWords = command.previous.words.map(token => token.value);
+  return previousWords.length > 0 && !POWERSHELL_CONDITION_KEYWORDS.has(previousWords[0].toLowerCase());
+}
+
+// True when a folder lister lists a folder holding a secret file it shows (a dot name only with a show-hidden flag,
+// or in PowerShell), or fd shows hidden files (its depth is unknown). One readdir per listed folder, no recursion.
+function listsSecretFile(name, args, context) {
+  const powershell = context.dialect === 'powershell';
+  // fd -H/-u/--hidden; ls -a/-A/-la/--all, eza -a; Get-ChildItem -Force/-Hidden
+  const hiddenLetter = name === 'fd' ? /^-[a-zA-Z]*[Hu]/ : /^-[a-zA-Z]*[aA]/;
+  const showsHidden = args.some(arg => (powershell && name !== 'fd' && name !== 'eza' ? POWERSHELL_HIDDEN_FLAG.test(arg)
+    : /^--(?:all|almost-all|hidden|unrestricted)$/.test(arg) || hiddenLetter.test(arg)));
+  // fd -H -g '*.bak-*' or -e js prints only matches of a glob or extension that names no secret (one that does is
+  // refused as a named secret)
+  if (name === 'fd') return showsHidden && !args.some(arg => /^(?:-g|--glob|-e|--extension)(?:=|$)/.test(arg));
+  if (!FOLDER_LISTERS.has(name)) return false;
+  const showsDotNames = showsHidden || powershell;
+  const cwd = context.cwd || context.inputCwd;
+  if (!cwd) return false;
+  const operands = args.filter(arg => !arg.startsWith('-'));
+  const folders = operands.length === 0 ? [toWindowsPath(cwd)]
+    : operands.map(operand => path.resolve(toWindowsPath(cwd), toWindowsPath(operand)));
+  return folders.some(folder => {
+    let entries;
+    try {
+      entries = fs.readdirSync(folder);
+    } catch {
+      return false;
+    }
+    return entries.some(entry => (showsDotNames || !entry.startsWith('.')) && lib.secrets.isSecretPath(entry));
+  });
 }
 
 function secretReadBlocked() {
@@ -4285,6 +4382,9 @@ function checkSleepWords(command, words, start, context) {
       if (token.unresolved || Number.isNaN(operand)) unknown = true;
       else seconds += operand;
     });
+    // sleep $((60*30)) or sleep $(cmd): an arithmetic or command substitution gives a value the hook cannot read
+    // (its operators: $( and the ( of the arithmetic, so the link is 'mixed')
+    if (SUBSTITUTION_OPENERS.has((command.afterOperators || [])[0])) unknown = true;
   }
   words.forEach((word, index) => {
     const call = THREAD_SLEEP_CALL.exec(word);
