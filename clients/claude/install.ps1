@@ -135,6 +135,10 @@ function Merge-Setting($Existing, $Incoming) {
                 $merged[$key] = $permissions
             }
             'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
+            'extraKnownMarketplaces' {
+                $marketplaces = Merge-NestedSetting $existingValue $Incoming[$key]
+                $merged[$key] = Select-UsedMarketplace -Marketplaces $marketplaces -Incoming $Incoming[$key] -ExistingSettings $Existing
+            }
             default { $merged[$key] = Merge-NestedSetting $existingValue $Incoming[$key] }
         }
     }
@@ -151,6 +155,32 @@ function Merge-NestedSetting($Existing, $Incoming) {
         $merged[$key] = Merge-NestedSetting $(if ($merged.Contains($key)) { $merged[$key] }) $Incoming[$key]
     }
     return $merged
+}
+
+# The marketplace of a plugin id <name>@<marketplace>.
+function Get-PluginMarketplace([string]$PluginId) {
+    $at = $PluginId.LastIndexOf('@')
+    if ($at -lt 0) { return '' }
+    return $PluginId.Substring($at + 1)
+}
+
+# The marketplaces this PC uses: those of the chosen plugins and of the plugins its settings.json already names.
+function Get-UsedMarketplace($ExistingSettings) {
+    $pluginIds = @($Selection.pluginIds)
+    if ($ExistingSettings -is [System.Collections.IDictionary] -and $ExistingSettings['enabledPlugins'] -is [System.Collections.IDictionary]) {
+        $pluginIds += @($ExistingSettings['enabledPlugins'].Keys)
+    }
+    return @($pluginIds | ForEach-Object { Get-PluginMarketplace "$_" } | Where-Object { $_ } | Select-Object -Unique)
+}
+
+# A marketplace the repo defines stays only while a plugin of this PC comes from it (plugins.json can name one that
+# only a plugin nobody chose needs); the PC's own marketplaces stay.
+function Select-UsedMarketplace($Marketplaces, $Incoming, $ExistingSettings) {
+    $used = Get-UsedMarketplace $ExistingSettings
+    foreach ($name in @($Incoming.Keys)) {
+        if ($name -notin $used) { $Marketplaces.Remove($name) }
+    }
+    return $Marketplaces
 }
 
 # This PC's values (sync.ps1 strips them again) and only the chosen plugins: an enabledPlugins entry for a plugin that
@@ -196,8 +226,10 @@ function Install-Plugin {
     $pluginsDocument = Read-JsonFile (Join-Path $ClientTree 'plugins.json')
     $wanted = if ($pluginsDocument) { $pluginsDocument } else { [ordered]@{ marketplaces = @(); plugins = @() } }
     $presentMarketplaces = @(@(Invoke-ClaudeJson @('plugin', 'marketplace', 'list', '--json')) | ForEach-Object { $_['name'] })
+    # only the marketplaces a chosen plugin comes from
+    $chosenMarketplaces = Get-UsedMarketplace $null
     foreach ($marketplace in @($wanted['marketplaces'])) {
-        if ($marketplace['name'] -in $presentMarketplaces) { continue }
+        if ($marketplace['name'] -in $presentMarketplaces -or $marketplace['name'] -notin $chosenMarketplaces) { continue }
         $location = switch ($marketplace['source']) { 'github' { $marketplace['repo'] } 'git' { $marketplace['url'] } 'url' { $marketplace['url'] } default { $null } }
         if (-not $location) { $ManualSteps.Add("add marketplace $($marketplace['name']) by hand (source $($marketplace['source']) is not portable)"); continue }
         if ($marketplace.Contains('ref') -and $marketplace['ref']) { $location = "$location#$($marketplace['ref'])" }

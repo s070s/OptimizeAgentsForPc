@@ -111,8 +111,9 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
     assert.deepEqual(installedHashes(layout), before, 'a second run must not change or add a file');
   });
 
-// The repo wins each inner key it defines; the PC's other inner keys stay.
-test('install claude merges nested settings key by key',
+// The repo wins each inner key it defines; the PC's other inner keys stay. A marketplace only a plugin nobody chose
+// needs is neither added nor kept from an earlier run.
+test('install claude merges nested settings key by key and adds only the marketplaces chosen plugins need',
   { skip: noPwsh }, () => {
     const layout = newHome(scratchRoot, 'nested');
     const ownMarketplace = { source: { source: 'github', repo: 'me/my-plugins' } };
@@ -125,6 +126,7 @@ test('install claude merges nested settings key by key',
     const result = installClaude(layout);
     assert.equal(result.status, 0, result.output);
     const settings = readJson(path.join(layout.claude, 'settings.json'));
+    assert.deepEqual(Object.keys(settings.extraKnownMarketplaces).sort(), ['claude-plugins-official', 'my-plugins']);
     assert.deepEqual(settings.extraKnownMarketplaces['my-plugins'], ownMarketplace);
     assert.deepEqual(settings.modelSettings['my-model'], { autoCompactWindow: 1 });
     assert.deepEqual(settings.modelSettings['claude-opus-5-5'], { myKey: 'kept', autoCompactWindow: 400000 });
@@ -239,6 +241,8 @@ test('install claude: the plugin step runs (dry run, fake claude)', { skip: noPw
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /--- plugins/);
   assert.match(result.output, /dry-run: claude plugin install feature-dev@claude-plugins-official/);
+  assert.match(result.output, /dry-run: claude plugin marketplace add anthropics\/claude-plugins-official/);
+  assert.doesNotMatch(result.output, /marketplace add \S*superpowers/, 'no chosen plugin comes from superpowers-dev');
   assert.doesNotMatch(result.output, /not recognized/);
   assert.ok(!fs.existsSync(layout.claude), 'a dry run writes nothing');
 });
