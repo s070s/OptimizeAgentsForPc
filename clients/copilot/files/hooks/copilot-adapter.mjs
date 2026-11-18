@@ -92,16 +92,26 @@ export const UNREADABLE_KEYS_REFUSAL = 'hook copilot-adapter: this input to a ru
 // Programs that read their own input after they start (a REPL or an interactive shell): text later typed into the
 // shell goes to them, and the guards would check it as PowerShell. Per program: runFlags make it run given code and
 // exit, interactiveFlags keep it reading input anyway, minWords is how many plain words (a script, a host and command)
-// make it run and exit (Infinity: none do), scriptPattern a word that names a script (pwsh's positional -File).
+// make it run and exit (Infinity: none do), valueFlags take the next word as their value, replWords are subcommands
+// that start a REPL; wordFlags: flags are words that may be shortened (PowerShell), slashFlags: /c style (cmd).
 const INFO_FLAGS = new Set(['-v', '-V', '--version', '-version', '-h', '--help', '-help', '-?', '/?']);
+const POWERSHELL_RULES = {
+  runFlags: ['-c', '-command', '-f', '-file', '-e', '-encodedcommand', '-ec', '-commandwithargs', '-cwa'],
+  interactiveFlags: ['-noexit', '-noe'],
+  valueFlags: ['-executionpolicy', '-ep', '-ex', '-workingdirectory', '-wd', '-outputformat', '-of', '-o', '-inputformat', '-if', '-in',
+    '-windowstyle', '-w', '-configurationname', '-settingsfile', '-custompipename'],
+  minWords: 1,
+  wordFlags: true,
+};
 const INTERPRETERS = {
   python: { runFlags: ['-c', '-m'], interactiveFlags: ['-i'], minWords: 1 },
   node: { runFlags: ['-e', '--eval', '-p', '--print', '--test', '--check', '-c'], interactiveFlags: ['-i', '--interactive'], minWords: 1 },
   deno: { runFlags: [], interactiveFlags: [], minWords: 1, replWords: ['repl'] },
   bun: { runFlags: [], interactiveFlags: [], minWords: 0, replWords: ['repl'] },
-  pwsh: { runFlags: ['-c', '-command', '-f', '-file', '-encodedcommand', '-ec', '-commandwithargs', '-cwa'],
-    interactiveFlags: ['-noexit', '-noe'], minWords: Infinity, scriptPattern: /\.ps1$/i },
-  cmd: { runFlags: ['/c', '/r'], interactiveFlags: ['/k'], minWords: Infinity },
+  // a plain word is pwsh's script (-File) and Windows PowerShell's command (-Command): either runs and exits
+  pwsh: POWERSHELL_RULES,
+  powershell: POWERSHELL_RULES,
+  cmd: { runFlags: ['/c', '/r'], interactiveFlags: ['/k'], minWords: Infinity, slashFlags: true },
   bash: { runFlags: ['-c'], interactiveFlags: ['-i'], minWords: 1 },
   wsl: { runFlags: ['-e', '--exec', '--', '-l', '--list', '--status', '--shutdown', '--install', '--update'], interactiveFlags: [], minWords: 1 },
   ruby: { runFlags: ['-e'], interactiveFlags: [], minWords: 1 },
@@ -110,12 +120,12 @@ const INTERPRETERS = {
   lua: { runFlags: ['-e'], interactiveFlags: ['-i'], minWords: 1 },
   julia: { runFlags: ['-e', '-E', '--eval'], interactiveFlags: ['-i'], minWords: 1 },
   ghci: { runFlags: ['-e'], interactiveFlags: [], minWords: Infinity },
-  ssh: { runFlags: [], interactiveFlags: [], minWords: 2 },
+  ssh: { runFlags: [], interactiveFlags: [], minWords: 2, valueFlags: ['-p', '-i', '-l', '-o', '-j'] },
   psql: { runFlags: ['-c', '--command', '-f', '--file', '-l', '--list'], interactiveFlags: [], minWords: Infinity },
   mysql: { runFlags: ['-e', '--execute'], interactiveFlags: [], minWords: Infinity },
   sqlite3: { runFlags: [], interactiveFlags: [], minWords: 2 },
 };
-const INTERPRETER_ALIASES = { python3: 'python', py: 'python', powershell: 'pwsh', sh: 'bash', zsh: 'bash' };
+const INTERPRETER_ALIASES = { python3: 'python', py: 'python', sh: 'bash', zsh: 'bash' };
 const PROGRAM_EXTENSION = /\.(exe|cmd|bat)$/i;
 // PowerShell's statement and block boundaries (outside quotes): each piece starts a command of its own
 const SEGMENT_BREAK = new Set([';', '|', '{', '}', '(', ')', '\n', '\r']);
@@ -320,20 +330,39 @@ export function commandPieces(command) {
   return pieces;
 }
 
-// A program's flags as the forms its rules list: -lc is -l and -c (not for pwsh's word flags); cmd's /cgit is /c.
-function flagForms(program, word) {
+// A program's flags as the forms its rules list: -lc is -l and -c (not for PowerShell's word flags); cmd's /cgit is /c.
+function flagForms(rules, word) {
   const flag = word.toLowerCase();
-  if (program === 'cmd') return [flag.slice(0, 2)];
-  if (program !== 'pwsh' && program !== 'cmd' && /^-[a-z]{2,}$/i.test(word)) return [...word.slice(1)].map(letter => `-${letter}`);
+  if (rules.slashFlags) return [flag.slice(0, 2)];
+  if (!rules.wordFlags && /^-[a-z]{2,}$/i.test(word)) return [...word.slice(1)].map(letter => `-${letter}`);
   return [flag];
 }
 
-// True when one of a program's flags is in the list; pwsh also takes a flag's start (-Comm for -Command).
-function hasFlag(program, flags, list) {
-  return flags.some(flag => list.includes(flag) || (program === 'pwsh' && flag.length >= 3 && list.some(name => name.startsWith(flag))));
+// True when one of the flags is in the list; PowerShell also takes a flag's start (-Comm for -Command).
+function hasFlag(rules, flags, list) {
+  return flags.some(flag => list.includes(flag) || (rules.wordFlags && flag.length >= 3 && list.some(name => name.startsWith(flag))));
 }
 
-// The interpreter one piece starts and leaves reading its own input, or null.
+// A piece's arguments as { flags, plainWords }; the value after a flag in valueFlags is neither.
+function argumentsOf(rules, argumentWords) {
+  const isFlag = word => word.startsWith('-') || (rules.slashFlags === true && word.startsWith('/'));
+  const flags = [];
+  const plainWords = [];
+  for (let index = 0; index < argumentWords.length; index += 1) {
+    const word = argumentWords[index];
+    if (!isFlag(word)) {
+      plainWords.push(word);
+      continue;
+    }
+    const forms = flagForms(rules, word);
+    flags.push(...forms);
+    if (rules.valueFlags && !/[=:]/.test(word) && hasFlag(rules, forms, rules.valueFlags)) index += 1;
+  }
+  return { flags, plainWords };
+}
+
+// The interpreter one piece starts and leaves reading its own input, or null. Its input read from the pipe before
+// it or a redirection (<, <<, <<<) is no input typed later.
 function interactiveProgramOf(piece) {
   if (piece.piped) return null;
   const programWord = piece.words[0];
@@ -341,14 +370,13 @@ function interactiveProgramOf(piece) {
   const program = INTERPRETER_ALIASES[baseName] || baseName;
   const rules = Object.hasOwn(INTERPRETERS, program) ? INTERPRETERS[program] : null;
   if (!rules) return null;
-  const isFlag = word => word.startsWith('-') || (program === 'cmd' && word.startsWith('/'));
-  const argumentWords = piece.words.slice(1);
-  const flags = argumentWords.filter(isFlag).flatMap(word => flagForms(program, word));
-  const plainWords = argumentWords.filter(word => !isFlag(word));
-  if (hasFlag(program, flags, rules.interactiveFlags)) return programWord;
-  if (hasFlag(program, flags, rules.runFlags) || argumentWords.some(word => INFO_FLAGS.has(word))) return null;
+  // PowerShell reads an en dash, em dash or horizontal bar before a flag as a hyphen
+  const argumentWords = piece.words.slice(1).map(word => word.replace(/^[–—―]/, '-'));
+  if (argumentWords.some(word => word.startsWith('<'))) return null;
+  const { flags, plainWords } = argumentsOf(rules, argumentWords);
+  if (hasFlag(rules, flags, rules.interactiveFlags)) return programWord;
+  if (hasFlag(rules, flags, rules.runFlags) || argumentWords.some(word => INFO_FLAGS.has(word))) return null;
   if (rules.replWords && rules.replWords.includes(String(plainWords[0]).toLowerCase())) return programWord;
-  if (rules.scriptPattern) return plainWords.some(word => rules.scriptPattern.test(word)) ? null : programWord;
   return plainWords.length >= rules.minWords ? null : programWord;
 }
 
