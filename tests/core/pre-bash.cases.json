@@ -1033,5 +1033,14 @@
   { "tool": "PowerShell", "command": "timeout /t 120", "expect": 2, "reason": "sleep-based wait loop" },
   { "tool": "PowerShell", "command": "ping -n 120 127.0.0.1", "expect": 2, "reason": "sleep-based wait loop" },
   { "tool": "PowerShell", "command": "ping -n 2 127.0.0.1", "expect": 0 },
+  { "tool": "Bash", "command": "tail -fn 20 log.txt", "expect": 2, "reason": "following a log" },
+  { "tool": "PowerShell", "command": "Get-Content x.log -Tail 5 -Filter *.log", "expect": 0 },
+  { "tool": "Bash", "command": "while sleep 5; do grep -q done log && break; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "until sleep 10; grep -q DONE log; do :; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "while true; do /usr/bin/sleep 5; grep -q x log && break; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "while ! grep -q x log; do `sleep 5`; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "PowerShell", "command": "Start-Sleep -ms 120000", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "PowerShell", "command": "Start-Sleep -Milli 120000", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "for f in docs/*.md; do rg -q '/usr/bin/sleep' \"$f\" && echo \"$f\"; done", "expect": 0 },
   { "tool": "Bash", "command": "echo x > ~/@@CONFIG_REL@@/settings.json", "expect": 2, "reason": "shell writes to" }
 ]
