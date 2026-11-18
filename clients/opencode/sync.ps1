@@ -100,7 +100,7 @@ function Restore-DefaultConfigDirGlob($Config) {
 # The opencode.json text sync writes and the dotted paths of the values it left out; $null without a live opencode.json.
 function Get-PortableConfig {
     if (-not (Test-Path -LiteralPath $LiveConfigPath)) { return $null }
-    $config = Get-Content -LiteralPath $LiveConfigPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+    $config = ConvertFrom-JsonText (Get-Content -LiteralPath $LiveConfigPath -Raw)
     foreach ($key in $NonPortableTopLevelKeys) { $config.Remove($key) }
     foreach ($mapKey in $AgentMapKeys) {
         if (-not $config.Contains($mapKey) -or $config[$mapKey] -isnot [System.Collections.IDictionary]) { continue }
@@ -211,7 +211,7 @@ function Restore-ShellAskSlot($Portable, $Repo) {
 # The env.json text sync writes and the names it left out; $null without a live env.json.
 function Get-PortableEnv {
     if (-not (Test-Path -LiteralPath $LiveEnvPath)) { return $null }
-    $environment = Get-Content -LiteralPath $LiveEnvPath -Raw | ConvertFrom-Json -AsHashtable -Depth 5
+    $environment = ConvertFrom-JsonText (Get-Content -LiteralPath $LiveEnvPath -Raw)
     $secretNames = @(Get-SecretName $environment)
     foreach ($name in $secretNames) { $environment.Remove($name) }
     $environment = ConvertTo-PortableNode $environment

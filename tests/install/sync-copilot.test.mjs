@@ -73,6 +73,20 @@ test('sync copilot: leaves out the per-PC keys and secret values, keeps the rest
   assert.deepEqual(meta.secretConfigKeys, ['mcpServers.local.env.API_KEY', 'mcpServers.remote.headers.Authorization']);
 });
 
+// ConvertFrom-Json would read a date-like text as a DateTime and write it back in this PC's time zone
+test('sync copilot keeps a date-like text of the PC\'s settings.json and mcp-config.json byte for byte', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const dates = { lastSeen: '2026-11-17T10:00:00.123456+05:00', lastSeenWest: '2026-11-17T10:00:00.123456-07:00' };
+  writeJson(path.join(scratch.configDir, 'settings.json'), { powershellFlags: ['-NoProfile'], ...dates });
+  writeJson(path.join(scratch.configDir, 'mcp-config.json'), { mcpServers: { local: { type: 'local', command: 'srv', tools: ['*'], since: dates.lastSeen } } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settings = readJson(path.join(scratch.repoFiles, 'settings.json'));
+  assert.equal(settings.lastSeen, dates.lastSeen);
+  assert.equal(settings.lastSeenWest, dates.lastSeenWest);
+  assert.equal(readJson(path.join(scratch.repoFiles, 'mcp-config.json')).mcpServers.local.since, dates.lastSeen);
+});
+
 test('sync copilot right after an install of this repo gives back settings.json, mcp-config.json and copilot.meta.json byte for byte', { skip: noPwsh }, () => {
   const scratch = newCase();
   const install = runInstall(scratch.layout, ['-Clients', 'copilot', '-Set', 'Essentials']);

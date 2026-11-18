@@ -38,7 +38,7 @@ function ConvertTo-HomeRelativeList($Paths) {
 # The settings.json text sync writes and the dotted paths of the values it left out; $null without a live file.
 function Get-PortableSetting {
     if (-not (Test-Path -LiteralPath $LiveSettingPath)) { return $null }
-    $settings = Get-Content -LiteralPath $LiveSettingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+    $settings = ConvertFrom-JsonText (Get-Content -LiteralPath $LiveSettingPath -Raw)
     foreach ($key in $NonPortableSettingKeys) { $settings.Remove($key) }
     $agents = if ($settings['subagents'] -is [System.Collections.IDictionary]) { $settings['subagents']['agents'] } else { $null }
     if ($agents -is [System.Collections.IDictionary]) {
@@ -73,7 +73,7 @@ function Merge-RepoMcp($Live, $Repo) {
 # The mcp-config.json text sync writes and the dotted paths of the values it left out; $null without a live file.
 function Get-PortableMcpConfig {
     if (-not (Test-Path -LiteralPath $LiveMcpPath)) { return $null }
-    $config = Get-Content -LiteralPath $LiveMcpPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50
+    $config = ConvertFrom-JsonText (Get-Content -LiteralPath $LiveMcpPath -Raw)
     $secretPaths = [System.Collections.Generic.List[string]]::new()
     $servers = if ($config['mcpServers'] -is [System.Collections.IDictionary]) { $config['mcpServers'] } else { [ordered]@{} }
     foreach ($serverName in @($servers.Keys)) {

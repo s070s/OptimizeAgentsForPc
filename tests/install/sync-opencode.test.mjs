@@ -271,6 +271,18 @@ test('sync opencode: keeps a PC\'s own rule order in the permissions list', { sk
   assert.deepEqual(config.permissions.map(entry => entry.resource), ['*', 'my-deploy *', 'mine *']);
 });
 
+// ConvertFrom-Json would read a date-like text as a DateTime and write it back in this PC's time zone
+test('sync opencode keeps a date-like text of the PC\'s opencode.json and env.json byte for byte', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const dates = { lastSeen: '2026-11-17T10:00:00.123456+05:00', lastSeenWest: '2026-11-17T10:00:00.123456-07:00' };
+  writeLive(scratch, 'opencode.json', { experimental: { ...dates } });
+  writeLive(scratch, 'env.json', { BUILD_DATE: dates.lastSeen });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.json')).experimental, dates);
+  assert.equal(readJson(path.join(scratch.repoFiles, 'env.json')).BUILD_DATE, dates.lastSeen);
+});
+
 // install.ps1 renders the default */.config/opencode/* allow rule for a config dir XDG_CONFIG_HOME moved (below home
 // and outside it); sync gives the repo the default back and leaves other external_directory rules alone.
 test('sync opencode: the external_directory rule of a moved config dir goes back to the default glob', { skip: noPwsh }, () => {

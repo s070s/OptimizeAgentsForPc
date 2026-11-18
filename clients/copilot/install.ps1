@@ -61,7 +61,7 @@ function Install-CopilotApp {
 function Read-TreeJson([string]$Name) {
     $path = Join-Path $ClientTree $Name
     if (-not (Test-Path -LiteralPath $path)) { return $null }
-    return ConvertFrom-PortableNode (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    return ConvertFrom-PortableNode (ConvertFrom-JsonText (Get-Content -LiteralPath $path -Raw))
 }
 
 # The inventory's MCP entries by id.
