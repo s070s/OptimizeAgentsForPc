@@ -103,9 +103,18 @@ const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
 const SHELL_TEXT_PRODUCERS = new Set(['echo', 'printf', 'write-output', 'write-host']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
-// PowerShell accepts curly quotes as real quotes: ‘ ’ pair like ' and “ ” like ", straight and curly mixing freely.
-const POWERSHELL_SINGLE_QUOTES = "'‘’";
-const POWERSHELL_DOUBLE_QUOTES = '"“”';
+// PowerShell accepts curly quotes as real quotes: ‘ ’ ‚ ‛ pair like ' and “ ” „ like ", straight and curly mixing freely.
+const POWERSHELL_SINGLE_QUOTES = "'‘’‚‛";
+const POWERSHELL_DOUBLE_QUOTES = '"“”„';
+// PowerShell reads every Unicode space (no-break, en, em, ideographic, ...) as a blank between words, and the
+// en dash, em dash and horizontal bar as a hyphen.
+const POWERSHELL_UNICODE_SPACE = /[\u00a0\u0085\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\f\v]/g;
+const POWERSHELL_DASH = /[\u2013\u2014\u2015]/g;
+// powershell.exe 5.1 runs bare words after its switches as a command (pwsh 7 takes the first as a -File script):
+// the parameters that take the next word as their value, and -File, whose script the guard cannot read.
+const WINDOWS_POWERSHELL_VALUE_PARAMS = ['-psconsolefile', '-version', '-inputformat', '-outputformat', '-windowstyle',
+  '-executionpolicy', '-ep', '-configurationname'];
+const WINDOWS_POWERSHELL_FILE_PARAM = '-file';
 const POWERSHELL_QUOTE_CHARS = POWERSHELL_SINGLE_QUOTES + POWERSHELL_DOUBLE_QUOTES;
 const ANSI_ESCAPES = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v' };
 // A `cd` is followed only when it starts a statement (or follows &&) and only && comes after it.
@@ -2441,6 +2450,7 @@ function codeStringsOf(name, argTokens) {
   else if (name === 'pwsh' || name === 'powershell') {
     const flagIndex = args.findIndex(arg => powershellCommandFlag(arg) === 'command');
     first = flagIndex < 0 ? -1 : flagIndex + 1;
+    if (name === 'powershell' && flagIndex < 0) first = windowsPowershellCommandIndex(args);
     end = args.length;
   }
   if (first < 0 || first >= args.length) return [];
@@ -2575,7 +2585,8 @@ function analyzeNestedShell(command, words, context, depth) {
   const textTokens = POSIX_SHELLS.has(nested.shell) ? command.words.slice(nested.commandIndex, nested.commandIndex + 1)
     : command.words.slice(nested.commandIndex);
   const afterFlag = nested.commandIndex >= words.length && command.after === '$(' && !command.afterResolved;
-  if (textTokens.some(token => token.unresolved) || afterFlag) stopComputedText(`${nested.shell} ${words[nested.flagIndex]}`);
+  const form = nested.bare ? nested.shell : `${nested.shell} ${words[nested.flagIndex]}`;
+  if (textTokens.some(token => token.unresolved) || afterFlag) stopComputedText(form);
   if (nested.commandIndex < words.length) {
     const text = nested.glued === undefined ? words.slice(nested.commandIndex).join(' ')
       : [nested.glued, ...words.slice(nested.commandIndex + 1)].join(' ');
@@ -2591,7 +2602,13 @@ function nestedShellCommand(words, dialect) {
     const shell = shellIndex === start && VARIABLE_WORD.test(words[shellIndex]) ? 'sh' : commandName(words[shellIndex]);
     if (!SHELL_PROGRAMS.has(shell)) continue;
     const isPowershell = shell === 'pwsh' || shell === 'powershell';
+    // only as the command itself: rg -n powershell docs names the word
+    const runsBare = shell === 'powershell' && shellIndex === start;
+    const bareIndex = runsBare ? windowsPowershellCommandIndex(words.slice(shellIndex + 1)) : -1;
     for (let index = shellIndex + 1; index < words.length; index++) {
+      if (bareIndex >= 0 && index === shellIndex + 1 + bareIndex) {
+        return { shell, commandIndex: index, flagIndex: shellIndex, encoded: false, bare: true };
+      }
       const powershellFlag = isPowershell ? powershellCommandFlag(words[index]) : null;
       if (powershellFlag === 'encoded') return { shell, commandIndex: index + 1, flagIndex: index, encoded: true };
       if (powershellFlag === 'command' || isNestedCommandFlag(shell, words[index])) {
@@ -2605,6 +2622,20 @@ function nestedShellCommand(words, dialect) {
     }
   }
   return null;
+}
+
+// powershell -NoProfile git push: the index of the first bare word of powershell.exe's arguments, which 5.1 runs as
+// its command text; -1 when a -Command, -EncodedCommand, -File or - (standard input) comes first, or none is bare.
+function windowsPowershellCommandIndex(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-')) return index;
+    if (arg === '-' || powershellCommandFlag(arg) || psParameterPrefix(arg, WINDOWS_POWERSHELL_FILE_PARAM)) return -1;
+    // -ExecutionPolicy:Bypass holds its value
+    const takesValue = WINDOWS_POWERSHELL_VALUE_PARAMS.some(param => psParameterPrefix(arg, param));
+    if (takesValue && !arg.includes(':')) index++;
+  }
+  return -1;
 }
 
 // A heredoc body or here-string is data, unless a shell reads it or (heredoc with unquoted delimiter) it contains
@@ -3354,8 +3385,8 @@ function directoryAfter(command, context) {
 function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   // fail closed: text nested deeper than this is never checked, so it may not run
   if (depth > MAX_NESTING) stop(`the command nests more than ${MAX_NESTING} levels deep to check`, 'run the inner command directly');
-  // PowerShell treats the en dash and em dash as a hyphen, so –Recurse and –Command are real parameters
-  if (dialect === 'powershell') text = text.replace(/[–—]/g, '-');
+  // –Recurse and –Command are real parameters, and git<no-break space>push is two words
+  if (dialect === 'powershell') text = text.replace(POWERSHELL_DASH, '-').replace(POWERSHELL_UNICODE_SPACE, ' ');
   const startDialect = context.dialect;
   const startDepth = context.depth;
   context.dialect = dialect;
