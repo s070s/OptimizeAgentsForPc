@@ -5,9 +5,11 @@
 const path = require('path');
 
 const PATCH_START = '*** Begin Patch';
-// Codex trims a header line before it reads it, so spaces around it still name a file (the safe side: a context line
-// that looks like a header is checked as one more file).
+// Codex trims the first line of a file's section before it reads it, so spaces around a header still name a file;
+// inside an Update File section only a line that starts with *** ends the section, and a space-led line is context,
+// so there a space-led header line stays a line of the current file (its + and - lines are not moved to another file).
 const FILE_HEADER = /^\s*\*\*\* (Add|Update|Delete) File: (.+)$/;
+const LEADING_SPACE = /^\s/;
 const MOVE_HEADER = /^\s*\*\*\* Move to: (.+)$/;
 // Fields a tool input may carry the patch text in (Codex: command).
 const PATCH_FIELDS = ['command', 'input', 'patch', 'patchText'];
@@ -20,7 +22,8 @@ function parsePatch(patchText) {
   const files = [];
   let current = null;
   for (const line of String(patchText || '').split(/\r?\n/)) {
-    const header = FILE_HEADER.exec(line);
+    const isUpdateContext = current !== null && current.action === 'Update' && LEADING_SPACE.test(line);
+    const header = isUpdateContext ? null : FILE_HEADER.exec(line);
     if (header) {
       current = { action: header[1], filePath: header[2].trim(), moveTo: null, added: [], removed: [] };
       files.push(current);

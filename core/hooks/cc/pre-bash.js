@@ -432,7 +432,7 @@ const GIT_MESSAGE_VALUE_FLAGS = new Set(['-m', '--message', '-F', '--file', '-C'
 // and docker exec c tail -f follow one through another command.
 const ANYWHERE_RULES = [
   // following a log polls it until the call's timeout: one bounded read, or the run's own completion notice
-  { pattern: /\btail\b[^\n;|&]*\s(?:-[a-eg-zA-EG-Z]*[fF](?![\w-])|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
+  { pattern: /\btail\b[^\n;|&]*\s(?:-(?!fo)[a-eg-zA-EG-Z]*[fF][a-zA-Z]?(?![\w-])|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
     rule: 'following a log never ends and polls until the timeout', use: 'tail -n 20 <log> once, or wait for the run\'s completion notice' },
 ];
 
@@ -445,7 +445,8 @@ const ANYWHERE_RULES = [
 const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?|\b(for(?:each(?:-object)?)?)\b|(?<![\w$%])(%)(?=\s*\{)/gi;
 const WAIT_WORD = /\b(?:start-)?sleep\b|\bping(?:\.exe)?\s+-n\b|\bwait-event\b|\btimeout(?:\.exe)?\s+\/t\b/i;
 // Where a statement starts: a wait word there is a wait (rg -c sleep "$f" in a loop only names the word).
-const STATEMENT_START = String.raw`(?:^|[;&|\n({]|\b(?:do|then|else))\s*(?:(?:command|builtin|env|exec)\s+)?`;
+// Also a loop condition (while sleep 5), a negation, a backtick, and a path before the command (/usr/bin/sleep).
+const STATEMENT_START = String.raw`(?:^|[;&|\n({!` + '`' + String.raw`]|\b(?:do|then|else|while|until|time))\s*(?:(?:command|builtin|env|exec)\s+)?(?:[\w.~:/\\-]*[/\\])?`;
 const WAIT_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\b|ping(?:\\.exe)?\\s+-n\\b|wait-event\\b|timeout(?:\\.exe)?\\s+\\/t\\b)`, 'i');
 // do and done as keywords start a statement (a path such as /tmp/x/done is no loop end)
 const POSIX_LOOP_KEYWORD = /(?:^|[;&|\n])\s*(do|done)\b/gi;
@@ -460,7 +461,7 @@ const FOREGROUND_WAIT_USE = 'wait for the job itself (background mode and its co
 const MAX_FOREGROUND_SLEEP_SECONDS = 30;
 // sleep 90, Start-Sleep -Seconds 90, Start-Sleep -Milliseconds 90000 (group 1 = the parameter), timeout /t 90 (group 4),
 // ping -n 91 (group 5, one second per echo after the first).
-const SLEEP_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\s+(?:-(s(?:econds)?|m(?:illiseconds)?)\\s+)?(\\d+(?:\\.\\d+)?)([smhd]?)(?![\\w.])`
+const SLEEP_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\s+(?:-(s[a-z]*|m[a-z]*)\\s+)?(\\d+(?:\\.\\d+)?)([smhd]?)(?![\\w.])`
   + `|timeout(?:\\.exe)?\\s+\\/t\\s+(\\d+)|ping(?:\\.exe)?\\s+-n\\s+(\\d+))`, 'gi');
 const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
 const MILLISECONDS_PER_SECOND = 1000;
@@ -1874,7 +1875,7 @@ function checkWriteTarget(target, cwd) {
   const bashClimbs = bashTarget.split('/').includes('..');
   const allowed = candidate => isUnderTemp(candidate, cwd) || isFreeWorkFolderTarget(candidate, cwd);
   if (!allowed(target) || (bashClimbs && !allowed(bashTarget))) {
-    stop(`shell writes to ${target} (a repo or this client's own files)`, `${TOOL_NAMES.edit} tool, or redirect into <temp> or a work folder outside every repo`);
+    stop(`shell writes to ${target} (a repo, this client's own files, or a home, app-data or program folder)`, `${TOOL_NAMES.edit} tool, or redirect into <temp> or a work folder outside every repo`);
   }
 }
 

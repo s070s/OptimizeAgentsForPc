@@ -1187,5 +1187,14 @@
   { "tool": "Bash", "command": "for f in $(ls); do bash -c \"cat $f\"; done", "expect": 2, "reason": "bash -c runs computed text the guard cannot read" },
   { "tool": "Bash", "command": "for b in x; do bash -c \"git push\"; done", "expect": "ask", "reason": "git push" },
   { "tool": "Bash", "command": "TEMP=/tmp/@@TEMP_NAME@@/x bash -c \"git push\"", "expect": "ask", "reason": "git push" },
-  { "tool": "PowerShell", "command": "Get-Content C:\\certs\\Server.KEY", "expect": 2, "reason": "never read secrets from the shell" }
+  { "tool": "PowerShell", "command": "Get-Content C:\\certs\\Server.KEY", "expect": 2, "reason": "never read secrets from the shell" },
+  { "tool": "Bash", "command": "tail -fn 20 log.txt", "expect": 2, "reason": "following a log" },
+  { "tool": "PowerShell", "command": "Get-Content x.log -Tail 5 -Filter *.log", "expect": 0 },
+  { "tool": "Bash", "command": "while sleep 5; do grep -q done log && break; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "until sleep 10; grep -q DONE log; do :; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "while true; do /usr/bin/sleep 5; grep -q x log && break; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "while ! grep -q x log; do `sleep 5`; done", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "PowerShell", "command": "Start-Sleep -ms 120000", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "PowerShell", "command": "Start-Sleep -Milli 120000", "expect": 2, "reason": "sleep-based wait loop" },
+  { "tool": "Bash", "command": "for f in docs/*.md; do rg -q '/usr/bin/sleep' \"$f\" && echo \"$f\"; done", "expect": 0 }
 ]
