@@ -183,6 +183,14 @@ describeEachClient(ALL_CLIENTS, target => {
     ...(CLIENT.guardFiles || []).map(name => [`the guard file ${name}`, path.join(CONFIG_ROOT, ...name.split('/'), name.endsWith('/') ? 'x' : ''), 2]),
     ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/'))
       .map(name => [`the guard file ${name} with a trailing dot`, `${path.join(CONFIG_ROOT, ...name.split('/'))}.`, 2]),
+    // the same file through the loopback share and as its NTFS data stream
+    ['an installed hook through the \\\\localhost\\c$ share',
+      `//localhost/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/hooks/cc/pre-bash.js`, 2],
+    ['an installed hook as its ::$DATA stream', `${CONFIG_ROOT.replace(/\\/g, '/')}/hooks/cc/pre-bash.js::$DATA`, 2],
+    ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/')).flatMap(name => [
+      [`the guard file ${name} through the \\\\localhost\\c$ share`, `//localhost/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/${name}`, 2],
+      [`the guard file ${name} as its ::$DATA stream`, `${CONFIG_ROOT.replace(/\\/g, '/')}/${name}::$DATA`, 2],
+    ]),
     ['a memory file of the config dir', path.join(CONFIG_ROOT, 'projects', 'p', 'memory', 'wip.md'), 0],
     ['a file named like the hooks folder plus a suffix', path.join(CONFIG_ROOT, 'hooks-notes.md'), 0],
   ];
