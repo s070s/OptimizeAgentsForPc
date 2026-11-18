@@ -138,12 +138,12 @@ function Merge-Setting($Existing, $Incoming) {
                 $merged[$key] = $permissions
             }
             'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
-            'extraKnownMarketplaces' {
-                $marketplaces = Merge-NestedSetting $existingValue $Incoming[$key]
-                $merged[$key] = Select-UsedMarketplace -Marketplaces $marketplaces -Incoming $Incoming[$key] -ExistingSettings $Existing
-            }
             default { $merged[$key] = Merge-NestedSetting $existingValue $Incoming[$key] }
         }
+    }
+    # after the loop: the plugins the merge keeps decide, so a marketplace of a plugin it just dropped goes in this run
+    if ($Incoming.Contains('extraKnownMarketplaces')) {
+        $merged['extraKnownMarketplaces'] = Select-UsedMarketplace -Marketplaces $merged['extraKnownMarketplaces'] -Incoming $Incoming['extraKnownMarketplaces'] -ExistingSettings $merged
     }
     foreach ($name in @($RetiredSettingValues.Keys)) {
         if ($merged.Contains($name) -and $merged[$name] -is [bool] -and $merged[$name] -eq $RetiredSettingValues[$name]) { $merged.Remove($name) }

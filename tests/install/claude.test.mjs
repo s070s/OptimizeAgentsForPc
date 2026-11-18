@@ -2,10 +2,12 @@
 // secrets and the plugin step (ported from legacy/claude-pc/tests/bootstrap.test.mjs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson, writeTree } from './helpers.mjs';
+import { PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson,
+  writeTree } from './helpers.mjs';
 
 const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)',
   'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)'];
@@ -133,6 +135,34 @@ test('install claude merges nested settings key by key, adds only the marketplac
     assert.deepEqual(settings.attribution, { myKey: 'kept', commit: '', pr: '', sessionUrl: false });
     assert.ok(!Object.prototype.hasOwnProperty.call(settings, 'includeCoAuthoredBy'), 'the deprecated key should be gone');
   });
+
+// Merge-Setting of clients/claude/install.ps1 run on its own, with an inventory whose dropped plugin is the only one
+// from its marketplace: the merge that drops the plugin drops the marketplace too, so a second merge changes nothing.
+test('install claude drops the marketplace of a plugin it drops in the same run', { skip: noPwsh }, () => {
+  const live = {
+    enabledPlugins: { 'dropped@side-market': true, 'kept@main-market': true },
+    extraKnownMarketplaces: { 'side-market': { source: { source: 'github', repo: 'x/side' } }, 'main-market': { source: { source: 'github', repo: 'x/main' } } },
+  };
+  const incoming = { enabledPlugins: { 'kept@main-market': true }, extraKnownMarketplaces: live.extraKnownMarketplaces };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'claude', 'install.ps1')}'`,
+    "$Inventory = [ordered]@{ plugins = @([ordered]@{ id = 'dropped@side-market' }, [ordered]@{ id = 'kept@main-market' }) }",
+    "$Selection = [ordered]@{ pluginIds = @('kept@main-market') }",
+    `$live = '${JSON.stringify(live)}' | ConvertFrom-Json -AsHashtable`,
+    `$incoming = '${JSON.stringify(incoming)}' | ConvertFrom-Json -AsHashtable`,
+    '$first = Merge-Setting $live $incoming',
+    '$second = Merge-Setting $first $incoming',
+    '[ordered]@{ first = $first; second = $second } | ConvertTo-Json -Depth 10 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const { first, second } = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(first.extraKnownMarketplaces), ['main-market'], 'the first run drops the marketplace');
+  assert.deepEqual(Object.keys(first.enabledPlugins), ['kept@main-market']);
+  assert.deepEqual(second, first, 'a second run changes nothing');
+});
 
 test('install claude leaves a settings.json with comments alone and reports it', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'jsonc');
