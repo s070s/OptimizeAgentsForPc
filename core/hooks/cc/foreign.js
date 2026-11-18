@@ -55,6 +55,12 @@ function numberRangeSample(text) {
   return String(text).replace(NUMBER_SEQUENCE, '$1');
 }
 
+// The text with each number range made a * (id_ed{1..30000} gives id_ed*): one glob for every name the range makes,
+// for checks that must see each of them (a secret such as id_ed25519, kill's process ids).
+function numberRangeGlob(text) {
+  return String(text).replace(NUMBER_SEQUENCE, '*');
+}
+
 // The administrative share of a local drive (\\localhost\c$, \\127.0.0.1\c$, \\[::1]\c$, \\<this PC>\c$, and the
 // \\?\UNC\ forms of those) is the drive itself. Worked out on the slashed text, before doubled slashes are joined.
 // IPv6 loopback in every spelling Windows takes: ::1, [::1], 0::1, ::0:0:0:0:0:0:1, 0:0:0:0:0:0:0:1, a dotted tail
@@ -598,4 +604,4 @@ function ownCopyHint() {
 }
 
 module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, numberRangeSample, ownCopyHint };
+  foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, numberRangeGlob, numberRangeSample, ownCopyHint };

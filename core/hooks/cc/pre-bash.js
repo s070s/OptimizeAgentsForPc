@@ -383,7 +383,7 @@ const POWERSHELL_HOME_VARIABLE = /^\$(?:home|env:userprofile|env:home)$/i;
 // (one line: a line break would start another command)
 const ENV_SETUP_BODY = /^(?:ssh-agent(?:\.exe)?[ \t]+-[sc]|(?:mise[ \t]+(?:activate|env)|direnv[ \t]+(?:hook|export)|fnm[ \t]+env|opam[ \t]+env|brew[ \t]+shellenv)(?:[ \t]+[\w.=-]+)*)$/;
 // a line that defines a function or alias named like one of those tools runs its own text instead
-const ENV_SETUP_TOOL_DEFINITION = /(?:^|[^\w.-])(?:ssh-agent|mise|direnv|fnm|opam|brew)(?:\.exe)?\s*\(\s*\)|\b(?:function|alias)\s+(?:ssh-agent|mise|direnv|fnm|opam|brew)\b/;
+const ENV_SETUP_TOOL_DEFINITION = /(?:^|[^\w.-])(?:ssh-agent|mise|direnv|fnm|opam|brew)(?:\.exe)?\s*\(\s*\)|\b(?:function|alias)\s+(?:ssh-agent|mise|direnv|fnm|opam|brew)(?![\w.-])/;
 // The most values of for-loop variables one word or command text is checked with, one by one.
 const MAX_LOOP_VALUES = 16;
 // bash commands that set variables from NAME=value arguments, and those that set them from input or a list
@@ -490,6 +490,7 @@ const MAX_FOREGROUND_SLEEP_SECONDS = 30;
 // ping -n 91 (group 5, one second per echo after the first).
 const SLEEP_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\s+(?:-(s[a-z]*|m[a-z]*)\\s+)?(\\d+(?:\\.\\d+)?)([smhd]?)(?![\\w.])`
   + `|timeout(?:\\.exe)?\\s+\\/t\\s+(\\d+)|ping(?:\\.exe)?\\s+-n\\s+(\\d+))`, 'gi');
+const SLEEP_BRACE_GROUP = new RegExp(`${STATEMENT_START}sleep\\s+[^;&|\\n]*\\{`, 'i');
 const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
 const MILLISECONDS_PER_SECOND = 1000;
 // Detached: a job or process start in a statement that encloses the loop, or a lone & ending the loop's statement.
@@ -752,6 +753,8 @@ function sleepSeconds(match) {
 // sleep 119; tail log: long sleeps in the foreground (sleep 25 && sleep 25 adds up) wait for a job the way a loop does.
 function checkLongSleep(command, runsInBackground) {
   if (runsInBackground) return;
+  // sleep {1..1000} sleeps the sum of every number the group makes
+  if (SLEEP_BRACE_GROUP.test(command)) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
   let total = 0;
   for (const match of command.matchAll(SLEEP_STATEMENT)) total += sleepSeconds(match);
   if (total > MAX_FOREGROUND_SLEEP_SECONDS) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
@@ -856,6 +859,18 @@ function isDuplicationTarget(text, start) {
   let cursor = start;
   while (/[\d-]/.test(text[cursor] || '')) cursor++;
   return cursor > start && (cursor >= text.length || /[\s;&|()<>]/.test(text[cursor]));
+}
+
+// The masked text with spaces put back where an escape or a line continuation made it shorter, so that each of its
+// positions is the same position in the text (computedCalls cuts the text at positions found in it).
+function alignedMask(masked, shifts) {
+  let aligned = '';
+  let cursor = 0;
+  for (const { at, count } of shifts) {
+    aligned += masked.slice(cursor, at) + ' '.repeat(count);
+    cursor = at;
+  }
+  return aligned + masked.slice(cursor);
 }
 
 // PowerShell's `u{70} at `index` (the backtick) is the character of that code point: { text, length } or null.
@@ -1008,6 +1023,8 @@ function lex(text, dialect) {
   const tokens = [];
   const substitutions = [];
   let masked = '';
+  // where the masked text is shorter than the text (an escape or a line continuation): for alignedMask
+  const maskShifts = [];
   let word = '';
   let inWord = false;
   let wordQuoted = false;
@@ -1127,15 +1144,19 @@ function lex(text, dialect) {
       wordQuoted = true;
     } else if (continuesLine) {
       // escape-newline (bash \, PowerShell `, cmd ^) continues the line
-      index += next === '\n' ? 1 : 2;
+      const skipped = next === '\n' ? 1 : 2;
+      maskShifts.push({ at: masked.length, count: skipped });
+      index += skipped;
     } else if (escapes) {
       // the escape character leaves the masked text too, so --no-ver\ify still reads --no-verify
       const unicode = powershellUnicodeEscape(text, index, dialect);
       const escaped = unicode ? unicode.text : next;
+      const consumed = unicode ? unicode.length : 2;
       word += escaped;
       masked = masked.slice(0, -1) + escaped;
+      maskShifts.push({ at: masked.length - escaped.length, count: consumed - escaped.length });
       inWord = true;
-      index += unicode ? unicode.length - 1 : 1;
+      index += consumed - 1;
     } else if (posix && char === '`') {
       masked = `${masked.slice(0, -1)} `;
       index = takeSubstitution(index);
@@ -1363,7 +1384,7 @@ function lex(text, dialect) {
     }
   }
   pushWord();
-  return { tokens, masked, substitutions };
+  return { tokens, masked, aligned: alignedMask(masked, maskShifts), substitutions };
 }
 
 // A single < (no heredoc or here-string <<) is input redirection in bash and cmd; PowerShell has none.
@@ -3374,12 +3395,12 @@ function expandCommandWords(command, context, dialect) {
     let sampled = false;
     if (expandsBraces) {
       let expanded = values.map(braceExpansions);
-      // too many alternatives: a number range stands as its first number (git push{,{1..100}} is checked as git push
-      // push1); a group that still makes too many words is refused
+      // too many alternatives: a number range stands as a * for every word it makes (git push{,{1..100}} is checked
+      // as git push push*, cat id_ed{1..30000} as cat id_ed*); a group that still makes too many words is refused
       if (expanded.some(alternatives => alternatives === null)) {
         sampled = true;
         expanded = values.map(value => {
-          const sample = foreign.numberRangeSample(value);
+          const sample = foreign.numberRangeGlob(value);
           return sample === value ? null : braceExpansions(sample);
         });
         if (expanded.some(alternatives => alternatives === null)) stopTooManyAlternatives();
@@ -3540,9 +3561,12 @@ function withOwnKnownValues(context, run) {
 // A nested text built from words the hook put known values in (eval git $x run as git status) is read again as
 // written, with no known values, for the asks its computed words get: a variable may hold another value when the
 // line runs. Only its asks count; the reading with the values put in makes the refusals.
+// The reading leaves the context as it found it but for its asks and function definitions; a refusal there (eval $y
+// with $y unknown) may hide the asks after it, so it asks.
 function analyzeWrittenText(writtenText, text, context, depth, dialect, inputsRunAsScript = false) {
   if (writtenText === null || writtenText === text) return;
-  const shared = context.knownValues;
+  const saved = { ...context, profileVariables: new Set(context.profileVariables), unknownValues: new Set(context.unknownValues),
+    pathDirectories: [...(context.pathDirectories || [])] };
   const cause = blockCause;
   context.knownValues = new Map();
   writtenReadings++;
@@ -3550,10 +3574,15 @@ function analyzeWrittenText(writtenText, text, context, depth, dialect, inputsRu
     analyzeText(writtenText, context, depth, dialect, inputsRunAsScript);
   } catch (error) {
     if (error !== WRITTEN_READING_STOPPED) throw error;
+    if (!context.confirmation) {
+      context.confirmation = 'a nested text built from variables runs computed text as written (the command may need confirmation)';
+    }
   } finally {
     writtenReadings--;
     blockCause = cause;
-    context.knownValues = shared;
+    const { confirmation, definesFunction } = context;
+    Object.keys(context).filter(key => !(key in saved)).forEach(key => delete context[key]);
+    Object.assign(context, saved, { confirmation, definesFunction: definesFunction || saved.definesFunction });
   }
 }
 
@@ -3992,12 +4021,12 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   const startDepth = context.depth;
   context.dialect = dialect;
   context.depth = depth;
-  const { tokens, masked, substitutions } = lex(text, dialect);
+  const { tokens, masked, aligned, substitutions } = lex(text, dialect);
   // stays set for the rest of the command line, nested shells included
   if (FUNCTION_DEFINITION.test(masked)) context.definesFunction = true;
   if (dialect === 'powershell') {
     if (!context.confirmation) context.confirmation = dotNetDeleteReason(masked);
-    checkComputedCalls(text, masked, context);
+    checkComputedCalls(text, aligned, context);
   }
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);

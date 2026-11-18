@@ -1313,5 +1313,18 @@
   { "tool": "PowerShell", "command": "$h = $HOME; ls ($h + '/@@FOREIGN_CONFIG_REL@@')", "expect": 2, "reason": "belongs to another agent client" },
   { "tool": "PowerShell", "command": "git \"`u{70}ush\"", "expect": "ask" },
   { "tool": "PowerShell", "command": "iex \"git `u{70}ush\"", "expect": "ask" },
-  { "tool": "PowerShell", "command": "\"git `u{70}ush\" | pwsh -Command -", "expect": "ask" }
+  { "tool": "PowerShell", "command": "\"git `u{70}ush\" | pwsh -Command -", "expect": "ask" },
+  { "tool": "Bash", "command": "cat id_ed{1..30000}", "expect": 2, "reason": "never read secrets" },
+  { "tool": "Bash", "command": "cat ~/.ssh/id_ed{1..30000}", "expect": 2, "reason": "never read secrets" },
+  { "tool": "Bash", "command": "cp id_ed{1..30000} /tmp/claude/", "expect": 2, "reason": "never read secrets" },
+  { "tool": "Bash", "command": "kill {1..100000}", "expect": 2, "reason": "never stopped by name" },
+  { "tool": "PowerShell", "command": "$y='true'; bash -c \"eval $y\"; Start-Process git -ArgumentList push", "expect": "ask" },
+  { "tool": "PowerShell", "command": "$y='true'; bash -c \"eval $y\"; Set-Alias g git; g push", "expect": "ask" },
+  { "tool": "Bash", "command": "y=true; x=status; eval \"eval $y; git $x\"", "expect": "ask" },
+  { "tool": "Bash", "command": "y=true; x=status; bash -c \"eval $y; git $x\"", "expect": "ask" },
+  { "tool": "PowerShell", "command": "$y='true'; $x='status'; iex \"iex $y; git $x\"", "expect": "ask" },
+  { "tool": "Bash", "command": "alias brew-up='brew update'; eval \"$(brew shellenv)\"", "expect": 0 },
+  { "tool": "PowerShell", "command": "echo `a; & $env:G push", "expect": "ask" },
+  { "tool": "PowerShell", "command": "echo `u{61}; & $env:G push", "expect": "ask" },
+  { "tool": "Bash", "command": "sleep {1..1000}", "expect": 2, "reason": "long sleep" }
 ]

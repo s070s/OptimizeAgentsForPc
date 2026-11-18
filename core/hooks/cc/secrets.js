@@ -89,8 +89,8 @@ function baseNameOf(filePath) {
 // secret.
 function globCouldMatchSecret(name) {
   if (!GLOB_CHARACTER.test(name)) return false;
-  // a number range makes the same names but for their digits: its first number stands for all (log{1..100}.txt)
-  const alternatives = name.includes('{') ? foreign.braceAlternatives(foreign.numberRangeSample(name)) : [name];
+  // a number range stands as a * for every name it makes (log{1..100}.txt as log*.txt, id_ed{1..30000} as id_ed*)
+  const alternatives = name.includes('{') ? foreign.braceAlternatives(foreign.numberRangeGlob(name)) : [name];
   if (alternatives.truncated) return true;
   const matchesSecret = glob => SECRET_NAME.test(glob) && !ENV_TEMPLATES.has(glob);
   return alternatives.some(glob => matchesSecret(glob) || (SECRET_NAME_SAMPLES.some(sample => globMatches(glob, sample))
