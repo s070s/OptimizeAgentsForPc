@@ -119,6 +119,7 @@ const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
 const SHELL_TEXT_PRODUCERS = new Set(['echo', 'printf', 'write-output', 'write-host']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
+const MAX_CODE_POINT = 0x10ffff;
 // PowerShell accepts curly quotes as real quotes: ‘ ’ ‚ ‛ pair like ' and “ ” „ like ", straight and curly mixing freely.
 const POWERSHELL_SINGLE_QUOTES = "'‘’‚‛";
 const POWERSHELL_DOUBLE_QUOTES = '"“”„';
@@ -364,9 +365,7 @@ const DEFAULT_IFS_SPLIT = /[ \t\n]+/;
 // node flags that take the next word as their value (NODE_CODE_FLAGS run code instead of a script)
 const NODE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '-C',
   '--conditions', '--input-type', '--title']);
-// a bash number range ({1..100}, {0..20..5}), its first number kept
-const NUMBER_SEQUENCE = /\{(-?\d+)\.\.-?\d+(?:\.\.-?\d+)?\}/g;
-// IFS= : a pattern that matches nothing
+// IFS=: a pattern that matches nothing
 const NO_SPLIT = /(?!)/;
 // the operators before a statement that still run it whatever came before (a group closing, ;, a new line), and the
 // first operator after one that runs it in a pipe or in the background
@@ -374,11 +373,17 @@ const SURE_RUN_OPERATORS = new Set([';', '\n', ')', '}']);
 const RUNS_APART_OPERATORS = new Set(['|', '|&', '&']);
 // PowerShell commands that set variables by name
 const POWERSHELL_VARIABLE_COMMANDS = new Set(['set-variable', 'sv', 'new-variable', 'nv', 'clear-variable', 'clv',
-  'remove-variable', 'rv']);
-// the variable: drive, [ref] and the PSVariable API set PowerShell variables too
-const POWERSHELL_VARIABLE_WRITE = /variable:|\[ref\]|psvariable/i;
+  'remove-variable', 'rv', 'get-variable', 'gv']);
+// the variable: drive, [ref], the PSVariable API and .Value = (on what Get-Variable returns) set PowerShell variables
+// too
+const POWERSHELL_VARIABLE_WRITE = /variable:|\[ref\]|psvariable|\.value\s*=(?!=)/i;
+// $h = $HOME: the home folder, as an unquoted ~ stands for it
+const POWERSHELL_HOME_VARIABLE = /^\$(?:home|env:userprofile|env:home)$/i;
 // a $( ) whose only command prints shell set-up (eval "$(ssh-agent -s)", eval $(opam env)): eval runs that set-up
-const ENV_SETUP_BODY = /^(?:[\w./~:-]*\/)?(?:ssh-agent(?:\.exe)?\s+-[sc]|(?:mise\s+(?:activate|env)|direnv\s+(?:hook|export)|fnm\s+env|opam\s+env|brew\s+shellenv)(?:\s+[\w.=-]+)*)$/;
+// (one line: a line break would start another command)
+const ENV_SETUP_BODY = /^(?:ssh-agent(?:\.exe)?[ \t]+-[sc]|(?:mise[ \t]+(?:activate|env)|direnv[ \t]+(?:hook|export)|fnm[ \t]+env|opam[ \t]+env|brew[ \t]+shellenv)(?:[ \t]+[\w.=-]+)*)$/;
+// a line that defines a function or alias named like one of those tools runs its own text instead
+const ENV_SETUP_TOOL_DEFINITION = /(?:^|[^\w.-])(?:ssh-agent|mise|direnv|fnm|opam|brew)(?:\.exe)?\s*\(\s*\)|\b(?:function|alias)\s+(?:ssh-agent|mise|direnv|fnm|opam|brew)\b/;
 // The most values of for-loop variables one word or command text is checked with, one by one.
 const MAX_LOOP_VALUES = 16;
 // bash commands that set variables from NAME=value arguments, and those that set them from input or a list
@@ -755,14 +760,21 @@ function checkLongSleep(command, runsInBackground) {
 // Set while the value of a git alias is checked, so that a block names the alias as its cause.
 let blockCause = '';
 
+// Above 0 while a nested text is read as written (analyzeWrittenText): a refusal there ends only that reading.
+let writtenReadings = 0;
+const WRITTEN_READING_STOPPED = Symbol('written reading stopped');
+
 function stop(rule, replacement) {
+  if (writtenReadings > 0) throw WRITTEN_READING_STOPPED;
   lib.block(HOOK, blockCause ? `${blockCause}: ${rule}` : rule, replacement);
 }
 
 // Fail closed: a command the check cannot finish before the hook's time ends would otherwise be let through by the
 // client's own timeout. Called in the loops whose cost grows with the command.
 function stopWhenOutOfTime() {
-  if (lib.remainingMs() <= 0) stop('the command takes too long to check before the hook times out', 'split it into smaller commands');
+  if (lib.remainingMs() > 0) return;
+  writtenReadings = 0;
+  stop('the command takes too long to check before the hook times out', 'split it into smaller commands');
 }
 
 // fd, eza and tokei may be missing on a fresh PC: say how to install them and what to use meanwhile.
@@ -844,6 +856,16 @@ function isDuplicationTarget(text, start) {
   let cursor = start;
   while (/[\d-]/.test(text[cursor] || '')) cursor++;
   return cursor > start && (cursor >= text.length || /[\s;&|()<>]/.test(text[cursor]));
+}
+
+// PowerShell's `u{70} at `index` (the backtick) is the character of that code point: { text, length } or null.
+function powershellUnicodeEscape(text, index, dialect) {
+  if (dialect !== 'powershell') return null;
+  const match = /^`u\{([0-9a-fA-F]{1,6})\}/.exec(text.slice(index, index + 11));
+  if (!match) return null;
+  const codePoint = parseInt(match[1], 16);
+  if (codePoint > MAX_CODE_POINT) return null;
+  return { text: String.fromCodePoint(codePoint), length: match[0].length };
 }
 
 // The escape at `index` (a backslash) inside bash $'...': its text and how many characters it spans.
@@ -1074,9 +1096,10 @@ function lex(text, dialect) {
         masked += ' '.repeat(decoded.length - 1);
         index += decoded.length - 1;
       } else if (quotedEscape) {
-        word += next;
-        masked += ' ';
-        index++;
+        const unicode = powershellUnicodeEscape(text, index, dialect);
+        word += unicode ? unicode.text : next;
+        masked += ' '.repeat(unicode ? unicode.length - 1 : 1);
+        index += unicode ? unicode.length - 1 : 1;
       } else if (quote === '"' && opensQuotedSubstitution(text, index, dialect)) {
         index = takeSubstitution(index);
       } else {
@@ -1107,10 +1130,12 @@ function lex(text, dialect) {
       index += next === '\n' ? 1 : 2;
     } else if (escapes) {
       // the escape character leaves the masked text too, so --no-ver\ify still reads --no-verify
-      word += next;
-      masked = masked.slice(0, -1) + next;
+      const unicode = powershellUnicodeEscape(text, index, dialect);
+      const escaped = unicode ? unicode.text : next;
+      word += escaped;
+      masked = masked.slice(0, -1) + escaped;
       inWord = true;
-      index++;
+      index += unicode ? unicode.length - 1 : 1;
     } else if (posix && char === '`') {
       masked = `${masked.slice(0, -1)} `;
       index = takeSubstitution(index);
@@ -2771,7 +2796,20 @@ function analyzeNestedShell(command, words, context, depth) {
     if (texts === null) stopComputedText(form);
     // the nested shell is a process of its own: what its text sets ends with it
     texts.forEach(text => withOwnKnownValues(context, () => analyzeText(text, context, depth + 1, shellDialect(nested.shell))));
+    analyzeWrittenNestedShell(command, texts[0], context, depth);
   }
+}
+
+// bash -c "git $x" read as written too (analyzeWrittenText).
+function analyzeWrittenNestedShell(command, text, context, depth) {
+  if (!command.writtenWords) return;
+  const written = command.writtenWords;
+  const nested = nestedShellCommand(written.map(token => token.value), context.dialect);
+  if (!nested || nested.encoded || nested.commandIndex >= written.length) return;
+  const tokens = written.slice(nested.commandIndex);
+  if (nested.glued !== undefined) tokens[0] = { value: nested.glued };
+  const writtenText = tokens.map(token => token.value).join(' ');
+  analyzeWrittenText(writtenText, text, context, depth + 1, shellDialect(nested.shell));
 }
 
 // The texts some words may join to when a word holds a for-loop variable (for b in x y; do bash -c "echo $b"; done):
@@ -3045,7 +3083,13 @@ function joinPathText(name, args) {
 // both texts are returned once a lone + is among them, or a word ending in a comma after an opening ( (the arguments
 // of [IO.Path]::Combine; a plain list such as Get-ChildItem $HOME, .x stays separate words), none before.
 function concatenatedTexts(command, isChecked, context) {
-  const tokens = command.words.filter((token, index) => isChecked(index));
+  // ($h + '/.x') with $h = $HOME: a variable that starts a ( ) stays as written, so its known value is put in here
+  const homeVariable = token => {
+    const variable = !token.quoted && /^\$([A-Za-z_]\w*)$/.exec(token.value);
+    return Boolean(variable) && variableValue(variable[1], context, 'powershell').value === '~';
+  };
+  const tokens = command.words.filter((token, index) => isChecked(index))
+    .map(token => (context.dialect === 'powershell' && homeVariable(token) ? { ...token, value: '~' } : token));
   const previous = GROUP_LINKS.has(command.before) ? context.concatenation : null;
   const link = previous ? command.before : '';
   const current = {
@@ -3093,8 +3137,7 @@ function checkForeignRoots(command, words, start, wrapped, context) {
     stopWhenOutOfTime();
     const found = foreignRootOfCandidate(candidate, directories, options);
     if (found === foreign.TOO_MANY_ALTERNATIVES) {
-      // {1..100}: number ranges make the same names but for their digits, so one of them stands for all
-      const sample = candidate.replace(NUMBER_SEQUENCE, '$1');
+      const sample = foreign.numberRangeSample(candidate);
       const sampleFound = sample === candidate ? found : foreignRootOfCandidate(sample, directories, options);
       if (sampleFound === foreign.TOO_MANY_ALTERNATIVES) stopTooManyAlternatives();
       if (sampleFound) refuseForeign(candidate);
@@ -3328,16 +3371,24 @@ function expandCommandWords(command, context, dialect) {
     const resolved = hasRefs ? resolveWord(token, context, dialect)
       : { value: token.value, fields: [token.value], changed: false, unresolved: false, variants: null };
     let values = resolved.fields;
-    let tooMany = false;
+    let sampled = false;
     if (expandsBraces) {
-      const expanded = values.map(braceExpansions);
-      // a group with too many alternatives keeps its word as written, unknown (checkForeignRoots still checks it)
-      tooMany = expanded.some(alternatives => alternatives === null);
-      if (!tooMany) values = expanded.flat();
+      let expanded = values.map(braceExpansions);
+      // too many alternatives: a number range stands as its first number (git push{,{1..100}} is checked as git push
+      // push1); a group that still makes too many words is refused
+      if (expanded.some(alternatives => alternatives === null)) {
+        sampled = true;
+        expanded = values.map(value => {
+          const sample = foreign.numberRangeSample(value);
+          return sample === value ? null : braceExpansions(sample);
+        });
+        if (expanded.some(alternatives => alternatives === null)) stopTooManyAlternatives();
+      }
+      values = expanded.flat();
     }
     // loop values are followed in one word only; a word the shell splits or brace-expands as well stays unknown
-    const variants = values.length === 1 && !tooMany ? resolved.variants : null;
-    const unresolved = resolved.unresolved || tooMany || (resolved.variants !== null && values.length > 1);
+    const variants = values.length === 1 && !sampled ? resolved.variants : null;
+    const unresolved = resolved.unresolved || sampled || (resolved.variants !== null && values.length > 1);
     // IFS set to computed text: bash may split the word anywhere
     const splitUnknown = Boolean(resolved.splitUnknown);
     if (!resolved.changed && values.length === 1 && values[0] === token.value) {
@@ -3347,7 +3398,8 @@ function expandCommandWords(command, context, dialect) {
       return;
     }
     changed = true;
-    values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants, splitUnknown }));
+    values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants, splitUnknown,
+      sampled }));
   });
   // the words as written keep the asks a computed word gets (analyzeCommand): a value the hook reads only adds checks
   return changed ? { ...command, words, writtenWords: command.writtenWords || command.words } : command;
@@ -3377,16 +3429,22 @@ function recordKnownValues(command, context, dialect) {
     const assignment = powershellAssignment(words);
     if (!assignment) return;
     const { target, operator, valueTokens } = assignment;
-    // (Resolve-Path ~).Path stands as an unquoted ~ (the lexer's home substitution)
-    const literal = operator === '=' && valueTokens.length === 1 && !valueTokens[0].unresolved
-      && (valueTokens[0].quoted || valueTokens[0].value === '~') && !GROUP_OPENERS.has(command.after) && !uncertain;
-    context.knownValues.set(`ps:${target.toLowerCase().replace(/^\{|\}$/g, '')}`, literal ? valueTokens[0].value : null);
+    // (Resolve-Path ~).Path stands as an unquoted ~ (the lexer's home substitution), and so does $HOME
+    const single = operator === '=' && valueTokens.length === 1 && !GROUP_OPENERS.has(command.after) && !uncertain;
+    const home = single && !valueTokens[0].quoted && POWERSHELL_HOME_VARIABLE.test(valueTokens[0].value);
+    const literal = single && !valueTokens[0].unresolved && (valueTokens[0].quoted || valueTokens[0].value === '~');
+    const known = home ? '~' : literal ? valueTokens[0].value : null;
+    context.knownValues.set(`ps:${target.toLowerCase().replace(/^\{|\}$/g, '')}`, known);
     return;
   }
   if (dialect !== 'posix') return;
   // source and . run a file in this shell; declare -n makes a name stand for another variable
   const namesReference = DECLARE_COMMANDS.has(name) && values.some(value => /^-[A-Za-z]*n/.test(value));
-  if (name === 'source' || name === '.' || namesReference) context.unknownValues.add('posix');
+  // declare "${n:-x}=push", export $(cat vars): a name the hook does not see as written
+  const writtenValues = (command.writtenWords || words).map(token => token.value);
+  const computedName = DECLARE_COMMANDS.has(name) && writtenValues.slice(writtenValues.indexOf(name) + 1)
+    .some(value => !value.startsWith('-') && !/^[A-Za-z_]\w*(?:\+?=|$)/.test(value));
+  if (name === 'source' || name === '.' || namesReference || computedName) context.unknownValues.add('posix');
   // do for y in c d; then x=1: the statement after its keywords
   let keywords = 0;
   while (keywords < values.length - 1 && STATEMENT_KEYWORDS.has(values[keywords]) && values[keywords] !== 'builtin') keywords++;
@@ -3424,7 +3482,7 @@ function ambiguousVariables(raw) {
   }
   for (const match of raw.matchAll(/\bforeach\s*\(\s*\$([A-Za-z_]\w*)/gi)) ambiguous.add(`ps:${match[1].toLowerCase()}`);
   // a few flags may come before -v (bounded, so a long line stays a linear scan)
-  for (const match of raw.matchAll(/\bprintf\s+(?:\S+\s+){0,4}?-v\s*([A-Za-z_]\w*)/g)) ambiguous.add(match[1]);
+  for (const match of raw.matchAll(/\bprintf\s+(?:\S+\s+){0,4}?-v\s*["']?([A-Za-z_]\w*)/g)) ambiguous.add(match[1]);
   for (const match of raw.matchAll(/\bgetopts\s+\S+\s+([A-Za-z_]\w*)/g)) ambiguous.add(match[1]);
   for (const match of raw.matchAll(/\b(?:read|mapfile|readarray)\b([^;&|\n)]*)/g)) {
     match[1].split(/\s+/).filter(word => /^[A-Za-z_]\w*$/.test(word)).forEach(word => ambiguous.add(word));
@@ -3435,16 +3493,78 @@ function ambiguousVariables(raw) {
   return ambiguous;
 }
 
-// Runs a nested text (bash -c, pwsh -Command, $( ), a wrapper's command) with its own copy of the known values: what it
-// sets ends with its process or subshell.
+// The known values of a nested text: its own changes over its parent's values, which it leaves as they are (a copy
+// per nested text made long lines with many $( ) slow).
+class LayeredValues {
+  constructor(parent) {
+    this.parent = parent;
+    this.own = new Map();
+    this.removed = new Set();
+  }
+
+  has(key) {
+    return this.own.has(key) || (!this.removed.has(key) && this.parent.has(key));
+  }
+
+  get(key) {
+    if (this.own.has(key)) return this.own.get(key);
+    return this.removed.has(key) ? undefined : this.parent.get(key);
+  }
+
+  set(key, value) {
+    this.own.set(key, value);
+    this.removed.delete(key);
+    return this;
+  }
+
+  delete(key) {
+    const had = this.has(key);
+    this.own.delete(key);
+    this.removed.add(key);
+    return had;
+  }
+}
+
+// Runs a nested text (bash -c, pwsh -Command, $( ), a wrapper's command) with its own layer of the known values: what
+// it sets ends with its process or subshell.
 function withOwnKnownValues(context, run) {
   const shared = context.knownValues;
-  context.knownValues = new Map(shared);
+  context.knownValues = new LayeredValues(shared);
   try {
     run();
   } finally {
     context.knownValues = shared;
   }
+}
+
+// A nested text built from words the hook put known values in (eval git $x run as git status) is read again as
+// written, with no known values, for the asks its computed words get: a variable may hold another value when the
+// line runs. Only its asks count; the reading with the values put in makes the refusals.
+function analyzeWrittenText(writtenText, text, context, depth, dialect, inputsRunAsScript = false) {
+  if (writtenText === null || writtenText === text) return;
+  const shared = context.knownValues;
+  const cause = blockCause;
+  context.knownValues = new Map();
+  writtenReadings++;
+  try {
+    analyzeText(writtenText, context, depth, dialect, inputsRunAsScript);
+  } catch (error) {
+    if (error !== WRITTEN_READING_STOPPED) throw error;
+  } finally {
+    writtenReadings--;
+    blockCause = cause;
+    context.knownValues = shared;
+  }
+}
+
+// The command's words as written (before known values and literal output were put in) from its command word on, or
+// null when the hook put nothing in or the written command is another one.
+function writtenCommandWords(command, name, dialect) {
+  if (!command.writtenWords) return null;
+  const values = command.writtenWords.map(token => token.value);
+  const start = commandStart(values, null, dialect);
+  if (start >= values.length || commandName(values[start]) !== name) return null;
+  return command.writtenWords.slice(start);
 }
 
 // for b in sites-a pub-a: the literal words the loop variable takes, in order; null when the list is computed, a glob,
@@ -3581,6 +3701,10 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     if (!context.confirmation && callsName && command.words[start].splitUnknown) {
       context.confirmation = `${words[start]} (split at an IFS the hook cannot read; the command may need confirmation)`;
     }
+    // {git,x}{,{1..70}} push: the command and its first words come from a group checked by a sample only
+    if (!context.confirmation && command.words[start].sampled) {
+      context.confirmation = `${words[start]} (a {...} group with a number range makes the command; it may need confirmation)`;
+    }
     if (!context.confirmation && context.dialect === 'powershell') context.confirmation = aliasReason(name, args);
     if (isBrowserTestRun(name, words.slice(start + 1))) checkBrowserProfile(words.slice(0, start), context);
     // TEMP=x TMP=y before bash -c, eval or heavy.mjs -- "<text>" also hold for the commands in that text
@@ -3590,21 +3714,40 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     // a variable or a command ($x, "$(cmd)", $(cmd)) is unknown to the hook.
     if (name === 'eval') {
       // eval "$(ssh-agent -s)", eval $(opam env): the shell set-up a tool prints
-      const textTokens = command.words.slice(start + 1).filter(token => !isEnvSetupWord(token));
-      const groupAfter = command.after === '$(' && !command.afterResolved && !command.afterEnvSetup;
+      const isEvalText = token => !isEnvSetupWord(token, context);
+      const textTokens = command.words.slice(start + 1).filter(isEvalText);
+      const groupAfter = command.after === '$(' && !command.afterResolved
+        && !(command.afterEnvSetup && !context.envSetupShadowed);
       if (textTokens.some(token => token.unresolved) || groupAfter) stopComputedText('eval');
       const texts = wordTextVariants(textTokens);
       if (texts === null) stopComputedText('eval');
       texts.forEach(text => analyzeText(text, context, depth + 1, 'posix', true));
+      const written = writtenCommandWords(command, name, context.dialect);
+      if (written) {
+        const writtenText = written.slice(1).filter(isEvalText).map(token => token.value).join(' ');
+        analyzeWrittenText(writtenText, texts[0], context, depth + 1, 'posix', true);
+      }
     }
     // PowerShell's eval: Invoke-Expression [-Command] "<text>"
     if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
+      const invokeText = tokens => tokens.filter(token => !isCommandParameter(token.value))
+        .map(token => hereStringBody(token.value)).join(' ');
       const textTokens = command.words.slice(start + 1).filter(token => !isCommandParameter(token.value));
       if (textTokens.some(token => token.unresolved) || GROUP_OPENERS.has(command.after)) stopComputedText(name);
-      analyzeText(textTokens.map(token => hereStringBody(token.value)).join(' '), context, depth + 1, 'powershell');
+      const text = invokeText(textTokens);
+      analyzeText(text, context, depth + 1, 'powershell');
+      const written = writtenCommandWords(command, name, context.dialect);
+      if (written) analyzeWrittenText(invokeText(written.slice(1)), text, context, depth + 1, 'powershell');
     }
   }
   if (wrapped.text !== null) withOwnKnownValues(context, () => analyzeText(wrapped.text, context, depth + 1, wrapped.dialect));
+  if (wrapped.text !== null && command.writtenWords) {
+    const writtenWrapped = { text: null, dialect: null };
+    commandStart(command.writtenWords.map(token => token.value), writtenWrapped, context.dialect);
+    if (writtenWrapped.text !== null) {
+      analyzeWrittenText(writtenWrapped.text, wrapped.text, context, depth + 1, writtenWrapped.dialect);
+    }
+  }
   withOwnKnownValues(context, () => analyzeHeredocBodies(command, runsAsScript, context, depth));
   // an ask or function definition found through the copy (do bash -c 'git push', TEMP=x bash -c ...) holds for the
   // whole command line
@@ -3614,8 +3757,10 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   }
 }
 
-// A word that is one $( ) printing shell set-up ("$(ssh-agent -s)", "$(mise activate bash)").
-function isEnvSetupWord(token) {
+// A word that is one $( ) printing shell set-up ("$(ssh-agent -s)", "$(mise activate bash)"), from a tool the line
+// does not define itself.
+function isEnvSetupWord(token, context) {
+  if (context.envSetupShadowed) return false;
   const refs = token.refs || [];
   if (refs.length !== 1 || refs[0].kind !== 'substitution') return false;
   return refs[0].offset === 0 && refs[0].length === token.value.length && ENV_SETUP_BODY.test(refs[0].body.trim());
@@ -3965,7 +4110,7 @@ lib.main(HOOK, input => {
   // checkForeignRoots
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
     dialect: null, depth: 0, profileVariables: new Set(), knownValues: new Map(), uncertainRun: false,
-    ambiguousVariables: ambiguousVariables(command),
+    ambiguousVariables: ambiguousVariables(command), envSetupShadowed: ENV_SETUP_TOOL_DEFINITION.test(command),
     unknownValues: new Set(POWERSHELL_VARIABLE_WRITE.test(command) ? ['powershell'] : []),
     pathDirectories: [foreign.directoryOf(path.resolve(startDirectory), [])].filter(Boolean) };
   const dialect = inputDialect(lib.field(input, 'tool_name'));

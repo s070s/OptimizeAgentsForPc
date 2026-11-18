@@ -46,6 +46,14 @@ const MAX_BRACE_ALTERNATIVES = 64;
 const TOO_MANY_ALTERNATIVES = `a {...} group of more than ${MAX_BRACE_ALTERNATIVES} alternatives`;
 // Longer texts are code, not one command line: their braces are blocks and object literals, not bash expansions.
 const MAX_BRACE_TEXT = 4096;
+// a bash number range ({1..100}, {0..20..5}), its first number kept
+const NUMBER_SEQUENCE = /\{(-?\d+)\.\.-?\d+(?:\.\.-?\d+)?\}/g;
+
+// The text with each number range cut to its first number (log{1..100}.txt gives log1.txt): the range makes the same
+// names but for their digits, so one of them stands for all.
+function numberRangeSample(text) {
+  return String(text).replace(NUMBER_SEQUENCE, '$1');
+}
 
 // The administrative share of a local drive (\\localhost\c$, \\127.0.0.1\c$, \\[::1]\c$, \\<this PC>\c$, and the
 // \\?\UNC\ forms of those) is the drive itself. Worked out on the slashed text, before doubled slashes are joined.
@@ -590,4 +598,4 @@ function ownCopyHint() {
 }
 
 module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, ownCopyHint };
+  foreignRootOfWord, isOwnClientPath, isWithin, mayLeadToForeign, numberRangeSample, ownCopyHint };

@@ -79,7 +79,9 @@ function globMatches(glob, name) {
 // The last part of a path, in lower case, as Windows opens it: C:\Users\x\.ssh\ID_RSA gives id_rsa, and an NTFS
 // stream (.env::$DATA, .env:) and trailing dots and spaces (".env ", ".env.") are dropped.
 function baseNameOf(filePath) {
-  return String(filePath).split(/[\\/]/).pop().toLowerCase().replace(/:.*$/, '').replace(/[. ]+$/, '');
+  // C:.env is .env in drive C's current folder: the drive goes before the stream part
+  return String(filePath).split(/[\\/]/).pop().toLowerCase().replace(/^[a-z]:/, '').replace(/:.*$/, '')
+    .replace(/[. ]+$/, '');
 }
 
 // True when a glob name (.e*, id_*, *.pem, [.]env, *.{env,local}) could match a secret name but no everyday file, so
@@ -87,7 +89,8 @@ function baseNameOf(filePath) {
 // secret.
 function globCouldMatchSecret(name) {
   if (!GLOB_CHARACTER.test(name)) return false;
-  const alternatives = name.includes('{') ? foreign.braceAlternatives(name) : [name];
+  // a number range makes the same names but for their digits: its first number stands for all (log{1..100}.txt)
+  const alternatives = name.includes('{') ? foreign.braceAlternatives(foreign.numberRangeSample(name)) : [name];
   if (alternatives.truncated) return true;
   const matchesSecret = glob => SECRET_NAME.test(glob) && !ENV_TEMPLATES.has(glob);
   return alternatives.some(glob => matchesSecret(glob) || (SECRET_NAME_SAMPLES.some(sample => globMatches(glob, sample))
