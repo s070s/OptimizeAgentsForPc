@@ -12,7 +12,9 @@
 // endings and a BOM stay as they are in the source.
 // --config-dir <dir>: the client's config dir lives elsewhere (install.ps1 passes it when the client's config-dir
 // variable is set): the config-dir and config-dir-home slots name that folder (~/<path> and $HOME/<path> below the home
-// folder, else its absolute path with forward slashes), and so does skills-dir when it lies inside the config dir.
+// folder, else its absolute path with forward slashes), and so does skills-dir when it lies inside the config dir; the
+// manifest's `configDirGlobFiles` get the folder's permission glob (*/<path>/* or <absolute path>/*) instead of the
+// default one's.
 // The output folder must be empty or missing, or a git-ignored folder inside this repo that holds the .rendered marker
 // a previous render wrote.
 import { spawnSync } from 'node:child_process';
@@ -219,12 +221,32 @@ export function withConfigDir(phrases, configDir, homeDir = os.homedir()) {
   return result;
 }
 
-// `options.configDir`: the config dir the slots name instead of the client's default.
+// A permission glob of the config dir (OpenCode's external_directory allow rule): */<path>/* for a ~/<path> spelling,
+// else <absolute path>/*.
+const configDirGlob = tildeSpelling => (tildeSpelling.startsWith('~/') ? `*/${tildeSpelling.slice(2)}/*` : `${tildeSpelling}/*`);
+
+// The manifest's `configDirGlobFiles` (OpenCode's opencode.json) with the default config dir's glob made the given
+// one's; a listed file without that glob stops the render. A native config file holds no slots (sync.ps1 reads it back).
+function withConfigDirGlobs(rendered, manifest, oldTilde, newTilde, manifestLabel) {
+  const oldGlob = configDirGlob(oldTilde);
+  const newGlob = configDirGlob(newTilde);
+  for (const installedPath of manifest.configDirGlobFiles ?? []) {
+    const bytes = rendered.get(installedPath);
+    const text = bytes ? bytes.toString('utf8') : '';
+    if (!text.includes(`"${oldGlob}"`)) throw new RenderError(`${manifestLabel}: ${installedPath} has no "${oldGlob}" for ${CONFIG_DIR_OPTION}`);
+    rendered.set(installedPath, Buffer.from(text.split(`"${oldGlob}"`).join(JSON.stringify(newGlob)), 'utf8'));
+  }
+  return rendered;
+}
+
+// `options.configDir`: the config dir the slots and the config-dir globs name instead of the client's default.
 export function renderClient(client, options = {}) {
   const manifest = readManifest(client);
   const phrases = readPhrases(manifest);
-  const filled = options.configDir ? withConfigDir(phrases, options.configDir) : phrases;
-  return renderFiles(collectFiles(manifest), filled, manifest.phrases);
+  if (!options.configDir) return renderFiles(collectFiles(manifest), phrases, manifest.phrases);
+  const filled = withConfigDir(phrases, options.configDir);
+  const rendered = renderFiles(collectFiles(manifest), filled, manifest.phrases);
+  return withConfigDirGlobs(rendered, manifest, phrases.get(CONFIG_DIR_SLOT), filled.get(CONFIG_DIR_SLOT), `clients/${client}/manifest.json`);
 }
 
 function isIgnoredInRepo(directory) {

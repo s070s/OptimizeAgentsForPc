@@ -215,7 +215,7 @@ test('withConfigDir stops on phrases without the config-dir slots', () => {
 });
 
 test('--config-dir with the default folder renders byte for byte as without it (the codex AGENTS.md does not grow)', () => {
-  for (const [client, below] of [['claude', '.claude'], ['copilot', '.copilot'], ['codex', '.codex']]) {
+  for (const [client, below] of [['claude', '.claude'], ['copilot', '.copilot'], ['codex', '.codex'], ['opencode', path.join('.config', 'opencode')]]) {
     const plain = renderClient(client);
     const same = renderClient(client, { configDir: path.join(os.homedir(), below) });
     for (const [installedPath, bytes] of plain) assert.ok(bytes.equals(same.get(installedPath)), `${client} ${installedPath}`);
@@ -234,4 +234,17 @@ test('render.mjs --config-dir writes the folder into the rendered text, and a mi
   const usage = spawnSync(process.execPath, [renderScript, 'claude', scratchFolder(), '--config-dir'], { encoding: 'utf8' });
   assert.equal(usage.status, 2);
   assert.match(usage.stderr, /usage: .*--config-dir/);
+});
+
+test('--config-dir with spaces and an é: OpenCode\'s rules, skills-dir and external_directory allow rule name that folder', () => {
+  const configDir = path.join(path.parse(os.tmpdir()).root, 'Agent Configs é', 'opencode');
+  const slashed = path.resolve(configDir).split(path.sep).join('/');
+  const rendered = renderClient('opencode', { configDir });
+  const rules = rendered.get('AGENTS.md').toString('utf8');
+  assert.ok(rules.includes(`node ${slashed}/scripts/heavy.mjs`), 'AGENTS.md names the config dir');
+  assert.ok(!rules.includes('~/.config/opencode'), 'AGENTS.md names no default config dir');
+  const config = JSON.parse(rendered.get('opencode.json').toString('utf8').replace(/^.*\{\{agents:.*$/m, ''));
+  const allows = config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource);
+  assert.ok(allows.includes(`${slashed}/*`), JSON.stringify(allows));
+  assert.ok(!allows.includes('*/.config/opencode/*'), JSON.stringify(allows));
 });

@@ -111,7 +111,7 @@ for (const client of CLIENTS) {
   // A config dir set by its variable, inside and outside the home folder: both renders name it the same way.
   test(`toolkit ${client}: with a config dir, install.ps1's render of the toolkit equals tools/render.mjs --config-dir`, { skip: noPwsh }, () => {
     const layout = newHome(scratchRoot, `expand-config-${client}`);
-    for (const configDir of [path.join(layout.home, 'agents', client), path.join(scratchRoot, `outside-${client}`)]) {
+    for (const configDir of [path.join(layout.home, 'agents', client), path.join(scratchRoot, `outside é ${client}`, client)]) {
       const label = path.basename(path.dirname(configDir));
       const nodeOutput = path.join(layout.home, `node-${label}`);
       const env = scratchEnv(layout);

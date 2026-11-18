@@ -365,6 +365,20 @@ test('a "~" default config dir keeps a $ in HOME literally', { skip: noPwsh }, (
   assert.match(result.output, /dir=C:\\Users\\a\$&b\\\.probe/);
 });
 
+test('install with XDG_CONFIG_HOME at a path with spaces and an é: OpenCode\'s rules and its external_directory allow rule name that folder', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'opencode-elsewhere');
+  const configHome = path.join(scratchRoot, 'Config Home é');
+  const configDir = path.join(configHome, 'opencode');
+  const result = runInstall(layout, ['-Clients', 'opencode', '-Set', 'Essentials'], { extraEnv: { XDG_CONFIG_HOME: configHome } });
+  assert.equal(result.status, 0, result.output);
+  const configSlashed = path.resolve(configDir).split(path.sep).join('/');
+  assert.ok(fs.readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8').includes(`node ${configSlashed}/scripts/heavy.mjs`), 'AGENTS.md names the config dir');
+  const allows = readJson(path.join(configDir, 'opencode.json')).permissions
+    .filter(rule => rule.action === 'external_directory').map(rule => rule.resource);
+  assert.ok(allows.includes(`${configSlashed}/*`), JSON.stringify(allows));
+  assert.ok(!allows.includes('*/.config/opencode/*'), JSON.stringify(allows));
+});
+
 // clients.json next to selection.json: every installed client's folders, for the other clients' guards.
 const clientsFileOf = layout => path.join(path.dirname(layout.selection), 'clients.json');
 const slashed = folder => path.resolve(folder).split(path.sep).join('/');

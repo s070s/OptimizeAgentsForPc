@@ -6,6 +6,7 @@
   "exclude": [],
   "clientOnlyNames": ["OPENCODE_GUARDS_DIALECT", "opencode.json"],
   "generatedSlots": ["opencode-shell-asks"],
+  "configDirGlobFiles": ["opencode.json"],
   "targets": {
     "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "AGENTS.md",
