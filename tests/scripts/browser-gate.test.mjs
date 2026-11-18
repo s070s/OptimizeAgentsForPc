@@ -9,10 +9,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
+import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient, fullRunTest } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
   const SCRIPT = path.join(target.treeDir, 'scripts', 'browser-gate.mjs');
+  // every test runs against the full-run render; the others run only the tests of what differs between clients
+  const fullTest = fullRunTest(target);
   const RUN_TIMEOUT_MS = 90000;
   const FAILED_EXIT_CODE = 1;
   const USAGE_EXIT_CODE = 2;
@@ -77,7 +79,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(json.pageErrorCount, 0);
   });
 
-  test('a failing test: exit 1 with the failing name and detail', () => {
+  fullTest('a failing test: exit 1 with the failing name and detail', () => {
     const url = writePage('fail.html', `<script>
     window.runTests = () => [{ name: 'good', pass: true }, { name: 'bad one', pass: false, detail: 'expected 3 got 4' }];
   </script>`);
@@ -89,7 +91,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures, [{ name: 'bad one', detail: 'expected 3 got 4' }]);
   });
 
-  test('a truthy pass that is not true (a string, a number) counts as a failure', () => {
+  fullTest('a truthy pass that is not true (a string, a number) counts as a failure', () => {
     const url = writePage('truthy.html', `<script>
     window.runTests = () => [{ name: 'real', pass: true }, { name: 'string', pass: 'no' }, { name: 'number', pass: 1 }];
   </script>`);
@@ -99,7 +101,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures.map(failure => failure.name), ['string', 'number']);
   });
 
-  test('a page whose CSP forbids eval still runs the --ready and --run strings', () => {
+  fullTest('a page whose CSP forbids eval still runs the --ready and --run strings', () => {
     const url = writePage('csp.html', `<!doctype html>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
     <script>
@@ -113,7 +115,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(json.pass, 1);
   });
 
-  test('--summary turns a custom result shape into the summary; --viewport sets the window size', () => {
+  fullTest('--summary turns a custom result shape into the summary; --viewport sets the window size', () => {
     const url = writePage('custom.html', '<p>x</p>');
     const run = '({ checks: 4, broken: [{ name: "w", why: innerWidth + "x" + innerHeight }] })';
     const summary = 'r => ({ total: r.checks, pass: r.checks - r.broken.length, failures: r.broken.map(b => ({ name: b.name, detail: b.why })) })';
@@ -124,7 +126,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures, [{ name: 'w', detail: '800x600' }]);
   });
 
-  test('ready timeout: exit 1, the failed stage is named, no hang past the timeout', () => {
+  fullTest('ready timeout: exit 1, the failed stage is named, no hang past the timeout', () => {
     const url = writePage('never-ready.html', '<p>never ready</p>');
     const started = Date.now();
     const { status, json } = gate(['--url', url, '--ready', 'window.NEVER === true', '--run', '[]', '--timeout', '3']);
@@ -135,7 +137,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(Date.now() - started < 60000);
   });
 
-  test('a page that throws: the run error and the page error are reported, exit 1', () => {
+  fullTest('a page that throws: the run error and the page error are reported, exit 1', () => {
     const url = writePage('throws.html', '<script>throw new Error("page blew up");</script>');
     const { status, json } = gate(['--url', url, '--ready', 'true', '--run', '(() => { throw new Error("run blew up"); })()']);
     assert.equal(status, FAILED_EXIT_CODE);
@@ -147,14 +149,14 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(json.pageErrorCount >= 1);
   });
 
-  test('results that are not an array and no --summary: exit 1 with a clear error', () => {
+  fullTest('results that are not an array and no --summary: exit 1 with a clear error', () => {
     const url = writePage('shape.html', '<p>x</p>');
     const { status, json } = gate(['--url', url, '--ready', 'true', '--run', '({ nope: 1 })']);
     assert.equal(status, FAILED_EXIT_CODE);
     assert.equal(json.stage, 'summary');
   });
 
-  test('usage: missing --url is exit 2; an unusable PLAYWRIGHT_CORE_DIR is a clear error naming it', () => {
+  fullTest('usage: missing --url is exit 2; an unusable PLAYWRIGHT_CORE_DIR is a clear error naming it', () => {
     const missing = gate(['--ready', 'true', '--run', '[]']);
     assert.equal(missing.status, USAGE_EXIT_CODE);
     const nowhere = path.join(testDir, 'no-such-playwright');
@@ -164,7 +166,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(noPlaywright.json.error.includes(nowhere));
   });
 
-  test('a Playwright copy whose Chromium revision is installed only as full chromium (no headless shell) is not usable', () => {
+  fullTest('a Playwright copy whose Chromium revision is installed only as full chromium (no headless shell) is not usable', () => {
     const fakeCore = path.join(testDir, 'fake-core');
     fs.mkdirSync(fakeCore, { recursive: true });
     fs.writeFileSync(path.join(fakeCore, 'browsers.json'), JSON.stringify({ browsers: [

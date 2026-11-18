@@ -4,7 +4,7 @@
 // define(target) inside describe(<client>), so every test name starts with the client it ran against.
 // target = { id, treeDir, tempName, configDirEnv, client } (client = the render's hooks/cc/client.json).
 // Scratch folders live under $AGENTS_TEST_SCRATCH_DIR when set, else under <tmp>/claude.
-import { after, describe } from 'node:test';
+import { after, describe, test } from 'node:test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,6 +17,14 @@ export const ALL_CLIENTS = ['claude', 'opencode', 'copilot', 'codex'];
 // Codex read every shell call as PowerShell, and their adapter tests run the PowerShell cases.
 export const BASH_CLIENTS = ['claude', 'opencode'];
 export const SCRATCH_BASE = process.env.AGENTS_TEST_SCRATCH_DIR || path.join(os.tmpdir(), 'claude');
+// A suite whose code is the same in every render (only client.json and comments differ) runs all its tests against
+// this client's render and, against the others, only the tests of what differs: paths, the temp name and phrases.
+export const FULL_RUN_CLIENT = 'claude';
+
+// test for the full-run client's render, a no-op for the others: for the tests of logic every render shares.
+export function fullRunTest(target) {
+  return target.id === FULL_RUN_CLIENT ? test : () => {};
+}
 
 fs.mkdirSync(SCRATCH_BASE, { recursive: true });
 
