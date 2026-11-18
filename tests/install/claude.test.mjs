@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson, writeTree } from './helpers.mjs';
+import { fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson, writeTree } from './helpers.mjs';
 
 const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)',
   'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)'];
@@ -184,6 +184,21 @@ test('install claude alone writes only Claude\'s folders and selection.json, not
   assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['selection.json']);
   assert.deepEqual(sortedEntries(layout.temp), ['claude'], 'only Claude\'s temp folder; the staging folder is gone');
   assert.deepEqual(sortedEntries(path.join(layout.temp, 'claude')), ['browser-profiles']);
+});
+
+// The other clients' folders that already exist (config dirs, the Codex skills folder, temp folders) keep every file
+// as it was.
+test('install claude leaves the other clients\' existing folders as they were', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'others-present');
+  const otherFolders = [layout.opencode, layout.copilot, layout.codex, layout.agentsSkills,
+    ...['opencode', 'copilot', 'codex'].map(name => path.join(layout.temp, name))];
+  for (const folder of otherFolders) {
+    writeTree(folder, { 'settings.json': '{ "mine": true }\n', 'hooks/cc/pre-bash.js': '// theirs\n', 'skills/x/SKILL.md': 'theirs\n' });
+  }
+  const before = otherFolders.map(folder => fileHashes(folder));
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(otherFolders.map(folder => fileHashes(folder)), before);
 });
 
 // A real plugin install would change the user's real Claude Code: the test flag refuses it (the fake claude lists
