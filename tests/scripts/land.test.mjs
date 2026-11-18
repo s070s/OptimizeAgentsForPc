@@ -422,6 +422,29 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.readFileSync(path.join(fixture.worktree, 'unsaved.txt'), 'utf8'), 'mine\n');
   });
 
+  fullTest('status.showUntrackedFiles=no: an untracked worktree file still refuses at checks and is kept', () => {
+    const fixture = makeFixture();
+    git(fixture.main, 'config', 'status.showUntrackedFiles', 'no');
+    fs.writeFileSync(path.join(fixture.worktree, 'needed.txt'), 'the gate needs me\n');
+    const { status, json } = land(fixture, ['--no-push', '--gate', 'test -f needed.txt']);
+    assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+    assert.equal(json.failedStep, 'checks');
+    assert.match(json.detail, /untracked/);
+    assert.equal(fs.readFileSync(path.join(fixture.worktree, 'needed.txt'), 'utf8'), 'the gate needs me\n');
+  });
+
+  fullTest('a gate that leaves an untracked file in the worktree: nothing is merged, the file and worktree are kept', () => {
+    const fixture = makeFixture();
+    const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+    const { status, json } = land(fixture, ['--no-push', '--gate', 'echo out > left-by-gate.txt']);
+    assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+    assert.equal(json.failedStep, 'gate');
+    assert.equal(json.gateExit, 0);
+    assert.match(json.detail, /untracked/);
+    assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+    assert.equal(fs.existsSync(path.join(fixture.worktree, 'left-by-gate.txt')), true);
+  });
+
   fullTest('cwd inside the worktree: the script leaves it before removing it, so the folder is gone', () => {
     const fixture = makeFixture();
     const { status, json } = land(fixture, ['--gate', gatePass], { cwd: fixture.worktree });
