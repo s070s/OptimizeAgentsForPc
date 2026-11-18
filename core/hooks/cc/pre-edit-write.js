@@ -1,7 +1,8 @@
 'use strict';
 // PreToolUse for Edit, MultiEdit, Write and NotebookEdit (a client with other edit tools has its plugin map
 // their arguments to file_path, old_string, new_string and content): blocks lockfiles, secret files,
-// generated files, check-silencing code and files in another agent client's folders (client.json foreignRoots).
+// generated files, check-silencing code, files in another agent client's folders (client.json foreignRoots) and the
+// installed guards (<config dir>/hooks/, client.json guardFiles).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -148,6 +149,18 @@ function exemptPrefixes() {
   return roots.map(root => canonical(path.join(root, 'x')).replace(/x$/, ''));
 }
 
+// The installed guards (<config dir>/hooks/ and client.json guardFiles, foreign.guardRootOfPath) are built by
+// install.ps1 from the set-up repo, so no edit changes one, in any mode: Bypass approves every dialog, and an edited
+// guard would let the next command through unchecked.
+// the agent does not rebuild the guards itself: install.ps1 is the owner's step
+const GUARD_HINT = 'ask me (install.ps1 rebuilds it from the set-up repo)';
+
+// True when an edit turns on a guard switch (client.json guardSwitches, set to true) more often than the text had it.
+function addsGuardSwitch(before, after) {
+  const pattern = foreign.guardSwitchPattern();
+  return Boolean(pattern) && (after.match(pattern) || []).length > (before.match(pattern) || []).length;
+}
+
 function isGitIgnored(filePath) {
   const directory = nearestExistingDir(filePath);
   if (!directory) return false;
@@ -177,6 +190,12 @@ lib.main(HOOK, input => {
   // \\?\ prefixes, 8.3 short names and junctions are resolved first
   if (foreign.foreignRootOfPath(filePath)) {
     stop(`${filePath} belongs to another agent client`, foreign.ownCopyHint());
+  }
+  // the same path handling: \\?\, the loopback share, 8.3 short names, trailing dots, an NTFS stream
+  if (foreign.guardRootOfPath(filePath)) stop(`${filePath} is an installed guard file`, GUARD_HINT);
+  // a project's settings file wins over the user's: a guard switch turned on there switches every guard off
+  if (foreign.isSwitchSettingsFile(filePath) && changedTexts(toolInput, filePath).some(([before, after]) => addsGuardSwitch(before, after))) {
+    stop(`${filePath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
   }
   const target = canonical(filePath);
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;

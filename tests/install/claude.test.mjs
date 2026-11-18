@@ -2,10 +2,12 @@
 // secrets and the plugin step (ported from legacy/claude-pc/tests/bootstrap.test.mjs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson, writeTree } from './helpers.mjs';
+import { PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson,
+  writeTree } from './helpers.mjs';
 
 const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)',
   'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)'];
@@ -79,6 +81,8 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
       env: { MY_OWN_ENV: 'kept' },
       hooks: {
         PreToolUse: [{ matcher: 'MyTool', ...userHook('node "C:/mine/my-hook.js"') }, { matcher: 'Bash', ...userHook(`node "${ownHookDir}/old-pre-bash.js"`) },
+          // a hooks/cc/ folder of the PC's own, outside the config dir: not the repo's
+          { matcher: 'Write', ...userHook('node "C:/mine/hooks/cc/my-guard.js"') },
           // one entry holding the PC's own handler and a repo one: the PC's handler must stay
           { matcher: 'Edit', hooks: [...userHook('node "C:/mine/mixed.js"').hooks, ...userHook(`node "${ownHookDir}/old-pre-edit.js"`).hooks] }],
         Notification: [userHook('node "C:/mine/notify.js"'), userHook(`node "${ownHookDir}/retired.js"`),
@@ -93,6 +97,7 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
     assert.equal(settings.env.MY_OWN_ENV, 'kept');
     const preToolUse = hookCommands(settings.hooks.PreToolUse);
     assert.ok(preToolUse.includes('node "C:/mine/my-hook.js"'), first.output);
+    assert.ok(preToolUse.includes('node "C:/mine/hooks/cc/my-guard.js"'), 'a hooks/cc/ handler outside the config dir is the PC\'s own');
     assert.ok(preToolUse.some(command => command.endsWith('/hooks/cc/pre-bash.js"')), 'the repo\'s own pre-bash hook should be there');
     assert.ok(!preToolUse.some(command => command.includes('old-pre-bash.js')), 'the earlier copy of the repo hook should be gone');
     assert.ok(preToolUse.includes('node "C:/mine/mixed.js"'), 'the PC\'s handler in a mixed entry should stay');
@@ -107,6 +112,57 @@ test('install claude keeps the PC\'s own keys, env and hooks, drops its own reti
     assert.match(second.output, /summary \(claude\): 0 created, 0 replaced/);
     assert.deepEqual(installedHashes(layout), before, 'a second run must not change or add a file');
   });
+
+// The repo wins each inner key it defines; the PC's other inner keys stay. A marketplace only a plugin nobody chose
+// needs is neither added nor kept from an earlier run; a deprecated key an earlier run wrote goes.
+test('install claude merges nested settings key by key, adds only the marketplaces chosen plugins need, drops includeCoAuthoredBy',
+  { skip: noPwsh }, () => {
+    const layout = newHome(scratchRoot, 'nested');
+    const ownMarketplace = { source: { source: 'github', repo: 'me/my-plugins' } };
+    writeJson(path.join(layout.claude, 'settings.json'), {
+      extraKnownMarketplaces: { 'my-plugins': ownMarketplace, 'superpowers-dev': { source: { source: 'git', url: 'https://example.invalid/x.git' } } },
+      modelSettings: { 'my-model': { autoCompactWindow: 1 }, 'claude-opus-5-5': { myKey: 'kept', autoCompactWindow: 1 } },
+      attribution: { myKey: 'kept', commit: 'old' },
+      includeCoAuthoredBy: false,
+    });
+    const result = installClaude(layout);
+    assert.equal(result.status, 0, result.output);
+    const settings = readJson(path.join(layout.claude, 'settings.json'));
+    assert.deepEqual(Object.keys(settings.extraKnownMarketplaces).sort(), ['claude-plugins-official', 'my-plugins']);
+    assert.deepEqual(settings.extraKnownMarketplaces['my-plugins'], ownMarketplace);
+    assert.deepEqual(settings.modelSettings['my-model'], { autoCompactWindow: 1 });
+    assert.deepEqual(settings.modelSettings['claude-opus-5-5'], { myKey: 'kept', autoCompactWindow: 400000 });
+    assert.deepEqual(settings.attribution, { myKey: 'kept', commit: '', pr: '', sessionUrl: false });
+    assert.ok(!Object.prototype.hasOwnProperty.call(settings, 'includeCoAuthoredBy'), 'the deprecated key should be gone');
+  });
+
+// Merge-Setting of clients/claude/install.ps1 run on its own, with an inventory whose dropped plugin is the only one
+// from its marketplace: the merge that drops the plugin drops the marketplace too, so a second merge changes nothing.
+test('install claude drops the marketplace of a plugin it drops in the same run', { skip: noPwsh }, () => {
+  const live = {
+    enabledPlugins: { 'dropped@side-market': true, 'kept@main-market': true },
+    extraKnownMarketplaces: { 'side-market': { source: { source: 'github', repo: 'x/side' } }, 'main-market': { source: { source: 'github', repo: 'x/main' } } },
+  };
+  const incoming = { enabledPlugins: { 'kept@main-market': true }, extraKnownMarketplaces: live.extraKnownMarketplaces };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'claude', 'install.ps1')}'`,
+    "$Inventory = [ordered]@{ plugins = @([ordered]@{ id = 'dropped@side-market' }, [ordered]@{ id = 'kept@main-market' }) }",
+    "$Selection = [ordered]@{ pluginIds = @('kept@main-market') }",
+    `$live = '${JSON.stringify(live)}' | ConvertFrom-Json -AsHashtable`,
+    `$incoming = '${JSON.stringify(incoming)}' | ConvertFrom-Json -AsHashtable`,
+    '$first = Merge-Setting $live $incoming',
+    '$second = Merge-Setting $first $incoming',
+    '[ordered]@{ first = $first; second = $second } | ConvertTo-Json -Depth 10 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const { first, second } = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(first.extraKnownMarketplaces), ['main-market'], 'the first run drops the marketplace');
+  assert.deepEqual(Object.keys(first.enabledPlugins), ['kept@main-market']);
+  assert.deepEqual(second, first, 'a second run changes nothing');
+});
 
 test('install claude leaves a settings.json with comments alone and reports it', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'jsonc');
@@ -183,6 +239,21 @@ test('install claude alone writes only Claude\'s folders and selection.json, not
   assert.deepEqual(sortedEntries(path.join(layout.temp, 'claude')), ['browser-profiles']);
 });
 
+// The other clients' folders that already exist (config dirs, the Codex skills folder, temp folders) keep every file
+// as it was.
+test('install claude leaves the other clients\' existing folders as they were', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'others-present');
+  const otherFolders = [layout.opencode, layout.copilot, layout.codex, layout.agentsSkills,
+    ...['opencode', 'copilot', 'codex'].map(name => path.join(layout.temp, name))];
+  for (const folder of otherFolders) {
+    writeTree(folder, { 'settings.json': '{ "mine": true }\n', 'hooks/cc/pre-bash.js': '// theirs\n', 'skills/x/SKILL.md': 'theirs\n' });
+  }
+  const before = otherFolders.map(folder => fileHashes(folder));
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(otherFolders.map(folder => fileHashes(folder)), before);
+});
+
 // A real plugin install would change the user's real Claude Code: the test flag refuses it (the fake claude lists
 // no plugins, so the step would install the essential ones).
 test('with AGENTS_INSTALL_TEST=1 a real plugin step is refused', { skip: noPwsh }, () => {
@@ -201,6 +272,8 @@ test('install claude: the plugin step runs (dry run, fake claude)', { skip: noPw
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /--- plugins/);
   assert.match(result.output, /dry-run: claude plugin install feature-dev@claude-plugins-official/);
+  assert.match(result.output, /dry-run: claude plugin marketplace add anthropics\/claude-plugins-official/);
+  assert.doesNotMatch(result.output, /marketplace add \S*superpowers/, 'no chosen plugin comes from superpowers-dev');
   assert.doesNotMatch(result.output, /not recognized/);
   assert.ok(!fs.existsSync(layout.claude), 'a dry run writes nothing');
 });

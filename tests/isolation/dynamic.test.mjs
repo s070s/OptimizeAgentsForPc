@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, scratchEnv } from '../install/helpers.mjs';
 import { REPO_DIR } from '../../tools/render.mjs';
+import { matcherMatches } from '../support/hook-matcher.mjs';
 
 const TRACER = path.join(REPO_DIR, 'tests', 'isolation', 'fs-tracer.cjs');
 const TRACE_ENV = 'AGENTS_FS_TRACE_LOG';
@@ -196,7 +197,9 @@ function claudePayloads(configDir) {
       tool('Grep', { pattern: 'line', path: project }),
       tool('Glob', { pattern: '**/*.md', path: project }),
       tool('Grep', { pattern: 'line', path: layout.home }),
+      tool('mcp__docs__search', { query: 'hooks in readme.md' }),
       refused(tool('Read', { file_path: foreign.file })),
+      refused(tool('mcp__files__read_text', { path: foreign.file })),
       refused(tool('Bash', { command: foreign.shell, description: 'read' })),
       refused(tool('Grep', { pattern: 'line', path: baseEnv.TEMP })),
     ],
@@ -332,9 +335,12 @@ const PAYLOADS = { claude: claudePayloads, copilot: copilotPayloads, codex: code
 // The payloads of one registration: all of its event, narrowed by its matcher (tool name or session source).
 function payloadsFor(registration, table) {
   const payloads = table[registration.event] || [];
-  if (!registration.matcher) return payloads;
-  const matcher = new RegExp(`^(?:${registration.matcher})$`);
-  return payloads.filter(payload => matcher.test(payload.tool_name ?? payload.source ?? ''));
+  return payloads.filter(payload => matches(registration, payload));
+}
+
+// Claude Code's matcher rule (a list of names, or a regular expression); Codex's and Copilot's hooks have no matcher
+function matches(registration, payload) {
+  return !registration.matcher || matcherMatches(registration.matcher, payload.tool_name ?? payload.source ?? '');
 }
 
 // ---- running and reading traces -----------------------------------------------------------------------------------
@@ -663,9 +669,6 @@ function isForeignRefusal(run) {
     return false;
   }
 }
-
-const matches = (registration, payload) => !registration.matcher
-  || new RegExp(`^(?:${registration.matcher})$`).test(payload.tool_name ?? payload.source ?? '');
 
 for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
   test(`isolation (dynamic): every ${client} hook entry point touches only ${client}'s own folders`, { skip: noPwsh }, async () => {

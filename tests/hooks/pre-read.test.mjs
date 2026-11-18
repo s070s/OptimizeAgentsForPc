@@ -67,6 +67,17 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep without a path in a folder that holds another client\'s temp folder', 'Grep', { pattern: 'x' }, TEMP_ROOT, 2],
     ['Glob without a path in a folder that holds another client\'s temp folder', 'Glob', { pattern: '*.json' }, TEMP_ROOT, 2],
     ['Grep without a path in the project folder', 'Grep', { pattern: 'x' }, REPO_DIR, 0],
+    ['List without a path in a folder that holds another client\'s temp folder', 'List', {}, TEMP_ROOT, 2],
+    // only the file tools search the working directory: a web search or an MCP tool named search or list does not
+    ['web_search in a folder that holds another client\'s temp folder', 'web_search', { query: 'x' }, TEMP_ROOT, 0],
+    ['an MCP search tool there', 'mcp__docs__search_docs', { query: 'x' }, TEMP_ROOT, 0],
+    ['an MCP list tool there', 'mcp__sessions__list_sessions', {}, TEMP_ROOT, 0],
+    ['an MCP tool whose input names another client\'s folder', 'mcp__fs__read_text', { path: path.join(FOREIGN_CONFIG, 'x') }, null, 2],
+    ['an MCP text field holding a path word of another client\'s folder', 'mcp__docs__fetch', { text: `${forward(FOREIGN_CONFIG)}/x` }, null, 2],
+    // prose and web addresses in an MCP input are no paths
+    ['an MCP docs text that mentions another client\'s folder', 'mcp__docs__fetch', { text: `the config is in ${forward(FOREIGN_CONFIG)}/config.toml` }, null, 0],
+    ['an MCP text with a line break before the folder', 'mcp__docs__fetch', { text: `see:\n${forward(FOREIGN_CONFIG)}/x` }, null, 0],
+    ['an MCP web address that ends in the folder\'s name', 'mcp__web__fetch', { url: `https://example.com/${path.basename(FOREIGN_CONFIG)}` }, null, 0],
     // the same disk folder through the loopback administrative share (\\localhost\c$, \\127.0.0.1\c$, \\?\UNC\...)
     ['Read through the \\\\localhost\\c$ share', 'Read', { file_path: `//localhost/${DRIVE}$/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
     ['Read through the \\\\127.0.0.1\\c$ share with backslashes', 'Read', { file_path: `\\\\127.0.0.1\\${DRIVE}$\\${FOREIGN_FROM_DRIVE.replace(/\//g, '\\')}\\settings.json` }, null, 2],
@@ -130,6 +141,17 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read of a .env.dist template', 'Read', { file_path: '.env.dist' }, 0],
     ['Read of a public SSH key', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_ed25519.pub') }, 0],
     ['Glob listing .env names reads no contents', 'Glob', { pattern: '**/.env' }, 0],
+    // an MCP tool named list may read the file: only the file tools Glob and List list names alone
+    ['an MCP list tool given a .env file', 'mcp__fs__list_files', { file: 'C:/p/.env' }, 2],
+    ['an MCP path field holding a bare .env', 'mcp__fs__read_text', { path: '.env' }, 2],
+    ['an MCP text field holding a .env path word', 'mcp__docs__fetch', { text: 'C:/p/.env' }, 2],
+    ['an MCP file URL of a .env file', 'mcp__web__open', { url: 'file:///C:/p/.env' }, 2],
+    // a search query, typed text, prose and web addresses name no file
+    ['an MCP docs search for .env', 'mcp__plugin_microsoft-docs_microsoft-learn__microsoft_docs_search', { query: '.env' }, 0],
+    ['an MCP browser typing server.key', 'mcp__plugin_playwright_playwright__browser_type', { ref: 'e1', text: 'server.key' }, 0],
+    ['an MCP docs text about .env files', 'mcp__docs__fetch', { text: 'put the token in .env and never commit it' }, 0],
+    ['an MCP web address ending in .pem', 'mcp__web__fetch', { url: 'https://example.com/certs/server.pem' }, 0],
+    ['an MCP web address ending in /.env', 'mcp__plugin_playwright_playwright__browser_navigate', { url: 'https://example.com/.env' }, 0],
     ['Grep whose pattern names .env (a pattern is text)', 'Grep', { pattern: '.env', path: REPO_DIR }, 0],
   ];
   for (const [name, tool, toolInput, expect] of SECRET_CASES) {

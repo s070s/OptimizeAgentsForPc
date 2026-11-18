@@ -17,7 +17,6 @@
     "pr": "",
     "sessionUrl": false
   },
-  "includeCoAuthoredBy": false,
   "permissions": {
     "allow": [
       "Bash(fd *)",
@@ -108,7 +107,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
           {
             "type": "command",
@@ -134,6 +133,16 @@
       },
       {
         "matcher": "Read|Glob|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<CFG>/hooks/cc/pre-read.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__",
         "hooks": [
           {
             "type": "command",

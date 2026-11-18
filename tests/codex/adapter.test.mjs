@@ -16,7 +16,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { REPO_DIR, renderTo } from '../../tools/render.mjs';
 import { readShellPolicy } from '../../tools/generators.mjs';
-import { fillPlaceholders, foreignRootCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
+import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
 
 const SCRATCH_DIR = path.join(process.env.AGENTS_TEST_SCRATCH_DIR || path.join(os.tmpdir(), 'claude'),
   `test-codex-${crypto.randomBytes(6).toString('hex')}`);
@@ -346,6 +346,22 @@ test('pre-tool refuses a call without a tool name or input and js_repl, and chec
   assertAllowed(preTool('update_plan', { plan: [{ step: 'read ~/.claude notes', status: 'pending' }] }));
 });
 
+test('pre-tool checks grep_files and list_dir as the file search and list tools they are', () => {
+  // the temp folder holds Claude's temp folder (<TEMP>/claude); the home folder is left out of that check
+  const holdingDir = TEMP_DIR;
+  const foreignDir = path.dirname(FOREIGN_FILE);
+  assertDenied(preTool('grep_files', { pattern: 'TOKEN' }, { cwd: holdingDir }), 'holds another agent client\'s folder');
+  assertDenied(preTool('grep_files', { pattern: 'TOKEN', path: holdingDir }), 'holds another agent client\'s folder');
+  assertDenied(preTool('grep_files', { pattern: 'TOKEN', path: foreignDir }), FOREIGN_REFUSAL);
+  assertDenied(preTool('list_dir', { dir_path: foreignDir }), FOREIGN_REFUSAL);
+  assertDenied(preTool('list_dir', { dir_path: holdingDir }), 'holds another agent client\'s folder');
+  assertDenied(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem' }), 'is a secret file');
+  assertAllowed(preTool('grep_files', { pattern: '.claude', include: '*.md' }));
+  assertAllowed(preTool('list_dir', { dir_path: PROJECT_DIR }));
+  // a list of names is no read of a secret file's contents
+  assertAllowed(preTool('list_dir', { dir_path: path.join(PROJECT_DIR, '.env') }));
+});
+
 test('pre-tool refuses every tty call, and checks or refuses write_stdin input', () => {
   for (const cmd of ['pwsh', 'node', 'pwsh -NoExit -Command echo', 'cmd /c pwsh', '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe"', 'ssh host', 'node script.js']) {
     assertDenied(preTool('exec_command', { cmd, tty: true }), 'run the command without tty');
@@ -601,6 +617,12 @@ function checkPreBash(result, expect, reason) {
     assert.equal(result.status, expect, details);
     if (expect === 0) assert.notEqual(output && output.permissionDecision, 'ask', details);
   }
+}
+
+for (const testCase of guardFileCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
+  test(`codex pre-bash installed guard: ${testCase.name} -> ${testCase.expect}`, () => {
+    checkPreBash(runPreBash(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
+  });
 }
 
 for (const testCase of foreignRootCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {

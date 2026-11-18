@@ -171,6 +171,58 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   }
 
+  // The installed guards (<config dir>/hooks/ and the client's guardFiles in client.json) are built by install.ps1:
+  // no edit switches one off, in any mode; the rest of the config dir (memory files, ...) stays editable.
+  const CONFIG_ROOT = path.join(TEMP_ROOT, 'config-dir');
+  fs.mkdirSync(path.join(CONFIG_ROOT, 'hooks', 'cc'), { recursive: true });
+  const GUARD_REFUSAL = /is an installed guard file\. Use: ask me \(install\.ps1 rebuilds it from the set-up repo\)/;
+  const GUARD_CASES = [
+    ['an installed hook', path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-bash.js'), 2],
+    ['an installed hook in other case and with forward slashes', `${CONFIG_ROOT.replace(/\\/g, '/')}/HOOKS/cc/client.json`, 2],
+    ['a new file in the hooks folder', path.join(CONFIG_ROOT, 'hooks', 'new.js'), 2],
+    ...(CLIENT.guardFiles || []).map(name => [`the guard file ${name}`, path.join(CONFIG_ROOT, ...name.split('/'), name.endsWith('/') ? 'x' : ''), 2]),
+    ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/'))
+      .map(name => [`the guard file ${name} with a trailing dot`, `${path.join(CONFIG_ROOT, ...name.split('/'))}.`, 2]),
+    // the same file through the loopback share and as its NTFS data stream
+    ['an installed hook through the \\\\localhost\\c$ share',
+      `//localhost/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/hooks/cc/pre-bash.js`, 2],
+    ['an installed hook as its ::$DATA stream', `${CONFIG_ROOT.replace(/\\/g, '/')}/hooks/cc/pre-bash.js::$DATA`, 2],
+    ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/')).flatMap(name => [
+      [`the guard file ${name} through the \\\\localhost\\c$ share`, `//localhost/${CONFIG_ROOT[0]}$/${CONFIG_ROOT.slice(3).replace(/\\/g, '/')}/${name}`, 2],
+      [`the guard file ${name} as its ::$DATA stream`, `${CONFIG_ROOT.replace(/\\/g, '/')}/${name}::$DATA`, 2],
+    ]),
+    ['a memory file of the config dir', path.join(CONFIG_ROOT, 'projects', 'p', 'memory', 'wip.md'), 0],
+    ['a file named like the hooks folder plus a suffix', path.join(CONFIG_ROOT, 'hooks-notes.md'), 0],
+  ];
+  for (const [name, filePath, expect] of GUARD_CASES) {
+    test(`guard: ${name} -> ${expect}`, () => {
+      const result = runHook({ file_path: filePath, content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT });
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, GUARD_REFUSAL);
+    });
+  }
+
+  // client.json guardSwitches (Claude Code's disableAllHooks): a project's settings file wins over the user's, so no
+  // edit turns a switch on there; a client without switches has no such rule.
+  const SWITCH = (CLIENT.guardSwitches || [])[0];
+  const SETTINGS_FOLDER = path.posix.basename(CLIENT.configDirDefault.find(entry => entry.startsWith('~/')));
+  const PROJECT_SETTINGS = path.join(TEMP_ROOT, 'switch-project', SETTINGS_FOLDER);
+  const SWITCH_CASES = SWITCH === undefined ? [] : [
+    ['a Write that turns the switch on in settings.local.json', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), content: `{ "${SWITCH}": true }\n` }, 2],
+    ['a Write that turns the switch on in settings.json', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), content: `{\n  "${SWITCH}" : true\n}\n` }, 2],
+    ['an Edit from false to true', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), old_string: `"${SWITCH}": false`, new_string: `"${SWITCH}": true` }, 2],
+    ['a Write with the switch off', { file_path: path.join(PROJECT_SETTINGS, 'settings.local.json'), content: `{ "${SWITCH}": false }\n` }, 0],
+    ['an Edit that keeps the switch as it is', { file_path: path.join(PROJECT_SETTINGS, 'settings.json'), old_string: `"${SWITCH}": true, "a": 1`, new_string: `"${SWITCH}": true, "a": 2` }, 0],
+    ['a settings.json outside a settings folder', { file_path: path.join(TEMP_ROOT, 'switch-project', 'other', 'settings.json'), content: `{ "${SWITCH}": true }\n` }, 0],
+  ];
+  for (const [name, toolInput, expect] of SWITCH_CASES) {
+    test(`guard switch: ${name} -> ${expect}`, () => {
+      const result = runHook(toolInput);
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, /would switch every hook off/);
+    });
+  }
+
   test("an edit in another client's folder names the own copy to use instead", () => {
     const result = runHook({ file_path: path.join(HOOK_TEMP, FOREIGN_TEMP, 'notes.md'), content: 'x\n' });
     assert.equal(result.status, 2, result.stderr);

@@ -1,12 +1,14 @@
 // Checks the Claude Code native config of a scratch render of the claude tree against the shared hooks and skills:
 // settings.json hook timeouts equal lib.js's time budgets, it has no ask rules, its deny rules leave the read-only git stash forms to
-// pre-bash and refuse reads of the usual .env files, the matchers run pre-edit-write and pre-read for the tools they guard, and the Claude-only Workflow script
+// pre-bash and refuse reads of the usual .env files, every hook command runs an installed script, the matchers run pre-bash,
+// pre-edit-write and pre-read (MCP tools included) for the tools they guard, and the Claude-only Workflow script
 // of worktree-item-pipeline (item-pipeline.js) sets model and effort on every agent call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { matcherMatches } from '../support/hook-matcher.mjs';
 import { renderClients } from '../support/rendered-clients.mjs';
 
 const TREE_DIR = renderClients(['claude'])[0].treeDir;
@@ -87,6 +89,32 @@ test('settings.json runs pre-read.js for Read, Glob and Grep', () => {
   const group = preToolGroupRunning('pre-read.js');
   assert.ok(group, 'no PreToolUse entry runs pre-read.js');
   assert.deepEqual(group.matcher.split('|').sort(), ['Glob', 'Grep', 'Read']);
+});
+
+function preToolScriptsFor(toolName) {
+  return SETTINGS.hooks.PreToolUse.filter(entry => matcherMatches(entry.matcher || '', toolName))
+    .flatMap(entry => entry.hooks.map(hook => /hooks\/cc\/([\w-]+\.js)/.exec(hook.command)[1]));
+}
+
+test('every hook command in settings.json runs a script the tree installs', () => {
+  for (const groups of Object.values(SETTINGS.hooks)) {
+    for (const hook of groups.flatMap(group => group.hooks)) {
+      const script = /<CFG>\/(hooks\/cc\/[\w-]+\.js)"/.exec(hook.command);
+      assert.ok(script, `a command that runs <CFG>/hooks/cc/<script>: ${hook.command}`);
+      assert.ok(fs.existsSync(path.join(TREE_DIR, ...script[1].split('/'))), script[1]);
+    }
+  }
+});
+
+test('settings.json runs each guard for exactly the tools it guards', () => {
+  // Monitor runs tool_input.command in a shell; before Claude Code 2.1.314 a Bash matcher does not cover it
+  for (const tool of ['Bash', 'PowerShell', 'Monitor']) assert.ok(preToolScriptsFor(tool).includes('pre-bash.js'), tool);
+  for (const tool of ['Edit', 'MultiEdit', 'Write', 'NotebookEdit']) assert.ok(preToolScriptsFor(tool).includes('pre-edit-write.js'), tool);
+  // MCP tools (plugin servers too) carry paths and folders as well: pre-read checks each text of their input
+  for (const tool of ['Read', 'Glob', 'Grep', 'mcp__docs__update', 'mcp__plugin_playwright_playwright__browser_navigate']) {
+    assert.ok(preToolScriptsFor(tool).includes('pre-read.js'), tool);
+  }
+  for (const tool of ['Bash', 'Edit', 'Agent', 'WebFetch', 'my_mcp__x']) assert.ok(!preToolScriptsFor(tool).includes('pre-read.js'), tool);
 });
 
 test('item-pipeline.js asks for no attribution trailer and prescribes rg -uu', () => {

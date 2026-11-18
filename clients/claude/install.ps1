@@ -2,8 +2,9 @@
 # settings.json merge (hooks, permissions, env, plugins) and the plugin installs. Reads the shared state that
 # common.ps1 describes: $ConfigDir, $ClientTree, $ClientFiles, $Inventory, $Selection, $PcProfile, $ClientOptions.
 
-# The repo's own hook handlers are recognised by their installed path: <config dir>/hooks/cc/.
-$OwnHookPattern = '/hooks/cc/'
+# The repo's own hook handlers are recognised by their installed path: "<config dir>/hooks/cc/ (settings.json writes
+# node "<CFG>/hooks/cc/<hook>.js"), so a hooks/cc/ folder of the PC's own elsewhere is not taken for the repo's.
+$OwnHookFolder = 'hooks/cc/'
 $PluginIdsNotPortable = '@synced$|@inline$|@skills-dir$'
 # Former "ask" rules: Claude Code shows them as dialogs even in Bypass permissions mode, so hooks/cc/pre-bash.js
 # asks for these commands instead, outside Bypass only. A PC that still has them gets them removed.
@@ -22,6 +23,9 @@ $RetiredDenyRules += foreach ($form in $RetiredStashForms) { "Bash($form)"; "Pow
 # Former env values: a 10-minute default command timeout and 50,000 chars of command output per call cost time and
 # context; Claude Code's defaults (2 minutes, 30,000 chars) apply instead. Removed only while they hold these values.
 $RetiredEnvValues = @{ BASH_DEFAULT_TIMEOUT_MS = '600000'; BASH_MAX_OUTPUT_LENGTH = '50000' }
+# Former settings values: includeCoAuthoredBy is deprecated (attribution replaces it, docs/CLIENT-FACTS.md). Removed only
+# while they hold these values.
+$RetiredSettingValues = @{ includeCoAuthoredBy = $false }
 
 # A plugin in plugins.json that the inventory lacks (sync can add one) is an optional item without a group.
 function Add-ClientInventoryItem {
@@ -44,7 +48,9 @@ function Complete-ClientInstall {
 }
 
 function Test-OwnHookHandler($Handler) {
-    return $Handler -is [System.Collections.IDictionary] -and $Handler.Contains('command') -and "$($Handler['command'])".Contains($OwnHookPattern)
+    if ($Handler -isnot [System.Collections.IDictionary] -or -not $Handler.Contains('command')) { return $false }
+    $ownPrefix = '"' + $ConfigDir.Replace('\', '/').TrimEnd('/') + '/' + $OwnHookFolder
+    return "$($Handler['command'])".Replace('\', '/').IndexOf($ownPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
 function Test-OwnHookEntry($Entry) {
@@ -108,7 +114,8 @@ function Merge-HookSetting($Existing, $Incoming) {
     return $hooks
 }
 
-# Existing keys stay; the repo wins per key it defines; permission lists are unioned; hooks as Merge-HookSetting says.
+# Existing keys stay; the repo wins per key it defines, inside objects too (Merge-NestedSetting); permission lists are
+# unioned; hooks as Merge-HookSetting says; retired values go.
 function Merge-Setting($Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing ([ordered]@{})
     foreach ($key in @($Incoming.Keys)) {
@@ -131,10 +138,55 @@ function Merge-Setting($Existing, $Incoming) {
                 $merged[$key] = $permissions
             }
             'hooks' { $merged[$key] = Merge-HookSetting $existingValue $Incoming[$key] }
-            default { $merged[$key] = $Incoming[$key] }
+            default { $merged[$key] = Merge-NestedSetting $existingValue $Incoming[$key] }
         }
     }
+    # after the loop: the plugins the merge keeps decide, so a marketplace of a plugin it just dropped goes in this run
+    if ($Incoming.Contains('extraKnownMarketplaces')) {
+        $merged['extraKnownMarketplaces'] = Select-UsedMarketplace -Marketplaces $merged['extraKnownMarketplaces'] -Incoming $Incoming['extraKnownMarketplaces'] -ExistingSettings $merged
+    }
+    foreach ($name in @($RetiredSettingValues.Keys)) {
+        if ($merged.Contains($name) -and $merged[$name] -is [bool] -and $merged[$name] -eq $RetiredSettingValues[$name]) { $merged.Remove($name) }
+    }
     return $merged
+}
+
+# Objects merge key by key, at every depth (the PC's own marketplaces, model settings and attribution keys stay); the
+# repo wins every other value it defines. The comma keeps a list a list.
+function Merge-NestedSetting($Existing, $Incoming) {
+    if ($Incoming -isnot [System.Collections.IDictionary]) { return , $Incoming }
+    # an Existing that is no object counts as empty
+    $merged = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($key in @($Incoming.Keys)) {
+        $merged[$key] = Merge-NestedSetting $(if ($merged.Contains($key)) { $merged[$key] }) $Incoming[$key]
+    }
+    return $merged
+}
+
+# The marketplace of a plugin id <name>@<marketplace>.
+function Get-PluginMarketplace([string]$PluginId) {
+    $at = $PluginId.LastIndexOf('@')
+    if ($at -lt 0) { return '' }
+    return $PluginId.Substring($at + 1)
+}
+
+# The marketplaces this PC uses: those of the chosen plugins and of the plugins its settings.json already names.
+function Get-UsedMarketplace($ExistingSettings) {
+    $pluginIds = @($Selection.pluginIds)
+    if ($ExistingSettings -is [System.Collections.IDictionary] -and $ExistingSettings['enabledPlugins'] -is [System.Collections.IDictionary]) {
+        $pluginIds += @($ExistingSettings['enabledPlugins'].Keys)
+    }
+    return @($pluginIds | ForEach-Object { Get-PluginMarketplace "$_" } | Where-Object { $_ } | Select-Object -Unique)
+}
+
+# A marketplace the repo defines stays only while a plugin of this PC comes from it (plugins.json can name one that
+# only a plugin nobody chose needs); the PC's own marketplaces stay.
+function Select-UsedMarketplace($Marketplaces, $Incoming, $ExistingSettings) {
+    $used = Get-UsedMarketplace $ExistingSettings
+    foreach ($name in @($Incoming.Keys)) {
+        if ($name -notin $used) { $Marketplaces.Remove($name) }
+    }
+    return $Marketplaces
 }
 
 # This PC's values (sync.ps1 strips them again) and only the chosen plugins: an enabledPlugins entry for a plugin that
@@ -180,8 +232,10 @@ function Install-Plugin {
     $pluginsDocument = Read-JsonFile (Join-Path $ClientTree 'plugins.json')
     $wanted = if ($pluginsDocument) { $pluginsDocument } else { [ordered]@{ marketplaces = @(); plugins = @() } }
     $presentMarketplaces = @(@(Invoke-ClaudeJson @('plugin', 'marketplace', 'list', '--json')) | ForEach-Object { $_['name'] })
+    # only the marketplaces a chosen plugin comes from
+    $chosenMarketplaces = Get-UsedMarketplace $null
     foreach ($marketplace in @($wanted['marketplaces'])) {
-        if ($marketplace['name'] -in $presentMarketplaces) { continue }
+        if ($marketplace['name'] -in $presentMarketplaces -or $marketplace['name'] -notin $chosenMarketplaces) { continue }
         $location = switch ($marketplace['source']) { 'github' { $marketplace['repo'] } 'git' { $marketplace['url'] } 'url' { $marketplace['url'] } default { $null } }
         if (-not $location) { $ManualSteps.Add("add marketplace $($marketplace['name']) by hand (source $($marketplace['source']) is not portable)"); continue }
         if ($marketplace.Contains('ref') -and $marketplace['ref']) { $location = "$location#$($marketplace['ref'])" }

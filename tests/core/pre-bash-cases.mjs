@@ -15,7 +15,11 @@
 //   @@COMPUTER_NAME@@      this PC's name (\\<name>\c$ is the local drive)
 //   @@FOREIGN_APPDATA@@    the folder below %APPDATA% of the first foreignRoots entry $APPDATA/<folder>
 //   @@REPO_GITBASH@@      the given repo folder in Git Bash form
-// foreignRootCases() adds generated cases for every foreignRoots entry of the client.
+//   @@CONFIG@@            the client's config dir as the hook finds it (its configDirEnv, else configDirDefault), forward slashes
+//   @@GUARD_FILE@@        the client's first guardFiles entry (none for a client without guardFiles: the case is skipped)
+//   @@GUARD_SWITCH@@      the client's first guardSwitches entry (likewise), @@SETTINGS_FOLDER@@ its config dir's name
+// foreignRootCases() adds generated cases for every foreignRoots entry of the client, guardFileCases() for every
+// installed guard.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -89,6 +93,10 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
     '@@COMPUTER_NAME@@': os.hostname(),
     '@@FOREIGN_APPDATA@@': foreignAppData,
     '@@REPO_GITBASH@@': toGitBashPath(repoDir),
+    '@@CONFIG@@': configDirOf(client),
+    '@@GUARD_FILE@@': (client.guardFiles || [])[0],
+    '@@GUARD_SWITCH@@': (client.guardSwitches || [])[0],
+    '@@SETTINGS_FOLDER@@': foreignConfigValues(homeRelative(client.configDirDefault))['@@FOREIGN_CONFIG_LEAF@@'],
   };
   // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)
   const relativeToHome = path.relative(os.homedir(), tempDir);
@@ -137,6 +145,42 @@ export function foreignRootCases(treeDir) {
         add('Bash', `cat ${own}/x`, 0, { [name]: own, [client.configDirEnv]: own });
       }
     }
+  }
+  return cases;
+}
+
+// The config dir the hooks find for a client (paths.js configDir): its variable when set, else the first ~/ default.
+function configDirOf(client) {
+  const fromVariable = process.env[client.configDirEnv];
+  const relative = homeRelative(client.configDirDefault);
+  if (fromVariable) return toForwardSlashes(path.resolve(fromVariable));
+  return relative === undefined ? undefined : toForwardSlashes(path.join(os.homedir(), relative));
+}
+
+const GUARD_REFUSAL = 'is an installed guard';
+
+// Cases for every installed guard of the client in treeDir (<config dir>/hooks/ and each guardFiles entry; a folder
+// entry by a file in it): written, deleted and copied over is refused, read and copied from passes.
+export function guardFileCases(treeDir) {
+  const client = readClient(treeDir);
+  const configDir = configDirOf(client);
+  if (configDir === undefined) return [];
+  const names = ['hooks/cc/pre-bash.js', ...(client.guardFiles || []).map(name => (name.endsWith('/') ? `${name}x` : name))];
+  const backup = `/tmp/${client.tempName}/guard-backup`;
+  const cases = [];
+  const add = (tool, command, expect) => cases.push({ name: `${tool} ${command}`, tool, command, expect,
+    ...(expect === 2 ? { reason: GUARD_REFUSAL } : {}) });
+  for (const name of names) {
+    const guard = `${configDir}/${name}`;
+    add('Bash', `rm ${guard}`, 2);
+    add('Bash', `cp x ${guard}`, 2);
+    add('Bash', `mv ${guard} ${backup}`, 2);
+    add('Bash', `cat ${guard}`, 0);
+    add('Bash', `cp ${guard} ${backup}`, 0);
+    add('PowerShell', `Remove-Item '${guard}'`, 2);
+    add('PowerShell', `Copy-Item x '${guard}'`, 2);
+    add('PowerShell', `Get-Content '${guard}'`, 0);
+    add('PowerShell', `Copy-Item '${guard}' "$env:TEMP\\${client.tempName}\\guard-backup"`, 0);
   }
   return cases;
 }
