@@ -13,7 +13,9 @@ The source lives in `core/` (shared by every client) and `clients/<client>/` (wh
 | GitHub Copilot CLI (`copilot`) | `~/.copilot` (or `COPILOT_HOME`) | `%TEMP%\copilot` | `~/.copilot/skills` |
 | OpenAI Codex CLI (`codex`) | `~/.codex` (or `CODEX_HOME`) | `%TEMP%\codex` | `~/.agents/skills` (Codex's documented user skills folder; it also reads `CODEX_HOME/skills`, which this setup leaves empty) |
 
-The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it.
+When the variable sets the config dir, the installed rules, skills and agents name that folder instead of the default, and so does OpenCode's `external_directory` allow rule for its own config dir (`install.ps1` renders with `tools/render.mjs --config-dir <dir>`).
+
+The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it. Next to it, `clients.json` records each installed client's config dir, install roots, temp folder and owned paths; only the installer writes it, and every client's guards read it, so they refuse another client's folders wherever its variable put them (a missing or broken file leaves the built-in defaults).
 
 ## Install on a fresh PC
 

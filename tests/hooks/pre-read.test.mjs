@@ -174,4 +174,43 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /holds another agent client's folder \(.*\); search a folder below it/);
   });
+
+  // The installer's clients.json (AGENT_CLIENTS_FILE points the hook at a scratch copy): another client installed at a
+  // custom path, through a variable this process does not have, is refused; a missing or broken file changes nothing.
+  const CLIENTS_DIR = makeScratchTemp('pre-read-clients');
+  const OTHER_ID = ALL_CLIENTS.find(id => id !== target.id);
+  const CUSTOM_CONFIG = path.join(CLIENTS_DIR, 'custom', 'other-config');
+  const CUSTOM_OWN = path.join(CLIENTS_DIR, 'custom', 'own-config');
+  const clientsFile = (name, content) => {
+    const filePath = path.join(CLIENTS_DIR, name);
+    fs.writeFileSync(filePath, content);
+    return filePath;
+  };
+  function readWith(clientsFilePath, filePath) {
+    const input = { tool_name: 'Read', tool_input: { file_path: filePath }, cwd: REPO_DIR };
+    const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+      env: hookEnvironment(TEMP_ROOT, { AGENT_CLIENTS_FILE: clientsFilePath }) });
+    return { status: result.status, stderr: (result.stderr || '').trim() };
+  }
+
+  test('clients.json: another client\'s config dir at a custom path is refused; this client\'s own entry is not', () => {
+    const record = folder => ({ configDir: folder, roots: [], tempDir: path.join(CLIENTS_DIR, 'other-temp'), ownedPaths: [path.join(CLIENTS_DIR, 'owned.json')] });
+    const file = clientsFile('clients.json', JSON.stringify({ clients: { [OTHER_ID]: record(CUSTOM_CONFIG), [target.id]: record(CUSTOM_OWN) } }));
+    const refused = readWith(file, path.join(CUSTOM_CONFIG, 'settings.json'));
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, REFUSAL);
+    assert.equal(readWith(file, path.join(CLIENTS_DIR, 'owned.json')).status, 2, 'an owned path of the other client');
+    assert.equal(readWith(file, path.join(CLIENTS_DIR, 'other-temp', 'x')).status, 2, 'the other client\'s temp folder');
+    assert.equal(readWith(file, path.join(CUSTOM_OWN, 'settings.json')).status, 0, 'the own record is no foreign root');
+  });
+
+  test('clients.json: a missing, broken or odd file is ignored and the built-in foreign roots still apply', () => {
+    const files = [path.join(CLIENTS_DIR, 'missing.json'), clientsFile('broken.json', '{ not json'),
+      clientsFile('odd.json', JSON.stringify({ clients: { [OTHER_ID]: { configDir: 'relative/dir', roots: 'x', ownedPaths: [1, null] } } }))];
+    for (const file of files) {
+      const custom = readWith(file, path.join(CUSTOM_CONFIG, 'settings.json'));
+      assert.equal(custom.status, 0, `${file}: ${custom.stderr}`);
+      assert.equal(readWith(file, path.join(FOREIGN_CONFIG, 'settings.json')).status, 2, file);
+    }
+  });
 });

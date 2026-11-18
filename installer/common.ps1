@@ -43,6 +43,8 @@ $UnknownValue = 'unknown'
 # The real user config dirs: with AGENTS_INSTALL_TEST=1 no write may land in them.
 $RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.agents')
 $SelectionFolderName = 'OptimizeAgentsForPc'
+# Next to selection.json: every installed client's folders, which the guards of the others read (core/hooks/cc/foreign.js).
+$ClientsFileName = 'clients.json'
 
 if (-not ('OptimizeAgents.NativeMethod' -as [type])) {
     Add-Type -Namespace OptimizeAgents -Name NativeMethod -MemberDefinition @'
@@ -149,6 +151,14 @@ function Get-ClientConfigDir($Manifest) {
     return Resolve-ConfigDirSpec $Manifest['install']['configDir']
 }
 
+# The config dir when its environment variable sets it (the render's --config-dir), else ''.
+function Get-ConfigDirOverride($Manifest) {
+    $spec = $Manifest['install']['configDir']
+    $envName = if ($spec.Contains('env')) { $spec['env'] } else { '' }
+    if (-not $envName -or -not [Environment]::GetEnvironmentVariable($envName)) { return '' }
+    return Get-ClientConfigDir $Manifest
+}
+
 # The folders a client's tree is installed into: the config dir, plus any extra roots its manifest names.
 function Get-ClientRoot($Manifest, [string]$MainConfigDir) {
     $roots = [System.Collections.Generic.List[object]]::new()
@@ -163,6 +173,39 @@ function Get-ClientRoot($Manifest, [string]$MainConfigDir) {
 # %TEMP%\<tempName>, as the rendered trees name it (GetTempPath() would prefer TMP).
 function Get-ClientTempDir($Manifest) {
     return Join-Path $env:TEMP $Manifest['install']['tempName']
+}
+
+# %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, which only the installer writes.
+function Get-ClientsFilePath {
+    return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$ClientsFileName"
+}
+
+# A client.json ownedPaths entry (~/<path>, <temp>/<path>, $NAME[/<path>]) as an absolute path; '' for an unset variable.
+function Resolve-OwnedPath([string]$Entry) {
+    if ($Entry -match '^~/(.+)$') { return Get-FullPath (Join-Path $HOME $Matches[1]) }
+    if ($Entry -match '^<temp>/(.+)$') { return Get-FullPath (Join-Path $env:TEMP $Matches[1]) }
+    if ($Entry -match '^\$([A-Za-z_][A-Za-z0-9_]*)(?:/(.+))?$') {
+        $value = [Environment]::GetEnvironmentVariable($Matches[1])
+        if (-not $value) { return '' }
+        $folder = if ($Matches[2]) { Join-Path $value $Matches[2] } else { $value }
+        return Get-FullPath $folder
+    }
+    return ''
+}
+
+# One client's entry of clients.json: its config dir, the other roots its tree goes to, its temp folder and its
+# client.json ownedPaths, all as absolute paths.
+function Get-ClientFolder([string]$Client, $Manifest, [string]$MainConfigDir) {
+    $clientFile = Read-JsonFile (Join-Path $RepoDir "clients\$Client\files\hooks\cc\client.json")
+    $ownedEntries = @(if ($clientFile -and $clientFile.Contains('ownedPaths')) { $clientFile['ownedPaths'] })
+    $roots = [System.Collections.Generic.List[string]]::new()
+    foreach ($root in (Get-ClientRoot $Manifest $MainConfigDir)) { if ($root['prefix']) { $roots.Add($root['dir']) } }
+    return [ordered]@{
+        configDir  = $MainConfigDir
+        roots      = @($roots)
+        tempDir    = Get-ClientTempDir $Manifest
+        ownedPaths = @($ownedEntries | ForEach-Object { Resolve-OwnedPath $_ } | Where-Object { $_ })
+    }
 }
 
 # With AGENTS_INSTALL_TEST=1 (set by every test), a run whose home, app-data or temp folder, or any folder it writes,
@@ -229,10 +272,36 @@ function Expand-PhraseSlot([string]$Text, $Phrases, [string]$Where, [int]$Depth 
     return $builder.ToString()
 }
 
+# The phrases with the config-dir slots naming <ConfigDir>, as tools/render.mjs --config-dir sets them: ~/<path> and
+# $HOME/<path> below the home folder, else the absolute path with forward slashes; skills-dir too when it lies inside
+# the config dir.
+function Get-ConfigDirPhrase($Phrases, [string]$ConfigDir) {
+    $result = [ordered]@{}
+    foreach ($key in $Phrases.Keys) { $result[$key] = $Phrases[$key] }
+    $absolute = Get-FullPath $ConfigDir
+    $homeDir = Get-FullPath $HOME
+    if ($absolute.StartsWith("$homeDir\", [StringComparison]::OrdinalIgnoreCase)) {
+        $below = $absolute.Substring($homeDir.Length + 1).Replace('\', '/')
+        $tildeText = "~/$below"
+        $homeText = "`$HOME/$below"
+    }
+    else {
+        $tildeText = $absolute.Replace('\', '/')
+        $homeText = $tildeText
+    }
+    $oldHome = [string]$Phrases['config-dir-home']
+    $skillsDir = if ($Phrases.Contains('skills-dir')) { [string]$Phrases['skills-dir'] } else { '' }
+    if ($skillsDir.StartsWith("$oldHome/", [StringComparison]::Ordinal)) { $result['skills-dir'] = $homeText + $skillsDir.Substring($oldHome.Length) }
+    $result['config-dir'] = $tildeText
+    $result['config-dir-home'] = $homeText
+    return $result
+}
+
 # Renders a client's skills/fresh-pc-setup folder (core, then the client's own files) into <Destination>, byte for
-# byte as tools/render.mjs does; returns the rendered toolkit folder.
-function Expand-ToolkitTree([string]$Client, [string]$Destination) {
+# byte as tools/render.mjs does (with --config-dir <ConfigDir> when one is given); returns the rendered toolkit folder.
+function Expand-ToolkitTree([string]$Client, [string]$Destination, [string]$ConfigDir = '') {
     $phrases = Read-JsonFile (Join-Path $RepoDir "clients\$Client\phrases.json")
+    if ($ConfigDir) { $phrases = Get-ConfigDirPhrase -Phrases $phrases -ConfigDir $ConfigDir }
     $utf8 = [Text.UTF8Encoding]::new($false)
     foreach ($layer in @('core', "clients\$Client\files")) {
         $layerToolkit = Join-Path $RepoDir "$layer\$ToolkitFolder"

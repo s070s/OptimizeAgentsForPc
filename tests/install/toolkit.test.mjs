@@ -107,6 +107,25 @@ for (const client of CLIENTS) {
     assert.equal(result.status, 0, result.output);
     assert.deepEqual(fileHashes(path.join(destination, TOOLKIT)), fileHashes(renders[client]));
   });
+
+  // A config dir set by its variable, inside and outside the home folder: both renders name it the same way.
+  test(`toolkit ${client}: with a config dir, install.ps1's render of the toolkit equals tools/render.mjs --config-dir`, { skip: noPwsh }, () => {
+    const layout = newHome(scratchRoot, `expand-config-${client}`);
+    for (const configDir of [path.join(layout.home, 'agents', client), path.join(scratchRoot, `outside é ${client}`, client)]) {
+      const label = path.basename(path.dirname(configDir));
+      const nodeOutput = path.join(layout.home, `node-${label}`);
+      const env = scratchEnv(layout);
+      const nodeRender = spawnSync(process.execPath, [path.join(REPO_DIR, 'tools', 'render.mjs'), client, nodeOutput, '--config-dir', configDir], { encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS });
+      assert.equal(nodeRender.status, 0, `${nodeRender.stdout}${nodeRender.stderr}`);
+      const destination = path.join(layout.home, `expanded-${label}`);
+      const command = `$ErrorActionPreference = 'Stop'; $RepoDir = ${quotePwsh(REPO_DIR)}; `
+        + `. ${quotePwsh(path.join(REPO_DIR, 'installer', 'common.ps1'))}; `
+        + `Expand-ToolkitTree ${client} ${quotePwsh(destination)} ${quotePwsh(configDir)} | Out-Null`;
+      const result = runPwsh(['-Command', command], env);
+      assert.equal(result.status, 0, result.output);
+      assert.deepEqual(fileHashes(path.join(destination, TOOLKIT)), fileHashes(path.join(nodeOutput, TOOLKIT)));
+    }
+  });
 }
 
 // A pwsh script that loads setup.ps1's functions and settings (its top-level assignments up to the inventory read,

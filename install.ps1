@@ -63,6 +63,7 @@ $Issues = [System.Collections.Generic.List[string]]::new()
 $PrintedIssueCount = 0
 $ManualSteps = [System.Collections.Generic.List[string]]::new()
 $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
+$ClientsFilePath = Get-ClientsFilePath
 # %TEMP% may be an 8.3 short path (C:\Users\LONGSE~1\...): the staging path is spelled in full.
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\install-$Timestamp"
 # What the client steps read besides the shared state.
@@ -123,7 +124,10 @@ function Get-ClientTree([string]$Client) {
     }
     $outputDir = Join-Path $StagingDir "tree-$Client"
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = & node (Join-Path $RepoDir 'tools\render.mjs') $Client $outputDir 2>&1
+    # A config dir set by its variable is named in the rendered text instead of the default one.
+    $configDirOverride = Get-ConfigDirOverride $ClientManifest
+    $renderArgs = @($Client, $outputDir) + $(if ($configDirOverride) { @('--config-dir', $configDirOverride) } else { @() })
+    $output = & node (Join-Path $RepoDir 'tools\render.mjs') @renderArgs 2>&1
     if ($LASTEXITCODE -ne 0) {
         $Issues.Add("$Client`: render failed: $(($output | ForEach-Object { "$_" }) -join ' ')")
         return $null
@@ -146,6 +150,22 @@ function Save-Selection($PreviousSelection, [string[]]$Clients) {
     $document = [ordered]@{ chosen = @(@($Selection.chosen) + $keptNames | Select-Object -Unique); optional = @($Selection.optional); migrated = $migrated }
     Write-Output '--- selection.json'
     Install-GeneratedFile -Path $SelectionPath -Text (($document | ConvertTo-Json -Depth 5) + "`n") -Label $SelectionPath
+}
+
+# Writes clients.json: each installed client's folders (config dir, install roots, temp folder, owned paths), so every
+# client's guards know the others wherever they live; clients of earlier runs are kept, a broken file is started anew.
+function Save-ClientFolder([string[]]$Clients) {
+    $known = [ordered]@{}
+    try {
+        $previous = Read-JsonFile $ClientsFilePath
+        if ($previous -and $previous['clients'] -is [System.Collections.IDictionary]) { $known = $previous['clients'] }
+    }
+    catch { Write-Output "note: $ClientsFilePath could not be read ($($_.Exception.Message)); it is written anew" }
+    foreach ($client in $Clients) { Select-Client $client; $known[$client] = Get-ClientFolder $client $ClientManifest $ConfigDir }
+    $sorted = [ordered]@{}
+    foreach ($name in @($known.Keys | Sort-Object)) { $sorted[$name] = $known[$name] }
+    Write-Output '--- clients.json'
+    Install-GeneratedFile -Path $ClientsFilePath -Text (([ordered]@{ clients = $sorted } | ConvertTo-Json -Depth 5) + "`n") -Label $ClientsFilePath
 }
 
 # Prints each issue collected since the last call once, as an "issue:" line.
@@ -176,7 +196,7 @@ function Install-Client([string]$Client) {
 
 $requestedClients = @(Get-RequestedClient $Clients)
 if ($TreeDir -and $requestedClients.Count -ne 1) { throw '-TreeDir goes with exactly one client' }
-$writeRoots = @($SelectionPath)
+$writeRoots = @($SelectionPath, $ClientsFilePath)
 $tempDirs = @()
 foreach ($client in $requestedClients) {
     Select-Client $client
@@ -191,7 +211,9 @@ Write-Output "install $($requestedClients -join ', ')$(if ($DryRun) { ' (dry run
 try {
     # The toolkit files are rendered in PowerShell: Node may not be installed before the toolkit step.
     $toolkitDirs = [ordered]@{}
-    foreach ($client in $requestedClients) { $toolkitDirs[$client] = Expand-ToolkitTree $client (Join-Path $StagingDir "toolkit-$client") }
+    foreach ($client in $requestedClients) {
+        $toolkitDirs[$client] = Expand-ToolkitTree $client (Join-Path $StagingDir "toolkit-$client") (Get-ConfigDirOverride (Read-ClientManifest $client))
+    }
     $firstToolkit = $toolkitDirs[$requestedClients[0]]
     . (Join-Path $firstToolkit 'scripts\inventory.ps1')
     # Each client's shared.ps1: Claude's adds Invoke-ClaudeJson, the rest is the same.
@@ -215,6 +237,7 @@ try {
     $optionalToolCount = @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' -and $_['id'] -in $chosenOptional -and (Test-InstallableItem $_) }).Count
     Write-Output "--- selection: essentials + $optionalToolCount optional tools; chosen: $(Get-ListText $chosenNames)"
     Save-Selection -PreviousSelection $previousSelection -Clients $requestedClients
+    Save-ClientFolder -Clients $requestedClients
 
     if (-not $SkipToolkit) { Install-Toolkit -SetupScript (Join-Path $firstToolkit 'scripts\setup.ps1') -ToolIds $Selection.toolIds }
     Write-NewIssue

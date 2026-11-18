@@ -364,3 +364,69 @@ test('a "~" default config dir keeps a $ in HOME literally', { skip: noPwsh }, (
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /dir=C:\\Users\\a\$&b\\\.probe/);
 });
+
+test('install with XDG_CONFIG_HOME at a path with spaces and an é: OpenCode\'s rules and its external_directory allow rule name that folder', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'opencode-elsewhere');
+  const configHome = path.join(scratchRoot, 'Config Home é');
+  const configDir = path.join(configHome, 'opencode');
+  const result = runInstall(layout, ['-Clients', 'opencode', '-Set', 'Essentials'], { extraEnv: { XDG_CONFIG_HOME: configHome } });
+  assert.equal(result.status, 0, result.output);
+  const configSlashed = path.resolve(configDir).split(path.sep).join('/');
+  assert.ok(fs.readFileSync(path.join(configDir, 'AGENTS.md'), 'utf8').includes(`node ${configSlashed}/scripts/heavy.mjs`), 'AGENTS.md names the config dir');
+  const allows = readJson(path.join(configDir, 'opencode.json')).permissions
+    .filter(rule => rule.action === 'external_directory').map(rule => rule.resource);
+  assert.ok(allows.includes(`${configSlashed}/*`), JSON.stringify(allows));
+  assert.ok(!allows.includes('*/.config/opencode/*'), JSON.stringify(allows));
+});
+
+// clients.json next to selection.json: every installed client's folders, for the other clients' guards.
+const clientsFileOf = layout => path.join(path.dirname(layout.selection), 'clients.json');
+const slashed = folder => path.resolve(folder).split(path.sep).join('/');
+
+test('install writes clients.json with each client\'s folders, keeps the clients of earlier runs and rewrites a broken file', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'clients-file');
+  const customCodex = path.join(scratchRoot, 'clients-file-codex-home');
+  const first = runInstall(layout, ['-Clients', 'claude,codex', '-Set', 'Essentials'], { extraEnv: { CODEX_HOME: customCodex } });
+  assert.equal(first.status, 0, first.output);
+  const recorded = readJson(clientsFileOf(layout)).clients;
+  assert.deepEqual(Object.keys(recorded), ['claude', 'codex']);
+  assert.equal(recorded.codex.configDir, path.resolve(customCodex));
+  assert.deepEqual(recorded.codex.roots, [layout.agentsSkills]);
+  assert.equal(recorded.codex.tempDir, path.join(layout.temp, 'codex'));
+  assert.equal(recorded.claude.configDir, layout.claude);
+  assert.ok(recorded.claude.ownedPaths.includes(path.join(layout.home, '.claude.json')), JSON.stringify(recorded.claude));
+  assert.ok(recorded.claude.ownedPaths.includes(path.join(layout.home, 'AppData', 'Roaming', 'Claude')), JSON.stringify(recorded.claude));
+
+  const second = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials'], { extraEnv: { CODEX_HOME: customCodex } });
+  assert.equal(second.status, 0, second.output);
+  assert.deepEqual(readJson(clientsFileOf(layout)).clients, recorded, 'a later run keeps codex and changes nothing');
+
+  fs.writeFileSync(clientsFileOf(layout), '{ broken');
+  const third = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials']);
+  assert.equal(third.status, 0, third.output);
+  assert.match(third.output, /clients\.json could not be read/);
+  assert.deepEqual(Object.keys(readJson(clientsFileOf(layout)).clients), ['claude']);
+});
+
+test('a client installed at a custom path is refused by the other client\'s installed guards, and its text names that path', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'clients-guard');
+  const customCodex = path.join(scratchRoot, 'clients-guard-codex-home');
+  const install = runInstall(layout, ['-Clients', 'claude,codex', '-Set', 'Essentials'], { extraEnv: { CODEX_HOME: customCodex } });
+  assert.equal(install.status, 0, install.output);
+  assert.ok(fs.readFileSync(path.join(customCodex, 'AGENTS.md'), 'utf8').includes(`node ${slashed(customCodex)}/scripts/heavy.mjs`), 'the codex rules name its config dir');
+  // a Claude Code session does not share CODEX_HOME: only clients.json tells its guards where Codex lives
+  const env = scratchEnv(layout);
+  delete env.CODEX_HOME;
+  const runGuard = (hook, payload) => spawnSync(process.execPath, [path.join(layout.claude, 'hooks', 'cc', hook)],
+    { input: JSON.stringify({ cwd: layout.home, ...payload }), encoding: 'utf8', env, timeout: SCRIPT_TIMEOUT_MS });
+  const read = runGuard('pre-read.js', { tool_name: 'Read', tool_input: { file_path: path.join(customCodex, 'config.toml') } });
+  assert.equal(read.status, 2, read.stderr);
+  assert.match(read.stderr, /belongs to another agent client/);
+  const shell = runGuard('pre-bash.js', { tool_name: 'Bash', tool_input: { command: `cat "${slashed(customCodex)}/config.toml"` } });
+  assert.equal(shell.status, 2, shell.stderr);
+  const edit = runGuard('pre-edit-write.js', { tool_name: 'Write', tool_input: { file_path: clientsFileOf(layout), content: '{}' } });
+  assert.equal(edit.status, 2, `${edit.stderr} (clients.json is a guard file)`);
+  fs.renameSync(clientsFileOf(layout), `${clientsFileOf(layout)}.moved`);
+  const unknown = runGuard('pre-read.js', { tool_name: 'Read', tool_input: { file_path: path.join(customCodex, 'config.toml') } });
+  assert.equal(unknown.status, 0, `${unknown.stderr} (without clients.json only the built-in roots apply)`);
+});

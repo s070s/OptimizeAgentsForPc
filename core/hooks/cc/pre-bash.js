@@ -1500,6 +1500,8 @@ function splitCommands(tokens, dialect = 'posix') {
     if (previous) {
       previous.after = link;
       previous.afterOperators = operators;
+      // the guard check looks at what follows a ( ): (Get-Item x).Length reads a property of it
+      previous.next = item;
     }
     if (previous || operators.length > 0) item.before = link;
     item.beforeOperators = operators;
@@ -3308,7 +3310,137 @@ function guardUse(name, args, namedIndexes, dialect) {
     const harmless = index => index === script || (index === code && !WRITE_CODE.test(args[index]));
     return namedIndexes.every(harmless) ? 'read' : 'write';
   }
+  if (name === 'tar' || name === 'bsdtar') return tarUse(args, namedIndexes);
+  if (name === 'rsync') return rsyncUse(args, namedIndexes);
   return 'write';
+}
+
+// tar and rsync read what they copy: only their archive or destination is written (tar -c/-r/-u -f, rsync's last
+// path), and tar -x writes wherever it extracts (its -C folder or the working folder). tar's short flags that take a
+// value (the rest of the cluster or the next word), and its long ones written with a separate value.
+const TAR_VALUE_LETTERS = new Set(['f', 'C', 'T', 'X', 'b', 'H', 'K', 'N', 'g', 'L', 'V', 'F', 'I']);
+const TAR_LONG_VALUE_FLAGS = new Set(['--file', '--directory', '--files-from', '--exclude-from', '--exclude',
+  '--listed-incremental', '--transform', '--use-compress-program']);
+const TAR_MODES = { c: 'create', r: 'create', u: 'create', A: 'create', x: 'extract', t: 'list', d: 'list' };
+const TAR_LONG_MODES = { '--create': 'create', '--append': 'create', '--update': 'create', '--concatenate': 'create',
+  '--catenate': 'create', '--extract': 'extract', '--get': 'extract', '--list': 'list', '--diff': 'list',
+  '--compare': 'list' };
+// the tar flags whose value is only read: the lists of files to archive or leave out
+const TAR_READ_VALUE_FLAGS = new Set(['T', 'X', '--files-from', '--exclude-from', '--exclude']);
+
+function tarValueRole(flag) {
+  if (flag === 'f' || flag === '--file') return 'archive';
+  if (flag === 'C' || flag === '--directory') return 'directory';
+  return TAR_READ_VALUE_FLAGS.has(flag) ? 'read' : 'value';
+}
+
+// tar's mode (create, extract, list; null when none is given), whether it deletes what it archived, and each argument
+// index's role: 'archive' (-f), 'directory' (-C), 'read' (a file list), 'value' (another flag's value), 'flag' or
+// 'member' (a file to archive or extract).
+function tarRoles(args) {
+  const roles = new Map();
+  const pending = [];
+  let mode = null;
+  let removesFiles = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (pending.length > 0) {
+      roles.set(index, pending.shift());
+      continue;
+    }
+    // old style: tar czf a.tgz x takes every value from the next words
+    const oldStyle = index === 0 && /^[A-Za-z]+$/.test(arg);
+    if (arg.startsWith('--')) {
+      const [flag, value] = arg.split(/=(.*)/s);
+      mode = TAR_LONG_MODES[flag] || mode;
+      if (flag === '--remove-files') removesFiles = true;
+      roles.set(index, value === undefined ? 'flag' : tarValueRole(flag));
+      if (value === undefined && TAR_LONG_VALUE_FLAGS.has(flag)) pending.push(tarValueRole(flag));
+    } else if (oldStyle || (arg.startsWith('-') && arg.length > 1)) {
+      roles.set(index, 'flag');
+      const letters = oldStyle ? arg : arg.slice(1);
+      for (let position = 0; position < letters.length; position++) {
+        const letter = letters[position];
+        mode = TAR_MODES[letter] || mode;
+        if (!TAR_VALUE_LETTERS.has(letter)) continue;
+        // -fa.tgz and -Cdir take the rest of the cluster
+        if (!oldStyle && position + 1 < letters.length) {
+          roles.set(index, tarValueRole(letter));
+          break;
+        }
+        pending.push(tarValueRole(letter));
+      }
+    } else {
+      roles.set(index, 'member');
+    }
+  }
+  return { mode, roles, removesFiles };
+}
+
+// What tar does with the guards at these argument indexes: a create writes only its archive, an extract writes.
+function tarUse(args, namedIndexes) {
+  const { mode, roles, removesFiles } = tarRoles(args);
+  if (mode === null || mode === 'extract' || removesFiles) return 'write';
+  const reads = index => {
+    const role = roles.get(index);
+    if (role === 'archive') return mode === 'list';
+    return role === 'member' || role === 'read' || role === 'directory';
+  };
+  return namedIndexes.every(reads) ? 'read' : 'write';
+}
+
+// rsync's flags that take the next word as their value, and those whose value it only reads.
+const RSYNC_VALUE_FLAGS = new Set(['-e', '-f', '-T', '-B', '-M', '--rsh', '--filter', '--exclude', '--include',
+  '--exclude-from', '--include-from', '--files-from', '--log-file', '--backup-dir', '--temp-dir', '--partial-dir',
+  '--compare-dest', '--copy-dest', '--link-dest', '--password-file', '--out-format', '--chmod', '--rsync-path',
+  '--suffix', '--write-batch', '--only-write-batch', '--read-batch', '--remote-option']);
+const RSYNC_READ_VALUE_FLAGS = new Set(['-f', '--filter', '--exclude', '--include', '--exclude-from', '--include-from',
+  '--files-from', '--compare-dest', '--copy-dest', '--link-dest', '--password-file', '--read-batch', '--out-format',
+  '--chmod']);
+const RSYNC_SOURCE_REMOVERS = new Set(['--remove-source-files', '--remove-sent-files']);
+
+// What rsync does with the guards at these argument indexes: its sources are read, its destination (the last path)
+// and the files other flags name are written; --remove-source-files deletes the sources too.
+function rsyncUse(args, namedIndexes) {
+  const positionals = [];
+  const readIndexes = new Set();
+  let removesSources = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    const flag = arg.split('=')[0];
+    if (RSYNC_SOURCE_REMOVERS.has(flag)) removesSources = true;
+    if (RSYNC_VALUE_FLAGS.has(arg)) {
+      if (RSYNC_READ_VALUE_FLAGS.has(arg)) readIndexes.add(index + 1);
+      index++;
+    } else if (arg.startsWith('-')) {
+      if (arg.includes('=') && RSYNC_READ_VALUE_FLAGS.has(flag)) readIndexes.add(index);
+    } else {
+      positionals.push(index);
+    }
+  }
+  const destination = positionals.length >= 2 ? positionals[positionals.length - 1] : null;
+  const reads = index => readIndexes.has(index)
+    || (!removesSources && positionals.includes(index) && index !== destination);
+  return namedIndexes.every(reads) ? 'read' : 'write';
+}
+
+// sed's w and W commands and the s command's w flag write the file named after them (sed -n 'w x', s/a/b/w x).
+const SED_WRITE_COMMAND = /(?:^|[\s;{}!/\d$=])[wW]\s*[^\s;}/]/;
+
+// The sed script that writes an installed guard it names, else null.
+function sedWritingScript(args) {
+  return [...sedScriptIndexes(args)].map(index => args[index])
+    .find(script => script !== undefined && SED_WRITE_COMMAND.test(script) && foreign.guardRootIn(script)) || null;
+}
+
+// The words after a ( ) that only read a property of what it printed: (Get-Item x).Length, then the end or ; (not a
+// method call such as .Delete(), and not into a pipe).
+const MEMBER_READ = /^(?:\.[A-Za-z_]\w*)+$/;
+const MEMBER_READ_ENDS = new Set(['end', ';', '&&', '||', '\n']);
+
+function readsMember(next) {
+  return Boolean(next) && next.before === ')' && next.words.length === 1 && MEMBER_READ.test(next.words[0].value)
+    && next.redirectTargets.length === 0 && MEMBER_READ_ENDS.has(next.after);
 }
 
 function refuseGuard(text, how) {
@@ -3354,6 +3486,8 @@ function checkInstalledGuards(scope, command, context) {
   }
   const namedCode = codes.find(code => guardOf(code));
   if (namedCode && WRITE_CODE.test(namedCode)) refuseGuard(namedCode, `${name} runs code that writes it`);
+  const sedScript = name === 'sed' ? sedWritingScript(args) : null;
+  if (sedScript) refuseGuard(sedScript, 'its sed script writes it');
   // the chain's first word: Get-Content(Join-Path ... gives get-content
   const outerName = commandName(concatenation.chain.split(/[\s()]+/).find(Boolean) || '');
   const outerReads = GUARD_CONTENT_READERS.has(outerName) || DOTNET_READ_CALL.test(outerName);
@@ -3379,7 +3513,11 @@ function checkInstalledGuards(scope, command, context) {
   if (use !== 'names') return;
   if (PIPE_LINKS.has(command.after)) {
     context.guardNamesFed = true;
-  } else if (SUBSTITUTION_OPENERS.has(command.before) || GROUP_LINKS.has(command.after) || assignsOutput(words, start, context.dialect)) {
+  } else if (command.after === ')' && readsMember(command.next) && !SUBSTITUTION_OPENERS.has(command.before)
+    && !assignsOutput(words, start, context.dialect)) {
+    // (Get-Item <guard>).Length: a property of the item is read, its name is not handed on
+  } else if (SUBSTITUTION_OPENERS.has(command.before) || GROUP_LINKS.has(command.after) || command.after === 'mixed'
+    || assignsOutput(words, start, context.dialect)) {
     refuseGuard(shown, `the names ${name} prints are handed on`);
   }
 }
