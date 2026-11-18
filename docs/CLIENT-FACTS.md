@@ -64,6 +64,7 @@ Version: 2.0.29 (OpenCode Desktop's bundled `opencode-cli.exe`; plugin types `@o
 | 2.3 tools | `shell {command, workdir?, timeout?, background?}`; MCP tools `<server>_<tool>`; `subagent {agent, description, prompt}` returns the child session id | OPENCODE-FACTS.md:96 (docs, 2026-11-18) | doc |
 | 2.3 skills | a `.md` file directly in `skills/` is a skill; the config dir's copy beats `~/.claude/skills` and `~/.agents/skills` on an id clash; no switch stops those scans; a `skill` deny rule hides a skill | OPENCODE-FACTS.md:97 (docs, 2026-11-18) | doc |
 | Config file order | global `opencode.json(c)`, then the project's root-to-folder files, then `.opencode/` configs; which of `.json` and `.jsonc` wins in one folder is not documented | OPENCODE-FACTS.md:98 (docs, 2026-11-18) | doc |
+| 2.3 session lookup | `ctx.session.get({ sessionID })` gives a session's info with its optional `parentID` and `agent`; the guards use it for a session whose `session.created` they did not see | OPENCODE-FACTS.md:99 (types of `@opencode/plugin` 2.3.0 and `@opencode/client` 2.3.2, 2026-11-18) | doc; not probed on 2.3 |
 
 ### Gaps and workarounds (OpenCode 2)
 - Skills from `~/.claude/skills` and `~/.agents/skills` are also loaded and cannot be switched off: keep OpenCode's skill ids a superset so its own copy wins, or hide an id with a `skill` deny rule in `opencode.json` (as `SKILLS-INDEX*` is); `tests/isolation/static.test.mjs` checks both clients' skills; probe a 2.x opt-out (`.agents/project/DESIGN.md:33`; the docs name none, OPENCODE-FACTS.md:97).

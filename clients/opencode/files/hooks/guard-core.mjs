@@ -488,12 +488,12 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     return configuredDialect ? [configuredDialect] : BOTH_DIALECTS;
   }
 
-  // parentID: the session that started this one (a subagent's), from its session.created event. stopPromptSent: the
-  // stop guard sent its follow-up since the last user prompt; followUpText: that follow-up's text, until it comes back
-  // through the prompt hook.
+  // parentID: the session that started this one (a subagent's), from its session.created event or the session lookup;
+  // lineage: that lookup, once it started. stopPromptSent: the stop guard sent its follow-up since the last user
+  // prompt; followUpText: that follow-up's text, until it comes back through the prompt hook.
   function sessionState(sessionId) {
     if (!sessions.has(sessionId)) {
-      sessions.set(sessionId, { agent: null, parentID: null, startText: '', transcript: [], stopPromptSent: false, followUpText: null });
+      sessions.set(sessionId, { agent: null, parentID: null, lineage: null, startText: '', transcript: [], stopPromptSent: false, followUpText: null });
     }
     return sessions.get(sessionId);
   }
@@ -506,6 +506,33 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // A session the user talks to: not started by another session, and run by a user-facing agent.
   function isUserFacingSession(state) {
     return !state.parentID && isUserFacingAgent(state.agent);
+  }
+
+  // A session whose session.created the plugin never saw (it came before the plugin started, or after this call): its
+  // parent and agent come from OpenCode's session lookup (ctx.session.get, docs/OPENCODE-FACTS.md section 9), once per
+  // session, and so on up its chain of parents. A failed lookup is logged and the session counts as having no parent.
+  async function learnLineage(sessionId) {
+    let id = sessionId;
+    for (let depth = 0; depth <= MAX_PARENT_DEPTH && id; depth++) {
+      const state = sessionState(id);
+      if (!state.parentID) {
+        if (!state.lineage) state.lineage = lookUpSession(id, state);
+        await state.lineage;
+      }
+      id = state.parentID;
+    }
+  }
+
+  async function lookUpSession(sessionId, state) {
+    if (!ctx.session || typeof ctx.session.get !== 'function') return;
+    try {
+      const info = await ctx.session.get({ sessionID: sessionId });
+      if (!info || typeof info !== 'object') return;
+      if (!state.parentID && typeof info.parentID === 'string' && info.parentID !== '') state.parentID = info.parentID;
+      if (!state.agent) noteAgent(state, info.agent);
+    } catch (error) {
+      log(`session ${sessionId}: lookup failed: ${describeError(error)}`);
+    }
   }
 
   // The permission mode of a call: plan for the plan agent and for every session a plan session started (a subagent
@@ -543,6 +570,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       const state = sessionState(event.sessionID);
       noteAgent(state, event.agent);
       remember(state, { role: 'assistant', tool, input });
+      await learnLineage(event.sessionID);
       const mode = modeForSession(event.sessionID, event.agent);
       if (tool === SHELL_TOOL) {
         const payloads = shellDialects().map(dialect => ({
@@ -629,6 +657,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       }
       state.stopPromptSent = false;
       state.followUpText = null;
+      await learnLineage(event.sessionID);
       if (state.parentID || (state.agent && !isUserFacingAgent(state.agent))) return;
       const note = (await run('user-prompt-submit.js', [], { session_id: event.sessionID, cwd: directory, permission_mode: 'default' })).stdout.trim();
       if (note) event.metadata = { ...(event.metadata || {}), [NOTE_METADATA_KEY]: note };
@@ -643,7 +672,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     try {
       const state = sessionState(event.sessionID);
       noteAgent(state, event.agent);
-      if (!isUserFacingAgent(event.agent) || state.parentID) return;
+      if (!isUserFacingAgent(event.agent)) return;
+      await learnLineage(event.sessionID);
+      if (state.parentID) return;
       if (!state.startText) state.startText = (await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'startup' })).stdout.trim();
       if (state.startText) event.system.push({ type: 'text', text: state.startText });
       if (nodeMissing) event.system.push({ type: 'text', text: GUARDS_INACTIVE_NOTE });

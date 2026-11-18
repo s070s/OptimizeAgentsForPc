@@ -92,6 +92,9 @@ function eventChannel() {
 function fakeContext(directory = projectDir) {
   const hooks = {};
   const synthetic = [];
+  // ctx.session.get: the session infos a test sets (parentID, agent) and the ids looked up
+  const sessionInfos = new Map();
+  const lookups = [];
   const events = eventChannel();
   const domain = name => ({
     hook: async (hookName, callback) => {
@@ -102,12 +105,18 @@ function fakeContext(directory = projectDir) {
   return {
     hooks,
     synthetic,
+    sessionInfos,
+    lookups,
     events,
     location: { directory, project: { id: 'p', directory } },
     tool: domain('tool'),
     permission: domain('permission'),
     shell: domain('shell'),
-    session: { ...domain('session'), synthetic: async input => { synthetic.push(input); return { id: 'msg_synthetic', ...input }; } },
+    session: {
+      ...domain('session'),
+      synthetic: async input => { synthetic.push(input); return { id: 'msg_synthetic', ...input }; },
+      get: async ({ sessionID }) => { lookups.push(sessionID); return { id: sessionID, ...(sessionInfos.get(sessionID) || {}) }; },
+    },
     event: { subscribe: options => events.subscribe(options) },
   };
 }
@@ -620,6 +629,26 @@ test('a session started from a plan session is read-only: plan refusals for ask-
   await startTurn(guards, 'build-parent', 'build');
   await createChildSession(guards, 'build-child', 'build-parent');
   await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'build-child', agent: 'general' });
+});
+
+// A child session whose session.created the plugin never saw (a call before that event, or a child of a session started
+// before the plugin) ran outside plan mode.
+test('a session whose start the plugin did not see gets its parent from the session lookup, once, and stays in plan mode', async () => {
+  const guards = await newGuards();
+  guards.ctx.sessionInfos.set('early-plan', { agent: 'plan' });
+  guards.ctx.sessionInfos.set('early-child', { parentID: 'early-plan', agent: 'general' });
+  guards.ctx.sessionInfos.set('early-grandchild', { parentID: 'early-child' });
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'git push origin main' }, { sessionID: 'early-child', agent: 'general' }), /plan mode is read-only: .*git push/);
+  await assert.rejects(beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'early-grandchild', agent: 'explore' }), /plan mode is read-only/);
+  await beforeCall(guards, 'read', { path: 'readme.md' }, { sessionID: 'early-child', agent: 'general' });
+  const prompt = { sessionID: 'early-grandchild', messageID: 'm', prompt: { text: 'do it', files: [] }, delivery: 'steer' };
+  await guards.hooks['session.prompt'](prompt);
+  assert.equal(prompt.metadata, undefined, 'a subagent\'s prompt gets no prompt note');
+  assert.deepEqual([...guards.ctx.lookups].sort(), ['early-child', 'early-grandchild', 'early-plan'], 'one lookup per session');
+  // a session without a parent is looked up once too, and edits
+  await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'early-build', agent: 'build' });
+  await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'early-build', agent: 'build' });
+  assert.equal(guards.ctx.lookups.filter(id => id === 'early-build').length, 1);
 });
 
 // Every finished execution ran the full stop check again, so turns a background subagent's result started sent the
