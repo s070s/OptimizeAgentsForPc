@@ -7,7 +7,8 @@
 //                shell id) types are turned into text first, and keys that edit the line, a line left without Enter
 //                and a call that starts an interpreter bare (python, node, pwsh) are refused, since what is
 //                later typed into it cannot be checked as PowerShell. Edits go to pre-edit-write.js (one payload per
-//                file; an Edit may carry a whole patch text, and a patch that deletes a file is refused as rm is);
+//                file; an Edit may carry a whole patch text, read by hooks/cc/patch.js, and a patch that deletes a file
+//                is refused as rm is; an edit that names no file and a shell call with input but no command are refused);
 //                reads, searches and every other tool (MCP tools included) but ask_user and report_intent go to
 //                pre-read.js. A refusal (exit 2 +
 //                stderr, or a deny decision) becomes stdout {"permissionDecision":"deny","permissionDecisionReason":...} with exit 0:
@@ -43,6 +44,16 @@ export const CONFIG_DIR = path.dirname(HOOKS_DIR);
 // The rendered global rules (core/rules/global.md through the manifest's targets).
 const GLOBAL_RULES_FILE = 'optimize-agents.instructions.md';
 const OWN_CONFIG_DIR_ENV = 'COPILOT_HOME';
+
+// The patch parser every client shares, loaded here, not imported, so a missing or broken file makes every pre-tool
+// call a deny (handleEvent throws, main refuses) instead of a crash before any answer.
+let patch = null;
+let loadError = null;
+try {
+  patch = require('./cc/patch.js');
+} catch (error) {
+  loadError = error;
+}
 
 let client = null;
 let paths = null;
@@ -108,7 +119,11 @@ const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob']
 // Copilot's tools that take only question or intent text and touch no file; every other tool that is no shell or edit
 // tool (MCP tools, a tool Copilot adds later) goes to pre-read.js with its input.
 const PASS_TOOLS = new Set(['ask_user', 'report_intent', 'task', 'update_todo', 'store_memory']);
-const PATCH_START = '*** Begin Patch';
+export const UNREADABLE_EDIT = 'hook copilot-adapter: this edit names no file path the guard can read (no path, and no '
+  + '"*** Add/Update/Delete File:" line in a patch), so it was not run. Use: name the file in path, or write the patch with '
+  + 'one such header line per file';
+export const UNREADABLE_SHELL = 'hook copilot-adapter: this shell call has no command text the guard can read (command), '
+  + 'so it was not run. Use: put the whole command in command';
 // session-start.js knows Claude's sources; Copilot names a new session "new"
 const SOURCE_NAMES = { new: 'startup' };
 
@@ -133,7 +148,7 @@ const firstText = (...values) => values.find(isText);
 export function normalizePayload(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
   let toolInput = input.tool_input ?? input.toolArgs;
-  if (typeof toolInput === 'string' && !toolInput.startsWith(PATCH_START)) {
+  if (typeof toolInput === 'string' && !toolInput.startsWith(patch.PATCH_START)) {
     try { toolInput = JSON.parse(toolInput); } catch { /* a patch text or other plain text stays as it is */ }
   }
   return {
@@ -148,54 +163,17 @@ export function normalizePayload(raw) {
   };
 }
 
-// File paths and the added and removed lines of a patch text ("*** Update File: path", "*** Move to: path",
-// "+added", "-removed").
-export function parsePatch(patchText) {
-  const files = [];
-  let current = null;
-  for (const line of String(patchText || '').split(/\r?\n/)) {
-    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line);
-    if (header) {
-      current = { action: header[1], filePath: header[2].trim(), moveTo: null, added: [], removed: [] };
-      files.push(current);
-      continue;
-    }
-    const move = /^\*\*\* Move to: (.+)$/.exec(line);
-    if (move && current) {
-      current.moveTo = move[1].trim();
-      continue;
-    }
-    if (!current || line.startsWith('***') || line.startsWith('@@')) continue;
-    if (line.startsWith('+')) current.added.push(line.slice(1));
-    else if (line.startsWith('-')) current.removed.push(line.slice(1));
-  }
-  return files;
-}
-
 function resolveFrom(directory, filePath) {
   if (!isText(filePath)) return filePath;
   return path.resolve(directory, filePath);
 }
 
-function patchTextOf(toolInput) {
-  if (typeof toolInput === 'string') return toolInput;
-  if (!toolInput || typeof toolInput !== 'object') return null;
-  return [toolInput.input, toolInput.patch, toolInput.patchText, toolInput.command].find(value => isText(value) && value.includes('*** '))
-    ?? null;
-}
-
 // Claude-hook payloads (tool_name, tool_input) for one Copilot edit-type call; one per file (a patch that moves a file
-// also yields one for the target). Deleted files: includeDeleted = false leaves them out (nothing to lint after).
-export function editPayloads(toolInput, directory, { includeDeleted = true } = {}) {
-  const patchText = patchTextOf(toolInput);
-  if (patchText !== null) {
-    return parsePatch(patchText)
-      .filter(file => includeDeleted || file.action !== 'Delete')
-      .flatMap(file => [file.filePath, file.moveTo].filter(Boolean).map(target => ({
-        tool_name: 'Edit',
-        tool_input: { file_path: resolveFrom(directory, target), old_string: file.removed.join('\n'), new_string: file.added.join('\n') },
-      })));
-  }
+// also yields one for the target; hooks/cc/patch.js reads the patch). Deleted files: includeDeleted = false leaves them
+// out (nothing to lint after).
+export function editPayloads(toolInput, directory, options = {}) {
+  const patchText = patch.patchTextOf(toolInput);
+  if (patchText !== null) return patch.editPayloads(patchText, directory, options);
   if (!toolInput || typeof toolInput !== 'object') return [];
   const filePath = firstText(toolInput.path, toolInput.file_path, toolInput.filePath);
   if (!filePath) return [];
@@ -230,6 +208,10 @@ function shellCommandOf(toolInput) {
 }
 
 const hasValue = value => value !== undefined && value !== null && value !== '';
+
+// True when a tool input carries anything (a non-empty text, or an object with a field).
+const hasInput = toolInput => (typeof toolInput === 'string' ? toolInput.trim() !== ''
+  : Boolean(toolInput) && typeof toolInput === 'object' && Object.keys(toolInput).length > 0);
 
 // True for a call that types keys into a running shell: a write_* shell tool, or any tool whose input names a shell id
 // and carries text for it.
@@ -410,9 +392,9 @@ function guardVerdict(scriptName, payload, cwd) {
 
 // A patch that deletes a file: the shell's rm and Remove-Item need the user's confirmation, so this does too.
 function patchDeletion(toolInput, directory) {
-  const patchText = patchTextOf(toolInput);
+  const patchText = patch.patchTextOf(toolInput);
   if (patchText === null) return null;
-  const deleted = parsePatch(patchText).find(file => file.action === 'Delete');
+  const deleted = patch.parsePatch(patchText).find(file => file.action === 'Delete');
   if (!deleted) return null;
   return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation. ${ASK_HINT}.`;
 }
@@ -424,7 +406,9 @@ function preShell(payload, base) {
     if (keyRefusal) return deny(keyRefusal);
   }
   const command = shellTextOf(payload.tool_name, payload.tool_input);
-  if (command.trim() === '') return null;
+  // a shell call whose input holds something but no command text: what it runs is unknown (a key the adapter does not
+  // read); a keystroke call with no keys only reads the shell's output
+  if (command.trim() === '') return !keystrokes && hasInput(payload.tool_input) ? deny(UNREADABLE_SHELL) : null;
   // mode "async" keeps the shell running after the call returns: pre-bash judges it as a background run
   const toolInput = payload.tool_input;
   const runsAsync = Boolean(toolInput) && typeof toolInput === 'object' && toolInput.mode === 'async';
@@ -451,7 +435,9 @@ function preTool(payload) {
   const kind = toolKind(payload.tool_name);
   const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: DEFAULT_MODE };
   if (kind === 'edit') {
-    for (const edit of editPayloads(payload.tool_input, payload.cwd)) {
+    const edits = editPayloads(payload.tool_input, payload.cwd);
+    if (edits.length === 0) return deny(UNREADABLE_EDIT);
+    for (const edit of edits) {
       const refusal = guardVerdict('pre-edit-write.js', { ...base, ...edit }, payload.cwd);
       if (refusal) return deny(refusal);
     }
@@ -654,6 +640,7 @@ const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': 
 export function handleEvent(eventName, rawPayload, startedAt = Date.now()) {
   const handler = HANDLERS[eventName];
   if (!handler) throw new Error(`unknown event ${eventName}; known: ${Object.keys(HANDLERS).join(', ')}`);
+  if (loadError) throw loadError;
   eventDeadline = startedAt + EVENT_TIMEOUT_SEC[eventName] * 1000 - DEADLINE_MARGIN_MS;
   return handler(normalizePayload(rawPayload));
 }
