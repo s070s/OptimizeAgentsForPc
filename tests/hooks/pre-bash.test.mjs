@@ -7,9 +7,9 @@
 // decision (plan mode), "silent" = allowed with no output.
 // Optional: reason = text the block message (or the confirmation reason) must contain, so the case proves which rule
 // fired; cwd = the directory the hook is started in (placeholders allowed), mode = the permission mode.
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,11 +22,28 @@ const HOOK_TIMEOUT_MS = 10000;
 // the hooks' TEMP: a scratch folder, so no hook log reaches the real %TEMP%\<client>
 const TEMP_ROOT = makeScratchTemp('pre-bash-temp');
 
-// The helpers that run one rendered client's pre-bash hook and check what it did.
-function createHarness(target) {
+// The hook's stdout, stderr and exit status, as spawnSync gives them (status null when the timeout killed it).
+function spawnHook(hook, input, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hook], { env, timeout: HOOK_TIMEOUT_MS });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on('data', chunk => stdout.push(chunk));
+    child.stderr.on('data', chunk => stderr.push(chunk));
+    child.on('error', reject);
+    child.on('close', (status, signal) => resolve({ status: signal ? null : status, stdout: Buffer.concat(stdout).toString('utf8'),
+      stderr: Buffer.concat(stderr).toString('utf8') }));
+    child.stdin.on('error', () => {}); // a hook that exits before reading all of its input
+    child.stdin.end(input);
+  });
+}
+
+// The helpers that run one rendered client's pre-bash hook and check what it did. tempRoot = the hooks' TEMP; each
+// harness reads only its own hooks.log, so harnesses with their own tempRoot can run hooks at the same time.
+function createHarness(target, tempRoot = TEMP_ROOT) {
   const TREE_DIR = target.treeDir;
   const HOOK = path.join(TREE_DIR, 'hooks', 'cc', 'pre-bash.js');
-  const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR, TEMP_ROOT);
+  const PLACEHOLDERS = placeholderValues(TREE_DIR, REPO_DIR, tempRoot);
   const TEMP_NAME = PLACEHOLDERS['@@TEMP_NAME@@'];
 
   // The command with its @@NAME@@ placeholders filled in; null when one has no value on this machine.
@@ -34,23 +51,37 @@ function createHarness(target) {
     return fillPlaceholders(command, PLACEHOLDERS);
   }
 
-  function runHook(command, options = {}) {
-    const input = {
+  function hookInput(command, options) {
+    return JSON.stringify({
       tool_name: options.tool || 'Bash',
       tool_input: options.background ? { command, run_in_background: true } : { command },
       cwd: options.cwd || DEFAULT_CWD,
       permission_mode: options.mode || 'default',
-    };
-    const logSizeBefore = hookLogSize();
-    const result = spawnSync(process.execPath, [options.hook || HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: hookEnvironment(TEMP_ROOT, options.env) });
-    // a crash is logged as "<hook>: error: ..." and, for a guard that fails open, exits 0: no case may pass through one
+    });
+  }
+
+  // a crash is logged as "<hook>: error: ..." and, for a guard that fails open, exits 0: no case may pass through one
+  function checkResultOfRun(result, logSizeBefore) {
     const errorLines = hookLogAppendedSince(logSizeBefore).split('\n').filter(line => /: error: /.test(line));
     assert.deepEqual(errorLines, [], 'the hook logged an internal error');
     return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
   }
 
-  const LOG_FILE = path.join(TEMP_ROOT, TEMP_NAME, 'hooks.log');
+  function runHook(command, options = {}) {
+    const logSizeBefore = hookLogSize();
+    const result = spawnSync(process.execPath, [options.hook || HOOK], { input: hookInput(command, options), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+      env: hookEnvironment(tempRoot, options.env) });
+    return checkResultOfRun(result, logSizeBefore);
+  }
+
+  // runHook without blocking the test process, so other harnesses' cases run meanwhile.
+  async function runHookAsync(command, options = {}) {
+    const logSizeBefore = hookLogSize();
+    const result = await spawnHook(options.hook || HOOK, hookInput(command, options), hookEnvironment(tempRoot, options.env));
+    return checkResultOfRun(result, logSizeBefore);
+  }
+
+  const LOG_FILE = path.join(tempRoot, TEMP_NAME, 'hooks.log');
 
   function hookLogSize() {
     try {
@@ -96,7 +127,30 @@ function createHarness(target) {
     }
   }
 
-  return { HOOK, TEMP_NAME, resolveCommand, runHook, checkResult };
+  return { HOOK, TEMP_NAME, resolveCommand, runHook, runHookAsync, checkResult };
+}
+
+// The case tests run this many hooks at once, each harness with its own scratch TEMP (so its hooks.log check sees
+// only its own case); every case is still its own test, checked and reported by name.
+const CASE_CONCURRENCY = os.availableParallelism();
+
+// CASE_CONCURRENCY harnesses for one client; withHarness lends one to a case while it runs.
+function createHarnessPool(target) {
+  const free = Array.from({ length: CASE_CONCURRENCY }, (_, index) => {
+    const tempRoot = makeScratchTemp(`pre-bash-temp-${target.id}-${index}`);
+    // the client's temp folder exists from the start in every harness, as it does once the first hook has logged
+    fs.mkdirSync(path.join(tempRoot, target.tempName), { recursive: true });
+    return createHarness(target, tempRoot);
+  });
+  return async function withHarness(body) {
+    const harness = free.pop();
+    assert.ok(harness, `more than ${CASE_CONCURRENCY} cases ran at once`);
+    try {
+      return await body(harness);
+    } finally {
+      free.push(harness);
+    }
+  };
 }
 
 describeEachClient(BASH_CLIENTS, target => {
@@ -142,25 +196,30 @@ describeEachClient(BASH_CLIENTS, target => {
       `${command.length} bytes take ${ratio.toFixed(1)} times a one-word command (median ${median(longTimes).toFixed(0)} ms against ${median(baselineTimes).toFixed(0)} ms)`);
   }
 
-  // Every foreignRoots entry of this client, generated from its client.json (tests/core/pre-bash-cases.mjs).
-  for (const testCase of foreignRootCases(TREE_DIR)) {
-    test(`foreign root: ${testCase.name} -> ${testCase.expect}`, () => {
-      checkResult(runHook(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
-    });
-  }
+  const withHarness = createHarnessPool(target);
+  describe('cases', { concurrency: CASE_CONCURRENCY }, () => {
+    // Every foreignRoots entry of this client, generated from its client.json (tests/core/pre-bash-cases.mjs).
+    for (const testCase of foreignRootCases(TREE_DIR)) {
+      test(`foreign root: ${testCase.name} -> ${testCase.expect}`, () => withHarness(async harness => {
+        harness.checkResult(await harness.runHookAsync(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+      }));
+    }
 
-  for (const testCase of CASES) {
-    const command = resolveCommand(testCase.command);
-    const cwd = testCase.cwd === undefined ? undefined : resolveCommand(testCase.cwd);
-    const mode = testCase.mode ? ` [${testCase.mode}]` : '';
-    const background = testCase.background ? ' [background]' : '';
-    const where = testCase.cwd ? ` (in ${testCase.cwd})` : '';
-    const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode}${background}${where} -> ${testCase.expect}`;
-    const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
-    test(name, { skip }, () => {
-      checkResult(runHook(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
-    });
-  }
+    for (const testCase of CASES) {
+      const mode = testCase.mode ? ` [${testCase.mode}]` : '';
+      const background = testCase.background ? ' [background]' : '';
+      const where = testCase.cwd ? ` (in ${testCase.cwd})` : '';
+      const name = `${testCase.tool} ${JSON.stringify(testCase.command)}${mode}${background}${where} -> ${testCase.expect}`;
+      const unresolved = resolveCommand(testCase.command) === null || (testCase.cwd !== undefined && resolveCommand(testCase.cwd) === null);
+      const skip = unresolved ? 'a placeholder has no value on this machine' : false;
+      test(name, { skip }, () => withHarness(async harness => {
+        // the placeholders of the harness's own TEMP, the folder its hook runs with
+        const command = harness.resolveCommand(testCase.command);
+        const cwd = testCase.cwd === undefined ? undefined : harness.resolveCommand(testCase.cwd);
+        harness.checkResult(await harness.runHookAsync(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
+      }));
+    }
+  });
 
   // Shell writes outside the temp folder: allowed into an existing work folder outside every git work tree, refused
   // inside a repo, into a folder that does not exist, or into this client's own config dir.
