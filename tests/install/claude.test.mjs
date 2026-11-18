@@ -191,6 +191,18 @@ test('install claude runs from a tree without plugins.json', { skip: noPwsh }, (
   assert.match(result.output, /summary \(claude\): /);
 });
 
+test('install claude keeps a date-like text of the PC\'s settings.json byte for byte', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'date-text');
+  // two offsets, so at least one differs from the time zone of the PC that runs the test
+  const dates = { lastSeen: '2026-11-17T10:00:00.123456+05:00', lastSeenWest: '2026-11-17T10:00:00.123456-07:00' };
+  writeJson(path.join(layout.claude, 'settings.json'), { ...dates, env: { OWN: 'x' } });
+  const result = installClaude(layout, ['-TreeDir', newMinimalTree('date-tree')]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /merged: settings\.json/);
+  const text = fs.readFileSync(path.join(layout.claude, 'settings.json'), 'utf8');
+  for (const [key, value] of Object.entries(dates)) assert.ok(text.includes(`"${key}": "${value}"`), `${key} changed: ${text}`);
+});
+
 test('install claude asks only for the secret env values this PC has not set, and never prints a value', { skip: noPwsh }, () => {
   const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
   const setKey = `OCP_TEST_SET_${suffix}`;

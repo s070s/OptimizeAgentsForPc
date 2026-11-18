@@ -178,6 +178,34 @@ test('install codex keeps the PC\'s handlers in this repo\'s hook group and the 
   assert.match(result.output, /unchanged: AGENTS\.md/);
 });
 
+test('install codex keeps each line end of the PC\'s own text in AGENTS.md and config.toml when the file mixes them', { skip: noPwsh }, () => {
+  const layout = newCodexHome('mixed-line-ends');
+  assert.equal(installCodex(layout).status, 0);
+  const instructionsPath = path.join(layout.codex, 'AGENTS.md');
+  const configPath = path.join(layout.codex, 'config.toml');
+  // the installed block has LF line ends; the PC's own text below it has CRLF ones
+  const instructions = `${readText(instructionsPath)}\r\n# Mine\r\nkept as it is\r\n`;
+  const config = `${readText(configPath)}\r\n[profiles.mine]\r\nmodel = "x"\r\n`;
+  fs.writeFileSync(instructionsPath, instructions);
+  fs.writeFileSync(configPath, config);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(readText(instructionsPath), instructions);
+  assert.equal(readText(configPath), config);
+  assert.match(result.output, /unchanged: AGENTS\.md/);
+});
+
+test('install codex keeps the PC\'s inline agents table and leaves the repo\'s agent tables out', { skip: noPwsh }, () => {
+  const layout = newCodexHome('inline-agents');
+  fs.mkdirSync(layout.codex, { recursive: true });
+  fs.writeFileSync(path.join(layout.codex, 'config.toml'), 'agents = { max_threads = 4 }\n');
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const config = parseToml(readText(path.join(layout.codex, 'config.toml'))).data;
+  assert.deepEqual({ ...config.agents }, { max_threads: 4n });
+  assert.ok('playwright' in config.mcp_servers, 'the other block tables are written');
+});
+
 test('install codex -DryRun writes nothing in a fresh home or over an existing set-up', { skip: noPwsh }, () => {
   const fresh = newCodexHome('dry-fresh');
   const result = installCodex(fresh, ['-DryRun']);

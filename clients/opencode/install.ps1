@@ -71,13 +71,16 @@ function Merge-ClientConfig {
 }
 
 # env.json is not copied with the tree (manifest mergedFiles): sync.ps1 may have put <CFG>, <HOME> tokens in its
-# values, so this is its only writer, with this PC's paths; unchanged text is left alone (no backup).
+# values, so this is its only writer, with this PC's paths. It is merged: the PC's own keys and the secret values
+# sync.ps1 keeps out of the repo stay, the repo wins per key it sets; unchanged content is left alone (no backup).
 function Install-EnvConfig {
     $incomingPath = Join-Path $ClientTree 'env.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { return }
-    $incoming = Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 5
-    $expanded = ConvertFrom-PortableNode $incoming
-    Install-GeneratedFile -Path (Join-Path $ConfigDir 'env.json') -Text (($expanded | ConvertTo-Json -Depth 5) + "`n") -Label 'env.json'
+    $expanded = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
+    $targetPath = Join-Path $ConfigDir 'env.json'
+    $live = Read-LiveJson $targetPath 'env.json'
+    if (-not $live) { return }
+    Save-MergedJson -Path $targetPath -Live $live -Merged (Merge-Dictionary $live.document $expanded) -Label 'env.json'
 }
 
 function Complete-ClientInstall {
@@ -273,17 +276,27 @@ function Get-McpServerMap($Mcp) {
     return $servers
 }
 
-# The repo's server definitions replace this PC's; its own servers stay, and so does its disabled choice for a server it
-# already has. An inventory server left out of this PC's choice goes, even if an earlier run added it.
+# One server: the repo wins per key it sets (type, command, url); the PC's other keys stay, and so do its environment
+# and headers entries (they hold its tokens, which sync.ps1 keeps out of the repo) and its disabled choice.
+function Merge-McpServer($Existing, $Incoming) {
+    $merged = Merge-Dictionary $Existing $Incoming
+    if ($Existing -isnot [System.Collections.IDictionary]) { return $merged }
+    foreach ($mapName in @('environment', 'headers')) {
+        if ($Existing[$mapName] -isnot [System.Collections.IDictionary] -or $Incoming[$mapName] -isnot [System.Collections.IDictionary]) { continue }
+        $merged[$mapName] = Merge-Dictionary $Existing[$mapName] $Incoming[$mapName]
+    }
+    if ($Existing.Contains('disabled')) { $merged['disabled'] = $Existing['disabled'] }
+    return $merged
+}
+
+# The repo's server definitions are merged into this PC's (Merge-McpServer); its own servers stay. An inventory server
+# left out of this PC's choice goes, even if an earlier run added it.
 function Merge-McpConfig($Existing, $Incoming) {
     $existingServers = Get-McpServerMap $Existing
     $incomingServers = if ($Incoming -is [System.Collections.IDictionary] -and $Incoming.Contains('servers')) { $Incoming['servers'] } else { [ordered]@{} }
     $servers = Merge-Dictionary $existingServers ([ordered]@{})
     foreach ($name in @($incomingServers.Keys)) {
-        $entry = Merge-Dictionary $incomingServers[$name] ([ordered]@{})
-        $existingEntry = if ($servers.Contains($name)) { $servers[$name] } else { $null }
-        if ($existingEntry -is [System.Collections.IDictionary] -and $existingEntry.Contains('disabled')) { $entry['disabled'] = $existingEntry['disabled'] }
-        $servers[$name] = $entry
+        $servers[$name] = Merge-McpServer $(if ($servers.Contains($name)) { $servers[$name] }) $incomingServers[$name]
     }
     $inventoryServerIds = @($(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) | ForEach-Object { $_['id'] })
     foreach ($name in @($servers.Keys)) {
@@ -347,8 +360,20 @@ function ConvertFrom-V1Config($Config) {
     return $Config
 }
 
-# Existing keys stay; the repo wins per key it defines; permissions, mcp, agents and instructions merge as the functions
-# say ($InstalledRules: the rule record, $null without one).
+# Objects merge key by key, at every depth (the PC's own experimental flags stay); the repo wins every other value it
+# defines, lists included. The comma keeps a list a list.
+function Merge-NestedValue($Existing, $Incoming) {
+    if ($Incoming -isnot [System.Collections.IDictionary]) { return , $Incoming }
+    # an Existing that is no object counts as empty
+    $merged = Merge-Dictionary $Existing ([ordered]@{})
+    foreach ($key in @($Incoming.Keys)) {
+        $merged[$key] = Merge-NestedValue $(if ($merged.Contains($key)) { $merged[$key] }) $Incoming[$key]
+    }
+    return $merged
+}
+
+# Existing keys stay; the repo wins per key it defines, inside objects too (Merge-NestedValue); permissions, mcp, agents
+# and instructions merge as the functions say ($InstalledRules: the rule record, $null without one).
 function Merge-OpenCodeConfig($Existing, $Incoming, $InstalledRules) {
     $merged = ConvertFrom-V1Config (Merge-Dictionary $Existing ([ordered]@{}))
     foreach ($key in @($Incoming.Keys)) {
@@ -358,7 +383,7 @@ function Merge-OpenCodeConfig($Existing, $Incoming, $InstalledRules) {
             'mcp' { $merged[$key] = Merge-McpConfig $existingValue $Incoming[$key] }
             'agents' { $merged[$key] = Merge-AgentSetting $existingValue $Incoming[$key] }
             'instructions' { $merged[$key] = Merge-UniqueList $existingValue $Incoming[$key] }
-            default { $merged[$key] = $Incoming[$key] }
+            default { $merged[$key] = Merge-NestedValue $existingValue $Incoming[$key] }
         }
     }
     if ($merged.Contains('permissions') -and -not $Incoming.Contains('permissions')) { $merged['permissions'] = Merge-PermissionRule -Existing $merged['permissions'] -Incoming @() -Installed $InstalledRules }
@@ -391,7 +416,7 @@ function Install-OpenCodeConfig {
     Write-Output '--- opencode.json'
     $incomingPath = Join-Path $ClientTree 'opencode.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: opencode.json'; return }
-    $incoming = ConvertFrom-PortableNode (Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
     $targetPath = Join-Path $ConfigDir 'opencode.json'
     $live = Read-LiveJson $targetPath 'opencode.json'
     if (-not $live) { return }

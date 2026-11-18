@@ -109,9 +109,43 @@ function Merge-HookSetting($Existing, $Incoming) {
     }
     foreach ($eventName in @($Incoming.Keys)) {
         $kept = Select-ForeignHookEntry $(if ($hooks.Contains($eventName)) { $hooks[$eventName] })
-        $hooks[$eventName] = Merge-UniqueList $kept $Incoming[$eventName]
+        $hooks[$eventName] = Add-NewHookHandler $kept $Incoming[$eventName]
     }
     return $hooks
+}
+
+# An entry's matcher and other keys, its handlers left out, as JSON.
+function Get-HookEntryKey($Entry) {
+    if ($Entry -isnot [System.Collections.IDictionary]) { return $Entry | ConvertTo-Json -Depth 50 -Compress }
+    $rest = Merge-Dictionary $Entry ([ordered]@{})
+    $rest.Remove('hooks')
+    return $rest | ConvertTo-Json -Depth 50 -Compress
+}
+
+# The kept entries, then each repo entry with only the handlers that a kept entry of the same matcher lacks (compared
+# as JSON): the repo copy can hold this PC's own entry, or the part of it without a token (sync.ps1), and a re-install
+# on this PC must not double it.
+function Add-NewHookHandler($Kept, $Incoming) {
+    $merged = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in @($Kept)) { $merged.Add($entry) }
+    foreach ($entry in @($Incoming | Where-Object { $null -ne $_ })) {
+        $entryKey = Get-HookEntryKey $entry
+        $present = @(foreach ($keptEntry in @($Kept)) {
+                if ((Get-HookEntryKey $keptEntry) -cne $entryKey) { continue }
+                if ($keptEntry -isnot [System.Collections.IDictionary]) { $entryKey; continue }
+                foreach ($handler in @($keptEntry['hooks'])) { $handler | ConvertTo-Json -Depth 50 -Compress }
+            })
+        if ($entry -isnot [System.Collections.IDictionary]) {
+            if ($entryKey -cnotin $present) { $merged.Add($entry) }
+            continue
+        }
+        $handlers = @(@($entry['hooks']) | Where-Object { ($_ | ConvertTo-Json -Depth 50 -Compress) -cnotin $present })
+        if ($handlers.Count -eq 0) { continue }
+        $copy = Merge-Dictionary $entry ([ordered]@{})
+        $copy['hooks'] = $handlers
+        $merged.Add($copy)
+    }
+    return , $merged
 }
 
 # Existing keys stay; the repo wins per key it defines, inside objects too (Merge-NestedSetting); permission lists are
@@ -205,25 +239,55 @@ function Install-Setting {
     Write-Output '--- settings.json'
     $incomingPath = Join-Path $ClientTree 'settings.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
-    $incoming = ConvertFrom-PortableNode (Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
     Add-PcSetting $incoming
     $targetPath = Join-Path $ConfigDir 'settings.json'
     $live = Read-LiveJson $targetPath 'settings.json'
     if (-not $live) { return }
+    Add-MissingSecretStep -Incoming $incoming -Live $live.document
     $merged = Merge-Setting $live.document $incoming
-    Add-MissingSecretStep $(if ($merged.Contains('env')) { $merged['env'] })
     Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label 'settings.json'
 }
 
-# A step for each secret env value sync.ps1 left out of the repo that this PC has not set yet, in settings.json env
-# or as an environment variable. Only names are printed, never values.
-function Add-MissingSecretStep($Environment) {
+# True when a dotted path (statusLine.command, hooks.Stop.0.hooks.0.command) names a value in parsed settings.
+function Test-SettingPathSet($Settings, [string]$DottedPath) {
+    $node = $Settings
+    foreach ($part in $DottedPath -split '\.') {
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
+    }
+    return $null -ne $node -and "$node" -ne ''
+}
+
+# A step for each secret value sync.ps1 left out of the repo that this PC has not set yet: env values (settings.json
+# env, or an environment variable) and other values (dotted paths in settings.meta.json secretSettingKeys). The PC's
+# own values stay, as the merge keeps keys the repo copy lacks; an object the repo copy holds without the value this
+# PC lacks (statusLine without its command) is not installed. Only names are printed, never values.
+function Add-MissingSecretStep($Incoming, $Live) {
     $meta = Read-JsonFile (Join-Path $ClientTree 'settings.meta.json')
     if (-not $meta) { return }
+    $environment = if ($Live -is [System.Collections.IDictionary] -and $Live.Contains('env')) { $Live['env'] } else { $null }
     foreach ($name in @($meta['secretEnvKeys'] | Where-Object { $_ })) {
-        if (Test-EnvValueSet $name $Environment) { continue }
+        if (Test-EnvValueSet $name $environment) { continue }
         $ManualSteps.Add("set the env value `"$name`" (settings.json env, or a user environment variable); sync.ps1 keeps secret values out of the repo")
     }
+    foreach ($dottedPath in @($(if ($meta.Contains('secretSettingKeys')) { $meta['secretSettingKeys'] }) | Where-Object { $_ })) {
+        if (Test-SettingPathSet $Live $dottedPath) { continue }
+        Clear-IncompleteSetting $Incoming $dottedPath
+        $ManualSteps.Add("set `"$dottedPath`" in settings.json on this PC; sync.ps1 keeps secret values out of the repo")
+    }
+}
+
+# The object the repo copy holds without a secret value: a top-level one (statusLine without its command), or the named
+# entry below a top-level key (extraKnownMarketplaces.<name> without its source url). A token inside a list item took
+# the whole item out of the repo copy already (sync.ps1).
+function Clear-IncompleteSetting($Incoming, [string]$DottedPath) {
+    $parts = @($DottedPath -split '\.')
+    if ($parts.Count -lt 2 -or @($parts -match '^\d+$').Count -gt 0) { return }
+    if ($parts.Count -eq 2) { $Incoming.Remove($parts[0]); return }
+    if ($Incoming[$parts[0]] -is [System.Collections.IDictionary]) { $Incoming[$parts[0]].Remove($parts[1]) }
 }
 
 function Install-Plugin {
