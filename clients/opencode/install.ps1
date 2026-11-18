@@ -10,10 +10,11 @@ $DesktopPackageId = 'Anomaly.OpenCode.Desktop'
 $V1PermissionActions = @{ bash = 'shell'; task = 'subagent'; write = 'edit'; patch = 'edit'; multiedit = 'edit'; apply_patch = 'edit' }
 # OpenCode 1 autoupdate values and their OpenCode 2 update values.
 $V1UpdateValues = @{ 'true' = 'auto'; 'false' = 'disable'; 'notify' = 'notify' }
-# A rule an install from before the rule record wrote that the repo no longer defines: an "edit" allow-all comes after
-# the plan agent's own edit deny (the last match wins) and lets the plan agent edit. It is removed only while the PC
-# has no rule record; with one, the record says which rules the repo wrote.
-$RetiredRuleKeys = @('edit|*|allow')
+# Rules an install from before the rule record wrote that the repo no longer defines: an "edit" allow-all comes after
+# the plan agent's own edit deny (the last match wins) and lets the plan agent edit; an "external_directory" ask-all
+# comes after the repo's allows for OpenCode's own temp and config folders and turns every use of them into a dialog.
+# They are removed only while the PC has no rule record; with one, the record says which rules the repo wrote.
+$RetiredRuleKeys = @('edit|*|allow', 'external_directory|*|ask')
 # The permission rules the last install took from the repo, kept beside opencode.json, so the next install can tell
 # them from the PC's own rules.
 $RuleRecordName = 'opencode-repo-rules.json'

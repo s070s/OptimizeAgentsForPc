@@ -140,15 +140,17 @@ test('install opencode copies durations.jsonl once from the shared temp folder i
 const ruleOf = (action, resource, effect) => ({ action, resource, effect });
 const ruleKeys = configPath => readJson(configPath).permissions.map(entry => `${entry.action}|${entry.resource}|${entry.effect}`);
 
-// The PC's own external_directory ask-all was once removed as a rule of an old repo version.
-test('install opencode removes the edit allow-all an install from before the rule record wrote, and keeps the PC\'s other rules', { skip: noPwsh }, () => {
+// An old-repo PC (no rule record) kept its external_directory ask-all after the repo's allows for OpenCode's own
+// folders, and the last match turned every use of them into a dialog.
+test('install opencode removes the edit and external_directory rules an install from before the rule record wrote, and keeps the PC\'s other rules', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'retired-rules');
   writeJson(path.join(layout.opencode, 'opencode.json'), { permission: { edit: 'allow', external_directory: { '*': 'ask', 'D:/mine/*': 'allow' }, webfetch: 'ask' } });
   const result = installOpenCode(layout);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(layout.opencode, 'opencode.json'));
   assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'the old top-level edit allow would let the plan agent edit');
-  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', '*', 'D:/mine/*']);
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', 'D:/mine/*'],
+    'the old ask-all would come after the allows for OpenCode\'s own folders');
   assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['ask'], 'the PC\'s stricter webfetch rule stays');
   // the same rules written in the OpenCode 2 shape
   const native = newHome(scratchRoot, 'retired-rules-v2');
@@ -156,7 +158,7 @@ test('install opencode removes the edit allow-all an install from before the rul
   const second = installOpenCode(native);
   assert.equal(second.status, 0, second.output);
   const nativeKeys = ruleKeys(path.join(native.opencode, 'opencode.json'));
-  assert.ok(!nativeKeys.includes('edit|*|allow') && nativeKeys.includes('external_directory|*|ask'));
+  assert.ok(!nativeKeys.includes('edit|*|allow') && !nativeKeys.includes('external_directory|*|ask'));
   assert.equal(nativeKeys[nativeKeys.length - 1], 'my_action|*|deny');
 });
 
