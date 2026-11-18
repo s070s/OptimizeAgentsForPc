@@ -43,6 +43,8 @@ $UnknownValue = 'unknown'
 # The real user config dirs: with AGENTS_INSTALL_TEST=1 no write may land in them.
 $RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.agents')
 $SelectionFolderName = 'OptimizeAgentsForPc'
+# Next to selection.json: every installed client's folders, which the guards of the others read (core/hooks/cc/foreign.js).
+$ClientsFileName = 'clients.json'
 
 if (-not ('OptimizeAgents.NativeMethod' -as [type])) {
     Add-Type -Namespace OptimizeAgents -Name NativeMethod -MemberDefinition @'
@@ -171,6 +173,39 @@ function Get-ClientRoot($Manifest, [string]$MainConfigDir) {
 # %TEMP%\<tempName>, as the rendered trees name it (GetTempPath() would prefer TMP).
 function Get-ClientTempDir($Manifest) {
     return Join-Path $env:TEMP $Manifest['install']['tempName']
+}
+
+# %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, which only the installer writes.
+function Get-ClientsFilePath {
+    return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$ClientsFileName"
+}
+
+# A client.json ownedPaths entry (~/<path>, <temp>/<path>, $NAME[/<path>]) as an absolute path; '' for an unset variable.
+function Resolve-OwnedPath([string]$Entry) {
+    if ($Entry -match '^~/(.+)$') { return Get-FullPath (Join-Path $HOME $Matches[1]) }
+    if ($Entry -match '^<temp>/(.+)$') { return Get-FullPath (Join-Path $env:TEMP $Matches[1]) }
+    if ($Entry -match '^\$([A-Za-z_][A-Za-z0-9_]*)(?:/(.+))?$') {
+        $value = [Environment]::GetEnvironmentVariable($Matches[1])
+        if (-not $value) { return '' }
+        $folder = if ($Matches[2]) { Join-Path $value $Matches[2] } else { $value }
+        return Get-FullPath $folder
+    }
+    return ''
+}
+
+# One client's entry of clients.json: its config dir, the other roots its tree goes to, its temp folder and its
+# client.json ownedPaths, all as absolute paths.
+function Get-ClientFolder([string]$Client, $Manifest, [string]$MainConfigDir) {
+    $clientFile = Read-JsonFile (Join-Path $RepoDir "clients\$Client\files\hooks\cc\client.json")
+    $ownedEntries = @(if ($clientFile -and $clientFile.Contains('ownedPaths')) { $clientFile['ownedPaths'] })
+    $roots = [System.Collections.Generic.List[string]]::new()
+    foreach ($root in (Get-ClientRoot $Manifest $MainConfigDir)) { if ($root['prefix']) { $roots.Add($root['dir']) } }
+    return [ordered]@{
+        configDir  = $MainConfigDir
+        roots      = @($roots)
+        tempDir    = Get-ClientTempDir $Manifest
+        ownedPaths = @($ownedEntries | ForEach-Object { Resolve-OwnedPath $_ } | Where-Object { $_ })
+    }
 }
 
 # With AGENTS_INSTALL_TEST=1 (set by every test), a run whose home, app-data or temp folder, or any folder it writes,

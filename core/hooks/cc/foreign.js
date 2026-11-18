@@ -2,7 +2,9 @@
 // The other agent clients' folders and files (client.json foreignRoots): their config dirs, data folders and temp
 // folders. pre-bash, pre-edit-write and pre-read refuse a command, an edit or a read that names one, so a client never
 // reads or writes another client's copy. An entry is "~/<path>" (home folder), "<temp>/<path>" (the temp folder) or
-// "$NAME[/<path>]" (an environment variable). A root that holds this client's own config dir or temp folder is left out.
+// "$NAME[/<path>]" (an environment variable). The installer's clients.json adds every other installed client's folders
+// as absolute paths, so a config dir set by a variable only that client has is known too. A root that holds this
+// client's own config dir or temp folder is left out.
 // The checks:
 //   foreignRootIn(text)          a root's spellings anywhere in a text (code strings included): ~/x, $HOME/x,
 //                                %TEMP%\x, join(homedir(), 'x'), Join-Path $env:TEMP x, the absolute path, ...
@@ -12,8 +14,8 @@
 //   foreignRootOfPath(path)      one absolute path with its existing part resolved (short names, junctions, links)
 //   foreignRootBelow(folder)     a root inside a folder a tool searches recursively (the home folder excepted)
 // guardRootIn, guardRootOfWord and guardRootOfPath are the same checks against the installed guards instead: this
-// client's <config dir>/hooks/, its client.json guardFiles and the config dir itself (only as a whole, as rm -r or mv of
-// it takes the guards with it). pre-bash refuses a command that writes, moves, deletes or links one; pre-edit-write an
+// client's <config dir>/hooks/, its client.json guardFiles, the installer's clients.json and the config dir itself (only
+// as a whole, as rm -r or mv of it takes the guards with it). pre-bash refuses a command that writes, moves, deletes or links one; pre-edit-write an
 // edit of one.
 const fs = require('fs');
 const os = require('os');
@@ -318,13 +320,46 @@ function preparedRoot(root, exact = false) {
   };
 }
 
-// The resolved foreign roots. A folder that holds this client's own folders is left out (a variable pointing at this
-// client's own config dir, a temp folder that is set inside another client's), and a root with no folder left is
-// left out with its spellings.
+// The installer's record of every installed client's folders (install.ps1 writes it, no client does):
+// %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, or the file AGENT_CLIENTS_FILE names (tests).
+const CLIENTS_FILE_ENV = 'AGENT_CLIENTS_FILE';
+const CLIENTS_FILE_PARTS = ['OptimizeAgentsForPc', 'clients.json'];
+const ABSOLUTE_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
+
+function clientsFilePath() {
+  if (process.env[CLIENTS_FILE_ENV]) return path.resolve(process.env[CLIENTS_FILE_ENV]);
+  return process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, ...CLIENTS_FILE_PARTS) : null;
+}
+
+// One client's absolute folders and files in clients.json: config dir, install roots, temp folder, owned paths.
+function recordedFolders(record) {
+  if (!record || typeof record !== 'object') return [];
+  const lists = [record.roots, record.ownedPaths].filter(Array.isArray).flat();
+  return [record.configDir, record.tempDir, ...lists]
+    .filter(value => typeof value === 'string' && ABSOLUTE_DRIVE_PATH.test(value));
+}
+
+// The other installed clients' folders as clients.json records them (a config dir set by a variable this process does
+// not share); [] when the file is missing or broken.
+function installedForeignEntries() {
+  const file = clientsFilePath();
+  if (!file) return [];
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+    const records = data && typeof data.clients === 'object' && data.clients !== null ? data.clients : {};
+    return unique(Object.entries(records).filter(([id]) => id !== client.id).flatMap(([, record]) => recordedFolders(record)));
+  } catch {
+    return [];
+  }
+}
+
+// The resolved foreign roots: client.json foreignRoots and the other installed clients' folders. A folder that holds
+// this client's own folders is left out (a variable pointing at this client's own config dir, a temp folder that is
+// set inside another client's), and a root with no folder left is left out with its spellings.
 function buildForeignRoots() {
   const own = ownFolders();
   const holdsOwn = absolute => own.some(folder => isWithin(folder, absolute));
-  return client.foreignRoots.map(resolveEntry)
+  return [...client.foreignRoots, ...installedForeignEntries()].map(resolveEntry)
     .filter(root => root.absolutes.length === 0 || !root.absolutes.every(holdsOwn))
     .map(root => ({ ...root, absolutes: root.absolutes.filter(absolute => !holdsOwn(absolute)) }))
     .map(root => preparedRoot(root));
@@ -344,10 +379,15 @@ function buildGuardRoots() {
   const configDir = ownConfigDir();
   if (!configDir) return [];
   const names = [INSTALLED_HOOKS_FOLDER, ...(client.guardFiles || []).map(name => name.replace(/\/+$/, ''))];
-  return configDirEntries(configDir).flatMap(base => [
-    preparedRoot(resolveEntry(base), true),
-    ...names.map(name => preparedRoot(resolveEntry(`${base}/${name}`))),
-  ]);
+  // clients.json too: an agent that edits it would take the other clients' folders out of every guard
+  const clientsFile = clientsFilePath();
+  return [
+    ...configDirEntries(configDir).flatMap(base => [
+      preparedRoot(resolveEntry(base), true),
+      ...names.map(name => preparedRoot(resolveEntry(`${base}/${name}`))),
+    ]),
+    ...(clientsFile ? [preparedRoot(resolveEntry(clientsFile))] : []),
+  ];
 }
 
 // A set of roots the checks compare against, built once on first use. `resolveInside`: relative words are resolved

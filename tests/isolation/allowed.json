@@ -34,5 +34,13 @@
     "exact": true,
     "kinds": ["probe"],
     "reason": "the sweep reads the age (stat) of each Playwright profile folder in the %TEMP% root to count the stale ones; it never reads, enters or deletes them, since no client owns them"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/foreign.js",
+    "dynamicPath": "$LOCALAPPDATA/OptimizeAgentsForPc/clients.json",
+    "exact": true,
+    "kinds": ["read", "probe"],
+    "reason": "the guards read the installer's neutral record of every installed client's folders (install.ps1 writes it, no client does), so another client's config dir set by a variable this client does not share is refused too"
   }
 ]

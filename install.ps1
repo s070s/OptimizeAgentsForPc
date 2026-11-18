@@ -63,6 +63,7 @@ $Issues = [System.Collections.Generic.List[string]]::new()
 $PrintedIssueCount = 0
 $ManualSteps = [System.Collections.Generic.List[string]]::new()
 $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
+$ClientsFilePath = Get-ClientsFilePath
 # %TEMP% may be an 8.3 short path (C:\Users\LONGSE~1\...): the staging path is spelled in full.
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\install-$Timestamp"
 # What the client steps read besides the shared state.
@@ -151,6 +152,22 @@ function Save-Selection($PreviousSelection, [string[]]$Clients) {
     Install-GeneratedFile -Path $SelectionPath -Text (($document | ConvertTo-Json -Depth 5) + "`n") -Label $SelectionPath
 }
 
+# Writes clients.json: each installed client's folders (config dir, install roots, temp folder, owned paths), so every
+# client's guards know the others wherever they live; clients of earlier runs are kept, a broken file is started anew.
+function Save-ClientFolder([string[]]$Clients) {
+    $known = [ordered]@{}
+    try {
+        $previous = Read-JsonFile $ClientsFilePath
+        if ($previous -and $previous['clients'] -is [System.Collections.IDictionary]) { $known = $previous['clients'] }
+    }
+    catch { Write-Output "note: $ClientsFilePath could not be read ($($_.Exception.Message)); it is written anew" }
+    foreach ($client in $Clients) { Select-Client $client; $known[$client] = Get-ClientFolder $client $ClientManifest $ConfigDir }
+    $sorted = [ordered]@{}
+    foreach ($name in @($known.Keys | Sort-Object)) { $sorted[$name] = $known[$name] }
+    Write-Output '--- clients.json'
+    Install-GeneratedFile -Path $ClientsFilePath -Text (([ordered]@{ clients = $sorted } | ConvertTo-Json -Depth 5) + "`n") -Label $ClientsFilePath
+}
+
 # Prints each issue collected since the last call once, as an "issue:" line.
 function Write-NewIssue {
     for ($index = $script:PrintedIssueCount; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
@@ -179,7 +196,7 @@ function Install-Client([string]$Client) {
 
 $requestedClients = @(Get-RequestedClient $Clients)
 if ($TreeDir -and $requestedClients.Count -ne 1) { throw '-TreeDir goes with exactly one client' }
-$writeRoots = @($SelectionPath)
+$writeRoots = @($SelectionPath, $ClientsFilePath)
 $tempDirs = @()
 foreach ($client in $requestedClients) {
     Select-Client $client
@@ -220,6 +237,7 @@ try {
     $optionalToolCount = @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' -and $_['id'] -in $chosenOptional -and (Test-InstallableItem $_) }).Count
     Write-Output "--- selection: essentials + $optionalToolCount optional tools; chosen: $(Get-ListText $chosenNames)"
     Save-Selection -PreviousSelection $previousSelection -Clients $requestedClients
+    Save-ClientFolder -Clients $requestedClients
 
     if (-not $SkipToolkit) { Install-Toolkit -SetupScript (Join-Path $firstToolkit 'scripts\setup.ps1') -ToolIds $Selection.toolIds }
     Write-NewIssue
