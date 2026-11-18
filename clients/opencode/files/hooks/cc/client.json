@@ -43,6 +43,7 @@
     "<temp>/codex", "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
     "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
+  "guardFiles": ["opencode.json", "opencode.jsonc", "opencode-repo-rules.json", "env.json", "plugins/", "agents/implementer.md", "agents/reviewer.md", "agents/searcher.md"],
   "ownedPaths": [
     "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode", "$XDG_STATE_HOME/opencode",
     "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG"
