@@ -175,7 +175,7 @@ describeEachClient(ALL_CLIENTS, target => {
   // no edit switches one off, in any mode; the rest of the config dir (memory files, ...) stays editable.
   const CONFIG_ROOT = path.join(TEMP_ROOT, 'config-dir');
   fs.mkdirSync(path.join(CONFIG_ROOT, 'hooks', 'cc'), { recursive: true });
-  const GUARD_REFUSAL = /is an installed guard file\. Use: change its source in the set-up repo and run install\.ps1, or ask me/;
+  const GUARD_REFUSAL = /is an installed guard file\. Use: ask me \(install\.ps1 rebuilds it from the set-up repo\)/;
   const GUARD_CASES = [
     ['an installed hook', path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-bash.js'), 2],
     ['an installed hook in other case and with forward slashes', `${CONFIG_ROOT.replace(/\\/g, '/')}/HOOKS/cc/client.json`, 2],

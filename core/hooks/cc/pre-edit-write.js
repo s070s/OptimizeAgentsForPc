@@ -152,7 +152,8 @@ function exemptPrefixes() {
 // The installed guards (<config dir>/hooks/ and client.json guardFiles, foreign.guardRootOfPath) are built by
 // install.ps1 from the set-up repo, so no edit changes one, in any mode: Bypass approves every dialog, and an edited
 // guard would let the next command through unchecked.
-const GUARD_HINT = 'change its source in the set-up repo and run install.ps1, or ask me';
+// the agent does not rebuild the guards itself: install.ps1 is the owner's step
+const GUARD_HINT = 'ask me (install.ps1 rebuilds it from the set-up repo)';
 
 function isGitIgnored(filePath) {
   const directory = nearestExistingDir(filePath);
