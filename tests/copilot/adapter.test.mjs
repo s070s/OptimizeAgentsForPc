@@ -282,7 +282,13 @@ test('pre-tool refuses view and grep of a secret file in any folder, and lets an
   const secretRefusal = 'is a secret file';
   assertDenied(preTool('view', { path: path.join(PROJECT_DIR, '.env') }), secretRefusal);
   assertDenied(preTool('view', { path: path.join(os.homedir(), '.ssh', 'id_rsa') }), secretRefusal);
-  assertDenied(preTool('grep', { pattern: 'TOKEN', glob: '*.pem' }), secretRefusal);
+  // a broad glob is refused where it reaches a secret file on disk
+  fs.writeFileSync(path.join(PROJECT_DIR, 'cert.pem'), 'x\n');
+  try {
+    assertDenied(preTool('grep', { pattern: 'TOKEN', glob: '*.pem' }), secretRefusal);
+  } finally {
+    fs.rmSync(path.join(PROJECT_DIR, 'cert.pem'));
+  }
   assertAllowed(preTool('view', { path: path.join(PROJECT_DIR, '.env.example') }));
 });
 
