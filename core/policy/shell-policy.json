@@ -259,6 +259,7 @@
       "id": "cp-dev-null",
       "commands": ["cp"],
       "argPattern": "^/dev/null$",
+      "argNotLast": true,
       "reason": "cp /dev/null (empties a file)",
       "native": [
         { "argv": ["cp", "/dev/null"] }

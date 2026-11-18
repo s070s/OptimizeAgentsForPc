@@ -37,6 +37,7 @@ function isValidAskEntry(entry) {
   const isModule = module => isPlainObject(module) && isStringList(module.names) && typeof module.then === 'string';
   if (!isOptional(entry.module, isModule)) return false;
   if (!isOptional(entry.argPattern, isPattern) || !isOptional(entry.unless, isStringList)) return false;
+  if (!isOptional(entry.argNotLast, flag => typeof flag === 'boolean')) return false;
   return isOptional(entry.options, options => isPlainObject(options)
     && isOptional(options.exact, isStringList) && isOptional(options.withValue, isStringList)
     && isOptional(options.prefixOf, isStringList)
@@ -356,6 +357,8 @@ const READABLE_VARIABLES = new Set(['home', 'userprofile', 'temp', 'tmp', 'tmpdi
   'windir', 'os', 'random', 'seconds', 'lineno', 'ppid', 'bashpid', 'uid', 'euid', '$', '?', '!', '#', 'true', 'false',
   'null', 'pshome', 'psscriptroot', 'homedrive', 'homepath']);
 const DEFAULT_IFS = ' \t\n';
+// The most values of for-loop variables one word or command text is checked with, one by one.
+const MAX_LOOP_VALUES = 16;
 // bash commands that set variables from NAME=value arguments, and those that set them from input or a list
 const DECLARE_COMMANDS = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
 const VARIABLE_READ_COMMANDS = new Set(['read', 'mapfile', 'readarray']);
@@ -2279,7 +2282,9 @@ function hasNoPolicyWords(args, parsed) {
 function matchesPolicyEntry(entry, args, parsed) {
   if (matchingWords(entry, parsed) === null) return false;
   if (entry.options && !hasPolicyOption(entry.options, parsed.options)) return false;
-  if (entry.argRegExp && !parsed.options.some(arg => entry.argRegExp.test(arg))) return false;
+  // argNotLast: the last argument is where cp writes, so cp x /dev/null copies into nothing and empties no file
+  const patternArgs = entry.argNotLast ? parsed.options.slice(0, -1) : parsed.options;
+  if (entry.argRegExp && !patternArgs.some(arg => entry.argRegExp.test(arg))) return false;
   if (entry.noArgs && !hasNoPolicyWords(args, parsed)) return false;
   if (entry.module && !runsPolicyModule(entry.module, args)) return false;
   if (entry.unless && args.some(arg => entry.unless.includes(arg))) return false;
@@ -2664,10 +2669,25 @@ function analyzeNestedShell(command, words, context, depth) {
   const form = nested.bare ? nested.shell : `${nested.shell} ${words[nested.flagIndex]}`;
   if (textTokens.some(token => token.unresolved) || afterFlag) stopComputedText(form);
   if (nested.commandIndex < words.length) {
-    const text = nested.glued === undefined ? words.slice(nested.commandIndex).join(' ')
-      : [nested.glued, ...words.slice(nested.commandIndex + 1)].join(' ');
-    analyzeText(text, context, depth + 1, shellDialect(nested.shell));
+    const tokens = command.words.slice(nested.commandIndex);
+    // cmd /cgit push: the text glued to /c starts the command
+    if (nested.glued !== undefined) tokens[0] = { value: nested.glued };
+    const texts = wordTextVariants(tokens);
+    if (texts === null) stopComputedText(form);
+    texts.forEach(text => analyzeText(text, context, depth + 1, shellDialect(nested.shell)));
   }
+}
+
+// The texts some words may join to when a word holds a for-loop variable (for b in x y; do bash -c "echo $b"; done):
+// one text per combination of the loop values; null when there are more than MAX_LOOP_VALUES.
+function wordTextVariants(tokens) {
+  let texts = [''];
+  for (let index = 0; index < tokens.length; index++) {
+    const choices = tokens[index].variants || [tokens[index].value];
+    texts = texts.flatMap(text => choices.map(choice => (index === 0 ? choice : `${text} ${choice}`)));
+    if (texts.length > MAX_LOOP_VALUES) return null;
+  }
+  return texts;
 }
 
 // The first shell word with a command flag: { shell, commandIndex (the first word of its command text), encoded },
@@ -2675,7 +2695,10 @@ function analyzeNestedShell(command, words, context, depth) {
 function nestedShellCommand(words, dialect) {
   const start = commandStart(words, null, dialect);
   for (let shellIndex = 0; shellIndex < words.length; shellIndex++) {
-    const shell = shellIndex === start && VARIABLE_WORD.test(words[shellIndex]) ? 'sh' : commandName(words[shellIndex]);
+    // "$SHELL" -c: a variable as the command is taken for a POSIX shell in bash only ($targets -contains $x in
+    // PowerShell is a comparison)
+    const variableShell = dialect === 'posix' && shellIndex === start && VARIABLE_WORD.test(words[shellIndex]);
+    const shell = variableShell ? 'sh' : commandName(words[shellIndex]);
     if (!SHELL_PROGRAMS.has(shell)) continue;
     const isPowershell = shell === 'pwsh' || shell === 'powershell';
     // only as the command itself: rg -n powershell docs names the word
@@ -3028,6 +3051,7 @@ function variableValue(name, context, dialect) {
   const key = dialect === 'powershell' ? `ps:${name.toLowerCase()}` : name;
   if (context.knownValues.has(key)) {
     const value = context.knownValues.get(key);
+    if (Array.isArray(value)) return { values: value };
     return value === null ? {} : { value };
   }
   if (dialect === 'posix' && name === 'IFS') return { value: DEFAULT_IFS };
@@ -3051,20 +3075,27 @@ function literalOutput(body, dialect) {
 }
 
 // One word with each expansion the hook can read put in: a variable set to literal text earlier in the line, a
-// substitution that prints literal text. { value, changed, unresolved }: unresolved when an expansion stays unknown.
+// substitution that prints literal text. { value, changed, unresolved, variants }: unresolved when an expansion stays
+// unknown; variants lists every value the word takes when it holds a for-loop variable (value keeps it as written).
 function resolveWord(token, context, dialect) {
   let value = '';
+  let variants = [''];
+  let loops = false;
+  const append = (text, choices = [text]) => {
+    value += text;
+    variants = variants.flatMap(variant => choices.map(choice => variant + choice));
+  };
   let cursor = 0;
   let changed = false;
   let unresolved = false;
   for (const ref of token.refs || []) {
     if (ref.offset < cursor) continue;
-    value += token.value.slice(cursor, ref.offset);
+    append(token.value.slice(cursor, ref.offset));
     cursor = ref.offset;
     if (ref.kind === 'substitution') {
       const output = literalOutput(ref.body, dialect);
       const written = token.value.slice(ref.offset, ref.offset + ref.length);
-      value += output === null ? written : output;
+      append(output === null ? written : output);
       changed = changed || output !== null;
       unresolved = unresolved || output === null;
       cursor = ref.offset + ref.length;
@@ -3074,13 +3105,20 @@ function resolveWord(token, context, dialect) {
     if (!variable) continue;
     const known = variable.complex ? {} : variableValue(variable.name, context, dialect);
     const written = token.value.slice(ref.offset, ref.offset + variable.length);
-    value += known.value === undefined ? written : known.value;
+    if (known.values) {
+      append(written, known.values);
+      loops = true;
+    } else {
+      append(known.value === undefined ? written : known.value);
+    }
     changed = changed || known.value !== undefined;
-    unresolved = unresolved || (known.value === undefined && !known.readable);
+    unresolved = unresolved || (known.value === undefined && !known.readable && !known.values);
     cursor = ref.offset + variable.length;
   }
-  value += token.value.slice(cursor);
-  return { value, changed, unresolved };
+  append(token.value.slice(cursor));
+  // too many combinations to check one by one: the word is unknown
+  if (loops && variants.length > MAX_LOOP_VALUES) return { value, changed, unresolved: true, variants: null };
+  return { value, changed, unresolved, variants: loops ? variants : null };
 }
 
 // bash's brace expansion of one word ({git,x}, file{,.bak}, {a..c}); a ${...} inside the word is no brace group.
@@ -3120,13 +3158,17 @@ function expandCommandWords(command, context, dialect) {
     let values = [resolved.value];
     if (resolved.changed && dialect === 'posix' && !token.quoted) values = resolved.value.split(/[ \t\n]+/).filter(Boolean);
     if (expandsBraces) values = values.flatMap(braceExpansions);
+    // loop values are followed in one word only; a word the shell splits or brace-expands as well stays unknown
+    const variants = values.length === 1 ? resolved.variants : null;
+    const unresolved = resolved.unresolved || (resolved.variants !== null && values.length > 1);
     if (!resolved.changed && values.length === 1 && values[0] === token.value) {
-      words.push(resolved.unresolved ? { ...token, unresolved: true } : token);
-      if (resolved.unresolved) changed = true;
+      const marked = unresolved || variants;
+      words.push(marked ? { ...token, unresolved, variants } : token);
+      if (marked) changed = true;
       return;
     }
     changed = true;
-    values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved: resolved.unresolved }));
+    values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants }));
   });
   return changed ? { ...command, words } : command;
 }
@@ -3152,7 +3194,7 @@ function recordKnownValues(command, context, dialect) {
   if (values.every(value => ASSIGNMENT.test(value) || /^[A-Za-z_]\w*\+=/.test(value))) assignments = words;
   else if (DECLARE_COMMANDS.has(name)) assignments = words.slice(1).filter(token => /^[A-Za-z_]\w*\+?=/.test(token.value));
   else if (VARIABLE_READ_COMMANDS.has(name)) values.slice(1).filter(word => /^[A-Za-z_]\w*$/.test(word)).forEach(word => context.knownValues.set(word, null));
-  else if (name === 'for' && /^[A-Za-z_]\w*$/.test(values[1] || '')) context.knownValues.set(values[1], null);
+  else if (name === 'for' && /^[A-Za-z_]\w*$/.test(values[1] || '')) context.knownValues.set(values[1], forLoopValues(words));
   else if (name === 'unset') values.slice(1).forEach(word => context.knownValues.delete(word));
   assignments.forEach(token => {
     const [, variable, append, value] = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(token.value);
@@ -3160,6 +3202,16 @@ function recordKnownValues(command, context, dialect) {
     const computed = append || token.unresolved || glued;
     context.knownValues.set(variable, computed ? null : value);
   });
+}
+
+// for b in sites-a pub-a: the literal words the loop variable takes, in order; null when the list is computed, a glob,
+// empty (for b; do reads the arguments) or longer than MAX_LOOP_VALUES.
+function forLoopValues(words) {
+  if ((words[2] || {}).value !== 'in') return null;
+  const list = words.slice(3);
+  const isLiteral = token => !token.unresolved && !token.variants && (token.quoted || !/[*?[]/.test(token.value));
+  if (list.length === 0 || list.length > MAX_LOOP_VALUES || !list.every(isLiteral)) return null;
+  return list.map(token => token.value);
 }
 
 // A PowerShell assignment in any spacing ($x = 'v', $x='v', $x= 'v', $x ='v'): { target, operator, valueTokens } with
@@ -3185,6 +3237,8 @@ function stopComputedText(form) {
 
 function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   stopWhenOutOfTime();
+  // the command line's context: TEMP=x before bash -c gives the nested text a copy (withPrefixAssignments)
+  const lineContext = context;
   const words = command.words.map(token => token.value);
   const wrapped = { text: null, dialect: null };
   const start = commandStart(words, wrapped, context.dialect);
@@ -3229,7 +3283,9 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     if (name === 'eval') {
       const groupAfter = command.after === '$(' && !command.afterResolved;
       if (command.words.slice(start + 1).some(token => token.unresolved) || groupAfter) stopComputedText('eval');
-      analyzeText(words.slice(start + 1).join(' '), context, depth + 1, 'posix', true);
+      const texts = wordTextVariants(command.words.slice(start + 1));
+      if (texts === null) stopComputedText('eval');
+      texts.forEach(text => analyzeText(text, context, depth + 1, 'posix', true));
     }
     // PowerShell's eval: Invoke-Expression [-Command] "<text>"
     if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
@@ -3240,6 +3296,12 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   }
   if (wrapped.text !== null) analyzeText(wrapped.text, context, depth + 1, wrapped.dialect);
   analyzeHeredocBodies(command, runsAsScript, context, depth);
+  // an ask or function definition found through the copy (do bash -c 'git push', TEMP=x bash -c ...) holds for the
+  // whole command line
+  if (context !== lineContext) {
+    lineContext.confirmation = lineContext.confirmation || context.confirmation;
+    lineContext.definesFunction = lineContext.definesFunction || context.definesFunction;
+  }
 }
 
 // -C, -Co, ..., -Command: the parameter of Invoke-Expression that holds the text

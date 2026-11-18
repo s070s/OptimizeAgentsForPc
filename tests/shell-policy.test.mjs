@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandArgv, nativePatterns, openCodeShellAsks, readShellPolicy } from '../tools/generators.mjs';
 
-const ENTRY_KEYS = new Set(['id', 'commands', 'words', 'options', 'noArgs', 'module', 'argPattern', 'unless', 'reason', 'native']);
+const ENTRY_KEYS = new Set(['id', 'commands', 'words', 'options', 'noArgs', 'module', 'argPattern', 'argNotLast', 'unless', 'reason', 'native']);
 const OPTION_KEYS = new Set(['exact', 'withValue', 'prefixOf', 'shortLetters', 'shortValueLetters']);
 const PLACEHOLDERS = /\{(\w+)\}/g;
 const KNOWN_PLACEHOLDERS = new Set(['command', 'word']);

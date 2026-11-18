@@ -1158,6 +1158,7 @@
   { "tool": "Bash", "command": "truncate -s 0 x", "expect": "ask", "reason": "truncate" },
   { "tool": "Bash", "command": "dd if=/dev/zero of=x bs=1 count=1", "expect": "ask", "reason": "dd of=" },
   { "tool": "Bash", "command": "cp /dev/null x.log", "expect": "ask", "reason": "cp /dev/null" },
+  { "tool": "Bash", "command": "cp x.log /dev/null", "expect": 0 },
   { "tool": "Bash", "command": "node core/scripts/land.mjs --message x", "expect": "ask", "reason": "land.mjs (pushes the branch)" },
   { "tool": "Bash", "command": "node core/scripts/land.mjs --no-push", "expect": 0 },
   { "tool": "Bash", "command": "node core/skills/gated-ship/scripts/gated-push.mjs", "expect": "ask", "reason": "gated-push.mjs (pushes the branch)" },
@@ -1179,5 +1180,12 @@
   { "tool": "Bash", "command": "echo gci -r", "expect": 0 },
   { "tool": "Bash", "command": "ssh host tail -f x.log", "expect": 2, "reason": "following a log" },
   { "tool": "Bash", "command": "cat .env.dist", "expect": 0 },
+  { "tool": "PowerShell", "command": "$targets = @(1, 2); Get-CimInstance Win32_Process | Where-Object { $targets -contains $_.ParentProcessId }", "expect": 0 },
+  { "tool": "Bash", "command": "for b in sites-a pub-a; do git worktree add -q \"../wt-$b\" -b \"fix/$b\" main && pwsh -NoProfile -Command \"Set-Location ../wt-$b; git status\"; done", "expect": 0 },
+  { "tool": "Bash", "command": "for b in x stash; do bash -c \"git $b\"; done", "expect": 2, "reason": "never stash" },
+  { "tool": "Bash", "command": "for b in stash; do eval \"git $b\"; done", "expect": 2, "reason": "never stash" },
+  { "tool": "Bash", "command": "for f in $(ls); do bash -c \"cat $f\"; done", "expect": 2, "reason": "bash -c runs computed text the guard cannot read" },
+  { "tool": "Bash", "command": "for b in x; do bash -c \"git push\"; done", "expect": "ask", "reason": "git push" },
+  { "tool": "Bash", "command": "TEMP=/tmp/@@TEMP_NAME@@/x bash -c \"git push\"", "expect": "ask", "reason": "git push" },
   { "tool": "PowerShell", "command": "Get-Content C:\\certs\\Server.KEY", "expect": 2, "reason": "never read secrets from the shell" }
 ]
