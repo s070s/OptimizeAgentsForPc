@@ -32,7 +32,10 @@ fs.mkdirSync(configDir, { recursive: true });
 fs.mkdirSync(projectDir, { recursive: true });
 fs.cpSync(path.join(SOURCE_DIR, 'hooks'), path.join(configDir, 'hooks'), { recursive: true });
 fs.copyFileSync(path.join(SOURCE_DIR, 'env.json'), path.join(configDir, 'env.json'));
-fs.copyFileSync(path.join(SOURCE_DIR, 'opencode.json'), path.join(configDir, 'opencode.json'));
+// the shell the installer sets (Git Bash): the plugin reads the shell tool's dialect from it
+const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+const WINDOWS_POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+fs.writeFileSync(path.join(configDir, 'opencode.json'), `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(SOURCE_DIR, 'opencode.json'), 'utf8')), shell: GIT_BASH }, null, 2)}\n`);
 // the child scripts and the module itself read TEMP at start: set it before the module is imported
 Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1' });
 const core = await import(pathToFileURL(path.join(configDir, 'hooks', 'guard-core.mjs')).href);
@@ -261,8 +264,7 @@ test('every ask case of pre-bash.cases.json becomes OpenCode\'s permission dialo
   const guards = await newGuards();
   try {
     for (const testCase of cases) {
-      if (testCase.tool === 'PowerShell') process.env.OPENCODE_GUARDS_DIALECT = 'powershell';
-      else delete process.env.OPENCODE_GUARDS_DIALECT;
+      process.env.OPENCODE_GUARDS_DIALECT = testCase.tool === 'PowerShell' ? 'powershell' : 'bash';
       const call = await beforeCall(guards, 'shell', { command: testCase.command });
       const permission = evaluation(call.id);
       guards.hooks['permission.evaluate'](permission);
@@ -277,6 +279,31 @@ test('every ask case of pre-bash.cases.json becomes OpenCode\'s permission dialo
     guards.hooks['permission.evaluate'](permission);
     assert.equal(permission.effect, 'ask', command);
   }
+});
+
+// The dialect once came only from a variable nothing set: a PowerShell shell tool was read as Bash, and Start-Process
+// git stash ran unchecked.
+test('the shell tool\'s dialect comes from the shell of the config files, the project\'s last', async () => {
+  const powershellProject = path.join(testDir, 'pwsh-project');
+  fs.mkdirSync(powershellProject, { recursive: true });
+  fs.writeFileSync(path.join(powershellProject, 'opencode.json'), JSON.stringify({ shell: WINDOWS_POWERSHELL }));
+  const powershell = await newGuards({ directory: powershellProject });
+  await assert.rejects(beforeCall(powershell, 'shell', { command: 'Start-Process git stash' }), /hook pre-bash: /);
+  // a .opencode/ config beats the project's direct files; comments and trailing commas are JSONC
+  const bashProject = path.join(testDir, 'bash-project');
+  fs.mkdirSync(path.join(bashProject, '.opencode'), { recursive: true });
+  fs.writeFileSync(path.join(bashProject, 'opencode.jsonc'), `{\n  // mine\n  "shell": ${JSON.stringify(WINDOWS_POWERSHELL)},\n}\n`);
+  fs.writeFileSync(path.join(bashProject, '.opencode', 'opencode.json'), JSON.stringify({ shell: 'C:/Program Files/Git/bin/bash.exe' }));
+  assert.equal(core.configuredShell(configDir, bashProject), 'C:/Program Files/Git/bin/bash.exe');
+  assert.equal(core.configuredShell(configDir, powershellProject), WINDOWS_POWERSHELL);
+  assert.equal(core.configuredShell(configDir, projectDir), GIT_BASH, 'the config dir\'s own');
+  assert.equal(core.configuredShell(path.join(testDir, 'nowhere'), path.join(testDir, 'nowhere')), null);
+  assert.equal(core.shellDialectOf(null, 'win32'), 'PowerShell', 'OpenCode\'s own default on Windows: Windows PowerShell 5.1');
+  assert.equal(core.shellDialectOf(null, 'linux'), 'Bash');
+  for (const shell of ['pwsh', 'pwsh.exe', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '"C:\\x\\powershell.exe" -NoLogo']) assert.equal(core.shellDialectOf(shell), 'PowerShell', shell);
+  for (const shell of [GIT_BASH, '/bin/zsh', 'C:\\tools\\pwsh-wrapper\\bash.exe']) assert.equal(core.shellDialectOf(shell), 'Bash', shell);
+  assert.deepEqual(core.parseJsonc('{ "a": "x // y", /* c */ "b": [1, 2,], }'), { a: 'x // y', b: [1, 2] });
+  assert.deepEqual(core.parseJsonc('{ "a": "q\\" ,}" }'), { a: 'q" ,}' });
 });
 
 test('the permission hook leaves other calls alone, keeps a denial, and forgets an ask once it is used', async () => {

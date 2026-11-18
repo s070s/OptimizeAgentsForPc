@@ -44,7 +44,15 @@ const SECOND_MS = 1000;
 const PLAN_AGENT = 'plan';
 // the child scripts read this to find pc-profile.json, projects/<slug>/memory/wip.md and so on
 const CONFIG_DIR_ENV = client && client.configDirEnv;
+// Tests only: "powershell" or "bash" replaces the dialect the config files give.
 const DIALECT_ENV = 'OPENCODE_GUARDS_DIALECT';
+// The config files OpenCode reads in one folder, in the order this plugin applies them (which one wins when a folder
+// holds both is not documented: docs/OPENCODE-FACTS.md section 9).
+const CONFIG_FILE_NAMES = ['opencode.json', 'opencode.jsonc'];
+const PROJECT_CONFIG_FOLDER = '.opencode';
+// OPENCODE_CONFIG names a config file of its own, read after the config dir's (docs/OPENCODE-FACTS.md section 1).
+const CUSTOM_CONFIG_ENV = 'OPENCODE_CONFIG';
+const POWERSHELL_PROGRAM = /(?:^|[\\/"'])(?:pwsh|powershell)(?:\.exe)?(?=["'\s]|$)/i;
 const SHELL_TOOL = 'shell';
 // OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check.
 const SUBAGENT_NAMES = new Set(['searcher', 'implementer', 'reviewer', 'general', 'explore']);
@@ -283,6 +291,95 @@ export function readShellEnv(configDir) {
   }
 }
 
+// A JSON or JSONC text as data: comments and trailing commas outside strings are dropped first.
+export function parseJsonc(text) {
+  const source = String(text).replace(/^﻿/, '');
+  let plain = '';
+  let index = 0;
+  while (index < source.length) {
+    const character = source[index];
+    const next = source[index + 1];
+    if (character === '"') {
+      const end = stringEnd(source, index);
+      plain += source.slice(index, end);
+      index = end;
+    } else if (character === '/' && next === '/') {
+      while (index < source.length && source[index] !== '\n') index += 1;
+    } else if (character === '/' && next === '*') {
+      const end = source.indexOf('*/', index + 2);
+      index = end === -1 ? source.length : end + 2;
+      plain += ' ';
+    } else if (character === ',' && /^\s*[}\]]/.test(source.slice(index + 1))) {
+      index += 1;
+    } else {
+      plain += character;
+      index += 1;
+    }
+  }
+  return JSON.parse(plain);
+}
+
+// The index just past the JSON string that starts at `start` (its closing quote included).
+function stringEnd(source, start) {
+  let index = start + 1;
+  while (index < source.length) {
+    if (source[index] === '\\') index += 2;
+    else if (source[index] === '"') return index + 1;
+    else index += 1;
+  }
+  return source.length;
+}
+
+// The project's folders from its git root (the nearest folder above that holds .git) down to `directory`; only
+// `directory` itself outside a git repo.
+function projectFolders(directory) {
+  const folders = [];
+  let folder = path.resolve(directory);
+  while (true) {
+    folders.unshift(folder);
+    if (fs.existsSync(path.join(folder, '.git'))) return folders;
+    const parent = path.dirname(folder);
+    if (parent === folder) return [path.resolve(directory)];
+    folder = parent;
+  }
+}
+
+// The config files OpenCode reads, in its order (docs/OPENCODE-FACTS.md section 9): the config dir's, OPENCODE_CONFIG,
+// the project's from its root down to the project folder, then their .opencode/ files.
+export function configFiles(configDir, directory) {
+  const inFolder = folder => CONFIG_FILE_NAMES.map(name => path.join(folder, name));
+  const files = [...inFolder(configDir)];
+  if (process.env[CUSTOM_CONFIG_ENV]) files.push(process.env[CUSTOM_CONFIG_ENV]);
+  if (directory) {
+    const folders = projectFolders(directory);
+    files.push(...folders.flatMap(inFolder), ...folders.flatMap(folder => inFolder(path.join(folder, PROJECT_CONFIG_FOLDER))));
+  }
+  return files;
+}
+
+// The `shell` key the config files set, the last one winning; null when none sets it. A file that cannot be read or
+// parsed is skipped (and logged).
+export function configuredShell(configDir, directory) {
+  let shell = null;
+  for (const file of configFiles(configDir, directory)) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const config = parseJsonc(fs.readFileSync(file, 'utf8'));
+      if (config && typeof config.shell === 'string' && config.shell.trim() !== '') shell = config.shell;
+    } catch (error) {
+      log(`config ${file}: ${error.message}`);
+    }
+  }
+  return shell;
+}
+
+// The guard dialect of the program the shell tool runs: PowerShell for pwsh and Windows PowerShell, Bash (Git Bash and
+// any other shell) otherwise. Without a configured shell, OpenCode runs Windows PowerShell 5.1 on Windows.
+export function shellDialectOf(shell, platform = process.platform) {
+  if (typeof shell !== 'string' || shell.trim() === '') return platform === 'win32' ? 'PowerShell' : 'Bash';
+  return POWERSHELL_PROGRAM.test(shell.trim()) ? 'PowerShell' : 'Bash';
+}
+
 // Without a valid hooks/cc/client.json no guard script can run: every tool call is refused with the reason, and every
 // model request of a session names it in the system prompt, so the gap is never silent.
 async function inactiveGuards(ctx, error) {
@@ -304,6 +401,15 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // pre-bash "ask" answers by tool call id, until that call's permission evaluation turns them into a dialog
   const pendingAsks = new Map();
   let nodeMissing = false;
+  // OpenCode reads its config once at start, and so does the plugin
+  const configuredDialect = shellDialectOf(configuredShell(configDir, directory));
+
+  function shellDialect() {
+    const override = process.env[DIALECT_ENV];
+    if (override === 'powershell') return 'PowerShell';
+    if (override === 'bash') return 'Bash';
+    return configuredDialect;
+  }
 
   function sessionState(sessionId) {
     if (!sessions.has(sessionId)) sessions.set(sessionId, { agent: null, startText: '', transcript: [], stopPromptSent: false });
@@ -332,9 +438,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       state.agent = event.agent || state.agent;
       remember(state, { role: 'assistant', tool, input });
       if (tool === SHELL_TOOL) {
-        const dialect = process.env[DIALECT_ENV] === 'powershell' ? 'PowerShell' : 'Bash';
         const payload = {
-          tool_name: dialect,
+          tool_name: shellDialect(),
           tool_input: { command: input.command },
           cwd: resolveFrom(directory, input.workdir) || directory,
           permission_mode: modeForAgent(event.agent),
