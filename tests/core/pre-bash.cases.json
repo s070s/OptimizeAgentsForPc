@@ -1437,6 +1437,7 @@
   { "tool": "Bash", "command": "trap - EXIT", "expect": 0 },
   { "tool": "PowerShell", "command": ".{ git push }", "expect": "ask", "reason": "git push" },
   { "tool": "PowerShell", "command": "git \"pu$('sh')\"", "expect": "ask", "reason": "a computed word" },
+  { "tool": "Bash", "command": "for r in a b; do gh api repos/o/$r/actions/runs -q '.runs[] | .name as $j | $j'; done", "expect": 0 },
   { "tool": "Bash", "command": "cd /@@HOME_DRIVE@@; cp x @@HOME_NO_DRIVE@@/@@FOREIGN_CONFIG_REL@@/x", "expect": 2, "reason": "belongs to another agent client" },
   { "tool": "Bash", "command": "cd /; sed -i s/a/b/ @@HOME_DRIVE@@/@@HOME_NO_DRIVE@@/@@FOREIGN_CONFIG_REL@@/x", "expect": 2, "reason": "belongs to another agent client" },
   { "tool": "Bash", "command": "cd /; cat @@HOME_DRIVE@@/@@HOME_NO_DRIVE@@/@@FOREIGN_CONFIG_REL@@/auth.json", "expect": 2, "reason": "belongs to another agent client" },

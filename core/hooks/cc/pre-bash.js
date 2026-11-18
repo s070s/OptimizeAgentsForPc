@@ -375,9 +375,10 @@ const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 const NUMERIC_PIDS = /^(\d+,?)+$/;
 // ForEach-Object (and its % and foreach aliases): `Get-Process node | % Kill` calls .Kill() on each process.
 const FOREACH_COMMANDS = new Set(['foreach-object', 'foreach', '%']);
-// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ) or splat @name;
-// also one with a variable or $( ) inside it ("pu$('sh')", pu$x).
-const COMPUTED_WORD = /^(\$|@[\w(]|`)|\$[\w{(]/;
+// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ) or splat @name.
+const COMPUTED_WORD = /^(\$|@[\w(]|`)/;
+// a variable or $( ) inside a word ("pu$('sh')", pu$x): a policy word holding one is computed too
+const EMBEDDED_EXPANSION = /\$[\w{(]/;
 // $@, $*, ${a[@]} and ${a[*]}: a list of words of unknown length (the command name and as many words as it holds)
 const WORD_LIST_EXPANSION = /\$(?:[@*]|\{[^}]*\[[@*]\]\})/;
 // The word that stands for what xargs reads from an input the hook cannot see.
@@ -2571,7 +2572,7 @@ function computedPolicyWordReason(name, args, after) {
   // starts with api).
   const entryContinuesAt = index => wordEntries.some(entry => entry.words.length > index
     && entry.words.slice(0, index).every((choices, position) => choices.includes(words[position].toLowerCase())));
-  const computedIndex = words.findIndex(isComputedWord);
+  const computedIndex = words.findIndex(word => isComputedWord(word) || EMBEDDED_EXPANSION.test(word));
   if (computedIndex >= 0) {
     if (!entryContinuesAt(computedIndex)) return null;
     // the lexer leaves @('push') as @(push
