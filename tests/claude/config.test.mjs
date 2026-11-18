@@ -113,7 +113,8 @@ test('every hook command in settings.json runs a script the tree installs', () =
 });
 
 test('settings.json runs each guard for exactly the tools it guards', () => {
-  for (const tool of ['Bash', 'PowerShell']) assert.ok(preToolScriptsFor(tool).includes('pre-bash.js'), tool);
+  // Monitor runs tool_input.command in a shell; before Claude Code 2.1.314 a Bash matcher does not cover it
+  for (const tool of ['Bash', 'PowerShell', 'Monitor']) assert.ok(preToolScriptsFor(tool).includes('pre-bash.js'), tool);
   for (const tool of ['Edit', 'MultiEdit', 'Write', 'NotebookEdit']) assert.ok(preToolScriptsFor(tool).includes('pre-edit-write.js'), tool);
   // MCP tools (plugin servers too) carry paths and folders as well: pre-read checks each text of their input
   for (const tool of ['Read', 'Glob', 'Grep', 'mcp__docs__update', 'mcp__plugin_playwright_playwright__browser_navigate']) {

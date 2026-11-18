@@ -1,6 +1,7 @@
 'use strict';
 // PreToolUse for the read-only file tools (Read, Glob, Grep; a client with other read tools has its plugin pass their
-// input as it is) and for MCP tools and the other tools no other guard checks: refuses a read of another agent client's folders and files (client.json foreignRoots), so their
+// input as it is) and for MCP tools (Claude's matcher ^mcp__; the adapters also send the tools they do not know):
+// refuses a read of another agent client's folders and files (client.json foreignRoots), so their
 // settings, sign-ins and sessions stay unread, as pre-bash refuses cat and Get-Content of them, and a read of a secret
 // file (secrets.js: .env, *.pem, id_rsa, ...) in any folder, except by a tool that only lists names. Every text of the
 // input, in arrays and nested objects too, is checked as a path (relative ones against the tool's path field and the
