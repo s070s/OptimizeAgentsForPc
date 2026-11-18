@@ -42,5 +42,13 @@
     "exact": true,
     "kinds": ["read", "probe"],
     "reason": "the guards read the installer's neutral record of every installed client's folders (install.ps1 writes it, no client does), so another client's config dir set by a variable this client does not share is refused too"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/foreign.js",
+    "dynamicPath": "$LOCALAPPDATA/OptimizeAgentsForPc",
+    "exact": true,
+    "kinds": ["probe"],
+    "reason": "the guards resolve the folder that holds clients.json (existence and real path only) to refuse a move or delete of the whole folder, which would take the record away from every guard"
   }
 ]
