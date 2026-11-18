@@ -54,6 +54,8 @@ const PROJECT_CONFIG_FOLDER = '.opencode';
 // OPENCODE_CONFIG names a config file of its own, read after the config dir's (docs/OPENCODE-FACTS.md section 1).
 const CUSTOM_CONFIG_ENV = 'OPENCODE_CONFIG';
 const POWERSHELL_PROGRAM = /(?:^|[\\/"'])(?:pwsh|powershell)(?:\.exe)?(?=["'\s]|$)/i;
+// The guard dialects a command is checked in when the shell tool's program is unknown.
+const BOTH_DIALECTS = ['PowerShell', 'Bash'];
 const SHELL_TOOL = 'shell';
 // OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check. A session whose
 // parent the plugin saw (session.created) is a subagent's whatever its agent; this list covers the sessions created
@@ -393,18 +395,19 @@ export function configFiles(configDir, directory) {
   return files;
 }
 
-// The `shell` key the config files set, the last one winning; null when none sets it. A file that cannot be read or
-// parsed is skipped (and logged).
+// The `shell` key the config files set, the last one winning; null when none sets it. Throws when an existing file
+// cannot be read or parsed: the shell it may set is unknown, and the other files' shell must not stand in for it.
 export function configuredShell(configDir, directory) {
   let shell = null;
   for (const file of configFiles(configDir, directory)) {
     if (!fs.existsSync(file)) continue;
+    let config;
     try {
-      const config = parseJsonc(fs.readFileSync(file, 'utf8'));
-      if (config && typeof config.shell === 'string' && config.shell.trim() !== '') shell = config.shell;
+      config = parseJsonc(fs.readFileSync(file, 'utf8'));
     } catch (error) {
-      log(`config ${file}: ${error.message}`);
+      throw new Error(`config ${file}: ${error.message}`);
     }
+    if (config && typeof config.shell === 'string' && config.shell.trim() !== '') shell = config.shell;
   }
   return shell;
 }
@@ -437,14 +440,21 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // pre-bash "ask" answers by tool call id, until that call's permission evaluation turns them into a dialog
   const pendingAsks = new Map();
   let nodeMissing = false;
-  // OpenCode reads its config once at start, and so does the plugin
-  const configuredDialect = shellDialectOf(configuredShell(configDir, directory));
+  // OpenCode reads its config once at start, and so does the plugin. null when the dialect is unknown (a config file
+  // that cannot be read or parsed): every command is then checked as both, the stricter answer winning.
+  let configuredDialect = null;
+  try {
+    configuredDialect = shellDialectOf(configuredShell(configDir, directory));
+  } catch (error) {
+    log(`shell dialect unknown, every command is checked as PowerShell and as Bash: ${describeError(error)}`);
+  }
 
-  function shellDialect() {
+  // The dialects a shell command is checked in.
+  function shellDialects() {
     const override = process.env[DIALECT_ENV];
-    if (override === 'powershell') return 'PowerShell';
-    if (override === 'bash') return 'Bash';
-    return configuredDialect;
+    if (override === 'powershell') return ['PowerShell'];
+    if (override === 'bash') return ['Bash'];
+    return configuredDialect ? [configuredDialect] : BOTH_DIALECTS;
   }
 
   // parentID: the session that started this one (a subagent's), from its session.created event. stopPromptSent: the
@@ -504,18 +514,19 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       remember(state, { role: 'assistant', tool, input });
       const mode = modeForSession(event.sessionID, event.agent);
       if (tool === SHELL_TOOL) {
-        const payload = {
-          tool_name: shellDialect(),
+        const payloads = shellDialects().map(dialect => ({
+          tool_name: dialect,
           tool_input: { command: input.command },
           cwd: resolveFrom(directory, input.workdir) || directory,
           permission_mode: mode,
           session_id: event.sessionID,
-        };
-        const result = await run('pre-bash.js', [], payload);
-        refusal = failureOf('pre-bash.js', result) || refusalOf(result);
-        const ask = refusal ? null : askOf(result);
+        }));
+        // a refusal of any dialect wins over an ask, an ask over a pass
+        const results = await Promise.all(payloads.map(payload => run('pre-bash.js', [], payload)));
+        refusal = results.map(result => failureOf('pre-bash.js', result) || refusalOf(result)).find(Boolean) || null;
+        const ask = refusal ? null : results.map(askOf).find(Boolean);
         if (ask) pendingAsks.set(event.id, `hook pre-bash: ${ask}`);
-        if (!refusal) await run('sweep.js', ['--quick'], payload);
+        if (!refusal) await run('sweep.js', ['--quick'], payloads[0]);
       } else if (EDIT_TOOLS.has(tool)) {
         // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard refuses
         if (mode === 'plan' && modeForAgent(state.agent) !== 'plan') {

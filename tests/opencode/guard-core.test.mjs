@@ -334,6 +334,29 @@ test('parseJsonc drops a trailing comma that a comment follows; such a project f
   await assert.rejects(beforeCall(guards, 'shell', { command: 'Start-Process git stash' }), /hook pre-bash: /);
 });
 
+// A config file that could not be parsed was skipped, so the other files' shell (the config dir's Git Bash) stood in
+// for the one it may set; and a throw while reading the dialect would have left OpenCode with no guard at all.
+test('a config file that cannot be read or parsed makes every command checked as PowerShell and as Bash', async () => {
+  const brokenProject = path.join(testDir, 'broken-config-project');
+  fs.mkdirSync(brokenProject, { recursive: true });
+  fs.writeFileSync(path.join(brokenProject, 'opencode.json'), `{ "shell": ${JSON.stringify(WINDOWS_POWERSHELL)}\n`);
+  assert.throws(() => core.configuredShell(configDir, brokenProject), /opencode\.json/);
+  // a folder where a config file belongs cannot be read
+  const unreadableProject = path.join(testDir, 'unreadable-config-project');
+  fs.mkdirSync(path.join(unreadableProject, 'opencode.jsonc'), { recursive: true });
+  for (const directory of [brokenProject, unreadableProject]) {
+    const guards = await newGuards({ directory });
+    await assert.rejects(beforeCall(guards, 'shell', { command: 'Start-Process git stash' }), /hook pre-bash: /, 'the PowerShell check');
+    // backticks run a command in Bash only (they escape in PowerShell)
+    await assert.rejects(beforeCall(guards, 'shell', { command: 'echo `git stash`' }), /hook pre-bash: /, 'the Bash check');
+    const call = await beforeCall(guards, 'shell', { command: 'git push origin main' });
+    const permission = evaluation(call.id);
+    guards.hooks['permission.evaluate'](permission);
+    assert.equal(permission.effect, 'ask');
+    await beforeCall(guards, 'shell', { command: 'git status' });
+  }
+});
+
 test('the permission hook leaves other calls alone, keeps a denial, and forgets an ask once it is used', async () => {
   const guards = await newGuards();
   const call = await beforeCall(guards, 'shell', { command: 'git push' });
