@@ -78,15 +78,17 @@ test('install opencode moves an OpenCode 1 config to 2.x and keeps the PC\'s own
   assert.equal(config.update, 'notify', 'the repo defines update');
   assert.equal(config.shell, 'C:\\my\\own\\shell.exe', 'a shell the PC chose stays');
   assert.doesNotMatch(first.output, /choose the model in OpenCode Desktop/, 'a PC that has a model is not asked for one');
-  // the repo's rules come first and win for an action and resource both have; the PC's own rules come after them
+  // the repo's rules come first; for an action and resource both have, the stricter effect stays in the repo's place;
+  // the PC's own rules come after them
   const key = rule => `${rule.action}|${rule.resource}|${rule.effect}`;
   const keys = config.permissions.map(key);
-  assert.equal(keys.find(entry => entry.startsWith('shell|*|')), 'shell|*|allow', 'the repo\'s catch-all, not the PC\'s');
-  assert.ok(!keys.includes('shell|*|ask'));
-  assert.ok(keys.includes('shell|git push *|ask') && !keys.includes('shell|git push *|deny'), 'the repo\'s effect for a rule both define');
+  assert.equal(keys.find(entry => entry.startsWith('shell|*|')), 'shell|*|ask', 'the PC asks for every command: it keeps asking');
+  assert.ok(!keys.includes('shell|*|allow'));
+  assert.ok(keys.indexOf('shell|*|ask') < keys.indexOf('shell|git clean|deny'), 'in the repo\'s place, so the repo\'s denies still come after it');
+  assert.ok(keys.includes('shell|git push *|deny') && !keys.includes('shell|git push *|ask'), 'the PC\'s stricter effect for a rule both define');
   assert.ok(keys.includes('edit|*|ask'), 'the repo defines no edit rule, so the PC\'s own stays');
   assert.ok(keys.includes('custom_tool|*|deny'));
-  assert.ok(keys.indexOf('shell|my-own-tool --wipe *|deny') > keys.indexOf('shell|git push *|ask'), 'own rules come after the repo\'s');
+  assert.ok(keys.indexOf('shell|my-own-tool --wipe *|deny') > keys.indexOf('shell|git push *|deny'), 'own rules come after the repo\'s');
   // MCP: own server stays, the repo's definition replaces the old one but the PC's on/off choice stays, an unchosen inventory server goes
   assert.deepEqual(Object.keys(config.mcp), ['servers']);
   assert.deepEqual(config.mcp.servers['my-server'], { type: 'local', command: ['my-server'], disabled: false });
@@ -135,24 +137,55 @@ test('install opencode copies durations.jsonl once from the shared temp folder i
   assert.equal(fs.readFileSync(shared, 'utf8'), grown, 'the shared file stays as it is');
 });
 
-test('install opencode removes the rules an earlier version of the repo wrote and no longer defines, and nothing else', { skip: noPwsh }, () => {
+const ruleOf = (action, resource, effect) => ({ action, resource, effect });
+const ruleKeys = configPath => readJson(configPath).permissions.map(entry => `${entry.action}|${entry.resource}|${entry.effect}`);
+
+// The PC's own external_directory ask-all was once removed as a rule of an old repo version.
+test('install opencode removes the edit allow-all an install from before the rule record wrote, and keeps the PC\'s other rules', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'retired-rules');
   writeJson(path.join(layout.opencode, 'opencode.json'), { permission: { edit: 'allow', external_directory: { '*': 'ask', 'D:/mine/*': 'allow' }, webfetch: 'ask' } });
   const result = installOpenCode(layout);
   assert.equal(result.status, 0, result.output);
   const config = readJson(path.join(layout.opencode, 'opencode.json'));
   assert.ok(!config.permissions.some(rule => rule.action === 'edit'), 'the old top-level edit allow would let the plan agent edit');
-  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', 'D:/mine/*']);
-  assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['allow'], 'a rule the repo still defines is the repo\'s');
-  // the same retired rules written in the OpenCode 2 shape go too
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'external_directory').map(rule => rule.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', '*', 'D:/mine/*']);
+  assert.deepEqual(config.permissions.filter(rule => rule.action === 'webfetch').map(rule => rule.effect), ['ask'], 'the PC\'s stricter webfetch rule stays');
+  // the same rules written in the OpenCode 2 shape
   const native = newHome(scratchRoot, 'retired-rules-v2');
-  const rule = (action, resource, effect) => ({ action, resource, effect });
-  writeJson(path.join(native.opencode, 'opencode.json'), { permissions: [rule('edit', '*', 'allow'), rule('external_directory', '*', 'ask'), rule('my_action', '*', 'deny')] });
+  writeJson(path.join(native.opencode, 'opencode.json'), { permissions: [ruleOf('edit', '*', 'allow'), ruleOf('external_directory', '*', 'ask'), ruleOf('my_action', '*', 'deny')] });
   const second = installOpenCode(native);
   assert.equal(second.status, 0, second.output);
-  const nativeKeys = readJson(path.join(native.opencode, 'opencode.json')).permissions.map(entry => `${entry.action}|${entry.resource}|${entry.effect}`);
-  assert.ok(!nativeKeys.includes('edit|*|allow') && !nativeKeys.includes('external_directory|*|ask'));
+  const nativeKeys = ruleKeys(path.join(native.opencode, 'opencode.json'));
+  assert.ok(!nativeKeys.includes('edit|*|allow') && nativeKeys.includes('external_directory|*|ask'));
   assert.equal(nativeKeys[nativeKeys.length - 1], 'my_action|*|deny');
+});
+
+// The merge kept the repo's rule for a target both had, so a stricter rule of the PC's lost to the repo's.
+test('install opencode tells the repo\'s earlier rules (the rule record) from the PC\'s own: the record\'s are replaced or go, the PC\'s stay', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'rule-record');
+  const first = installOpenCode(layout);
+  assert.equal(first.status, 0, first.output);
+  const recordPath = path.join(layout.opencode, 'opencode-repo-rules.json');
+  const configPath = path.join(layout.opencode, 'opencode.json');
+  const record = readJson(recordPath);
+  assert.deepEqual(record.permissions, readJson(configPath).permissions, 'a fresh install records exactly the repo\'s rules');
+  // an earlier repo version denied git push and asked for old-tool; this PC added its own rules since
+  const config = readJson(configPath);
+  config.permissions = config.permissions.map(rule => (rule.resource === 'git push *' ? ruleOf('shell', 'git push *', 'deny') : rule));
+  config.permissions.push(ruleOf('shell', 'old-tool *', 'ask'), ruleOf('shell', 'npm test', 'deny'), ruleOf('external_directory', '*', 'ask'));
+  writeJson(configPath, config);
+  record.permissions = record.permissions.map(rule => (rule.resource === 'git push *' ? ruleOf('shell', 'git push *', 'deny') : rule));
+  record.permissions.push(ruleOf('shell', 'old-tool *', 'ask'));
+  writeJson(recordPath, record);
+  const second = installOpenCode(layout);
+  assert.equal(second.status, 0, second.output);
+  const keys = ruleKeys(configPath);
+  assert.ok(keys.includes('shell|git push *|ask') && !keys.includes('shell|git push *|deny'), 'the repo\'s own earlier rule takes the repo\'s current effect');
+  assert.ok(!keys.some(entry => entry.startsWith('shell|old-tool *|')), 'a recorded rule the repo no longer defines goes');
+  assert.ok(keys.includes('shell|npm test|deny') && keys.includes('external_directory|*|ask'), 'the PC\'s own rules stay');
+  const newRecord = readJson(recordPath).permissions;
+  assert.ok(!newRecord.some(rule => rule.resource === 'old-tool *'));
+  assert.deepEqual(readJson(configPath).permissions.slice(0, newRecord.length), newRecord, 'the record holds the repo\'s current rules, which come first');
 });
 
 test('install opencode -Model and -AgentModel write the models; a malformed model is refused before anything is written', { skip: noPwsh }, () => {
@@ -172,6 +205,31 @@ test('install opencode -Model and -AgentModel write the models; a malformed mode
   assert.equal(config.agents.reviewer.model, 'p/big');
   assert.ok(!('agent' in config));
   assert.doesNotMatch(good.output, /choose the model in OpenCode Desktop/);
+});
+
+// A misspelt -AgentModel name added an agent of its own that only had a model.
+test('install opencode -AgentModel refuses an agent no one defines, and takes OpenCode\'s, the repo\'s and the PC\'s own', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'agent-names');
+  const typo = installOpenCode(layout, ['-AgentModel', 'reviwer=p/big']);
+  assert.notEqual(typo.status, 0, typo.output);
+  assert.match(typo.output, /-AgentModel names agent 'reviwer', which is neither/);
+  assert.ok(!fs.existsSync(path.join(layout.opencode, 'opencode.json')), 'nothing is written');
+  fs.mkdirSync(path.join(layout.opencode, 'agents'), { recursive: true });
+  fs.writeFileSync(path.join(layout.opencode, 'agents', 'my-helper.md'), '---\ndescription: mine\nmode: subagent\n---\nHelp.\n');
+  const good = installOpenCode(layout, ['-AgentModel', 'my-helper=p/a,plan=p/b,reviewer=p/c']);
+  assert.equal(good.status, 0, good.output);
+  const config = readJson(path.join(layout.opencode, 'opencode.json'));
+  assert.deepEqual([config.agents['my-helper'].model, config.agents.plan.model, config.agents.reviewer.model], ['p/a', 'p/b', 'p/c']);
+});
+
+test('install opencode names the opencode.jsonc beside a plain opencode.json without claiming how OpenCode merges them', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'jsonc-beside');
+  writeJson(path.join(layout.opencode, 'opencode.json'), { model: 'p/m' });
+  fs.writeFileSync(path.join(layout.opencode, 'opencode.jsonc'), '{}\n');
+  const result = installOpenCode(layout);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /opencode\.jsonc exists next to opencode\.json: OpenCode reads both formats, and its docs do not say which file wins/);
+  assert.doesNotMatch(result.output, /OpenCode merges both files/);
 });
 
 test('install opencode leaves an opencode.json with comments alone and reports it', { skip: noPwsh }, () => {

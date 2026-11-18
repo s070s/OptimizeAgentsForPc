@@ -10,19 +10,54 @@ $DesktopPackageId = 'Anomaly.OpenCode.Desktop'
 $V1PermissionActions = @{ bash = 'shell'; task = 'subagent'; write = 'edit'; patch = 'edit'; multiedit = 'edit'; apply_patch = 'edit' }
 # OpenCode 1 autoupdate values and their OpenCode 2 update values.
 $V1UpdateValues = @{ 'true' = 'auto'; 'false' = 'disable'; 'notify' = 'notify' }
-# Rules an earlier version of this repo wrote that it no longer defines. An "edit" allow-all comes after the plan agent's
-# own edit deny (the last match wins) and lets the plan agent edit; an external_directory ask-all comes after
-# OpenCode's own allow rules for its folders and turns them into dialogs. Only these exact rules are removed.
-$RetiredRuleKeys = @('edit|*|allow', 'external_directory|*|ask')
+# A rule an install from before the rule record wrote that the repo no longer defines: an "edit" allow-all comes after
+# the plan agent's own edit deny (the last match wins) and lets the plan agent edit. It is removed only while the PC
+# has no rule record; with one, the record says which rules the repo wrote.
+$RetiredRuleKeys = @('edit|*|allow')
+# The permission rules the last install took from the repo, kept beside opencode.json, so the next install can tell
+# them from the PC's own rules.
+$RuleRecordName = 'opencode-repo-rules.json'
+# deny is stricter than ask, ask than allow
+$EffectStrictness = @{ allow = 0; ask = 1; deny = 2 }
 # The temp folder OpenCode shared with Claude Code before it got its own; durations.jsonl moves once from there.
 $SharedTempName = 'claude'
 $DurationsFileName = 'durations.jsonl'
 
 function Test-ClientOption {
-    $given = @(if ($ClientOptions.Model) { $ClientOptions.Model }) + @((Get-RequestedAgentModel).Values)
+    $requestedAgentModel = Get-RequestedAgentModel
+    $given = @(if ($ClientOptions.Model) { $ClientOptions.Model }) + @($requestedAgentModel.Values)
     foreach ($value in $given) {
         if ("$value" -notmatch $ModelPattern) { throw "model '$value' must look like provider/model-id or provider/model-id#variant (for example anthropic/claude-sonnet-5-5#high)" }
     }
+    if ($requestedAgentModel.Count -eq 0) { return }
+    # a misspelt name would add an agent of its own with only a model
+    $knownAgents = Get-KnownAgentName
+    foreach ($agentName in @($requestedAgentModel.Keys)) {
+        if ($agentName -notin $knownAgents) { throw "-AgentModel names agent '$agentName', which is neither one of this repo's or OpenCode's agents nor one of this PC's: $($knownAgents -join ', ')" }
+    }
+}
+
+# OpenCode's built-in agents (docs/OPENCODE-FACTS.md section 4).
+$BuiltInAgentNames = @('build', 'plan', 'general', 'explore', 'compaction', 'title', 'summary')
+
+# The agents -AgentModel may name: OpenCode's own, this repo's (core/agents, or the agents/ folder of -TreeDir) and
+# this PC's (agents/*.md in the config dir and the agents of its opencode.json).
+function Get-KnownAgentName {
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($name in $BuiltInAgentNames) { $names.Add($name) }
+    $agentFolders = @((Join-Path $RepoDir 'core\agents'), (Join-Path $ClientFiles 'agents'), (Join-Path $ConfigDir 'agents'))
+    foreach ($folder in $agentFolders) {
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $folder -Filter '*.md' -File)) { $names.Add($file.BaseName) }
+    }
+    $configPath = Join-Path $ConfigDir 'opencode.json'
+    try { $config = Read-JsonFile $configPath } catch { $config = $null }
+    foreach ($key in @('agents', 'agent')) {
+        if ($config -is [System.Collections.IDictionary] -and $config[$key] -is [System.Collections.IDictionary]) {
+            foreach ($name in @($config[$key].Keys)) { $names.Add("$name") }
+        }
+    }
+    return @($names | Select-Object -Unique)
 }
 
 function Install-ClientApp {
@@ -150,18 +185,64 @@ function ConvertFrom-V1Permission($Permission) {
     return , $rules
 }
 
+# How strict a rule's effect is (-1 for an unknown one, which never counts as stricter).
+function Get-EffectStrictness($Rule) {
+    if ($Rule -isnot [System.Collections.IDictionary]) { return -1 }
+    $effect = "$($Rule['effect'])".ToLowerInvariant()
+    if ($EffectStrictness.ContainsKey($effect)) { return $EffectStrictness[$effect] }
+    return -1
+}
+
+# The PC's own rules by target, first one per target, in the PC's order: without the rules the last install took from
+# the repo ($Installed, the rule record; $null when the PC has none), and without the retired rules while it has none.
+function Get-OwnRule($Existing, $Installed) {
+    $installedKeys = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($rule in @($Installed | Where-Object { $null -ne $_ })) { [void]$installedKeys.Add((Get-RuleKey $rule)) }
+    $own = [ordered]@{}
+    foreach ($rule in @($Existing | Where-Object { $null -ne $_ })) {
+        $key = Get-RuleKey $rule
+        if ($installedKeys.Contains($key)) { continue }
+        if ($null -eq $Installed -and $key -in $RetiredRuleKeys) { continue }
+        $target = Get-RuleTarget $rule
+        if (-not $own.Contains($target)) { $own[$target] = $rule }
+    }
+    return $own
+}
+
 # OpenCode combines rules in order and the last match wins: the repo's rules come first (its "*" defaults first of all),
 # then the PC's own rules for actions and resources the repo has no rule for, so such a rule still beats the repo's.
-# For an action and resource both have a rule for, the repo's rule is the one kept (as OpenCode 1 set-ups merged it).
-function Merge-PermissionRule($Existing, $Incoming) {
+# For an action and resource both have a rule for, the stricter effect is kept in the repo's place (a PC that asks for
+# every shell command keeps asking, before the repo's denies). A rule the last install took from the repo is the
+# repo's, not the PC's: the repo's current rules replace it, and one the repo no longer defines goes.
+function Merge-PermissionRule($Existing, $Incoming, $Installed) {
+    $own = Get-OwnRule $Existing $Installed
     $merged = [System.Collections.Generic.List[object]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new()
-    foreach ($rule in @($Incoming)) { if ($seen.Add((Get-RuleTarget $rule))) { $merged.Add($rule) } }
-    foreach ($rule in @($Existing | Where-Object { $null -ne $_ })) {
-        if ((Get-RuleKey $rule) -in $RetiredRuleKeys) { continue }
-        if ($seen.Add((Get-RuleTarget $rule))) { $merged.Add($rule) }
+    foreach ($rule in @($Incoming)) {
+        $target = Get-RuleTarget $rule
+        if (-not $seen.Add($target)) { continue }
+        $pcRule = if ($own.Contains($target)) { $own[$target] } else { $null }
+        if ($null -ne $pcRule -and (Get-EffectStrictness $pcRule) -gt (Get-EffectStrictness $rule)) { $merged.Add($pcRule) }
+        else { $merged.Add($rule) }
     }
+    foreach ($target in @($own.Keys)) { if ($seen.Add($target)) { $merged.Add($own[$target]) } }
     return , $merged
+}
+
+# The rule record (the rules the last install took from the repo), or $null when this PC has none or it is unreadable.
+function Read-RuleRecord {
+    $path = Join-Path $ConfigDir $RuleRecordName
+    try { $record = Read-JsonFile $path }
+    catch { $Issues.Add("$RuleRecordName is not valid JSON, so every rule of opencode.json counted as this PC's own: delete it and run install.ps1 again"); return $null }
+    if ($record -isnot [System.Collections.IDictionary] -or $record['permissions'] -isnot [System.Collections.IList]) { return $null }
+    return , @($record['permissions'])
+}
+
+# Records the repo's rules this install merged, for the next install.
+function Save-RuleRecord($Incoming) {
+    $rules = @(if ($Incoming -is [System.Collections.IDictionary] -and $Incoming.Contains('permissions')) { $Incoming['permissions'] })
+    $document = [ordered]@{ permissions = $rules }
+    Install-GeneratedFile -Path (Join-Path $ConfigDir $RuleRecordName) -Text (($document | ConvertTo-Json -Depth 5) + "`n") -Label $RuleRecordName
 }
 
 # An OpenCode 1 mcp server entry as OpenCode 2 writes it: "enabled" becomes its inverse "disabled", a number "timeout"
@@ -264,20 +345,21 @@ function ConvertFrom-V1Config($Config) {
     return $Config
 }
 
-# Existing keys stay; the repo wins per key it defines; permissions, mcp, agents and instructions merge as the functions say.
-function Merge-OpenCodeConfig($Existing, $Incoming) {
+# Existing keys stay; the repo wins per key it defines; permissions, mcp, agents and instructions merge as the functions
+# say ($InstalledRules: the rule record, $null without one).
+function Merge-OpenCodeConfig($Existing, $Incoming, $InstalledRules) {
     $merged = ConvertFrom-V1Config (Merge-Dictionary $Existing ([ordered]@{}))
     foreach ($key in @($Incoming.Keys)) {
         $existingValue = if ($merged.Contains($key)) { $merged[$key] } else { $null }
         switch ($key) {
-            'permissions' { $merged[$key] = Merge-PermissionRule $existingValue $Incoming[$key] }
+            'permissions' { $merged[$key] = Merge-PermissionRule -Existing $existingValue -Incoming $Incoming[$key] -Installed $InstalledRules }
             'mcp' { $merged[$key] = Merge-McpConfig $existingValue $Incoming[$key] }
             'agents' { $merged[$key] = Merge-AgentSetting $existingValue $Incoming[$key] }
             'instructions' { $merged[$key] = Merge-UniqueList $existingValue $Incoming[$key] }
             default { $merged[$key] = $Incoming[$key] }
         }
     }
-    if ($merged.Contains('permissions') -and -not $Incoming.Contains('permissions')) { $merged['permissions'] = Merge-PermissionRule $merged['permissions'] @() }
+    if ($merged.Contains('permissions') -and -not $Incoming.Contains('permissions')) { $merged['permissions'] = Merge-PermissionRule -Existing $merged['permissions'] -Incoming @() -Installed $InstalledRules }
     if (-not $Incoming.Contains('mcp') -and $merged.Contains('mcp')) { $merged['mcp'] = Merge-McpConfig $merged['mcp'] ([ordered]@{}) }
     return $merged
 }
@@ -312,15 +394,16 @@ function Install-OpenCodeConfig {
     $live = Read-LiveJson $targetPath 'opencode.json'
     if (-not $live) { return }
     if (Test-Path -LiteralPath (Join-Path $ConfigDir 'opencode.jsonc')) {
-        $ManualSteps.Add('opencode.jsonc exists next to opencode.json: OpenCode merges both files; check the two do not contradict each other')
+        $ManualSteps.Add('opencode.jsonc exists next to opencode.json: OpenCode reads both formats, and its docs do not say which file wins on a key both set; this install writes only opencode.json, so move the keys of opencode.jsonc into it and delete opencode.jsonc')
     }
-    $merged = Merge-OpenCodeConfig $live.document $incoming
+    $merged = Merge-OpenCodeConfig -Existing $live.document -Incoming $incoming -InstalledRules (Read-RuleRecord)
     Add-ShellSetting $merged
     Add-ModelSetting $merged
     if (-not $merged.Contains('model')) {
         $ManualSteps.Add('choose the model in OpenCode Desktop or set it in opencode.json ("model": "provider/model-id"); the repo leaves it to you because providers differ per PC; set agents.searcher.model, agents.implementer.model and agents.reviewer.model the same way, as "provider/model#variant" (see README)')
     }
     Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label 'opencode.json'
+    Save-RuleRecord $incoming
 }
 
 # A step for each secret env value sync.ps1 left out of the repo (names in opencode.meta.json) that this PC has not set
