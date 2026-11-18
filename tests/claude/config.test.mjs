@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { matcherMatches } from '../support/hook-matcher.mjs';
 import { renderClients } from '../support/rendered-clients.mjs';
 
 const TREE_DIR = renderClients(['claude'])[0].treeDir;
@@ -89,13 +90,6 @@ test('settings.json runs pre-read.js for Read, Glob and Grep', () => {
   assert.ok(group, 'no PreToolUse entry runs pre-read.js');
   assert.deepEqual(group.matcher.split('|').sort(), ['Glob', 'Grep', 'Read']);
 });
-
-// Claude Code's matcher rule (hooks docs, 2026-11-18): only letters, digits, _, -, spaces, commas and | is a list of
-// exact names; any other character makes it an unanchored JavaScript regular expression.
-function matcherMatches(matcher, toolName) {
-  if (/^[\w\s,|-]*$/.test(matcher)) return matcher.split(/[|,]/).map(name => name.trim()).includes(toolName);
-  return new RegExp(matcher).test(toolName);
-}
 
 function preToolScriptsFor(toolName) {
   return SETTINGS.hooks.PreToolUse.filter(entry => matcherMatches(entry.matcher || '', toolName))
