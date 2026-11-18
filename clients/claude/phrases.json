@@ -7,6 +7,7 @@
   "config-dir-home": "$HOME/.claude",
   "config-dir": "~/.claude",
   "instruction-file": "CLAUDE.md",
+  "skill-invoke": "/",
   "pre-bash-hook": "pre-bash hook",
   "background-mode": "use the shell tool's own background mode (`run_in_background: true` on the Bash or PowerShell tool) and wait for its completion notice",
   "sweep-hook": "sweep hook",

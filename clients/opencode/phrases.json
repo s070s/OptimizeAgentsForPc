@@ -7,6 +7,7 @@
   "config-dir-home": "$HOME/.config/opencode",
   "config-dir": "~/.config/opencode",
   "instruction-file": "AGENTS.md",
+  "skill-invoke": "/",
   "pre-bash-hook": "pre-bash guard",
   "background-mode": "this client has no background mode: run the job in the foreground with a timeout",
   "sweep-hook": "sweep guard",
