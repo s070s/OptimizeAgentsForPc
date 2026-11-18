@@ -1,11 +1,11 @@
 ---
 name: parallel-helpers
-description: Use when one big job (all audit findings, a plan naming several helpers) is split among Agent helpers working at once in one repo. Load before opening the findings. Not for worktree-item-pipeline.
+description: Use when one big job (all audit findings, a plan naming several helpers) is split among subagent helpers working at once in one repo. Load before opening the findings. Not for worktree-item-pipeline.
 ---
 
 # Parallel helpers
 
-Run a big job as several Agent helpers working at once, each isolated in its own git worktree, with the lead
+Run a big job as several subagent helpers working at once, each isolated in its own git worktree, with the lead
 (you) planning, merging and checking. Isolation is the point: helpers that share a checkout break each other's
 builds and git state.
 
