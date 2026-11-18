@@ -45,10 +45,14 @@ test('install copilot installs the tree, the merged settings.json and mcp-config
   const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
   assert.equal(hooks.version, 1);
   const adapterPath = `${layout.copilot.replace(/\\/g, '/')}/${ADAPTER_RELATIVE}`;
+  // the node executable's full path, filled at install time: Copilot does not depend on the PATH it inherits
+  const nodePath = hooks.hooks.PreToolUse[0].exec;
+  assert.ok(path.isAbsolute(nodePath) && !nodePath.includes('\\') && fs.statSync(nodePath).isFile(), nodePath);
+  assert.match(path.basename(nodePath), /^node(\.exe)?$/i);
   for (const [eventName, entries] of Object.entries(hooks.hooks)) {
-    assert.deepEqual([entries[0].exec, entries[0].args[0]], ['node', adapterPath], eventName);
+    assert.deepEqual([entries[0].exec, entries[0].args[0]], [nodePath, adapterPath], eventName);
   }
-  assert.deepEqual(Object.keys(hooks.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'sessionEnd']);
+  assert.deepEqual(Object.keys(hooks.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'preCompact', 'Stop', 'sessionEnd']);
   const settings = readJson(copilotFile(layout, 'settings.json'));
   assert.equal(settings.includeCoAuthoredBy, false);
   assert.deepEqual(settings.ignoredSkillsLocations, ['~/.agents/skills']);
