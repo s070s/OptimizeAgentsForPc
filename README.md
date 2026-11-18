@@ -47,7 +47,7 @@ The toolkit step runs first (it brings Node, which the render needs). Then, per 
 Running `install.ps1` again, or over a set-up made by hand, is safe:
 - Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`.
 - Files that exist only on the PC are never deleted. A file an earlier run installed and the repo has since removed is moved to such a backup, unless it changed on the PC.
-- Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys, hooks, servers and text stay.
+- Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json` and `env.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys (also inside objects), hooks, servers and text stay, and so do the line ends of its own text.
 - OpenCode permission rules: where the PC and the repo both have a rule for the same thing, the stricter one stays. `opencode-repo-rules.json` beside `opencode.json` records the repo's rules, so the next run replaces those and keeps the PC's own.
 - A config file with comments or that is not plain JSON or TOML is left alone and reported.
 - Secrets are never written. When a needed secret value is not set, the installer lists it as a step only you can do; it never prints or writes the value.
@@ -59,7 +59,7 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 
 ## Pulling config back: `sync.ps1`
 
-`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets and per-PC keys are left out. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
+`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
 
 ## What you get
 
