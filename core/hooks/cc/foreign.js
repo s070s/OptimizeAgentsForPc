@@ -38,6 +38,8 @@ const GLOB_CHARACTER = /[*?[]/;
 const SHORT_NAME = /^([^~.\s]{1,6})~\d+(?:\.[^.]{0,3})?$/;
 const SHORT_NAME_IN_PATH = /~\d/;
 const DRIVE_PATH = /^[a-z]:\//;
+const DRIVE_ROOT = /^[a-z]:$/;
+const GIT_BASH_ROOT = '/';
 const ASSIGNMENT_WORD = /^[A-Za-z_]\w*=/;
 const MAY_NAME_A_ROOT = /[/\\$%~(]/;
 // A word that is one plain name (no folder separator, variable, ~, glob or short name): relative to a working
@@ -621,7 +623,7 @@ function rootOfValue(value, directories, options, set) {
     // a foreign root's folder as the working directory: relative words are not resolved against it, or every word
     // would be refused
     candidates = directories.filter(directory => set.resolveInside || !insideRoot(directory, set))
-      .map(directory => `${directory}/${lowered}`);
+      .map(directory => inDirectory(directory, lowered));
   }
   for (const candidate of candidates) {
     const normalized = path.posix.normalize(candidate);
@@ -671,9 +673,17 @@ function directoryOf(word, directories) {
   const expanded = expandWord(word);
   if (expanded === null) return null;
   const lowered = comparable(expanded === '' ? os.homedir() : expanded);
+  // cd / in Git Bash, and cd /c (expanded to c:): the root whose c/ ... z/ are the drives, and a drive's root
+  if (lowered === GIT_BASH_ROOT || DRIVE_ROOT.test(lowered)) return lowered;
   if (DRIVE_PATH.test(lowered)) return path.posix.normalize(lowered).replace(/\/$/, '');
   if (lowered.startsWith('/') || directories.length === 0) return null;
-  return path.posix.normalize(`${directories[directories.length - 1]}/${lowered}`).replace(/\/$/, '');
+  return inDirectory(directories[directories.length - 1], lowered).replace(/\/$/, '');
+}
+
+// A relative path in a working directory, comparable; below Git Bash's root (cd /) its c/ ... z/ names are the drives.
+function inDirectory(directory, relative) {
+  const joined = path.posix.normalize(`${directory === GIT_BASH_ROOT ? '' : directory}/${relative}`);
+  return joined.replace(/^\/([a-z])(?=\/|$)/, '$1:');
 }
 
 // The replacement a refusal names: this client's own config dir and temp folder.
