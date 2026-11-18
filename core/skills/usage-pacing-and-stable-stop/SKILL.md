@@ -47,13 +47,13 @@ Use the user's own wording if the adapter records it, and execute every clause. 
 1. Every unit finished or rolled back. A unit lands only through its normal gate: rebase, tests green, then merge; never "merge now, test after" to beat the clock. Main builds and the touched tests are green locally.
 2. Commit (atomic, project conventions). Commit is not push.
 3. Push only if pushing is authorized (adapter standing rule or the user's words this session); otherwise report how many commits are ready and stop there. Before pushing: `git fetch` then `git rev-list --left-right --count origin/main...HEAD` and say how many commits will publish (a push once carried 11 commits, not the 3 expected).
-4. Watch CI on the pushed SHA to the end and judge it (see `gate-and-ci-verdict`); report elapsed and expected time while waiting. A docs-only push needs no polling: check once later.
+4. `ci=github-actions` only (with `ci=off` skip 4-5: the local gate of step 1 is the check): watch CI on the pushed SHA to the end and judge it (see `gate-and-ci-verdict`); report elapsed and expected time while waiting. A docs-only push needs no polling: check once later.
 5. Red: fix at the root, push again, watch again.
-6. Cleanup: worktrees (`git worktree remove` + `prune`), merged branches, stashes, temp logs, scratch files, background processes you started (by PID), finished driver documents. **List every deleted path** in the report.
-7. Final ledger entry ("STOPPED AT A CLEAN BOUNDARY", CI run id and verdict, flakes to sweep, RESUME line).
-8. Report: merged, pushed, CI verdict, what is parked, next step.
+6. Cleanup, limited to what this session created: its worktrees (`git worktree remove` + `prune`), its merged branches, its stashes, its temp logs and scratch files, background processes it started (by PID), its finished driver documents. Anything else is ask-first. **List every deleted path** in the report.
+7. Final ledger entry ("STOPPED AT A CLEAN BOUNDARY", CI run id and verdict when `ci=github-actions`, flakes to sweep, RESUME line).
+8. Report: merged, pushed, CI verdict (`ci=github-actions`), what is parked, next step.
 
-Clean-stop acceptance: CI green on the pushed SHA; `main == origin/main`; no worktrees, extra branches, stashes or test processes; working tree holds only known machine-local edits.
+Clean-stop acceptance: CI green on the pushed SHA (`ci=github-actions`; with `ci=off` the local gate green on it); `main == origin/main`; none of this session's worktrees, branches, stashes or test processes left; working tree holds only known machine-local edits.
 
 Relation to `session-closeout`: this skill owns the budget gates, the hard-stop schedule and the merge/push/CI part of the wrap-up; run session-closeout (when installed) for project notes, memory and recording cleanups that could not be done.
 
