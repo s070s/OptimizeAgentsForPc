@@ -327,6 +327,54 @@ test('install opencode runs from a tree with only an opencode.json', { skip: noP
   assert.match(result.output, /summary \(opencode\): /);
 });
 
+test('install opencode merges env.json: the PC\'s own keys and its secret values stay, the repo wins per key it sets', { skip: noPwsh }, () => {
+  const tree = writeTree(path.join(scratchRoot, 'env-tree'), {
+    'opencode.json': '{ "autoupdate": "notify" }\n',
+    'opencode.meta.json': `${JSON.stringify({ secretEnvKeys: ['MY_API_KEY'] })}\n`,
+    'env.json': `${JSON.stringify({ CI: 'true', PAGER: 'cat' })}\n`,
+  });
+  const layout = newHome(scratchRoot, 'env-merge');
+  writeJson(path.join(layout.opencode, 'env.json'), { PAGER: 'less', MY_API_KEY: 'pc-only-value', MY_OWN: 'kept' });
+  const result = installOpenCode(layout, ['-TreeDir', tree]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /merged: env\.json/);
+  assert.deepEqual(readJson(path.join(layout.opencode, 'env.json')), { PAGER: 'cat', MY_API_KEY: 'pc-only-value', MY_OWN: 'kept', CI: 'true' });
+  const second = installOpenCode(layout, ['-TreeDir', tree]);
+  assert.equal(second.status, 0, second.output);
+  assert.match(second.output, /unchanged: env\.json/);
+});
+
+test('install opencode merges objects key by key (experimental, an MCP server and its environment and headers), lists and scalars from the repo', { skip: noPwsh }, () => {
+  const incoming = {
+    experimental: { todo: true },
+    plugin: ['repo-plugin'],
+    mcp: { servers: { playwright: { type: 'local', command: ['npx', 'new'], environment: { REPO_VAR: '1' }, headers: { 'X-Repo': 'a' } } } },
+  };
+  const tree = writeTree(path.join(scratchRoot, 'nested-tree'), { 'opencode.json': `${JSON.stringify(incoming)}\n`, 'opencode.meta.json': '{}\n' });
+  const layout = newHome(scratchRoot, 'nested-merge');
+  // a date-like text must stay byte for byte (no time-zone conversion on the way through the merge)
+  // two offsets, so at least one differs from the time zone of the PC that runs the test
+  const dates = { lastSeen: '2026-11-17T10:00:00.123456+05:00', lastSeenWest: '2026-11-17T10:00:00.123456-07:00' };
+  writeJson(path.join(layout.opencode, 'opencode.json'), {
+    ...dates,
+    experimental: { myflag: true, todo: false },
+    plugin: ['pc-plugin'],
+    mcp: { servers: { playwright: { type: 'local', command: ['old'], disabled: true, timeout: 5, environment: { PC_TOKEN: 'pc-value', REPO_VAR: '0' }, headers: { Authorization: 'pc-auth' } } } },
+  });
+  const result = installOpenCode(layout, ['-TreeDir', tree]);
+  assert.equal(result.status, 0, result.output);
+  const configPath = path.join(layout.opencode, 'opencode.json');
+  const config = readJson(configPath);
+  assert.deepEqual(config.experimental, { myflag: true, todo: true });
+  assert.deepEqual(config.plugin, ['repo-plugin']);
+  assert.deepEqual(config.mcp.servers.playwright, {
+    type: 'local', command: ['npx', 'new'], disabled: true, timeout: 5,
+    environment: { PC_TOKEN: 'pc-value', REPO_VAR: '1' }, headers: { Authorization: 'pc-auth', 'X-Repo': 'a' },
+  });
+  const text = fs.readFileSync(configPath, 'utf8');
+  for (const [key, value] of Object.entries(dates)) assert.ok(text.includes(`"${key}": "${value}"`), `${key} changed: ${text}`);
+});
+
 test('install opencode asks only for the secret values this PC has not set, and never prints a value', { skip: noPwsh }, () => {
   const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
   const setKey = `OCP_TEST_SET_${suffix}`;
