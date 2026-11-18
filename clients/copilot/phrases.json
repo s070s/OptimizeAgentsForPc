@@ -33,7 +33,7 @@
   ],
   "agent-searcher-frontmatter": [
     "name: searcher",
-    "description: \"Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, mechanical edits fully spelled out in the brief.\"",
+    "description: \"Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing).\"",
     "tools: [\"read\", \"search\"]",
     "# model and effort are per PC: settings.json subagents.agents.searcher (model, effortLevel) or /subagents"
   ],

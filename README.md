@@ -73,7 +73,7 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 - Work skills:
   - `refactor-modular`: refactor for DRY, single responsibility and reusable modules, behaviour unchanged, tests first.
   - `task-decompose`: split a task into small self-contained subtasks with exact briefs, repeated until a cheaper model can do each one.
-- Reverse-engineering skills (scope and guardrails first; no DRM removal, game cheats or antivirus evasion):
+- Reverse-engineering skills (scope and guardrails first; no DRM removal, online-game cheats or anti-cheat bypass, or antivirus evasion):
   - `re-start`: scope, permission, guardrails and routing.
   - `re-triage`: identify a file or app (format, packer, framework, engine).
   - `re-native`: native PE/ELF/Mach-O code with headless Ghidra.

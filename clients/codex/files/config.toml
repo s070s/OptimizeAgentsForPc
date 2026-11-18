@@ -3,7 +3,7 @@
 # An inventory MCP server this PC did not choose is left out; a table the PC defines itself wins over the repo's.
 
 [agents.searcher]
-description = "Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, mechanical edits fully spelled out in the brief."
+description = "Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing)."
 config_file = "agents/searcher.toml"
 
 [agents.implementer]
