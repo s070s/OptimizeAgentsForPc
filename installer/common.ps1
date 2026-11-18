@@ -149,6 +149,14 @@ function Get-ClientConfigDir($Manifest) {
     return Resolve-ConfigDirSpec $Manifest['install']['configDir']
 }
 
+# The config dir when its environment variable sets it (the render's --config-dir), else ''.
+function Get-ConfigDirOverride($Manifest) {
+    $spec = $Manifest['install']['configDir']
+    $envName = if ($spec.Contains('env')) { $spec['env'] } else { '' }
+    if (-not $envName -or -not [Environment]::GetEnvironmentVariable($envName)) { return '' }
+    return Get-ClientConfigDir $Manifest
+}
+
 # The folders a client's tree is installed into: the config dir, plus any extra roots its manifest names.
 function Get-ClientRoot($Manifest, [string]$MainConfigDir) {
     $roots = [System.Collections.Generic.List[object]]::new()
@@ -229,10 +237,36 @@ function Expand-PhraseSlot([string]$Text, $Phrases, [string]$Where, [int]$Depth 
     return $builder.ToString()
 }
 
+# The phrases with the config-dir slots naming <ConfigDir>, as tools/render.mjs --config-dir sets them: ~/<path> and
+# $HOME/<path> below the home folder, else the absolute path with forward slashes; skills-dir too when it lies inside
+# the config dir.
+function Get-ConfigDirPhrase($Phrases, [string]$ConfigDir) {
+    $result = [ordered]@{}
+    foreach ($key in $Phrases.Keys) { $result[$key] = $Phrases[$key] }
+    $absolute = Get-FullPath $ConfigDir
+    $homeDir = Get-FullPath $HOME
+    if ($absolute.StartsWith("$homeDir\", [StringComparison]::OrdinalIgnoreCase)) {
+        $below = $absolute.Substring($homeDir.Length + 1).Replace('\', '/')
+        $tildeText = "~/$below"
+        $homeText = "`$HOME/$below"
+    }
+    else {
+        $tildeText = $absolute.Replace('\', '/')
+        $homeText = $tildeText
+    }
+    $oldHome = [string]$Phrases['config-dir-home']
+    $skillsDir = if ($Phrases.Contains('skills-dir')) { [string]$Phrases['skills-dir'] } else { '' }
+    if ($skillsDir.StartsWith("$oldHome/", [StringComparison]::Ordinal)) { $result['skills-dir'] = $homeText + $skillsDir.Substring($oldHome.Length) }
+    $result['config-dir'] = $tildeText
+    $result['config-dir-home'] = $homeText
+    return $result
+}
+
 # Renders a client's skills/fresh-pc-setup folder (core, then the client's own files) into <Destination>, byte for
-# byte as tools/render.mjs does; returns the rendered toolkit folder.
-function Expand-ToolkitTree([string]$Client, [string]$Destination) {
+# byte as tools/render.mjs does (with --config-dir <ConfigDir> when one is given); returns the rendered toolkit folder.
+function Expand-ToolkitTree([string]$Client, [string]$Destination, [string]$ConfigDir = '') {
     $phrases = Read-JsonFile (Join-Path $RepoDir "clients\$Client\phrases.json")
+    if ($ConfigDir) { $phrases = Get-ConfigDirPhrase -Phrases $phrases -ConfigDir $ConfigDir }
     $utf8 = [Text.UTF8Encoding]::new($false)
     foreach ($layer in @('core', "clients\$Client\files")) {
         $layerToolkit = Join-Path $RepoDir "$layer\$ToolkitFolder"

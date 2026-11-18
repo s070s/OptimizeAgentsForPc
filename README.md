@@ -13,6 +13,8 @@ The source lives in `core/` (shared by every client) and `clients/<client>/` (wh
 | GitHub Copilot CLI (`copilot`) | `~/.copilot` (or `COPILOT_HOME`) | `%TEMP%\copilot` | `~/.copilot/skills` |
 | OpenAI Codex CLI (`codex`) | `~/.codex` (or `CODEX_HOME`) | `%TEMP%\codex` | `~/.agents/skills` (Codex's documented user skills folder; it also reads `CODEX_HOME/skills`, which this setup leaves empty) |
 
+When the variable sets the config dir, the installed rules, skills and agents name that folder instead of the default (`install.ps1` renders with `tools/render.mjs --config-dir <dir>`).
+
 The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it.
 
 ## Install on a fresh PC

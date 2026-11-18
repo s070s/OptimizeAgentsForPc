@@ -1,5 +1,5 @@
 // Builds one client's installed tree from its source layers. Usage:
-//   node tools/render.mjs <client> <output folder>
+//   node tools/render.mjs <client> <output folder> [--config-dir <dir>]
 // clients/<client>/manifest.json names the tree and an ordered list of layers (folders under the repo root); a file in
 // a later layer replaces the file at the same path in an earlier one, so clients/<client>/files overrides core/.
 // `targets` maps a source path to another installed path (core/rules/tests.md -> skills/rules-tests/SKILL.md).
@@ -10,16 +10,25 @@
 // e.g. OpenCode's shell "ask" rules from core/policy/shell-policy.json); a value may hold markers of its own. An unknown slot, a slot no file uses, a
 // malformed marker, two files for one installed path (or two paths differing only in case) stop the render. Files are written byte for byte: line
 // endings and a BOM stay as they are in the source.
+// --config-dir <dir>: the client's config dir lives elsewhere (install.ps1 passes it when the client's config-dir
+// variable is set): the config-dir and config-dir-home slots name that folder (~/<path> and $HOME/<path> below the home
+// folder, else its absolute path with forward slashes), and so does skills-dir when it lies inside the config dir.
 // The output folder must be empty or missing, or a git-ignored folder inside this repo that holds the .rendered marker
 // a previous render wrote.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GENERATORS } from './generators.mjs';
 
 export const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const USAGE_TEXT = 'usage: node tools/render.mjs <client> <output folder>';
+const USAGE_TEXT = 'usage: node tools/render.mjs <client> <output folder> [--config-dir <dir>]';
+const CONFIG_DIR_OPTION = '--config-dir';
+// the slots that name the config dir: ~/<path> and $HOME/<path>
+const CONFIG_DIR_SLOT = 'config-dir';
+const CONFIG_DIR_HOME_SLOT = 'config-dir-home';
+const SKILLS_DIR_SLOT = 'skills-dir';
 const USAGE_EXIT_CODE = 2;
 const FAILED_EXIT_CODE = 1;
 const MARKER_START = '{{agents:';
@@ -180,9 +189,42 @@ export function renderFiles(sources, phrases, phrasesLabel) {
   return rendered;
 }
 
-export function renderClient(client) {
+// The config dir as the two slots spell it: ~/<path> and $HOME/<path> when it lies below the home folder, else its
+// absolute path (forward slashes) for both.
+function configDirSpellings(configDir, homeDir) {
+  const absolute = path.resolve(configDir);
+  const relative = path.relative(path.resolve(homeDir), absolute);
+  if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+    const below = relative.split(path.sep).join('/');
+    return { tilde: `~/${below}`, home: `$HOME/${below}` };
+  }
+  const slashed = absolute.split(path.sep).join('/');
+  return { tilde: slashed, home: slashed };
+}
+
+// The phrases with the config-dir slots (and skills-dir, when it lies inside the config dir) naming `configDir`.
+export function withConfigDir(phrases, configDir, homeDir = os.homedir()) {
+  if (!phrases.has(CONFIG_DIR_SLOT) || !phrases.has(CONFIG_DIR_HOME_SLOT)) {
+    throw new RenderError(`${CONFIG_DIR_OPTION}: the phrases have no ${CONFIG_DIR_SLOT} and ${CONFIG_DIR_HOME_SLOT} slots`);
+  }
+  const spelled = configDirSpellings(configDir, homeDir);
+  const result = new Map(phrases);
+  const oldHome = phrases.get(CONFIG_DIR_HOME_SLOT);
+  const skillsDir = phrases.get(SKILLS_DIR_SLOT);
+  if (skillsDir !== undefined && skillsDir.startsWith(`${oldHome}/`)) {
+    result.set(SKILLS_DIR_SLOT, spelled.home + skillsDir.slice(oldHome.length));
+  }
+  result.set(CONFIG_DIR_SLOT, spelled.tilde);
+  result.set(CONFIG_DIR_HOME_SLOT, spelled.home);
+  return result;
+}
+
+// `options.configDir`: the config dir the slots name instead of the client's default.
+export function renderClient(client, options = {}) {
   const manifest = readManifest(client);
-  return renderFiles(collectFiles(manifest), readPhrases(manifest), manifest.phrases);
+  const phrases = readPhrases(manifest);
+  const filled = options.configDir ? withConfigDir(phrases, options.configDir) : phrases;
+  return renderFiles(collectFiles(manifest), filled, manifest.phrases);
 }
 
 function isIgnoredInRepo(directory) {
@@ -207,8 +249,8 @@ function prepareOutput(outputDir) {
   fs.rmSync(outputDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
 }
 
-export function renderTo(client, outputDir) {
-  const rendered = renderClient(client);
+export function renderTo(client, outputDir, options = {}) {
+  const rendered = renderClient(client, options);
   const target = path.resolve(outputDir);
   prepareOutput(target);
   for (const [installedPath, bytes] of rendered) {
@@ -220,14 +262,33 @@ export function renderTo(client, outputDir) {
   return rendered.size;
 }
 
+// { client, outputDir, configDir } from the command line, or null when it does not fit the usage.
+function parseArguments(args) {
+  const positional = [];
+  let configDir = null;
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] !== CONFIG_DIR_OPTION) {
+      positional.push(args[index]);
+      continue;
+    }
+    const value = args[index + 1];
+    if (configDir !== null || !value) return null;
+    configDir = value;
+    index++;
+  }
+  if (positional.length !== 2) return null;
+  return { client: positional[0], outputDir: positional[1], configDir };
+}
+
 function main(args) {
-  if (args.length !== 2) {
+  const parsed = parseArguments(args);
+  if (!parsed) {
     console.error(USAGE_TEXT);
     return USAGE_EXIT_CODE;
   }
-  const [client, outputDir] = args;
+  const { client, outputDir, configDir } = parsed;
   try {
-    const count = renderTo(client, outputDir);
+    const count = renderTo(client, outputDir, { configDir });
     console.log(`rendered ${client}: ${count} files into ${path.resolve(outputDir)}`);
     return 0;
   } catch (error) {

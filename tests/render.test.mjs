@@ -8,7 +8,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, readManifest, readPhrases, renderFiles, renderTo } from '../tools/render.mjs';
+import { spawnSync } from 'node:child_process';
+import { RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, readManifest, readPhrases, renderClient, renderFiles, renderTo, withConfigDir } from '../tools/render.mjs';
 
 const BOM = '﻿';
 let scratchDir;
@@ -178,4 +179,59 @@ test('renderTo stops when the output path is a file', () => {
   fs.writeFileSync(outputPath, 'a file');
   assert.throws(() => renderTo('claude', outputPath), rejects(/is not a folder/));
   assert.equal(fs.readFileSync(outputPath, 'utf8'), 'a file');
+});
+
+// --config-dir: a config dir set by its variable (CLAUDE_CONFIG_DIR, COPILOT_HOME, CODEX_HOME, ...) is the one the
+// installed text names.
+const CONFIG_PHRASES = { 'config-dir': '~/.client', 'config-dir-home': '$HOME/.client', 'skills-dir': '$HOME/.client/skills' };
+const HOME = path.join(path.parse(os.tmpdir()).root, 'scratch-home');
+
+test('withConfigDir names a config dir below the home folder as ~/<path> and $HOME/<path>, skills-dir included', () => {
+  const phrases = withConfigDir(phraseMap(CONFIG_PHRASES, 'phrases.json'), path.join(HOME, 'agents', 'client'), HOME);
+  assert.equal(phrases.get('config-dir'), '~/agents/client');
+  assert.equal(phrases.get('config-dir-home'), '$HOME/agents/client');
+  assert.equal(phrases.get('skills-dir'), '$HOME/agents/client/skills');
+});
+
+test('withConfigDir names a config dir outside the home folder by its absolute path with forward slashes', () => {
+  const configDir = path.join(path.parse(os.tmpdir()).root, 'Agents Config', 'client');
+  const slashed = path.resolve(configDir).split(path.sep).join('/');
+  const phrases = withConfigDir(phraseMap(CONFIG_PHRASES, 'phrases.json'), configDir, HOME);
+  assert.equal(phrases.get('config-dir'), slashed);
+  assert.equal(phrases.get('config-dir-home'), slashed);
+  assert.equal(phrases.get('skills-dir'), `${slashed}/skills`);
+});
+
+test('withConfigDir keeps a skills-dir outside the config dir (Codex ~/.agents/skills) and leaves its input alone', () => {
+  const input = phraseMap({ ...CONFIG_PHRASES, 'skills-dir': '$HOME/.agents/skills' }, 'phrases.json');
+  const phrases = withConfigDir(input, path.join(HOME, 'codex-home'), HOME);
+  assert.equal(phrases.get('skills-dir'), '$HOME/.agents/skills');
+  assert.equal(phrases.get('config-dir'), '~/codex-home');
+  assert.equal(input.get('config-dir'), '~/.client');
+});
+
+test('withConfigDir stops on phrases without the config-dir slots', () => {
+  assert.throws(() => withConfigDir(phraseMap({ other: 'x' }, 'phrases.json'), HOME, HOME), rejects(/no config-dir/));
+});
+
+test('--config-dir with the default folder renders byte for byte as without it (the codex AGENTS.md does not grow)', () => {
+  for (const [client, below] of [['claude', '.claude'], ['copilot', '.copilot'], ['codex', '.codex']]) {
+    const plain = renderClient(client);
+    const same = renderClient(client, { configDir: path.join(os.homedir(), below) });
+    for (const [installedPath, bytes] of plain) assert.ok(bytes.equals(same.get(installedPath)), `${client} ${installedPath}`);
+  }
+});
+
+test('render.mjs --config-dir writes the folder into the rendered text, and a missing value is a usage error', () => {
+  const configDir = path.join(path.parse(os.tmpdir()).root, 'AgentsElsewhere', 'claude');
+  const outputDir = scratchFolder();
+  const renderScript = path.join(import.meta.dirname, '..', 'tools', 'render.mjs');
+  const rendered = spawnSync(process.execPath, [renderScript, 'claude', outputDir, '--config-dir', configDir], { encoding: 'utf8' });
+  assert.equal(rendered.status, 0, rendered.stderr);
+  const implementer = fs.readFileSync(path.join(outputDir, 'agents', 'implementer.md'), 'utf8');
+  assert.ok(implementer.includes(`node ${path.resolve(configDir).split(path.sep).join('/')}/scripts/heavy.mjs`), implementer);
+  assert.ok(!implementer.includes('~/.claude'), implementer);
+  const usage = spawnSync(process.execPath, [renderScript, 'claude', scratchFolder(), '--config-dir'], { encoding: 'utf8' });
+  assert.equal(usage.status, 2);
+  assert.match(usage.stderr, /usage: .*--config-dir/);
 });

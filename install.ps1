@@ -123,7 +123,10 @@ function Get-ClientTree([string]$Client) {
     }
     $outputDir = Join-Path $StagingDir "tree-$Client"
     $PSNativeCommandUseErrorActionPreference = $false
-    $output = & node (Join-Path $RepoDir 'tools\render.mjs') $Client $outputDir 2>&1
+    # A config dir set by its variable is named in the rendered text instead of the default one.
+    $configDirOverride = Get-ConfigDirOverride $ClientManifest
+    $renderArgs = @($Client, $outputDir) + $(if ($configDirOverride) { @('--config-dir', $configDirOverride) } else { @() })
+    $output = & node (Join-Path $RepoDir 'tools\render.mjs') @renderArgs 2>&1
     if ($LASTEXITCODE -ne 0) {
         $Issues.Add("$Client`: render failed: $(($output | ForEach-Object { "$_" }) -join ' ')")
         return $null
@@ -191,7 +194,9 @@ Write-Output "install $($requestedClients -join ', ')$(if ($DryRun) { ' (dry run
 try {
     # The toolkit files are rendered in PowerShell: Node may not be installed before the toolkit step.
     $toolkitDirs = [ordered]@{}
-    foreach ($client in $requestedClients) { $toolkitDirs[$client] = Expand-ToolkitTree $client (Join-Path $StagingDir "toolkit-$client") }
+    foreach ($client in $requestedClients) {
+        $toolkitDirs[$client] = Expand-ToolkitTree $client (Join-Path $StagingDir "toolkit-$client") (Get-ConfigDirOverride (Read-ClientManifest $client))
+    }
     $firstToolkit = $toolkitDirs[$requestedClients[0]]
     . (Join-Path $firstToolkit 'scripts\inventory.ps1')
     # Each client's shared.ps1: Claude's adds Invoke-ClaudeJson, the rest is the same.
