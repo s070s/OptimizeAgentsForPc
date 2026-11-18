@@ -33,7 +33,7 @@
   "shellDialect": "tool-name",
   "toolNames": { "edit": "write/edit", "read": "read" },
   "devServerHint": {
-    "rule": "dev servers are not started from a shell (the bash tool waits for the process and never returns)",
+    "rule": "dev servers are not started from the shell tool, in the foreground (it waits for the process and never returns) or with background: true",
     "use": "the project's build or test command, or ask the user to start the server in their own terminal"
   },
   "compactNote": "Context was compacted: read wip.md in the OpenCode memory folder (<config>/projects/<project slug>/memory/) before continuing.",

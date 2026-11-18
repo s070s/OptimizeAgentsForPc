@@ -209,6 +209,8 @@ test('the shell tool: a blocked command throws the guard message, an allowed one
   await assert.rejects(beforeCall(guards, 'shell', { command: 'git stash' }), /pre-bash/);
   await beforeCall(guards, 'shell', { command: 'git status -sb' });
   await beforeCall(guards, 'shell', { command: 'echo hi', workdir: projectDir });
+  // OpenCode 2.3's shell tool has background: true, so the hint names the shell tool and that flag, not a bash tool
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'npm run dev', background: true }), /dev servers are not started from the shell tool, .*background: true/);
 });
 
 test('the edit tools: lockfiles, secret files and silenced checks are refused, plain edits pass', async () => {
