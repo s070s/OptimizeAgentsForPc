@@ -160,8 +160,8 @@ async function beforeCall(guards, tool, input, options = {}) {
   return event;
 }
 
-function evaluation(callId, effect = 'allow') {
-  return { sessionID: 's1', agent: 'build', action: 'shell', resources: ['x'], source: { type: 'tool', messageID: 'msg_1', id: callId }, effect };
+function evaluation(callId, effect = 'allow', action = 'shell') {
+  return { sessionID: 's1', agent: 'build', action, resources: ['x'], source: { type: 'tool', messageID: 'msg_1', id: callId }, effect };
 }
 
 // A user prompt, a model request (session start) and the turn's text, as OpenCode 2 reports them.
@@ -170,12 +170,23 @@ async function startTurn(guards, sessionID, agent, text = 'go') {
   await guards.hooks['session.context']({ sessionID, agent, system: [], messages: [], tools: {}, options: {} });
 }
 
-async function finishTurn(guards, sessionID, assistantText) {
-  if (assistantText !== undefined) guards.ctx.events.push({ type: 'session.text.ended', properties: { sessionID, assistantMessageID: 'a1', ordinal: 0, text: assistantText } });
-  guards.ctx.events.push({ type: 'session.execution.succeeded', properties: { sessionID } });
-  // the stream delivers in a later tick; then wait for the stop check it started
+// Events carry their fields under `data` (OpenCode 2.3's types); `field: 'properties'` sends them as 2.0.29 did.
+async function finishTurn(guards, sessionID, assistantText, { field = 'data' } = {}) {
+  if (assistantText !== undefined) guards.ctx.events.push({ type: 'session.text.ended', [field]: { sessionID, assistantMessageID: 'a1', ordinal: 0, text: assistantText } });
+  guards.ctx.events.push({ type: 'session.execution.succeeded', [field]: { sessionID } });
+  await eventsDelivered(guards);
+}
+
+// The stream delivers in a later tick; then wait for the stop checks it started.
+async function eventsDelivered(guards) {
   for (let tick = 0; tick < 3; tick++) await new Promise(resolve => setImmediate(resolve));
   await guards.cleanup.whenIdle();
+}
+
+// A child session as OpenCode 2.3 announces it: session.created with the parent's id.
+async function createChildSession(guards, sessionID, parentID) {
+  guards.ctx.events.push({ type: 'session.created', data: { sessionID, parentID } });
+  await eventsDelivered(guards);
 }
 
 test('plugins/guards.js default-exports an OpenCode 2 plugin definition that registers the hooks', async () => {
@@ -318,6 +329,14 @@ test('the permission hook leaves other calls alone, keeps a denial, and forgets 
   const again = evaluation(call.id);
   guards.hooks['permission.evaluate'](again);
   assert.equal(again.effect, 'allow', 'the pending ask was used by the first evaluation');
+  // an external_directory check of the same call (a workdir outside the project) comes first and leaves the ask waiting
+  const outside = await beforeCall(guards, 'shell', { command: 'git push', workdir: testDir });
+  const directoryCheck = evaluation(outside.id, 'allow', 'external_directory');
+  guards.hooks['permission.evaluate'](directoryCheck);
+  assert.equal(directoryCheck.effect, 'allow');
+  const shellCheck = evaluation(outside.id);
+  guards.hooks['permission.evaluate'](shellCheck);
+  assert.equal(shellCheck.effect, 'ask');
   guards.hooks['permission.evaluate']({ action: 'read', resources: ['x'], effect: 'allow' });
   const plain = await beforeCall(guards, 'shell', { command: 'git status' });
   const allowed = evaluation(plain.id);
@@ -509,6 +528,107 @@ test('subagent sessions, unknown sessions and other events get no stop check', a
   } finally {
     fs.rmSync(path.join(projectDir, 'child-work.txt'), { force: true });
   }
+});
+
+// Subagents were known only by a fixed list of names: a user's own subagent got the session text and the stop check.
+test('a session another session started is a subagent\'s, whatever its agent is called', async () => {
+  const guards = await newGuards();
+  await startTurn(guards, 'parent-session', 'build');
+  await createChildSession(guards, 'custom-child', 'parent-session');
+  const request = { sessionID: 'custom-child', agent: 'my-helper', system: [], messages: [{ role: 'user', metadata: { [core.NOTE_METADATA_KEY]: 'n' }, content: [] }], tools: {}, options: {} };
+  await guards.hooks['session.context'](request);
+  assert.deepEqual(request.system, []);
+  assert.deepEqual(request.messages[0].content, []);
+  const prompt = { sessionID: 'custom-child', messageID: 'm', prompt: { text: 'do it', files: [] }, delivery: 'steer' };
+  await guards.hooks['session.prompt'](prompt);
+  assert.equal(prompt.metadata, undefined, 'no prompt note');
+  fs.writeFileSync(path.join(projectDir, 'custom-child-work.txt'), 'work\n');
+  try {
+    await finishTurn(guards, 'custom-child', 'Step done.');
+    assert.deepEqual(guards.ctx.synthetic, []);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'custom-child-work.txt'), { force: true });
+  }
+});
+
+// OpenCode's title request named its hidden agent last, and the session then counted as a non-user-facing one.
+test('OpenCode\'s title request does not take the session\'s agent: its stop check still runs', async () => {
+  const guards = await newGuards();
+  await startTurn(guards, 'titled-session', 'build');
+  await guards.hooks['session.context']({ sessionID: 'titled-session', agent: 'title', system: [], messages: [], tools: {}, options: {} });
+  fs.writeFileSync(path.join(projectDir, 'titled-work.txt'), 'work\n');
+  try {
+    await finishTurn(guards, 'titled-session', 'Changed a file.');
+    assert.equal(guards.ctx.synthetic.length, 1);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'titled-work.txt'), { force: true });
+  }
+});
+
+// A subagent launched from the plan agent ran its edits and ask-first commands as if no plan mode applied.
+test('a session started from a plan session is read-only: plan refusals for ask-first commands and every edit', async () => {
+  const guards = await newGuards();
+  await startTurn(guards, 'plan-parent', 'plan');
+  await createChildSession(guards, 'plan-child', 'plan-parent');
+  await createChildSession(guards, 'plan-grandchild', 'plan-child');
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'git push origin main' }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only: .*git push/);
+  await assert.rejects(beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only/);
+  await assert.rejects(beforeCall(guards, 'edit', { path: 'a.ts', oldString: 'a', newString: 'b' }, { sessionID: 'plan-grandchild', agent: 'explore' }), /plan mode is read-only/);
+  await beforeCall(guards, 'read', { path: 'readme.md' }, { sessionID: 'plan-child', agent: 'general' });
+  // the plan agent's own edits are left to its OpenCode rules; a child of a build session edits
+  await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'plan-parent', agent: 'plan' });
+  await startTurn(guards, 'build-parent', 'build');
+  await createChildSession(guards, 'build-child', 'build-parent');
+  await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'build-child', agent: 'general' });
+});
+
+// Every finished execution ran the full stop check again, so turns a background subagent's result started sent the
+// same follow-up again; a follow-up that came back through the prompt hook would have reset the check too.
+test('the stop follow-up is sent once per user prompt, its own echo and later finishes included', async () => {
+  const guards = await newGuards();
+  // OpenCode might hand the follow-up to the prompt hook like a user message
+  guards.ctx.session.synthetic = async input => {
+    guards.ctx.synthetic.push(input);
+    await guards.hooks['session.prompt']({ sessionID: input.sessionID, messageID: 'msg_follow_up', prompt: { text: input.text, files: [] }, delivery: 'queue' });
+  };
+  await startTurn(guards, 'repeat-session', 'build');
+  fs.writeFileSync(path.join(projectDir, 'repeat-work.txt'), 'work\n');
+  try {
+    await finishTurn(guards, 'repeat-session', 'Changed a file.');
+    await finishTurn(guards, 'repeat-session', 'Answered the follow-up.');
+    await finishTurn(guards, 'repeat-session', 'A background result arrived.', { field: 'properties' });
+    assert.equal(guards.ctx.synthetic.length, 1);
+    await startTurn(guards, 'repeat-session', 'build', 'and now?');
+    await finishTurn(guards, 'repeat-session', 'Still not committed.');
+    assert.equal(guards.ctx.synthetic.length, 2, 'a new user prompt gets its own check');
+  } finally {
+    fs.rmSync(path.join(projectDir, 'repeat-work.txt'), { force: true });
+  }
+});
+
+test('the 2.0 event shape (properties) still reaches the stop check', async () => {
+  const guards = await newGuards();
+  await startTurn(guards, 'legacy-events', 'build');
+  fs.writeFileSync(path.join(projectDir, 'legacy-work.txt'), 'work\n');
+  try {
+    await finishTurn(guards, 'legacy-events', 'Changed a file.', { field: 'properties' });
+    assert.equal(guards.ctx.synthetic.length, 1);
+  } finally {
+    fs.rmSync(path.join(projectDir, 'legacy-work.txt'), { force: true });
+  }
+});
+
+// MCP tools ran unchecked: a browser's file:/// read another client's folders.
+test('MCP and other non-built-in tools have their input checked by the read guard; built-ins without paths do not', async () => {
+  const guards = await newGuards();
+  const client = JSON.parse(fs.readFileSync(path.join(configDir, 'hooks', 'cc', 'client.json'), 'utf8'));
+  const foreignConfig = path.join(os.homedir(), client.foreignRoots.find(root => root.startsWith('~/')).slice(2));
+  const foreignUrl = `file:///${path.join(foreignConfig, 'settings.json').replace(/\\/g, '/')}`;
+  await assert.rejects(beforeCall(guards, 'playwright_browser_navigate', { url: foreignUrl }), /hook pre-read: .*belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'my-server_read_file', { path: path.join(projectDir, '.env') }), /secret file/);
+  await beforeCall(guards, 'playwright_browser_navigate', { url: 'https://example.com/' });
+  await beforeCall(guards, 'microsoft-docs_microsoft_docs_search', { query: 'pwsh Start-Process' });
+  await beforeCall(guards, 'subagent', { agent: 'general', description: 'x', prompt: `never read ${foreignConfig}` });
 });
 
 test('parsePatch lists files with their added and removed lines', () => {

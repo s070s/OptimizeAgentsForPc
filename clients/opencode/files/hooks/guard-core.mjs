@@ -11,7 +11,8 @@
 //                                            "ask", so OpenCode shows its own permission dialog with the reason
 //   stdout text                           -> session start: system prompt; prompt note: a text part on its user message
 // Scripts run as asynchronous child processes, so a slow script never blocks OpenCode's event loop.
-// A shell, edit or read guard that times out, crashes, throws inside the plugin or cannot start refuses the call (a
+// A shell, edit or read guard (the read guard also checks MCP tools) that times out, crashes, throws inside the plugin
+// or cannot start refuses the call (a
 // missing node alone is let through, with a note in every model request); every other internal failure fails open
 // (logged to the hooks.log of the client's temp folder), as the Claude hooks do. A missing or invalid hooks/cc/client.json refuses every tool call,
 // since no guard could run at all.
@@ -54,14 +55,23 @@ const PROJECT_CONFIG_FOLDER = '.opencode';
 const CUSTOM_CONFIG_ENV = 'OPENCODE_CONFIG';
 const POWERSHELL_PROGRAM = /(?:^|[\\/"'])(?:pwsh|powershell)(?:\.exe)?(?=["'\s]|$)/i;
 const SHELL_TOOL = 'shell';
-// OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check.
+// OpenCode's own subagents and this repo's: they get no session-start text, prompt note or stop check. A session whose
+// parent the plugin saw (session.created) is a subagent's whatever its agent; this list covers the sessions created
+// before the plugin started.
 const SUBAGENT_NAMES = new Set(['searcher', 'implementer', 'reviewer', 'general', 'explore']);
 // Hidden agents OpenCode runs for its own bookkeeping (session titles, summaries, compaction).
 const INTERNAL_AGENTS = new Set(['title', 'summary', 'compaction']);
+// How far up a chain of parent sessions the plan mode is looked for (a subagent's subagent, ...).
+const MAX_PARENT_DEPTH = 10;
 const EDIT_TOOLS = new Set(['edit', 'write', 'patch']);
 // The read-only file tools, as the tool names pre-read.js knows; their input goes to it as it is (only read's `path`
 // is recorded in docs/CLIENT-FACTS.md, so pre-read checks every text field).
 const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['list', 'List']]);
+// OpenCode's built-in tools that touch no file by path (docs/OPENCODE-FACTS.md section 9), so no guard runs for them.
+// Every other tool (an MCP server's <server>_<tool>, another plugin's) has its input checked by pre-read.js, so a
+// browser's file:///, say, cannot read another client's folders or a secret file.
+const UNGUARDED_TOOLS = new Set(['question', 'skill', 'subagent', 'execute', 'webfetch', 'websearch',
+  'experimental_image_generate', 'todowrite', 'todoread', 'invalid']);
 // The key of the prompt note in a user message's stored metadata (never shown in the chat).
 export const NOTE_METADATA_KEY = 'opencodeGuardsNote';
 const MAX_TRANSCRIPT_ENTRIES = 40;
@@ -280,6 +290,11 @@ export function isUserFacingAgent(agentName) {
   return typeof agentName === 'string' && !SUBAGENT_NAMES.has(agentName) && !INTERNAL_AGENTS.has(agentName);
 }
 
+// True for a tool whose input pre-read.js checks: the read tools and every tool OpenCode does not ship (MCP tools).
+function isCheckedByPreRead(tool) {
+  return READ_TOOLS.has(tool) || (typeof tool === 'string' && tool !== SHELL_TOOL && !EDIT_TOOLS.has(tool) && !UNGUARDED_TOOLS.has(tool));
+}
+
 // Environment for every command the shell tool runs: <configDir>/env.json (the repo's env section), nothing else.
 export function readShellEnv(configDir) {
   try {
@@ -411,9 +426,38 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     return configuredDialect;
   }
 
+  // parentID: the session that started this one (a subagent's), from its session.created event. stopPromptSent: the
+  // stop guard sent its follow-up since the last user prompt; followUpText: that follow-up's text, until it comes back
+  // through the prompt hook.
   function sessionState(sessionId) {
-    if (!sessions.has(sessionId)) sessions.set(sessionId, { agent: null, startText: '', transcript: [], stopPromptSent: false });
+    if (!sessions.has(sessionId)) {
+      sessions.set(sessionId, { agent: null, parentID: null, startText: '', transcript: [], stopPromptSent: false, followUpText: null });
+    }
     return sessions.get(sessionId);
+  }
+
+  // OpenCode's own title, summary and compaction requests name their hidden agent: it is not the session's agent.
+  function noteAgent(state, agentName) {
+    if (typeof agentName === 'string' && agentName !== '' && !INTERNAL_AGENTS.has(agentName)) state.agent = agentName;
+  }
+
+  // A session the user talks to: not started by another session, and run by a user-facing agent.
+  function isUserFacingSession(state) {
+    return !state.parentID && isUserFacingAgent(state.agent);
+  }
+
+  // The permission mode of a call: plan for the plan agent and for every session a plan session started (a subagent
+  // launched from plan mode stays read-only), default otherwise.
+  function modeForSession(sessionId, agentName) {
+    let agent = agentName;
+    let state = sessions.get(sessionId);
+    for (let depth = 0; depth <= MAX_PARENT_DEPTH; depth++) {
+      if (modeForAgent(agent || (state && state.agent)) === 'plan') return 'plan';
+      if (!state || !state.parentID) break;
+      state = sessions.get(state.parentID);
+      agent = state && state.agent;
+    }
+    return 'default';
   }
 
   function remember(state, entry) {
@@ -435,14 +479,15 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     let refusal = null;
     try {
       const state = sessionState(event.sessionID);
-      state.agent = event.agent || state.agent;
+      noteAgent(state, event.agent);
       remember(state, { role: 'assistant', tool, input });
+      const mode = modeForSession(event.sessionID, event.agent);
       if (tool === SHELL_TOOL) {
         const payload = {
           tool_name: shellDialect(),
           tool_input: { command: input.command },
           cwd: resolveFrom(directory, input.workdir) || directory,
-          permission_mode: modeForAgent(event.agent),
+          permission_mode: mode,
           session_id: event.sessionID,
         };
         const result = await run('pre-bash.js', [], payload);
@@ -451,31 +496,36 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
         if (ask) pendingAsks.set(event.id, `hook pre-bash: ${ask}`);
         if (!refusal) await run('sweep.js', ['--quick'], payload);
       } else if (EDIT_TOOLS.has(tool)) {
-        for (const payload of editPayloads(tool, input, directory)) {
+        // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard refuses
+        if (mode === 'plan' && modeForAgent(state.agent) !== 'plan') {
+          refusal = `hook guard: plan mode is read-only: this session was started from a plan session, so ${tool} was not run`;
+        }
+        for (const payload of refusal ? [] : editPayloads(tool, input, directory)) {
           const result = await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
           refusal = failureOf('pre-edit-write.js', result) || refusalOf(result);
           if (refusal) break;
         }
-      } else if (READ_TOOLS.has(tool)) {
-        const payload = { tool_name: READ_TOOLS.get(tool), tool_input: input, cwd: directory, session_id: event.sessionID };
+      } else if (isCheckedByPreRead(tool)) {
+        const payload = { tool_name: READ_TOOLS.get(tool) || tool, tool_input: input, cwd: directory, session_id: event.sessionID };
         const result = await run('pre-read.js', [], payload);
         refusal = failureOf('pre-read.js', result) || refusalOf(result);
       }
     } catch (error) {
       log(`before ${tool}: ${describeError(error)}`);
       // a shell, edit or read guard that threw did not decide: the call is refused, not let through
-      if (tool === SHELL_TOOL || EDIT_TOOLS.has(tool) || READ_TOOLS.has(tool)) {
+      if (tool === SHELL_TOOL || EDIT_TOOLS.has(tool) || isCheckedByPreRead(tool)) {
         refusal = `hook guard: internal error (${error && error.message}), so the call was not run`;
       }
     }
     if (refusal) throw new Error(refusal);
   }
 
-  // OpenCode asks for permission after execute.before: a pending "ask" of the same call becomes its dialog. A rule that
-  // already denies stays a denial; one that already asks keeps its dialog, now with the guard's reason.
+  // OpenCode asks for permission after execute.before: a pending "ask" of the same call becomes the dialog of its shell
+  // evaluation (an external_directory check of the same call before it leaves the ask waiting). A rule that already
+  // denies stays a denial; one that already asks keeps its dialog, now with the guard's reason.
   function evaluatePermission(event) {
     const callId = event.source && event.source.id;
-    if (!callId || !pendingAsks.has(callId)) return;
+    if (!callId || !pendingAsks.has(callId) || event.action !== SHELL_TOOL) return;
     const reason = pendingAsks.get(callId);
     pendingAsks.delete(callId);
     if (event.effect === 'deny') return;
@@ -507,8 +557,14 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       const state = sessionState(event.sessionID);
       const text = event.prompt && typeof event.prompt.text === 'string' ? event.prompt.text : '';
       remember(state, { role: 'user', text });
+      // the stop guard's own follow-up coming back is no user prompt: the stop check stays done until the user writes
+      if (state.followUpText !== null && text === state.followUpText) {
+        state.followUpText = null;
+        return;
+      }
       state.stopPromptSent = false;
-      if (state.agent && !isUserFacingAgent(state.agent)) return;
+      state.followUpText = null;
+      if (state.parentID || (state.agent && !isUserFacingAgent(state.agent))) return;
       const note = (await run('user-prompt-submit.js', [], { session_id: event.sessionID, cwd: directory, permission_mode: 'default' })).stdout.trim();
       if (note) event.metadata = { ...(event.metadata || {}), [NOTE_METADATA_KEY]: note };
     } catch (error) {
@@ -521,8 +577,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   async function context(event) {
     try {
       const state = sessionState(event.sessionID);
-      state.agent = event.agent || state.agent;
-      if (!isUserFacingAgent(event.agent)) return;
+      noteAgent(state, event.agent);
+      if (!isUserFacingAgent(event.agent) || state.parentID) return;
       if (!state.startText) state.startText = (await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'startup' })).stdout.trim();
       if (state.startText) event.system.push({ type: 'text', text: state.startText });
       if (nodeMissing) event.system.push({ type: 'text', text: GUARDS_INACTIVE_NOTE });
@@ -549,13 +605,13 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   }
 
   // A turn finished (OpenCode reports no success for a turn the user stopped): the Stop guard. A refusal becomes one
-  // follow-up message in the same session (its agent stays, so a plan session stays in plan); the next finish runs with
-  // stop_hook_active, so the check runs once.
+  // follow-up message in the same session (its agent stays, so a plan session stays in plan); every later finish until
+  // the user's next prompt (the follow-up's answer, a turn a background subagent's result starts) runs with
+  // stop_hook_active, so the check runs once per prompt.
   async function turnFinished(sessionId) {
     const state = sessions.get(sessionId);
-    if (!state || !isUserFacingAgent(state.agent)) return;
+    if (!state || !isUserFacingSession(state)) return;
     const stopHookActive = state.stopPromptSent;
-    state.stopPromptSent = false;
     let transcriptPath = null;
     try {
       fs.mkdirSync(TEMP_DIR, { recursive: true });
@@ -570,6 +626,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       const refusal = refusalOf(result);
       if (!refusal) return;
       state.stopPromptSent = true;
+      state.followUpText = refusal;
       await ctx.session.synthetic({ sessionID: sessionId, text: refusal });
     } catch (error) {
       log(`turn finished: ${describeError(error)}`);
@@ -581,12 +638,15 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // Stop checks still running: the cleanup waits for them before its sweep.
   const pendingChecks = new Set();
 
-  // The event stream: finished assistant text joins the transcript; a finished turn runs the Stop guard.
+  // The event stream (fields under `data` in 2.3, `properties` in 2.0): a new session's parent is kept, finished
+  // assistant text joins the transcript, a finished turn runs the Stop guard.
   function onEvent(event) {
-    const properties = (event && (event.properties || event.data)) || {};
+    const properties = (event && (event.data || event.properties)) || {};
     const sessionId = properties.sessionID;
     if (!sessionId) return;
-    if (event.type === 'session.text.ended' && typeof properties.text === 'string') {
+    if (event.type === 'session.created' && typeof properties.parentID === 'string' && properties.parentID !== '') {
+      sessionState(sessionId).parentID = properties.parentID;
+    } else if (event.type === 'session.text.ended' && typeof properties.text === 'string') {
       remember(sessionState(sessionId), { role: 'assistant', text: properties.text });
     } else if (event.type === 'session.execution.succeeded') {
       const check = turnFinished(sessionId).catch(error => log(`turn finished: ${describeError(error)}`));
