@@ -205,25 +205,55 @@ function Install-Setting {
     Write-Output '--- settings.json'
     $incomingPath = Join-Path $ClientTree 'settings.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
-    $incoming = ConvertFrom-PortableNode (Get-Content -LiteralPath $incomingPath -Raw | ConvertFrom-Json -AsHashtable -Depth 50)
+    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
     Add-PcSetting $incoming
     $targetPath = Join-Path $ConfigDir 'settings.json'
     $live = Read-LiveJson $targetPath 'settings.json'
     if (-not $live) { return }
+    Add-MissingSecretStep -Incoming $incoming -Live $live.document
     $merged = Merge-Setting $live.document $incoming
-    Add-MissingSecretStep $(if ($merged.Contains('env')) { $merged['env'] })
     Save-MergedJson -Path $targetPath -Live $live -Merged $merged -Label 'settings.json'
 }
 
-# A step for each secret env value sync.ps1 left out of the repo that this PC has not set yet, in settings.json env
-# or as an environment variable. Only names are printed, never values.
-function Add-MissingSecretStep($Environment) {
+# True when a dotted path (statusLine.command, hooks.Stop.0.hooks.0.command) names a value in parsed settings.
+function Test-SettingPathSet($Settings, [string]$DottedPath) {
+    $node = $Settings
+    foreach ($part in $DottedPath -split '\.') {
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
+    }
+    return $null -ne $node -and "$node" -ne ''
+}
+
+# A step for each secret value sync.ps1 left out of the repo that this PC has not set yet: env values (settings.json
+# env, or an environment variable) and other values (dotted paths in settings.meta.json secretSettingKeys). The PC's
+# own values stay, as the merge keeps keys the repo copy lacks; an object the repo copy holds without the value this
+# PC lacks (statusLine without its command) is not installed. Only names are printed, never values.
+function Add-MissingSecretStep($Incoming, $Live) {
     $meta = Read-JsonFile (Join-Path $ClientTree 'settings.meta.json')
     if (-not $meta) { return }
+    $environment = if ($Live -is [System.Collections.IDictionary] -and $Live.Contains('env')) { $Live['env'] } else { $null }
     foreach ($name in @($meta['secretEnvKeys'] | Where-Object { $_ })) {
-        if (Test-EnvValueSet $name $Environment) { continue }
+        if (Test-EnvValueSet $name $environment) { continue }
         $ManualSteps.Add("set the env value `"$name`" (settings.json env, or a user environment variable); sync.ps1 keeps secret values out of the repo")
     }
+    foreach ($dottedPath in @($(if ($meta.Contains('secretSettingKeys')) { $meta['secretSettingKeys'] }) | Where-Object { $_ })) {
+        if (Test-SettingPathSet $Live $dottedPath) { continue }
+        Clear-IncompleteSetting $Incoming $dottedPath
+        $ManualSteps.Add("set `"$dottedPath`" in settings.json on this PC; sync.ps1 keeps secret values out of the repo")
+    }
+}
+
+# The object the repo copy holds without a secret value: a top-level one (statusLine without its command), or the named
+# entry below a top-level key (extraKnownMarketplaces.<name> without its source url). A token inside a list item took
+# the whole item out of the repo copy already (sync.ps1).
+function Clear-IncompleteSetting($Incoming, [string]$DottedPath) {
+    $parts = @($DottedPath -split '\.')
+    if ($parts.Count -lt 2 -or @($parts -match '^\d+$').Count -gt 0) { return }
+    if ($parts.Count -eq 2) { $Incoming.Remove($parts[0]); return }
+    if ($Incoming[$parts[0]] -is [System.Collections.IDictionary]) { $Incoming[$parts[0]].Remove($parts[1]) }
 }
 
 function Install-Plugin {

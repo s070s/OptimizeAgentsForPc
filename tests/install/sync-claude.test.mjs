@@ -82,6 +82,55 @@ test('sync claude: leaves out env values whose name or value looks secret and re
   assert.match(result.output, new RegExp(`${Object.keys(SECRET_ENV).length} secret env key\\(s\\) left out`));
 });
 
+test('sync claude: leaves token values out of settings.json everywhere, not only env, and install keeps the PC\'s own or asks for them', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const statusToken = `ghp${'_'}${'c'.repeat(36)}`;
+  const helperToken = `sk${'-'}ant-${'d'.repeat(24)}`;
+  const hookToken = `Bearer ${'e'.repeat(12)}`;
+  const live = {
+    statusLine: { type: 'command', command: `node status.js --token ${statusToken}`, padding: 0 },
+    apiKeyHelper: `echo ${helperToken}`,
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node plain.js' }, { type: 'command', command: `curl -H "Authorization: ${hookToken}" x` }] }],
+      Stop: [{ hooks: [{ type: 'command', command: `curl -H "Authorization: ${hookToken}" y` }] }],
+    },
+  };
+  writeLiveSettings(scratch, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settingsText = fs.readFileSync(path.join(scratch.repoFiles, 'settings.json'), 'utf8');
+  for (const token of [statusToken, helperToken, hookToken]) assert.ok(!settingsText.includes(token), `${token} reached the repo`);
+  const settings = JSON.parse(settingsText);
+  assert.deepEqual(settings.statusLine, { type: 'command', padding: 0 });
+  assert.ok(!('apiKeyHelper' in settings));
+  // the handler without its command goes, and so does an entry left without handlers
+  assert.deepEqual(settings.hooks.PreToolUse, [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node plain.js' }] }]);
+  assert.deepEqual(settings.hooks.Stop, []);
+  const secretPaths = ['apiKeyHelper', 'hooks.PreToolUse.0.hooks.1.command', 'hooks.Stop.0.hooks.0.command', 'statusLine.command'];
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.meta.json')).secretSettingKeys, secretPaths);
+  assert.match(result.output, /4 other secret value\(s\) left out/);
+
+  // this PC: its own values stay and nothing is asked
+  const again = runInstall(scratch.layout, ['-Clients', 'claude', '-Set', 'Essentials', '-TreeDir', scratch.repoFiles]);
+  assert.equal(again.status, 0, again.output);
+  const kept = readJson(path.join(scratch.configDir, 'settings.json'));
+  assert.equal(kept.statusLine.command, live.statusLine.command);
+  assert.equal(kept.apiKeyHelper, live.apiKeyHelper);
+  assert.deepEqual(kept.hooks.Stop, live.hooks.Stop);
+  assert.deepEqual(kept.hooks.PreToolUse.flatMap(entry => entry.hooks.map(handler => handler.command)).sort(),
+    live.hooks.PreToolUse[0].hooks.map(handler => handler.command).sort());
+  assert.doesNotMatch(again.output, /sync\.ps1 keeps secret values out of the repo/);
+
+  // a PC without them: no object without its value is installed, and each one is a step, without its value
+  fs.rmSync(path.join(scratch.configDir, 'settings.json'));
+  const fresh = runInstall(scratch.layout, ['-Clients', 'claude', '-Set', 'Essentials', '-TreeDir', scratch.repoFiles]);
+  assert.equal(fresh.status, 0, fresh.output);
+  const installed = readJson(path.join(scratch.configDir, 'settings.json'));
+  assert.ok(!('statusLine' in installed) && !('apiKeyHelper' in installed), JSON.stringify(installed));
+  for (const secretPath of secretPaths) assert.ok(fresh.output.includes(`set "${secretPath}" in settings.json on this PC`), `${secretPath}: ${fresh.output}`);
+  for (const token of [statusToken, helperToken, hookToken]) assert.ok(!fresh.output.includes(token), 'a secret value was printed');
+});
+
 test('sync claude: replaces the config dir by tokens only as a whole path, not inside a sibling path', { skip: noPwsh }, () => {
   const scratch = newCase();
   const forward = scratch.configDir.replace(/\\/g, '/');
