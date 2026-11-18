@@ -38,7 +38,7 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    - `-DryRun` lists what would be created, replaced or merged, and which live files differ. It writes nothing.
    - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console; otherwise the PC's last choice is used, else the essentials only.
    - `-SkipToolkit` installs only the client set-ups, no tools.
-   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (the OpenCode Desktop, Copilot CLI or Codex CLI check and install), `-Model` and `-AgentModel` (OpenCode models).
+   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (the OpenCode Desktop, Copilot CLI or Codex CLI check and install), `-Model` and `-AgentModel` (OpenCode models; `-AgentModel` takes only agents OpenCode, the repo or the PC defines).
 
 The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop, Copilot CLI and Codex CLI via winget; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
 
@@ -48,6 +48,7 @@ Running `install.ps1` again, or over a set-up made by hand, is safe:
 - Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`.
 - Files that exist only on the PC are never deleted. A file an earlier run installed and the repo has since removed is moved to such a backup, unless it changed on the PC.
 - Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys, hooks, servers and text stay.
+- OpenCode permission rules: where the PC and the repo both have a rule for the same thing, the stricter one stays. `opencode-repo-rules.json` beside `opencode.json` records the repo's rules, so the next run replaces those and keeps the PC's own.
 - A config file with comments or that is not plain JSON or TOML is left alone and reported.
 - Secrets are never written. When a needed secret value is not set, the installer lists it as a step only you can do; it never prints or writes the value.
 - An old Claude or OpenCode set-up's toolkit choice is taken over into `selection.json`.
@@ -86,7 +87,7 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 
 - Every installed tree names only its own config dir and its own temp folder. Logs, locks, caches, browser profiles and the PC profile all stay there.
 - The guards refuse commands, edits and reads that touch another client's folders, with a hint to use the client's own copy.
-- Copilot is told to skip `~/.agents/skills` (Codex's folder). OpenCode has no switch and also reads `~/.claude/skills` and `~/.agents/skills`; its own copy of every skill wins there.
+- Copilot is told to skip `~/.agents/skills` (Codex's folder). OpenCode has no switch and also reads `~/.claude/skills` and `~/.agents/skills`; its own copy of every skill wins there, and a skill deny rule hides the other clients' `SKILLS-INDEX.md` (OpenCode keeps its own beside `AGENTS.md`).
 - Shared on purpose: the toolkit choice file, a PC-wide count of running heavy jobs (read from the process list), the merge lock inside the target repo, and stopping Git's orphaned Unix tools. A client stops only its own browsers.
 
 ## Steps only the owner can do

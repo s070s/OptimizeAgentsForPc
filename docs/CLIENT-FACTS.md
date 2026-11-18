@@ -66,7 +66,7 @@ Version: 2.0.29 (OpenCode Desktop's bundled `opencode-cli.exe`; plugin types `@o
 | Config file order | global `opencode.json(c)`, then the project's root-to-folder files, then `.opencode/` configs; which of `.json` and `.jsonc` wins in one folder is not documented | OPENCODE-FACTS.md:98 (docs, 2026-11-18) | doc |
 
 ### Gaps and workarounds (OpenCode 2)
-- Skills from `~/.claude/skills` and `~/.agents/skills` are also loaded and cannot be switched off: keep OpenCode's skill ids a superset so its own copy wins; probe a 2.x opt-out (`.agents/project/DESIGN.md:33`).
+- Skills from `~/.claude/skills` and `~/.agents/skills` are also loaded and cannot be switched off: keep OpenCode's skill ids a superset so its own copy wins, or hide an id with a `skill` deny rule in `opencode.json` (as `SKILLS-INDEX*` is); `tests/isolation/static.test.mjs` checks both clients' skills; probe a 2.x opt-out (`.agents/project/DESIGN.md:33`; the docs name none, OPENCODE-FACTS.md:97).
 - No Stop hook, SessionEnd, permission modes, project memory folder: use the follow-up message after `session.execution.succeeded`, plugin cleanup, the `plan` agent and `--auto` (OPENCODE-FACTS.md:84).
 - Plugins run inside `opencode-cli.exe`; a plugin that starts `node` needs `node` on PATH (OPENCODE-FACTS.md:62).
 - Only `read {path}` is recorded of the read tools; the input names of `glob`, `grep` and `list` are not: the guards plugin hands their input to `pre-read.js` as it is, which checks every text field (a `grep` `pattern` as text). Probe the names before relying on one field.
