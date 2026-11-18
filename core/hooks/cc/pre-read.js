@@ -69,8 +69,8 @@ function textsOf(value, field, depth, found) {
   return found;
 }
 
-// A question tool (client.json questionTools: AskUserQuestion, wrap_up) only shows its text to the user and reads no
-// file, so its prose may name any folder (a recap about ~/.codex).
+// A question tool (client.json questionTools) only shows its text to the user and reads no file, so its prose may
+// name any folder (a recap of an install).
 const SHOWN_TEXT_TOOLS = new Set((lib.client.questionTools || []).map(tool => String(tool.name).toLowerCase()));
 
 // True for an MCP text that is prose or a web address, not a path (MCP_TOOL above).
