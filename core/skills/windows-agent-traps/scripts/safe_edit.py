@@ -2,7 +2,7 @@
 
 usage: python -I -X utf8 safe_edit.py <file> <edits.json> [--dry-run]
 edits.json: [{"old": "exact text", "new": "replacement", "count": 1}, ...]   (count defaults to 1)
-Write edits.json with the Write tool (never a heredoc: heredocs collapse backslashes and break on backticks).
+Write edits.json with the file-write tool (never a heredoc: heredocs collapse backslashes and break on backticks).
 Rules enforced:
   * the file is read as bytes; UTF-8 (with or without BOM) required, else abort (no silent cp1252 mojibake);
   * "old"/"new" use \n; they are converted to the file's own line ending (CRLF or LF) before matching;

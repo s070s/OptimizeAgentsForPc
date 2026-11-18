@@ -2,7 +2,7 @@
 // Usage: node edit-keep-eol.mjs --file <path> (--find "<text>" | --find-file <f>) (--replace "<text>" | --replace-file <f>) [--all]
 // Texts are matched with LF line endings, so multi-line finds work on CRLF files. Without --all the find text must
 // occur exactly once (a safety net against editing the wrong place). Refuses files with mixed line endings or that are
-// not UTF-8. Non-ASCII text (Greek etc.): put it in --find-file/--replace-file (UTF-8, written with the Write tool)
+// not UTF-8. Non-ASCII text (Greek etc.): put it in --find-file/--replace-file (UTF-8, written with the file-write tool)
 // instead of the command line, where the shell's code page can mangle it.
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -30,7 +30,7 @@ const body = hasBom ? original.slice(1) : original;
 const crlfCount = (body.match(/\r\n/g) || []).length;
 const lfOnlyCount = (body.match(/(?<!\r)\n/g) || []).length;
 // A file with both endings would be rewritten whole in one style — the very diff this script exists to avoid.
-if (crlfCount && lfOnlyCount) { console.error(`mixed line endings (${crlfCount} CRLF, ${lfOnlyCount} LF); edit it with the Edit tool`); process.exit(1); }
+if (crlfCount && lfOnlyCount) { console.error(`mixed line endings (${crlfCount} CRLF, ${lfOnlyCount} LF); edit it with the file-edit tool`); process.exit(1); }
 const usesCrlf = crlfCount > 0;
 const text = toLf(body);
 const needle = toLf(find);

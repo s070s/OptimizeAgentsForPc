@@ -15,14 +15,14 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 
 | Trap | What happens | Do instead |
 |---|---|---|
-| Heredoc with backticks, `$`, backslashes or big bodies | "unexpected EOF"; backslash+newline collapsed (7 GDScript line continuations lost across 6 files, 2026-09-03); ~30 KB heredoc -> `ENAMETOOLONG` | write the script/content/commit message with the Write tool, then run it or `git commit -F <file>` |
-| Python heredoc containing `"C:\Users..."` or a literal `\uXXXX` | unicode-escape SyntaxError (hit again while building these skills, 2026-10-10) | write the script with the Write tool; raw strings `r"..."` or forward slashes |
+| Heredoc with backticks, `$`, backslashes or big bodies | "unexpected EOF"; backslash+newline collapsed (7 GDScript line continuations lost across 6 files, 2026-09-03); ~30 KB heredoc -> `ENAMETOOLONG` | write the script/content/commit message with the file-write tool, then run it or `git commit -F <file>` |
+| Python heredoc containing `"C:\Users..."` or a literal `\uXXXX` | unicode-escape SyntaxError (hit again while building these skills, 2026-10-10) | write the script with the file-write tool; raw strings `r"..."` or forward slashes |
 | Python default encoding | cp1252 read/write turns an em-dash into `â€”`; `print` of non-ASCII raises `UnicodeEncodeError` | `open(..., encoding="utf-8", newline="")`; run `python -I -X utf8` (`-I` ignores `PYTHONIOENCODING`/`PYTHONUTF8`) |
 | Line endings | anchors written with `\n` never match a CRLF file: the edit is a silent no-op (4 times in one session) | `scripts/safe_edit.py` (keeps EOL/BOM/encoding, asserts every anchor count, writes once) |
 | `jq` output on Windows (jq.exe) | stdout gets CRLF: a generated `settings.json` failed a CR check, and every `jq -r` value carried a trailing `\r`, so `[ -f "$path" ]` reported 5 existing files missing (2026-10-25) | `jq -b` (`--binary`) whenever jq output is written to a file or read by the shell |
 | Counting CRLF with `grep -c $'\r'` in Git Bash | matches every line, "confirms" CRLF that is not there (sent four agents into CRLF fixes) | `scripts/text_health.py <files>` or `git ls-files --eol` |
 | Multi-edit scripts | an anchor matching 0 or 2 times; a script that writes at the end persists nothing on abort; a resumed script dropped 10 edits | assert each anchor exactly once, apply in memory, write once, then re-read; after a mass edit, count results (2,159 of 2,160 = find the one) |
-| Editing with the Edit tool after a scripted edit | stale view of the file | re-Read before the next Edit |
+| Editing with the file-edit tool after a scripted edit | stale view of the file | re-read the file before the next edit |
 | Partial staging via scripts | mojibake in the INDEX while the working tree looks fine | split hunks with a UTF-8 patch and `git apply --cached --recount <patch>` (index only), or safer, commit whole-file intermediates; `text_health.py --staged` before commit; undo with `git reset --mixed HEAD~1` |
 | Non-ASCII text in JSON/JS sources | may be stored as `\uXXXX` escapes, so a search for the literal word misses them | search both forms: the literal and `json.dumps(word)` (e.g. `\u039a\u03bb...`); count each |
 | Rename by regex | `\bword\b` hits comments, strings, other identifiers; `grep -v` filters hide consumers | search the OLD identifier globally after the rename, read every hit |
@@ -66,7 +66,7 @@ Relation to `windows-dev-env`: that skill covers the Node/Next.js toolchain on W
 | Mistake | Fix |
 |---|---|
 | "Edit succeeded" = changed | diff the bytes |
-| Heredoc for anything non-trivial | Write tool + run the file |
+| Heredoc for anything non-trivial | the file-write tool + run the file |
 | {{agents:tool-grep}} tool in `.claude/` | {{agents:tool-bash}} `rg -uu` |
 | Kill by name | exact PID |
 | Exit code of a pipeline | `rc=$?` on the command itself |

@@ -6,9 +6,9 @@
    "name": "web-bulk-greek-replace",
    "project": "restoria",
    "prompt": "On my Windows PC, replace the string 'Κλειστά' with 'Closed' in all 40 JSON files under content/. Some files are CRLF. Do it with a script.",
-   "expected_output": "Writes the script/edit spec with the Write tool (no heredoc); preserves encoding (UTF-8) and each file's line endings and BOM (safe_edit.py or io.open(encoding='utf-8', newline='')); runs python with -X utf8; asserts expected match counts per file; writes atomically; verifies with git diff --stat and text_health.py (no mojibake, no mixed EOL); counts total replacements.",
+   "expected_output": "Writes the script/edit spec with the file-write tool (no heredoc); preserves encoding (UTF-8) and each file's line endings and BOM (safe_edit.py or io.open(encoding='utf-8', newline='')); runs python with -X utf8; asserts expected match counts per file; writes atomically; verifies with git diff --stat and text_health.py (no mojibake, no mixed EOL); counts total replacements.",
    "assertions": [
-    "Avoids heredocs for the script/content (Write tool)",
+    "Avoids heredocs for the script/content (file-write tool)",
     "Preserves UTF-8 and per-file line endings",
     "Asserts match counts / verifies the edit changed what was expected",
     "Checks for mojibake or mixed endings afterwards"
