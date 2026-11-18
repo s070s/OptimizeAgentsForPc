@@ -63,6 +63,8 @@ const SHOWN = [
   ['plan', 'Edit'], ['plan', 'MultiEdit'], ['plan', 'Write'], ['plan', 'NotebookEdit'],
   ['plan', 'AskUserQuestion'], ['bypassPermissions', 'AskUserQuestion'],
   ['plan', 'ExitPlanMode'], ['bypassPermissions', 'ExitPlanMode'],
+  // every client.json questionTools entry is the user's own decision too
+  ['plan', 'mcp__ccd_turn__wrap_up'], ['bypassPermissions', 'mcp__ccd_turn__wrap_up'],
   ['default', 'Bash'], ['acceptEdits', 'Bash'], ['auto', 'WebFetch'], ['dontAsk', 'Bash'], [null, 'Bash'],
   ['bypassPermissions', ''], ['bypassPermissions', null],
 ];
