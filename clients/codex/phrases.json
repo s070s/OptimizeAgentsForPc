@@ -26,7 +26,7 @@
   "finish-checklist-2": ", `browser-gate.mjs` or a Playwright test",
   "fresh-pc-setup-1": "{{agents:skills-dir}}/fresh-pc-setup",
   "fresh-pc-setup-2": "install.ps1 adds playwright and microsoft-docs to `config.toml` (its managed block) with `enabled = false` (every enabled",
-  "fresh-pc-setup-3": "; a project that needs one turns it on in the project's `.codex/config.toml` (`[mcp_servers.<name>]` `enabled = true`) and off again after; terminator: `codex mcp add terminator -- npx -y terminator-mcp-agent`; GitHub needs no server of ours (`gh` covers it)",
+  "fresh-pc-setup-3": "; a project that needs one turns it on in the project's `.codex/config.toml` (`[mcp_servers.<name>]` `enabled = true`) and off again after; terminator: `codex mcp add terminator -- npx -y terminator-mcp-agent@0.24.28`; GitHub needs no server of ours (`gh` covers it)",
   "fresh-pc-setup-4": "it",
   "fresh-pc-setup-inventory-json-1": "    { \"id\": \"terminal-for-you\", \"title\": \"Terminal tools for you (not for the agent)\" }",
   "fresh-pc-setup-inventory-json-2": "POSIX-script",

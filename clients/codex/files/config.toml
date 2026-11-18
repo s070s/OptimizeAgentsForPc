@@ -16,7 +16,7 @@ config_file = "agents/reviewer.toml"
 
 [mcp_servers.playwright]
 command = "npx"
-args = ["-y", "@playwright/mcp@latest", "--headless", "--isolated"]
+args = ["-y", "@playwright/mcp@0.0.84", "--headless", "--isolated"]
 enabled = false
 
 [mcp_servers.microsoft-docs]

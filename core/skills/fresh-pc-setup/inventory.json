@@ -255,7 +255,7 @@
     { "id": "pa11y", "tier": "optional", "kind": "mise", "package": "npm:pa11y", "groups": ["frontend"], "why": "accessibility checks" },
     { "id": "axe-cli", "tier": "optional", "kind": "mise", "package": "npm:@axe-core/cli", "groups": ["frontend"], "why": "axe-core accessibility checks" },
     { "id": "sitespeed", "tier": "optional", "kind": "mise", "package": "npm:sitespeed.io", "groups": ["frontend"], "why": "page performance" },
-    { "id": "lighthouse", "tier": "optional", "kind": "reference", "groups": ["frontend"], "reason": "runs on demand as npx -y lighthouse@latest (skill lighthouse); needs the chrome item" },
+    { "id": "lighthouse", "tier": "optional", "kind": "reference", "groups": ["frontend"], "reason": "runs on demand as npx -y lighthouse@13.6.0 (skill lighthouse); needs the chrome item" },
     { "id": "pagespeed-webpagetest", "tier": "optional", "kind": "reference", "groups": ["frontend"], "reason": "PageSpeed Insights and WebPageTest CLIs need an API key" },
     { "id": "browser-test-tools", "tier": "optional", "kind": "reference", "groups": ["frontend"], "reason": "Playwright, Cypress, Puppeteer are project dev dependencies; the playwright plugin covers live checks" },
     { "id": "chrome", "tier": "optional", "kind": "winget", "package": "Google.Chrome", "groups": ["frontend"], "why": "Lighthouse and system-Chrome browser tests" },

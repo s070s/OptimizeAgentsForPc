@@ -56,7 +56,7 @@
   "finish-checklist-2": ", `browser-gate.mjs` or a Playwright test",
   "fresh-pc-setup-1": "{{agents:skills-dir}}/fresh-pc-setup",
   "fresh-pc-setup-2": "the repo's `opencode.json` `mcp.servers` defines playwright, microsoft-docs and github, all `\"disabled\": true` (every enabled",
-  "fresh-pc-setup-3": "; a project that needs one turns it on in its own `opencode.json` (`\"mcp\": { \"servers\": { \"playwright\": { \"disabled\": false } } }`); terminator: `opencode mcp add` (local command `npx -y terminator-mcp-agent`)",
+  "fresh-pc-setup-3": "; a project that needs one turns it on in its own `opencode.json` (`\"mcp\": { \"servers\": { \"playwright\": { \"disabled\": false } } }`); terminator: `opencode mcp add` (local command `npx -y terminator-mcp-agent@0.24.28`)",
   "fresh-pc-setup-4": "it",
   "fresh-pc-setup-inventory-json-1": "    { \"id\": \"terminal-for-you\", \"title\": \"Terminal tools for you (not for the agent)\" }",
   "fresh-pc-setup-inventory-json-2": "shell",
