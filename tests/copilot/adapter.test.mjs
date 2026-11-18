@@ -136,7 +136,7 @@ test('toolKind sorts Copilot tool names into shell, edit, pass and read (every u
   const kinds = Object.fromEntries(['Bash', 'powershell', 'write_powershell', 'Edit', 'apply_patch', 'create', 'Read', 'view',
     'Grep', 'Glob', 'report_intent', 'ask_user', 'task', 'github-mcp-server-get_file_contents', ''].map(name => [name, adapter.toolKind(name)]));
   assert.deepEqual(kinds, { Bash: 'shell', powershell: 'shell', write_powershell: 'shell', Edit: 'edit', apply_patch: 'edit',
-    create: 'edit', Read: 'read', view: 'read', Grep: 'read', Glob: 'read', report_intent: 'pass', ask_user: 'pass', task: 'read',
+    create: 'edit', Read: 'read', view: 'read', Grep: 'read', Glob: 'read', report_intent: 'pass', ask_user: 'pass', task: 'pass',
     'github-mcp-server-get_file_contents': 'read', '': 'read' });
 });
 
@@ -147,6 +147,29 @@ test('isKeystrokeCall knows a keystroke call by a write_* shell name or by a she
   assert.equal(adapter.isKeystrokeCall('powershell', { command: 'git status' }), false);
   assert.equal(adapter.isKeystrokeCall('read_powershell', { shellId: 'a1', delay: 5 }), false);
   assert.equal(adapter.isKeystrokeCall('write_file', { path: 'a.txt', content: 'x' }), false);
+  assert.equal(adapter.isKeystrokeCall('Bash', { command: 'git status', shellId: 'x' }), false);
+  assert.equal(adapter.isKeystrokeCall('powershell', { command: 'npm test', shellId: 'x' }), false);
+});
+
+test('keystrokeRefusalOf refuses input that leaves PowerShell waiting for more, split across calls', () => {
+  for (const input of ['git reset `{enter}', 'git `{enter}', 'git @({enter}', 'echo a |{enter}', 'x [{enter}', 'if ($a) {{enter}',
+    "$h = @'{enter}", '$h = @"{enter}', "echo 'open{enter}", 'echo "open{enter}']) {
+    assert.equal(adapter.keystrokeRefusalOf({ input }), adapter.PARTIAL_LINE_REFUSAL, input);
+  }
+  for (const input of ["echo 'it''s'{enter}", 'echo "a b"{enter}', "echo ok # don't{enter}", 'echo `{enter}x{enter}']) {
+    assert.equal(adapter.keystrokeRefusalOf({ input }), null, input);
+  }
+});
+
+test('keystrokeRefusalOf reads every key-text field: a non-text field, two non-empty fields or text under another name is refused', () => {
+  const refusal = adapter.UNREADABLE_KEYS_REFUSAL;
+  assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', command: '', input: 'git push{enter}' }), null);
+  assert.equal(adapter.shellTextOf('write_powershell', { shellId: '1', command: '', input: 'git push{enter}' }), 'git push\n');
+  assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', command: 'echo ok{enter}', input: 'git push{enter}' }), refusal);
+  assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', command: '', input: ['git push'] }), refusal);
+  assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', command: 'x{enter}', input: null }), refusal);
+  assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', cmd: 'git push{enter}' }), refusal);
+  assert.equal(adapter.keystrokeRefusalOf({ shellId: '1' }), null);
 });
 
 test('keystrokeRefusalOf refuses a line left without Enter, keys that are no text and line-editing keys', () => {
@@ -164,6 +187,8 @@ test('keystrokeRefusalOf refuses a line left without Enter, keys that are no tex
 test('bareInterpreterOf finds an interpreter started bare (only interactive flags), and nothing else', () => {
   const bare = ['python', 'python3.exe', 'py -i', 'node', 'node -i', 'pwsh', 'pwsh -NoProfile', 'pwsh -NoProfile -NoLogo -NoExit',
     'powershell.exe -noprofile', 'cmd', 'bash', 'sh -i', 'irb', 'deno', 'bun', 'psql -q', 'sqlite3', '  node  '];
+  bare.push('C:\\Windows\\System32\\cmd.exe', '& python', 'cmd /k', 'bash -l', 'bash --login', 'pwsh -nop', 'pwsh -nol',
+    'powershell -ExecutionPolicy Bypass', 'python -i x.py', 'python -', 'python3.12', 'pwsh -NoExit -Command x');
   for (const command of bare) assert.ok(adapter.bareInterpreterOf(command), command);
   const notBare = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'pwsh -Command x',
     'pwsh -File x.ps1', 'cmd /c dir', 'bash -lc "ls"', 'bash <<< "ls"', 'Get-Content x.py | python', 'git status; python',
@@ -300,7 +325,18 @@ test('pre-tool refuses keys that leave a line unfinished, since the next input w
   // "git pu" now and "sh{enter}" next would run git push, and neither call shows it whole
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git pu' }), 'not run yet');
   assertDenied(preTool('write_powershell', { shellId: '1', input: 'git status{enter}git pu' }), 'not run yet');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'git reset `{enter}' }), 'not run yet');
+  assertDenied(preTool('write_powershell', { shellId: '1', input: "git @({enter}" }), 'not run yet');
   assertAllowed(preTool('write_powershell', { shellId: '1', input: '' }));
+  assertAllowed(preTool('Bash', { command: 'git status', shellId: 'x' }));
+  assertAllowed(preTool('powershell', { command: 'npm test', shellId: 'x' }));
+  assertDenied(preTool('write_powershell', { shellId: '1', command: 'echo ok{enter}', input: 'git push{enter}' }), 'not plain text');
+});
+
+test('pre-tool lets Copilot\'s text-only tools pass: prose that looks like a secret file name is no path', () => {
+  assertAllowed(preTool('task', { prompt: 'Generate a self-signed cert and save it as server.key' }));
+  assertAllowed(preTool('update_todo', { todos: 'save the cert as server.key' }));
+  assertAllowed(preTool('store_memory', { fact: 'keys live in server.key' }));
 });
 
 test('pre-tool checks keys sent to a running shell by any tool name: a shell id with text is a keystroke call', () => {
@@ -314,6 +350,8 @@ test('pre-tool refuses an async call that starts an interpreter bare, whose late
   assertDenied(preTool('powershell', { command: 'python', mode: 'async' }), 'goes on reading input itself');
   assertDenied(preTool('powershell', { command: 'pwsh -NoProfile', mode: 'async' }), 'goes on reading input itself');
   // only an async call keeps a shell that later input goes to
+  assertDenied(preTool('powershell', { command: 'python', mode: 'sync' }), 'goes on reading input itself');
+  assertDenied(preTool('powershell', { command: 'C:\\Windows\\System32\\cmd.exe', mode: 'async' }), 'goes on reading input itself');
   assertAllowed(preTool('powershell', { command: 'node -v', mode: 'async' }));
   assertAllowed(preTool('powershell', { command: 'python -c "print(1)"', mode: 'async' }));
   assertAllowed(preTool('powershell', { command: 'node server.js', mode: 'async' }));
@@ -458,6 +496,14 @@ test('stop logs one hooks.log line each time it falls back to the question stand
 
 test('session-end runs the sweep and answers nothing', () => {
   assertAllowed(runAdapter('session-end', { hook_event_name: 'sessionEnd', session_id: 'end-test', cwd: PROJECT_DIR }));
+});
+
+test('session-end removes the compact marker of a session compacted and ended before another prompt', () => {
+  assertAllowed(runAdapter('pre-compact', { sessionId: 'compact-end-test', cwd: PROJECT_DIR, timestamp: 1 }));
+  const marker = path.join(TEMP_DIR, 'copilot', 'copilot-compacted-compact-end-test');
+  assert.ok(fs.existsSync(marker), marker);
+  assertAllowed(runAdapter('session-end', { hook_event_name: 'sessionEnd', session_id: 'compact-end-test', cwd: PROJECT_DIR }));
+  assert.ok(!fs.existsSync(marker), 'marker stays');
 });
 
 // --- PowerShell coverage of the shell policy ---

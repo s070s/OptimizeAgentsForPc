@@ -5,7 +5,7 @@
 //   pre-tool     PreToolUse (Claude-shaped payload: tool_name Bash/Read/Edit/Grep/Glob, tool_input). Shell commands go
 //                to pre-bash.js (then sweep.js --quick); the keys write_powershell (or any tool whose input names a
 //                shell id) types are turned into text first, and keys that edit the line, a line left without Enter
-//                and an async call that starts an interpreter bare (python, node, pwsh) are refused, since what is
+//                and a call that starts an interpreter bare (python, node, pwsh) are refused, since what is
 //                later typed into it cannot be checked as PowerShell. Edits go to pre-edit-write.js (one payload per
 //                file; an Edit may carry a whole patch text, and a patch that deletes a file is refused as rm is);
 //                reads, searches and every other tool (MCP tools included) but ask_user and report_intent go to
@@ -94,14 +94,18 @@ export const UNREADABLE_KEYS_REFUSAL = 'hook copilot-adapter: this input to a ru
 const BARE_INTERPRETERS = new Set(['python', 'python3', 'py', 'node', 'deno', 'bun', 'irb', 'ruby', 'lua', 'sqlite3', 'psql', 'mysql',
   'pwsh', 'powershell', 'cmd', 'bash', 'sh']);
 // flags that leave a bare interpreter interactive
-const INTERACTIVE_FLAGS = new Set(['-i', '-q', '-noprofile', '-nologo', '-noexit', '-interactive']);
+const INTERACTIVE_FLAGS = new Set(['-i', '-q', '-noprofile', '-nop', '-nologo', '-nol', '-noexit', '-interactive', '-l', '-login',
+  '--login', '/k', '-']);
+// flags that keep the interpreter reading input whatever else is on the command line
+const KEEP_OPEN_FLAGS = new Set(['-i', '-noexit', '-interactive']);
+const PYTHON_VERSIONED = /^python3(\.\d+)?$/;
 const PROGRAM_EXTENSION = /\.(exe|cmd|bat)$/i;
 const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
 const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['search', 'Grep'],
   ['rg', 'Grep'], ['ls', 'List'], ['list', 'List']]);
 // Copilot's tools that take only question or intent text and touch no file; every other tool that is no shell or edit
 // tool (MCP tools, a tool Copilot adds later) goes to pre-read.js with its input.
-const PASS_TOOLS = new Set(['ask_user', 'report_intent']);
+const PASS_TOOLS = new Set(['ask_user', 'report_intent', 'task', 'update_todo', 'store_memory']);
 const PATCH_START = '*** Begin Patch';
 // session-start.js knows Claude's sources; Copilot names a new session "new"
 const SOURCE_NAMES = { new: 'startup' };
@@ -229,18 +233,49 @@ const hasValue = value => value !== undefined && value !== null && value !== '';
 // and carries text for it.
 export function isKeystrokeCall(toolName, toolInput) {
   const name = String(toolName || '').toLowerCase();
-  if (SHELL_TOOL.test(name) && KEYSTROKE_TOOL.test(name)) return true;
+  if (SHELL_TOOL.test(name)) return KEYSTROKE_TOOL.test(name);
   if (!toolInput || typeof toolInput !== 'object') return false;
   return SHELL_ID_FIELDS.some(field => hasValue(toolInput[field])) && KEY_TEXT_FIELDS.some(field => toolInput[field] !== undefined);
 }
 
-// The keys a keystroke call types: its first text field ('' when it has none); null when that field is no text.
+// The keys a keystroke call types: the one non-empty key-text field ('' when every present one is empty); null when
+// the keys are unreadable: a present field that is no text, more than one non-empty field (which one the tool types is
+// unknown), or no key-text field next to other text fields.
 function keystrokeTextOf(toolInput) {
   if (typeof toolInput === 'string') return toolInput;
   if (!toolInput || typeof toolInput !== 'object') return '';
-  const field = KEY_TEXT_FIELDS.find(name => toolInput[name] !== undefined && toolInput[name] !== null);
-  if (field === undefined) return '';
-  return typeof toolInput[field] === 'string' ? toolInput[field] : null;
+  const present = KEY_TEXT_FIELDS.filter(name => toolInput[name] !== undefined).map(name => toolInput[name]);
+  if (present.some(value => typeof value !== 'string')) return null;
+  const filled = present.filter(value => value !== '');
+  if (filled.length > 1) return null;
+  if (present.length === 0) {
+    const otherText = Object.keys(toolInput).some(name => !SHELL_ID_FIELDS.includes(name) && typeof toolInput[name] === 'string');
+    return otherText ? null : '';
+  }
+  return filled[0] ?? '';
+}
+
+// True when PowerShell would still wait for more input after these lines: a quote left open (comments, backtick escapes
+// and '' inside single quotes are skipped), or a last line that ends with a backtick, a pipe, an opening bracket or a
+// here-string opener.
+const UNFINISHED_LINE_END = /(`|\||[(\[{]|@['"])\s*$/;
+function leavesInputUnfinished(text) {
+  let quote = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote === '' && char === '#' && (index === 0 || /\s|[;({]/.test(text[index - 1]))) {
+      while (index + 1 < text.length && text[index + 1] !== '\n') index += 1;
+    } else if (quote !== "'" && char === '`') {
+      index += 1;
+    } else if (quote === '' && (char === "'" || char === '"')) {
+      quote = char;
+    } else if (quote === char) {
+      quote = '';
+    }
+  }
+  if (quote !== '') return true;
+  const lines = text.split(LINE_BREAK).filter(line => line.trim() !== '');
+  return lines.length > 0 && UNFINISHED_LINE_END.test(lines[lines.length - 1]);
 }
 
 // Why the keys of a keystroke call cannot be checked as the command the shell runs, or null when they can.
@@ -248,8 +283,10 @@ export function keystrokeRefusalOf(toolInput) {
   const text = keystrokeTextOf(toolInput);
   if (text === null) return UNREADABLE_KEYS_REFUSAL;
   if (LINE_EDIT_KEY.test(text)) return LINE_EDIT_REFUSAL;
-  const pendingText = text.replace(ENTER_KEY, '\n').split(LINE_BREAK).pop();
-  return pendingText.trim() === '' ? null : PARTIAL_LINE_REFUSAL;
+  const lines = text.replace(ENTER_KEY, '\n').split(LINE_BREAK);
+  const pendingText = lines.pop();
+  if (pendingText.trim() !== '') return PARTIAL_LINE_REFUSAL;
+  return leavesInputUnfinished(lines.join('\n')) ? PARTIAL_LINE_REFUSAL : null;
 }
 
 // The command text the shell sees from a tool's input: for a keystroke call {enter} becomes a newline; null when its
@@ -265,10 +302,19 @@ export function shellTextOf(toolName, toolInput) {
 // reading input itself, and later write_powershell input would go to it while the guards check it as PowerShell.
 export function bareInterpreterOf(command) {
   const words = String(command).trim().split(/\s+/);
-  const programWord = words[0].replace(/^&\s*/, '').replace(/^["']|["']$/g, '');
-  const program = programWord.split(/[\/]/).pop().toLowerCase().replace(PROGRAM_EXTENSION, '');
-  if (!BARE_INTERPRETERS.has(program)) return null;
-  return words.slice(1).every(word => INTERACTIVE_FLAGS.has(word.toLowerCase())) ? programWord : null;
+  if (words[0] === '&') words.shift();
+  const programWord = (words.shift() || '').replace(/^["']|["']$/g, '');
+  const program = programWord.split(/[\\/]/).pop().toLowerCase().replace(PROGRAM_EXTENSION, '');
+  if (!BARE_INTERPRETERS.has(program) && !PYTHON_VERSIONED.test(program)) return null;
+  const flags = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index].toLowerCase();
+    // -ExecutionPolicy <value> only sets a policy
+    if (word === '-executionpolicy' || word === '-ep') index += 1;
+    else flags.push(word);
+  }
+  if (flags.some(word => KEEP_OPEN_FLAGS.has(word))) return programWord;
+  return flags.every(word => INTERACTIVE_FLAGS.has(word)) ? programWord : null;
 }
 
 const interactiveRefusal = program => `hook copilot-adapter: ${program} started bare goes on reading input itself, and what `
@@ -381,7 +427,7 @@ function preShell(payload, base) {
   const toolInput = payload.tool_input;
   const runsAsync = Boolean(toolInput) && typeof toolInput === 'object' && toolInput.mode === 'async';
   // a REPL started bare in an async shell would read later write_powershell input itself
-  const bareInterpreter = runsAsync ? bareInterpreterOf(command) : null;
+  const bareInterpreter = bareInterpreterOf(command);
   if (bareInterpreter) return deny(interactiveRefusal(bareInterpreter));
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
   const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
@@ -585,6 +631,8 @@ function stop(payload) {
 }
 
 function sessionEnd(payload) {
+  // a session compacted and ended before another prompt leaves no marker for a later session
+  try { fs.rmSync(compactMarkerPath(payload.session_id), { force: true }); } catch { /* no temp folder known: nothing to remove */ }
   runGuard('sweep.js', [], { session_id: payload.session_id, cwd: payload.cwd }, payload.cwd);
   return null;
 }
