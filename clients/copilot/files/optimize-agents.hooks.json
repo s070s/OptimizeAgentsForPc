@@ -13,6 +13,9 @@
     "PostToolUse": [
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "post-tool"], "timeoutSec": 75 }
     ],
+    "preCompact": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "pre-compact"], "timeoutSec": 15 }
+    ],
     "Stop": [
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "stop"], "timeoutSec": 30 }
     ],

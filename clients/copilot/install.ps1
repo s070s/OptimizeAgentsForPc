@@ -180,12 +180,39 @@ function Add-DisabledHookIssue($Settings) {
     }
 }
 
-# hooks/optimize-agents.json: the tree's hook template with this PC's config dir. Only this file is the repo's; every
-# other hook file in hooks/ is the PC's own and stays.
+# The full path of the node executable that `node` on PATH runs (a version manager's shim resolves to the real one);
+# $null when there is none.
+function Get-NodeExecutablePath {
+    $command = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command) { return $null }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & $command.Source -p 'process.execPath' 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $nodePath = "$output".Trim()
+    if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { return $null }
+    return $nodePath.Replace('\', '/')
+}
+
+# Each hook entry that starts `node` gets the node executable's full path, so Copilot does not depend on the PATH it
+# inherits (another or no node there would run a different or no guard). Without a node the template's `node` stays,
+# and Complete-ClientInstall lists the Node.js install step.
+function Resolve-HookNodePath($Hooks) {
+    $nodePath = Get-NodeExecutablePath
+    if (-not $nodePath) { return }
+    foreach ($entries in @($Hooks['hooks'].Values)) {
+        foreach ($entry in @($entries)) {
+            if ($entry -is [System.Collections.IDictionary] -and $entry.Contains('exec') -and $entry['exec'] -eq 'node') { $entry['exec'] = $nodePath }
+        }
+    }
+}
+
+# hooks/optimize-agents.json: the tree's hook template with this PC's config dir and node path. Only this file is the
+# repo's; every other hook file in hooks/ is the PC's own and stays.
 function Install-CopilotHook {
     Write-Output '--- hooks'
     $hooks = Read-TreeJson $HookTemplateName
     if (-not $hooks) { return }
+    Resolve-HookNodePath $hooks
     $text = ($hooks | ConvertTo-Json -Depth 50) + "`n"
     Install-GeneratedFile -Path (Join-Path $ConfigDir $HookFileRelativePath) -Text $text -Label ($HookFileRelativePath.Replace('\', '/'))
 }

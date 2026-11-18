@@ -235,6 +235,7 @@ function copilotPayloads(configDir) {
       refused(tool('Grep', { pattern: 'line', paths: [baseEnv.TEMP], output_mode: 'content' })),
     ],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: 'edited' }],
+    preCompact: [{ sessionId: SESSION_ID, timestamp: Date.parse(common.timestamp), cwd: project, trigger: 'auto' }],
     Stop: [{ ...common, hook_event_name: 'Stop', transcript_path: transcript, stop_reason: 'end_turn', stop_hook_active: false }],
     sessionEnd: [{ sessionId: SESSION_ID, timestamp: Date.parse(common.timestamp), cwd: project, reason: 'complete' }],
   };
@@ -321,7 +322,8 @@ const REGISTRATIONS = {
   codex: configDir => nestedRegistrations(readJson(path.join(configDir, 'hooks.json')).hooks),
   copilot: configDir => Object.entries(readJson(path.join(configDir, 'hooks', 'optimize-agents.json')).hooks)
     .flatMap(([event, hooks]) => hooks.map(hook => {
-      assert.equal(hook.exec, 'node', JSON.stringify(hook));
+      // install.ps1 fills in the node executable's full path
+      assert.match(path.basename(hook.exec), /^node(\.exe)?$/i, JSON.stringify(hook));
       return { event, matcher: undefined, script: hook.args[0], args: hook.args.slice(1) };
     })),
 };
