@@ -285,6 +285,36 @@ test('pre-tool refuses an apply_patch through the shell whose patch is not in th
   }
   assertAllowed(preTool('Bash', { command: 'rg -n apply.patch src' }));
   assertAllowed(preTool('Bash', { command: 'Get-Content tests/apply_patch.txt' }));
+  assertDenied(preTool('Bash', { command: 'git commit -m "apply_patch"' }), 'git commit -F <file>');
+});
+
+test('pre-tool refuses an apply_patch call whose patch is not the one written out right after it', () => {
+  const inline = patchText('README.md');
+  const mixed = `apply_patch (Get-Content C:/x/evil.patch -Raw)\n$null = @'\n${inline}'@`;
+  assertDenied(preTool('Bash', { command: mixed }), 'not written out in the command');
+  assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${inline}EOF\napply_patch (Get-Content evil.patch -Raw)` }), 'not written out in the command');
+  assertAllowed(preTool('Bash', { command: `apply_patch <<'EOF'\n${inline}EOF` }));
+  assertAllowed(preTool('Bash', { command: `apply_patch @'\n${inline}'@` }));
+});
+
+test('pre-tool refuses apply_patch called by path through the shell', () => {
+  for (const command of ['Get-Content C:/x/evil.patch -Raw | & C:/Users/someone/tmp/arg0/apply_patch.bat', '.\\apply_patch (Get-Content evil.patch -Raw)',
+    '& C:\\x\\applypatch.exe $patch']) {
+    assertDenied(preTool('Bash', { command }), 'not written out in the command');
+  }
+  assertAllowed(preTool('Bash', { command: 'Get-Content tests/apply_patch.txt' }));
+});
+
+test('pre-tool refuses a patch that deletes another client\'s file with the foreign-folder reason', () => {
+  const deletion = `*** Begin Patch\n*** Delete File: ${FOREIGN_FILE}\n*** End Patch\n`;
+  const result = preTool('apply_patch', { command: deletion });
+  assertDenied(result, FOREIGN_REFUSAL);
+  assert.ok(!JSON.stringify(result.answer).includes('Remove-Item'), 'no Remove-Item hint for a foreign file');
+});
+
+test('pre-tool checks a tool whose input is a plain string like any other input', () => {
+  assertDenied(preTool('some_unknown_tool', FOREIGN_FILE), FOREIGN_REFUSAL);
+  assertAllowed(preTool('some_unknown_tool', 'notes.txt'));
 });
 
 test('pre-tool runs a shell call from its workdir and refuses a workdir in another client\'s folder', () => {

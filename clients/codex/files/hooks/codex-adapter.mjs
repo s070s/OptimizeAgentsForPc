@@ -303,11 +303,17 @@ const OTHER_SHELL_REFUSAL = 'hook codex-adapter: this call names a shell other t
 const SHELL_PATCH_NOT_INLINE = 'hook codex-adapter: this command runs apply_patch with a patch that is not written out in the '
   + 'command, so the files it changes cannot be checked, and it was not run. Use: the apply_patch tool, or the whole patch '
   + 'text ("*** Begin Patch" ... "*** End Patch") inline after apply_patch; where apply_patch is only a search word, write '
-  + 'it as apply.patch';
+  + 'it as apply.patch, and where it is only text in a message, pass the message from a file (git commit -F <file>)';
 
 // apply_patch run through the shell (Codex intercepts it as a command name, and an apply_patch program can run it too);
 // a quote, bracket or separator before it counts, so wrappers such as pwsh -c 'apply_patch ...' are seen as well
-const SHELL_PATCH = /(^|[\s;&|(){}"'`])apply_?patch\b/i;
+const SHELL_PATCH = /(^|[\s;&|(){}"'`])apply_?patch\b/gi;
+// apply_patch called by path (C:/x/apply_patch.bat, .\apply_patch)
+const SHELL_PATCH_PATH = /[\\/]apply_?patch(\.(exe|bat|cmd|ps1))?(?=$|[\s;|)"'`])/gi;
+// the one accepted form: the patch text starts right after apply_patch (heredoc, here-string or quoted text)
+const SHELL_PATCH_INLINE = /(^|[\s;&|(){}"'`])apply_?patch\s+(?:<<-?\s*(['"]?)\w+\2[ \t]*\r?\n|@?['"][ \t]*\r?\n?)\s*\*\*\* Begin Patch/gi;
+// matchAll, not test: these patterns carry the g flag
+const countMatches = (pattern, text) => [...text.matchAll(pattern)].length;
 
 // Codex cannot ask about a patch, so a patch that deletes a file is refused: Remove-Item as a plain command makes it ask
 // where a prompt rule covers that command (a path with spaces, quotes or other characters has no such form).
@@ -327,14 +333,13 @@ function patchDeletion(patchText, directory) {
 }
 
 function checkEdits(edits, base, cwd, patchText = null) {
-  const deletion = patchDeletion(patchText, cwd);
-  if (deletion) return deletion;
   if (edits.length === 0) return deny(UNREADABLE_EDIT);
   for (const edit of edits) {
     const verdict = verdictOf(runGuard('pre-edit-write.js', [], { ...base, ...edit }, cwd), 'pre-edit-write.js');
     if (verdict.kind !== 'allow') return deny(verdict.reason);
   }
-  return null;
+  // only after every edit is allowed, so a foreign file gets the foreign-folder reason, not a Remove-Item hint
+  return patchDeletion(patchText, cwd);
 }
 
 // The refusal for a workdir in or above another client's folder (pre-read.js reads it as a path); null when it passes.
@@ -348,7 +353,10 @@ function checkWorkdir(directory, base) {
 // patch text in the command is refused; a patch text that only appears in another command (rg "*** Begin Patch") is
 // left to pre-bash.
 function checkShellPatch(command, base, directory) {
-  const runsPatch = SHELL_PATCH.test(command);
+  const patchCalls = countMatches(SHELL_PATCH, command) + countMatches(SHELL_PATCH_PATH, command);
+  const runsPatch = patchCalls > 0;
+  // apply_patch reads one patch: it must be called once, with its patch text right after it
+  if (runsPatch && (patchCalls !== 1 || countMatches(SHELL_PATCH_INLINE, command) !== 1)) return deny(SHELL_PATCH_NOT_INLINE);
   const patchText = patch.patchTextOf(command);
   if (patchText === null) return runsPatch ? deny(SHELL_PATCH_NOT_INLINE) : null;
   const edits = patch.editPayloads(patchText, directory);
@@ -387,7 +395,9 @@ function preShell(payload, guardBase) {
 // Any other tool (view_image, read_file, an MCP tool ...): its input as it is to pre-read.js, which checks every text
 // in it as a path, so a path or file URL of another client's folder is refused.
 function preRead(payload, base) {
-  const readPayload = { ...base, tool_name: payload.tool_name, tool_input: payload.tool_input };
+  const readPayload = { ...base, tool_name: payload.tool_name,
+    // pre-read.js skips a plain string input, so it goes in as an object
+    tool_input: typeof payload.tool_input === 'string' ? { input: payload.tool_input } : payload.tool_input };
   const verdict = verdictOf(runGuard('pre-read.js', [], readPayload, payload.cwd), 'pre-read.js');
   return verdict.kind === 'allow' ? null : deny(verdict.reason);
 }
