@@ -13,6 +13,7 @@ import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/render
 describeEachClient(ALL_CLIENTS, target => {
   const HOOK_DIR = path.join(target.treeDir, 'hooks', 'cc');
   const lib = createRequire(import.meta.url)(path.join(HOOK_DIR, 'lib.js'));
+  const gitLib = createRequire(import.meta.url)(path.join(HOOK_DIR, 'git.js'));
   const HOOK_TIMEOUT_MS = 30000;
   const ATTRIBUTION_TRAILER = 'Co-Authored-By: Claude <noreply@anthropic.com>';
 
@@ -63,9 +64,44 @@ describeEachClient(ALL_CLIENTS, target => {
     return path.join(tempDir, target.tempName, `session-${sessionId}.${extension}`);
   }
 
+  // The session's snapshot of one repo, in the test's temp folder (the render's paths point at the real one here).
+  function repoSnapshotFile(sessionId, repo) {
+    const topLevel = git(repo, ['rev-parse', '--show-toplevel']).trim();
+    return path.join(tempDir, target.tempName, path.basename(gitLib.repoSnapshotFilePath(sessionId, topLevel)));
+  }
+
   function writeSnapshot(sessionId, repo) {
     const topLevel = git(repo, ['rev-parse', '--show-toplevel']).trim();
-    fs.writeFileSync(sessionFile(sessionId, 'snapshot'), JSON.stringify(lib.dirtySignatures(repo, topLevel)));
+    fs.writeFileSync(repoSnapshotFile(sessionId, repo), JSON.stringify(lib.dirtySignatures(repo, topLevel)));
+  }
+
+  function runSessionStart(input) {
+    const env = { ...process.env, TEMP: tempDir, TMP: tempDir, [target.configDirEnv]: configDir };
+    const result = spawnSync(process.execPath, [path.join(HOOK_DIR, 'session-start.js')], {
+      input: JSON.stringify({ source: 'startup', ...input }), encoding: 'utf8', env, timeout: HOOK_TIMEOUT_MS,
+    });
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  // A transcript where the client keeps its own: <config dir>/projects/<project>/<id>.jsonl.
+  function nativeTranscript(project, sessionId) {
+    const projectDir = path.join(configDir, 'projects', project);
+    fs.mkdirSync(projectDir, { recursive: true });
+    const file = path.join(projectDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(file, [userText, assistantText('Done.')].map(entry => JSON.stringify(entry)).join('\n'));
+    return { projectDir, file };
+  }
+
+  // A file the user left dirty before the session: its times lie well before the session start.
+  function userDirtyBefore(repo, name) {
+    const file = path.join(repo, name);
+    fs.writeFileSync(file, 'the user\'s own edit');
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    fs.utimesSync(file, old, old);
+  }
+
+  function writeStartFile(sessionId) {
+    fs.writeFileSync(sessionFile(sessionId, 'start'), String(Math.floor(Date.now() / 1000) - 1));
   }
 
   // The memory folder name stop.js derives from a directory: every non-alphanumeric character as '-'.
@@ -360,5 +396,105 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(first.stderr, /wip memory exists/);
     const second = runStop({ cwd: repo, session_id: 'wip', transcript_path: transcript, stop_hook_active: true });
     assert.equal(second.status, 0, second.stderr);
+  });
+
+  test('a wip memory beside the client\'s own transcript blocks in a non-git folder and in a repo below the launch folder', () => {
+    const launch = path.join(testDir, 'wip-launch');
+    fs.mkdirSync(launch, { recursive: true });
+    const { projectDir, file } = nativeTranscript('wip-launch-project', 'wip-native');
+    fs.mkdirSync(path.join(projectDir, 'memory'), { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'memory', 'wip.md'), '# wip\n');
+    const plain = runStop({ cwd: launch, session_id: 'wip-native', transcript_path: file });
+    assert.equal(plain.status, 2, plain.stderr);
+    assert.match(plain.stderr, /wip memory exists/);
+    const child = makeRepo(path.join('wip-launch', 'child'));
+    const inRepo = runStop({ cwd: child, session_id: 'wip-native', transcript_path: file });
+    assert.equal(inRepo.status, 2, inRepo.stderr);
+    assert.match(inRepo.stderr, /wip memory exists/);
+  });
+
+  test('a transcript outside <config dir>/projects: its folder is not read, the cwd\'s memory folder still is', () => {
+    const launch = path.join(testDir, 'wip-foreign');
+    fs.mkdirSync(path.join(testDir, 'memory'), { recursive: true });
+    fs.writeFileSync(path.join(testDir, 'memory', 'wip.md'), '# not this session\'s\n');
+    fs.mkdirSync(launch, { recursive: true });
+    const transcript = writeTranscript('wip-foreign', 'Done.');
+    assert.equal(runStop({ cwd: launch, session_id: 'wip-foreign', transcript_path: transcript }).status, 0);
+    const memoryDir = path.join(configDir, 'projects', projectSlug(launch), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\n');
+    const result = runStop({ cwd: launch, session_id: 'wip-foreign', transcript_path: transcript });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /wip memory exists/);
+    fs.rmSync(path.join(testDir, 'memory'), { recursive: true, force: true });
+  });
+
+  test('session start and stop in repo/sub: an edit elsewhere in the repo -> 2', () => {
+    const repo = makeRepo('subfolder');
+    fs.mkdirSync(path.join(repo, 'sub'));
+    runSessionStart({ cwd: path.join(repo, 'sub'), session_id: 'subfolder' });
+    const transcript = writeTranscript('subfolder', 'Done.');
+    assert.equal(runStop({ cwd: path.join(repo, 'sub'), session_id: 'subfolder', transcript_path: transcript }).status, 0);
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'edited outside sub');
+    const result = runStop({ cwd: path.join(repo, 'sub'), session_id: 'subfolder', transcript_path: transcript });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /uncommitted changes/);
+  });
+
+  // The start file holds whole seconds and the files made just now have a birth time of now: the session start is put
+  // a little ahead, and the session's own edits after it.
+  const SESSION_AHEAD_SECONDS = 2;
+  function writeFutureStartFile(sessionId) {
+    fs.writeFileSync(sessionFile(sessionId, 'start'), String(Math.floor(Date.now() / 1000) + SESSION_AHEAD_SECONDS));
+  }
+  function sessionEdit(repo, name) {
+    const file = path.join(repo, name);
+    fs.writeFileSync(file, 'the session\'s edit');
+    const later = new Date(Date.now() + 2 * SESSION_AHEAD_SECONDS * 1000);
+    fs.utimesSync(file, later, later);
+  }
+
+  test('a session started in a non-git folder: a child repo the user left dirty -> 0 (twice), a session edit there -> 2', () => {
+    const launch = path.join(testDir, 'plain-launch');
+    fs.mkdirSync(launch, { recursive: true });
+    const child = makeRepo(path.join('plain-launch', 'child'));
+    userDirtyBefore(child, 'tracked.txt');
+    writeFutureStartFile('plain-launch');
+    runSessionStart({ cwd: launch, session_id: 'plain-launch' });
+    const transcript = writeTranscript('plain-launch', 'Done.');
+    const input = { cwd: child, session_id: 'plain-launch', transcript_path: transcript };
+    assert.equal(runStop(input).status, 0, 'the user\'s own dirty file is not the session\'s');
+    assert.equal(fs.existsSync(repoSnapshotFile('plain-launch', child)), true, 'the stop keeps a snapshot of the repo');
+    assert.equal(runStop(input).status, 0, 'nor on a later stop');
+    sessionEdit(child, 'new.txt');
+    const edited = runStop(input);
+    assert.equal(edited.status, 2, edited.stderr);
+    assert.match(edited.stderr, /uncommitted changes/);
+  });
+
+  test('a session started in repo A, stopped in repo B the user left dirty -> 0; a session edit in B -> 2', () => {
+    const repoA = makeRepo('start-a');
+    const repoB = makeRepo('stop-b');
+    userDirtyBefore(repoB, 'tracked.txt');
+    writeFutureStartFile('a-to-b');
+    runSessionStart({ cwd: repoA, session_id: 'a-to-b' });
+    const transcript = writeTranscript('a-to-b', 'Done.');
+    assert.equal(runStop({ cwd: repoB, session_id: 'a-to-b', transcript_path: transcript }).status, 0);
+    sessionEdit(repoB, 'tracked.txt');
+    const edited = runStop({ cwd: repoB, session_id: 'a-to-b', transcript_path: transcript });
+    assert.equal(edited.status, 2, edited.stderr);
+    assert.match(edited.stderr, /uncommitted changes/);
+  });
+
+  test('no start file: the client\'s own transcript\'s birth is the session start; without either every dirty path counts', () => {
+    const repo = makeRepo('birth');
+    userDirtyBefore(repo, 'tracked.txt');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    const { file } = nativeTranscript('birth-project', 'birth');
+    assert.equal(runStop({ cwd: repo, session_id: 'birth', transcript_path: file }).status, 0);
+    const stranger = makeRepo('birth-unknown');
+    userDirtyBefore(stranger, 'tracked.txt');
+    const unknown = runStop({ cwd: stranger, session_id: 'birth-unknown', transcript_path: writeTranscript('birth-unknown', 'Done.') });
+    assert.equal(unknown.status, 2, 'a stand-in transcript made at the stop says nothing about the start');
   });
 });

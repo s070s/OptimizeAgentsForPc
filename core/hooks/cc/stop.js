@@ -7,7 +7,10 @@ const path = require('path');
 
 const HOOK = 'stop';
 const lib = require('./boot').loadLib(HOOK, 'note');
+// loaded by lib.js already (boot.js reports a missing one); lib.js does not re-export the per-repo snapshot path
+const git = require('./git');
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+const MS_PER_SECOND = 1000;
 // workflow.mjs is a quick local read, but a node start on a busy PC took over 3 s (a missed read falls back to
 // commit=auto, a wrong block); 8 s stays well inside every client's stop budget (20 s or more)
 const WORKFLOW_TIMEOUT_MS = 8000;
@@ -55,7 +58,25 @@ function projectSlug(directory) {
   return directory.replace(/\//g, '\\').replace(/[^A-Za-z0-9]/g, '-');
 }
 
-function wipExists(directories) {
+function samePath(first, second) {
+  const normalize = value => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
+  return normalize(first) === normalize(second);
+}
+
+// The session's project folder when the transcript is the client's own, <config dir>/projects/<project>/<id>.jsonl
+// (Claude Code keeps the project's memory folder beside it, named after the folder the session was launched in);
+// null for a transcript elsewhere, such as an adapter's stand-in written to the temp folder at each stop.
+function nativeProjectDir(transcriptPath) {
+  if (typeof transcriptPath !== 'string' || transcriptPath === '') return null;
+  const projectDir = path.dirname(path.resolve(transcriptPath));
+  return samePath(path.dirname(projectDir), path.join(lib.configDir(), 'projects')) ? projectDir : null;
+}
+
+// The transcript's own project folder first (it holds the launch folder's memory even when cwd is a repo below it or
+// no repo at all), then the folders derived from the given directories.
+function wipExists(transcriptPath, directories) {
+  const projectDir = nativeProjectDir(transcriptPath);
+  if (projectDir && fs.existsSync(path.join(projectDir, 'memory', 'wip.md'))) return true;
   const projectsDir = path.join(lib.configDir(), 'projects');
   return directories.some(directory => fs.existsSync(path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md')));
 }
@@ -245,17 +266,93 @@ function isWaitingForAnswer(entries) {
   return endsWithQuestion(String(texts[texts.length - 1].text).trim());
 }
 
-// Without a snapshot (older session) every dirty path counts as new.
-function hasChangesSinceSnapshot(cwd, root, sessionId) {
-  const current = lib.dirtySignatures(cwd, root);
-  const snapshotFile = lib.snapshotFilePath(sessionId);
-  let before = {};
+// The session's start in epoch ms: its start file, else the birth of the client's own transcript (made when the session
+// began; an adapter's stand-in is made at each stop, so it says nothing); null when neither is known. The start file
+// holds whole seconds: its whole second counts as before the start, so a file the user saved just before is not the
+// session's (the session's first edit comes seconds after its start).
+function sessionStartMs(sessionId, transcriptPath) {
   try {
-    before = JSON.parse(fs.readFileSync(snapshotFile, 'utf8'));
+    const startSeconds = lib.readStartSeconds(lib.startFilePath(sessionId));
+    if (startSeconds !== null) return (startSeconds + 1) * MS_PER_SECOND;
   } catch {
-    // no readable snapshot
+    // no start file
   }
-  return Object.keys(current).some(changedPath => before[changedPath] !== current[changedPath]);
+  if (!nativeProjectDir(transcriptPath)) return null;
+  try {
+    return fs.statSync(transcriptPath).birthtimeMs || null;
+  } catch {
+    return null;
+  }
+}
+
+// The mtime of the folder, or of its nearest ancestor below the repo top that still exists.
+function folderMtimeMs(top, folder) {
+  for (let current = folder; ; current = path.dirname(current)) {
+    try {
+      return fs.statSync(current).mtimeMs;
+    } catch {
+      // removed too: a folder above it recorded the removal
+    }
+    if (current.length <= top.length) return Number.POSITIVE_INFINITY;
+  }
+}
+
+// True when a dirty path changed at or after startMs. Birthtime counts too, so a file copied or unpacked with an old
+// mtime is new; a rename keeps the file's times and a deletion leaves none, so the folder that holds the entry decides.
+function changedSince(root, filePath, state, startMs) {
+  const top = path.resolve(root);
+  const fullPath = path.join(top, filePath.replace(/\/$/, ''));
+  try {
+    const stats = fs.statSync(fullPath);
+    if (Math.max(stats.mtimeMs, stats.birthtimeMs) >= startMs) return true;
+    if (!/[RC]/.test(state)) return false;
+  } catch {
+    // deleted: only its folder shows when
+  }
+  return folderMtimeMs(top, path.dirname(fullPath)) >= startMs;
+}
+
+// touchSessionFiles knows only the session-wide names; the sweep deletes a session file after 7 days untouched
+function keepFromSweep(file) {
+  try {
+    const now = new Date();
+    fs.utimesSync(file, now, now);
+  } catch {
+    // gone meanwhile: the next stop goes by the start time again
+  }
+}
+
+function readSnapshot(snapshotFile) {
+  try {
+    const snapshot = JSON.parse(fs.readFileSync(snapshotFile, 'utf8'));
+    return snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
+// True when a dirty path of the repo differs from the session's snapshot of it. Without a snapshot of this repo (the
+// session started outside it, or before snapshots were kept per repo) a dirty path counts only when it changed after
+// the session started: the rest was the user's own before, and becomes this repo's snapshot for later stops. With no
+// known start time every dirty path counts.
+function hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath) {
+  const current = lib.dirtySignatures(cwd, root);
+  const snapshotFile = git.repoSnapshotFilePath(sessionId, root);
+  const before = snapshotFile ? readSnapshot(snapshotFile) : null;
+  if (before) {
+    keepFromSweep(snapshotFile);
+    return Object.keys(current).some(changedPath => before[changedPath] !== current[changedPath]);
+  }
+  const startMs = sessionStartMs(sessionId, transcriptPath);
+  if (startMs === null) return Object.keys(current).length > 0;
+  const userOwn = {};
+  let changed = false;
+  for (const [filePath, signature] of Object.entries(current)) {
+    if (changedSince(root, filePath, signature.slice(0, 2), startMs)) changed = true;
+    else userOwn[filePath] = signature;
+  }
+  if (snapshotFile) lib.writeFileAtomic(snapshotFile, JSON.stringify(userOwn));
+  return changed;
 }
 
 // The effective workflow `commit` value (scripts/workflow.mjs show --json, project file read from cwd); null when the
@@ -294,26 +391,29 @@ lib.main(HOOK, input => {
   const cwdField = lib.field(input, 'cwd');
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
-  if (topLevel.status !== 0) return;
+  const root = topLevel.status === 0 ? topLevel.stdout.trim() : null;
 
   const sessionId = lib.field(input, 'session_id');
   // a second run of the stop (stop_hook_active) skips the wip and uncommitted checks: they run once
   if (lib.field(input, 'stop_hook_active') === true) {
-    checkAttribution(cwd, sessionId);
+    if (root) checkAttribution(cwd, sessionId);
     return;
   }
-  const entries = readTranscript(lib.field(input, 'transcript_path'));
+  const transcriptPath = lib.field(input, 'transcript_path');
+  const entries = readTranscript(transcriptPath);
   // a closing question waits for the user, running background tasks wake the session again: either way the work is
   // not over, so the wip and uncommitted checks wait
   const waitingForAnswer = isWaitingForAnswer(entries) || runningBackgroundTasks(entries).length > 0;
-  if (!waitingForAnswer && wipExists([cwd, topLevel.stdout.trim()])) {
+  // outside git too: a session launched in a plain folder keeps its wip memory all the same
+  if (!waitingForAnswer && wipExists(transcriptPath, root ? [cwd, root] : [cwd])) {
     lib.block(HOOK, 'wip memory exists', 'continue the work; if you stopped at the deadline, say so in one line and stop again, this check runs once');
   }
+  if (!root) return;
 
   // a closing question waits for the user: wip and uncommitted files are expected then, attribution is not
   // workflow commit=off: the user commits themselves, so uncommitted files are expected; commit=ask: the agent asks first
   // The setting is read only when there is something to commit, so a clean stop starts no extra process.
-  if (!waitingForAnswer && hasChangesSinceSnapshot(cwd, topLevel.stdout.trim(), sessionId)) {
+  if (!waitingForAnswer && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath)) {
     const commitSetting = workflowCommitValue(cwd);
     if (commitSetting !== 'off') {
       lib.block(HOOK, 'uncommitted changes', commitSetting === 'ask' ? ASK_BEFORE_COMMIT_ADVICE : COMMIT_ADVICE);
