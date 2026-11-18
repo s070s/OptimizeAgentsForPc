@@ -108,6 +108,7 @@ const CMD_GLUED_COMMAND_FLAG = /^\/\/?[ck](.+)$/i;
 const STATEMENT_KEYWORDS = new Set(['{', '!', 'if', 'then', 'do', 'while', 'until', 'elif', 'else', 'builtin']);
 // CDPATH can send a relative cd anywhere.
 const CDPATH_MENTION = /\bCDPATH\b/;
+const CDPATH_ASSIGNMENT = /\bCDPATH=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|()"'$`]*)(?![^\s;&|()]))/g;
 // A shell function (cd() {, function go) may run any cd: no cd of the command line is followed.
 const FUNCTION_DEFINITION = /(^|[\s;&|(){}])(function\s+[^\s(){};&|]+|[^\s(){};&|'"]+\s*\(\s*\)\s*[{(])/;
 const VARIABLE_WORD = /^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
@@ -192,6 +193,24 @@ const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
 const GIT_STASH_READ_ONLY = new Set(['list', 'show']);
 const GIT_HOOKS_PATH = /^core\.hookspath(=|$)/i;
 const GIT_ALIAS = /^alias\./i;
+// git's own commands (git --list-cmds=main, git 2.56): git never runs an alias of one of these names, so only another
+// subcommand is looked up as an alias
+const GIT_COMMANDS = new Set(('add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file check-attr '
+  + 'check-ignore check-mailmap check-ref-format checkout checkout-index cherry cherry-pick citool clean clone column commit '
+  + 'commit-graph commit-tree config count-objects credential credential-cache credential-store credential-wincred daemon '
+  + 'describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export fast-import fetch fetch-pack '
+  + 'filter-branch fmt-merge-msg for-each-ref for-each-repo format-patch fsck fsck-objects gc get-tar-commit-id grep gui '
+  + 'hash-object help history hook http-backend http-fetch http-push imap-send index-pack init init-db interpret-trailers '
+  + 'last-modified log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index '
+  + 'merge-octopus merge-one-file merge-ours merge-recursive merge-resolve merge-subtree merge-tree mergetool mktag mktree '
+  + 'multi-pack-index mv name-rev notes pack-objects pack-redundant pack-refs patch-id prune prune-packed pull push '
+  + 'quiltimport range-diff read-tree rebase receive-pack reflog refs remote repack replace replay repo request-pull rerere '
+  + 'reset restore rev-list rev-parse revert rm send-email send-pack shortlog show show-branch show-index show-ref '
+  + 'sparse-checkout stage stash status stripspace submodule subtree survey switch symbolic-ref tag unpack-file '
+  + 'unpack-objects update-index update-ref update-server-info upload-archive upload-pack var verify-commit verify-pack '
+  + 'verify-tag version whatchanged worktree write-tree').split(' '));
+// git config --get-regexp ^alias\. for a git subcommand that may be an alias
+const GIT_ALIAS_TIMEOUT_MS = 3000;
 // git -c include.path=<file> / includeIf.<cond>.path=<file> pulls in a config file that can set hooks or aliases.
 const GIT_INCLUDE_PATH = /^include(if\.[^=]*)?\.path(=|$)/i;
 // GIT_CONFIG, GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM point git at a whole config file (not GIT_CONFIG_COUNT/KEY/VALUE).
@@ -261,10 +280,16 @@ const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
 const AST_GREP_SUBCOMMANDS = new Set(['run', 'scan', 'test', 'new', 'lsp', 'completions']);
 // Shell commands that read, encode, dump or copy a file; secret files are never read from the shell.
-const SECRET_READ_COMMANDS = new Set(['cat', 'type', 'get-content', 'gc', 'more', 'less', 'head', 'tail', 'bat', 'rg',
-  'grep', 'egrep', 'fgrep', 'sed', 'awk', 'gawk', 'select-string', 'cp', 'copy', 'copy-item', 'cpi', 'base64',
-  'base32', 'xxd', 'od', 'hexdump', 'format-hex', 'strings', 'nl', 'tac', 'rev', 'cut', 'sort', 'uniq', 'paste',
-  'fold', 'diff', 'cmp', 'certutil', 'scp', 'rsync', 'dd', 'pr', 'column', 'jq']);
+// Any other command that names a secret file reads it (cat, tar, iconv, yq, Import-Csv; cp, mv and ln make a copy
+// that reads it later). These only test, list, delete or write it, or print the name: git has its own list.
+const SECRET_SAFE_COMMANDS = new Set(['ls', 'dir', 'eza', 'stat', 'file', 'du', 'test', '[', '[[', 'test-path', 'rm',
+  'unlink', 'remove-item', 'del', 'erase', 'ri', 'touch', 'chmod', 'chown', 'mkdir', 'echo', 'printf', 'write-output',
+  'write-host', 'tee', 'tee-object', 'set-content', 'add-content', 'out-file', 'get-item', 'gi', 'get-childitem', 'gci', 'fd',
+  'basename', 'dirname', 'realpath', 'readlink', 'cygpath', 'cd', 'pushd', 'set-location', 'sl', 'git']);
+const PROVIDER_PATH_WORD = /\$\{[a-z]:([^}]+)\}/gi;
+const DOTNET_FILE_READ = /\[\s*(?:system\.)?io\.file\s*\]\s*::\s*(?:read\w*|open\w*|copy|move|replace)\s*\(\s*(['"]?)([^'",)]*)\1/gi;
+// git subcommands that show a file's contents (git diff .env, git grep x -- .env, git blame .env)
+const GIT_SECRET_READ_SUBCOMMANDS = new Set(['grep', 'blame', 'diff', 'cat-file', 'archive', 'mv']);
 const GREP_SYNTAX = {
   valueFlags: new Set(['-m', '-A', '-B', '-C', '-d', '-D', '-f', '--file', '--max-count', '--label', '--context',
     '--after-context', '--before-context']),
@@ -289,6 +314,8 @@ const PATTERN_FIRST_COMMANDS = new Map([
   // jq's first positional is the filter (jq '.env' settings.json reads settings.json, not .env)
   ['jq', { valueFlags: new Set(['-f', '--from-file', '-L', '--indent']), patternFlags: new Set(),
     fileFlags: new Set(['-f', '--from-file']) }],
+  ['yq', { valueFlags: new Set(['-f', '--from-file', '-I', '--indent', '-o', '--output-format', '-p', '--input-format']),
+    patternFlags: new Set(), fileFlags: new Set(['--from-file']) }],
 ]);
 // A browser test run needs both of these pointed at <temp>/browser-profiles, by an assignment before it.
 const PROFILE_VARIABLES = ['TEMP', 'TMP'];
@@ -348,8 +375,11 @@ const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 const NUMERIC_PIDS = /^(\d+,?)+$/;
 // ForEach-Object (and its % and foreach aliases): `Get-Process node | % Kill` calls .Kill() on each process.
 const FOREACH_COMMANDS = new Set(['foreach-object', 'foreach', '%']);
-// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ) or splat @name.
-const COMPUTED_WORD = /^(\$|@[\w(]|`)/;
+// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ) or splat @name;
+// also one with a variable or $( ) inside it ("pu$('sh')", pu$x).
+const COMPUTED_WORD = /^(\$|@[\w(]|`)|\$[\w{(]/;
+// $@, $*, ${a[@]} and ${a[*]}: a list of words of unknown length (the command name and as many words as it holds)
+const WORD_LIST_EXPANSION = /\$(?:[@*]|\{[^}]*\[[@*]\]\})/;
 // The word that stands for what xargs reads from an input the hook cannot see.
 const XARGS_INPUT_WORD = '$(xargs input)';
 // A PowerShell $( ) or ( ) right after a command's last word is that command's next word.
@@ -492,6 +522,12 @@ const SLEEP_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\s+(?:
   + `|timeout(?:\\.exe)?\\s+\\/t\\s+(\\d+)|ping(?:\\.exe)?\\s+-n\\s+(\\d+))`, 'gi');
 const SLEEP_BRACE_GROUP = new RegExp(`${STATEMENT_START}sleep\\s+[^;&|\\n]*\\{`, 'i');
 const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
+// one operand of GNU sleep: a number (1.5, .5, 1e3) or inf/infinity, with an optional unit
+const SLEEP_OPERAND = /^((?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?)([smhd]?)$/i;
+// [Threading.Thread]::Sleep(600000): the lexer keeps the call and its first argument in one word
+const THREAD_SLEEP_CALL = /^\[\s*(?:system\.)?threading\.thread\s*\]::sleep\((.*)$/i;
+const PROCESS_START_INFO_NEW = /^\[\s*(?:system\.)?diagnostics\.processstartinfo\s*\]::new\((.*)$/i;
+const PROCESS_START_INFO_TYPE = /^(?:system\.)?diagnostics\.processstartinfo$/i;
 const MILLISECONDS_PER_SECOND = 1000;
 // Detached: a job or process start in a statement that encloses the loop, or a lone & ending the loop's statement.
 const DETACH_WORD = /\b(?:nohup|setsid|start-job|start-threadjob|start-process)\b/i;
@@ -1336,10 +1372,11 @@ function lex(text, dialect) {
       closeGroup();
       word += char;
       inWord = true;
-    } else if (char === '{' && !inWord && !inExpansion()
+    } else if (char === '{' && !inExpansion() && (!inWord || (dialect === 'powershell' && word === '.' && !wordQuoted))
       && (dialect === 'powershell' || next === undefined || /\s/.test(next))) {
       // a command group or script block: { git stash; } in bash, ForEach-Object { git stash } in PowerShell.
-      // A glued { (brace expansion {a,b}, a PowerShell @{ } hashtable) stays part of the word.
+      // A glued { (brace expansion {a,b}, a PowerShell @{ } hashtable) stays part of the word; PowerShell's .{ } is
+      // the dot-source operator before a script block, as . { } is.
       openGroup('block');
       pushOp('{');
     } else if (char === '}' && groups[groups.length - 1] === 'block') {
@@ -1666,7 +1703,8 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
       index = separator + 1;
     } else if (word === 'wsl') {
       index = skipFlags(words, index + 1, WSL_VALUE_FLAGS);
-    } else if (['time', 'command', 'nohup', 'winpty'].includes(word)) {
+    } else if (['time', 'command', 'nohup', 'winpty', 'coproc'].includes(word)) {
+      // coproc git push runs git push; coproc NAME { ... } runs the group, which the lexer splits off
       index = skipFlags(words, index + 1, []);
     } else if (word === 'exec') {
       // exec -a NAME cmd: NAME is the name the command runs under, not the command
@@ -2153,14 +2191,51 @@ function shortGroupHas(args, letter, valueLetters) {
 }
 
 // The value of git config alias.<x> runs as `git <value>`, or with a leading ! as a shell command: it gets the
-// same checks as that command, so an alias cannot hide one that is blocked. Its confirmations are not asked here.
-function checkGitAliasValue(key, value, context) {
+// same checks as that command, so an alias cannot hide one that is blocked or one that asks.
+function checkGitAliasValue(cause, value, context) {
   const confirmation = context.confirmation;
-  blockCause = `git config ${key}`;
+  blockCause = cause;
   const text = value.startsWith('!') ? value.slice(1) : `git ${value}`;
   analyzeText(text, context, context.depth + 1, 'posix');
   blockCause = '';
-  context.confirmation = confirmation;
+  context.confirmation = confirmation || context.confirmation;
+}
+
+// The aliases git reads for a folder (repo, global and system config, includes too), name (lower case) -> value;
+// null when git cannot tell. Asked once per folder.
+const gitAliasesByFolder = new Map();
+function configuredGitAliases(context) {
+  const folder = toWindowsPath(context.cwd || context.inputCwd || process.cwd());
+  if (gitAliasesByFolder.has(folder)) return gitAliasesByFolder.get(folder);
+  const result = lib.run('git', ['-C', folder, 'config', '-z', '--get-regexp', '^alias\\.'], { timeout: GIT_ALIAS_TIMEOUT_MS });
+  let aliases = null;
+  // exit 1 with no output: no alias is set
+  if (result.status === 0 || (result.status === 1 && result.stdout === '')) {
+    aliases = new Map();
+    result.stdout.split('\0').forEach(entry => {
+      const match = /^alias\.([^\n]+)\n([\s\S]*)$/i.exec(entry);
+      if (match) aliases.set(match[1].toLowerCase(), match[2]);
+    });
+  }
+  gitAliasesByFolder.set(folder, aliases);
+  return aliases;
+}
+
+// git pp with alias.pp = push: a subcommand git does not have runs the alias of that name, set earlier in the text
+// (git config alias.pp push; git pp) or in git's config. Its value is checked with the words after it.
+function checkGitAliasUse(subcommand, rest, context) {
+  const name = subcommand.toLowerCase();
+  let value = context.gitAliases ? context.gitAliases.get(name) : undefined;
+  if (value === undefined) {
+    const aliases = configuredGitAliases(context);
+    if (aliases === null) {
+      if (!context.confirmation) context.confirmation = `git ${subcommand} (maybe a git alias; git's config could not be read)`;
+      return;
+    }
+    value = aliases.get(name);
+  }
+  if (value === undefined) return;
+  checkGitAliasValue(`git ${subcommand} (alias.${name})`, [value, ...rest.map(shellQuoted)].join(' '), context);
 }
 
 // git config [--global] [set] core.hooksPath <dir> swaps out the hooks for good; git config alias.<x> '<value>'
@@ -2178,7 +2253,9 @@ function checkGitConfig(rest, context) {
     if (!GIT_TRUE_VALUE.test(value)) stop('clean.requireForce off lets git clean delete without --force', 'ask');
     return;
   }
-  checkGitAliasValue(key, value, context);
+  if (!context.gitAliases) context.gitAliases = new Map();
+  context.gitAliases.set(key.replace(GIT_ALIAS, '').toLowerCase(), value);
+  checkGitAliasValue(`git config ${key}`, value, context);
 }
 
 // The arguments without the value word after each flag in `valueFlags`.
@@ -2209,9 +2286,15 @@ function checkGit(args, context) {
   }
   // git diff --no-index /dev/null .env and git show :.env / HEAD:.env read a secret file's contents
   const secretRevArg = arg => isSecretFile(arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg);
-  if (subcommand === 'diff' && rest.includes('--no-index') && rest.some(isSecretFile)) secretReadBlocked();
+  if (GIT_SECRET_READ_SUBCOMMANDS.has(subcommand)
+    && secretReadCandidates(subcommand, rest).some(isSecretFile)) {
+    secretReadBlocked();
+  }
   if (subcommand === 'show' && rest.some(arg => arg.includes(':') && secretRevArg(arg))) secretReadBlocked();
   if (subcommand === 'config') checkGitConfig(rest, context);
+  if (subcommand !== undefined && !GIT_COMMANDS.has(subcommand) && !isComputedWord(subcommand)) {
+    checkGitAliasUse(subcommand, rest, context);
+  }
   if (discardsChanges(subcommand, rest, dropsCleanForce(args, index))) stop('never discard changes you did not make', 'ask');
   if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
     stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
@@ -2262,6 +2345,13 @@ function secretReadCandidates(name, args) {
     }
   }
   return candidates;
+}
+
+// ${C:.env} reads a file through PowerShell's drive provider; [IO.File]::ReadAllText('.env') and the other .NET reads,
+// opens, copies and moves take the path as their first argument.
+function checkPowershellSecretReads(text) {
+  for (const match of text.matchAll(PROVIDER_PATH_WORD)) if (isSecretFile(match[1])) secretReadBlocked();
+  for (const match of text.matchAll(DOTNET_FILE_READ)) if (isSecretFile(match[2])) secretReadBlocked();
 }
 
 function secretReadBlocked() {
@@ -2549,10 +2639,12 @@ function dotNetRunText(command, context) {
     const callToken = command.words[index];
     // only the expansions inside the call's parentheses: $ExecutionContext before them is no script text
     const argumentPart = { value: callToken.value, refs: (callToken.refs || []).filter(ref => ref.offset >= argumentStart) };
-    const computed = runsScript && (resolveWord(argumentPart, context, 'powershell').unresolved
-      || command.words.slice(index + 1).some(token => token.unresolved) || (match[1] === '' && GROUP_OPENERS.has(command.after)));
+    const unknown = resolveWord(argumentPart, context, 'powershell').unresolved
+      || command.words.slice(index + 1).some(token => token.unresolved) || (match[1] === '' && GROUP_OPENERS.has(command.after));
     const form = words[index].slice(0, argumentStart - 1);
-    return { text: [match[1], ...words.slice(index + 1)].join(' ').replace(/,/g, ' '), form, computed };
+    // [Diagnostics.Process]::Start($p): a program from a variable or an expression (a ProcessStartInfo) asks
+    return { text: [match[1], ...words.slice(index + 1)].join(' ').replace(/,/g, ' '), form, computed: runsScript && unknown,
+      unknownProcess: !runsScript && unknown };
   }
   return null;
 }
@@ -2716,7 +2808,7 @@ function checkCommand(name, args, context, argTokens = []) {
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   checkCommandWords(name, args, context.dialect);
   if (name === 'tsc' && args.includes('-w')) stop('watch mode never ends', 'tsc once (no -w)');
-  if (SECRET_READ_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
+  if (!SECRET_SAFE_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
@@ -3402,7 +3494,26 @@ function recordDirectoryChange(command, context) {
   const directory = foreign.directoryOf(target === undefined ? '' : target, latest);
   if (!directory) return;
   const startDirectory = context.pathDirectories[0];
-  context.pathDirectories = [...new Set([startDirectory, directory].filter(Boolean))];
+  const cdPathDirectories = name === 'cd' && target !== undefined ? cdPathTargets(target, latest, context) : [];
+  context.pathDirectories = [...new Set([startDirectory, directory, ...cdPathDirectories].filter(Boolean))];
+}
+
+// CDPATH=~ cd .codex: with CDPATH set in the line, bash's cd looks for a relative target (not ./x, ../x or /x) in each
+// CDPATH folder first. The folders it may land in; a CDPATH value the hook cannot read is refused.
+function cdPathTargets(target, latest, context) {
+  if (context.dialect !== 'posix' || !CDPATH_MENTION.test(context.raw) || /^(\.\.?(\/|$)|[\\/~$%]|[a-z]:)/i.test(target)) return [];
+  const values = [...context.raw.matchAll(CDPATH_ASSIGNMENT)].map(match => match[1] ?? match[2] ?? match[3]);
+  const entries = values.flatMap(value => value.split(/:(?![\\/])/));
+  const texts = entries.map(entry => (entry === '' ? target : `${entry}/${target}`));
+  // the folder cd lands in is the word as cd reads it: another client's folder is refused as cd ~/.x is
+  const foreignText = texts.find(text => foreign.foreignRootOfWord(text, latest));
+  if (foreignText) refuseForeign(foreignText);
+  const directories = texts.map(text => foreign.directoryOf(text, latest));
+  const assignments = (context.raw.match(/\bCDPATH=/g) || []).length;
+  if (values.length === 0 || values.length < assignments || directories.includes(null)) {
+    stop('cd with CDPATH set to folders the hook cannot read may land anywhere', 'cd with the full path, without CDPATH');
+  }
+  return directories;
 }
 
 // The variable that starts at `offset` of a word: { name, length }, or { length, complex: true } for a form the hook
@@ -3691,7 +3802,9 @@ function recordKnownValues(command, context, dialect) {
     const [, variable, append, value] = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(token.value);
     const glued = command.after === '$(' && token === words[words.length - 1] && !token.substituted;
     // after then, do or else the assignment may not run (the variable keeps a value from before the line)
-    const computed = append || token.unresolved || token.variants || glued || uncertain || keywords > 0;
+    // a=(git push) sets an array: its words are not followed
+    const array = !token.quoted && value.startsWith('(');
+    const computed = append || token.unresolved || token.variants || glued || uncertain || keywords > 0 || array;
     context.knownValues.set(variable, computed ? null : value);
   });
 }
@@ -3894,6 +4007,128 @@ function stopComputedText(form) {
   stop(`${form} runs computed text the guard cannot read`, 'write the command out in full');
 }
 
+// "${a[@]}" reset --hard, "$@", $a $b: a command name the hook cannot read whose words are unknown as well (a word
+// list of unknown length, or no literal word after it) may be any command line, so it asks.
+function unknownCommandWordsReason(token, args) {
+  if (!token.unresolved) return null;
+  if (!WORD_LIST_EXPANSION.test(token.value) && !args.every(isComputedWord)) return null;
+  return `${token.value} (the command name is computed and its words are unknown; the command may need confirmation)`;
+}
+
+// A word as shell text that stands for that one word again.
+function shellQuoted(word) {
+  return /^[\w./:@%+=,-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+// alias g=git, alias rr='rm -rf': the shell runs a later g push as git push. Each name=value word is kept for the rest
+// of the text; a value the hook cannot read is kept as null.
+function recordShellAliases(argTokens, context) {
+  argTokens.forEach(token => {
+    const match = /^([^=\s/$`'"]+)=([\s\S]*)$/.exec(token.value);
+    if (!match) return;
+    if (!context.shellAliases) context.shellAliases = new Map();
+    context.shellAliases.set(match[1], token.unresolved ? null : match[2]);
+  });
+}
+
+// A use of an alias of the text is checked as its value followed by the words after it; the alias itself is left out
+// while its value is read, as bash does (alias ls='ls -la' is no loop).
+function analyzeShellAlias(aliasName, args, context, depth) {
+  const value = context.shellAliases.get(aliasName);
+  if (value === null) {
+    if (!context.confirmation) context.confirmation = `${aliasName} (an alias the hook cannot read; the command may need confirmation)`;
+    return;
+  }
+  const aliases = context.shellAliases;
+  context.shellAliases = new Map(aliases);
+  context.shellAliases.delete(aliasName);
+  try {
+    analyzeText([value, ...args.map(shellQuoted)].join(' '), context, depth + 1, 'posix');
+  } finally {
+    context.shellAliases = aliases;
+  }
+}
+
+// New-Object [System.]Diagnostics.ProcessStartInfo 'git','push' and [Diagnostics.ProcessStartInfo]::new('git', 'push'):
+// the program and arguments it holds as one text, or null.
+function processStartInfoText(words) {
+  for (let index = 0; index < words.length; index++) {
+    const created = PROCESS_START_INFO_NEW.exec(words[index]);
+    const named = PROCESS_START_INFO_TYPE.test(words[index]) && words.slice(0, index).some(word => commandName(word) === 'new-object');
+    if (!created && !named) continue;
+    const parts = [...(created ? [created[1]] : []), ...words.slice(index + 1)].filter(word => !word.startsWith('-'));
+    const text = parts.join(' ').replace(/[,()]/g, ' ').trim();
+    return text === '' ? null : text;
+  }
+  return null;
+}
+
+// The seconds one literal sleep operand waits (GNU sleep: 1.5, 1e3, 2m, inf), NaN for a word sleep does not take.
+function posixSleepOperandSeconds(word) {
+  const match = SLEEP_OPERAND.exec(word);
+  if (!match) return Number.NaN;
+  const amount = /^inf/i.test(match[1]) ? Number.POSITIVE_INFINITY : Number(match[1]);
+  return amount * SLEEP_UNIT_SECONDS[(match[2] || '').toLowerCase()];
+}
+
+// Start-Sleep's wait from its words: -Seconds/-Milliseconds/-Duration (any prefix, -Name:value too) or a positional
+// number of seconds. { seconds, unknown }.
+function startSleepSeconds(tokens) {
+  let seconds = 0;
+  let unknown = false;
+  for (let index = 0; index < tokens.length; index++) {
+    const { name, value } = splitParameter(tokens[index].value);
+    const isParameter = name.startsWith('-') && name.length > 1;
+    // -Verbose, -WhatIf and the other switches take no value
+    if (isParameter && !/^-[smd]/.test(name)) continue;
+    const valueToken = !isParameter ? tokens[index] : value !== null ? { ...tokens[index], value } : tokens[++index];
+    if (!valueToken) break;
+    const text = valueToken.value;
+    if (valueToken.unresolved) unknown = true;
+    else if (isParameter && name.startsWith('-m')) seconds += Number(text) / MILLISECONDS_PER_SECOND;
+    else if (isParameter && name.startsWith('-d')) seconds += timeSpanSeconds(text);
+    else seconds += Number(text);
+  }
+  return { seconds, unknown };
+}
+
+// A TimeSpan text ([d.]hh:mm[:ss[.fff]], or a plain number of days) in seconds; NaN when it is none.
+function timeSpanSeconds(text) {
+  const match = /^(?:(\d+)\.)?(\d+):(\d+)(?::(\d+(?:\.\d+)?))?$/.exec(text.trim());
+  if (!match) return /^\d+$/.test(text.trim()) ? Number(text) * SLEEP_UNIT_SECONDS.d : Number.NaN;
+  const [, days, hours, minutes, secs] = match;
+  return Number(days || 0) * SLEEP_UNIT_SECONDS.d + Number(hours) * SLEEP_UNIT_SECONDS.h + Number(minutes) * SLEEP_UNIT_SECONDS.m
+    + Number(secs || 0);
+}
+
+// sleep, Start-Sleep and [Threading.Thread]::Sleep(ms) read from their words (quotes removed, known variables put in):
+// their waits add up over the text, and a wait the hook cannot read refuses in the foreground, as a long one does.
+function checkSleepWords(command, words, start, context) {
+  if (context.runsInBackground) return;
+  const name = start < words.length ? commandName(words[start]) : '';
+  const argTokens = command.words.slice(start + 1);
+  let seconds = 0;
+  let unknown = false;
+  if (name === 'start-sleep' || (name === 'sleep' && context.dialect === 'powershell')) {
+    ({ seconds, unknown } = startSleepSeconds(argTokens));
+  } else if (name === 'sleep' && context.dialect === 'posix') {
+    argTokens.filter(token => !token.value.startsWith('-')).forEach(token => {
+      if (token.unresolved) unknown = true;
+      const operand = posixSleepOperandSeconds(token.value);
+      if (!Number.isNaN(operand)) seconds += operand;
+    });
+  }
+  words.forEach((word, index) => {
+    const call = THREAD_SLEEP_CALL.exec(word);
+    if (!call) return;
+    const milliseconds = Number((call[1] || words[index + 1] || '').replace(/[()\s]/g, '') || Number.NaN);
+    if (Number.isNaN(milliseconds) || (command.words[index] && command.words[index].unresolved)) unknown = true;
+    else seconds += milliseconds / MILLISECONDS_PER_SECOND;
+  });
+  context.sleepSeconds = (context.sleepSeconds || 0) + (Number.isNaN(seconds) ? 0 : seconds);
+  if (unknown || context.sleepSeconds > MAX_FOREGROUND_SLEEP_SECONDS) stop(FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
+}
+
 function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   stopWhenOutOfTime();
   // the command line's context: TEMP=x before bash -c gives the nested text a copy (withPrefixAssignments)
@@ -3911,9 +4146,22 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
   const dotNetRun = context.dialect === 'powershell' ? dotNetRunText(command, context) : null;
   if (dotNetRun && dotNetRun.computed) stopComputedText(dotNetRun.form);
+  if (dotNetRun && dotNetRun.unknownProcess && !context.confirmation) {
+    context.confirmation = `${dotNetRun.form} (it starts a process the hook cannot see; the command may need confirmation)`;
+  }
   if (dotNetRun) withOwnKnownValues(context, () => analyzeText(dotNetRun.text, context, depth + 1, 'powershell'));
+  // New-Object System.Diagnostics.ProcessStartInfo 'git','push': the program and arguments Process.Start runs
+  const startInfo = context.dialect === 'powershell' ? processStartInfoText(words) : null;
+  if (startInfo) withOwnKnownValues(context, () => analyzeText(startInfo, context, depth + 1, 'powershell'));
+  checkSleepWords(command, words, start, context);
   if (start < words.length) {
     const name = commandName(words[start]);
+    // alias g=git earlier in the text: g push runs git push
+    if (context.dialect === 'posix' && context.shellAliases && context.shellAliases.has(words[start])
+      && !command.words[start].quoted) {
+      analyzeShellAlias(words[start], words.slice(start + 1), context, depth);
+    }
+    if (name === 'alias' && context.dialect === 'posix') recordShellAliases(command.words.slice(start + 1), context);
     // PowerShell's dot-source operator runs the command after it, as & does: . git stash
     if (name === '.' && context.dialect === 'powershell' && start + 1 < words.length) {
       // fail closed: a long run of dots would recurse until the stack overflows
@@ -3929,7 +4177,9 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     // PowerShell runs a computed name only after & (checkComputedCalls reads the text for the other forms):
     // foreach ($r in $x) and if ($c -eq 'push') start with a variable and run nothing.
     const callsName = context.dialect !== 'powershell' || command.before === '&';
-    if (!context.confirmation && callsName && isComputedWord(words[start])) context.confirmation = computedCommandReason(words[start], args);
+    if (!context.confirmation && callsName && isComputedWord(words[start])) {
+      context.confirmation = computedCommandReason(words[start], args) || unknownCommandWordsReason(command.words[start], args);
+    }
     // xargs runs the command with words it reads from its input: unknown input makes them computed words
     const policyArgs = command.xargsInputUnknown ? [...args, XARGS_INPUT_WORD] : args;
     if (!context.confirmation) context.confirmation = computedPolicyWordReason(name, policyArgs, command.after);
@@ -3966,6 +4216,12 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
         const writtenText = written.slice(1).filter(isEvalText).map(token => token.value).join(' ');
         analyzeWrittenText(writtenText, texts[0], context, depth + 1, 'posix', true);
       }
+    }
+    // trap 'git push' EXIT runs its action as shell text when the signal comes, as eval does
+    if (name === 'trap' && context.dialect === 'posix') {
+      const action = command.words.slice(start + 1).find(token => !token.value.startsWith('-'));
+      if (action && action.unresolved) stopComputedText('trap');
+      if (action) analyzeText(action.value, context, depth + 1, 'posix');
     }
     // PowerShell's eval: Invoke-Expression [-Command] "<text>"
     if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
@@ -4237,6 +4493,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (dialect === 'powershell') {
     if (!context.confirmation) context.confirmation = dotNetDeleteReason(masked);
     checkComputedCalls(text, aligned, context);
+    checkPowershellSecretReads(text);
   }
   for (const check of ANYWHERE_RULES) {
     if (check.pattern.test(masked)) stop(check.rule, check.use);
@@ -4357,6 +4614,7 @@ lib.main(HOOK, input => {
   // pathDirectories: every folder the command line may be in (the start folder and each cd target), for
   // checkForeignRoots
   const context = { raw: command, cwd: startDirectory, inputCwd: startDirectory, confirmation: null, definesFunction: false,
+    runsInBackground, sleepSeconds: 0,
     dialect: null, depth: 0, profileVariables: new Set(), knownValues: new Map(), uncertainRun: false,
     ambiguousVariables: ambiguousVariables(command), envSetupShadowed: ENV_SETUP_TOOL_DEFINITION.test(command),
     unknownValues: new Set(POWERSHELL_VARIABLE_WRITE.test(command) ? ['powershell'] : []),
