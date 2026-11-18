@@ -433,6 +433,7 @@ test('session-start answers with additionalContext holding the start line, the w
   assert.match(context, /^now \d{4}-\d\d-\d\d/);
   assert.match(context, /\nworkflow: /);
   assert.ok(context.includes(MACHINE_MARKER), context);
+  assert.match(context, /\nglobal rules: .*\/instructions\/optimize-agents\.instructions\.md \(read it now unless it is already in your context\)\n/);
 });
 
 test('prompt answers with the user-prompt-submit note as additionalContext', () => {

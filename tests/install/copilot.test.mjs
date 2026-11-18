@@ -97,7 +97,7 @@ test('install copilot keeps the live headers, env and extra keys of a server the
   assert.equal(server.timeout, 5);
   assert.equal(server.type, 'local');
   assert.equal(server.command, 'npx');
-  assert.deepEqual(server.args, ['-y', '@playwright/mcp@latest', '--headless', '--isolated']);
+  assert.deepEqual(server.args, ['-y', '@playwright/mcp@0.0.84', '--headless', '--isolated']);
 });
 
 // A Copilot set-up that already has the PC's own settings, MCP servers, hooks, instructions and CLI state.

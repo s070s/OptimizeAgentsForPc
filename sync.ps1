@@ -5,7 +5,7 @@ Copies one client's live native config back into clients/<client>/files/, so git
 .DESCRIPTION
 Run it on the PC whose config is the source of truth, then review `git status` and commit. Only native config comes
 back (Claude Code: settings.json and plugins.json; OpenCode: opencode.json and env.json; Copilot: settings.json and
-mcp-config.json; each with its .meta.json):
+mcp-config.json; each with its .meta.json; Codex: the managed block of config.toml, with codex.meta.json):
 skills, hooks, scripts and rules are edited in the repo and installed with install.ps1 (`install.ps1 -DryRun` lists
 live files that differ).
 No secret reaches the repo: values whose name or value looks secret are left out (their names go to the client's

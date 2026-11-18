@@ -39,7 +39,7 @@
     "servers": {
       "playwright": {
         "type": "local",
-        "command": ["npx", "-y", "@playwright/mcp@latest", "--headless", "--isolated"],
+        "command": ["npx", "-y", "@playwright/mcp@0.0.84", "--headless", "--isolated"],
         "disabled": true
       },
       "microsoft-docs": {

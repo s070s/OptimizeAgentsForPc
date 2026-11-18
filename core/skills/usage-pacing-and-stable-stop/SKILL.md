@@ -28,7 +28,7 @@ A stop time ("work until the reset at 05:00") is a deadline, not permission to s
 The wrap-up block covers: everything merged, push, CI to the end, fix red, cleanup, ledger, report. Run `python -I "{{agents:skills-dir}}/usage-pacing-and-stable-stop/scripts/stop_math.py" --stop 05:00 --item M=3h12 --item S=2h15 --ci 48m` for the times. Evidence-based defaults (2026-10-07, 4 items in flight): M items took up to 3.2 h, S about 2.25 h, CI 48 min, so a 05:00 stop gave **no new M after ~00:45, no new S after ~01:45, everything merged by ~04:00**.
 
 - Never start a large or critical item close to the boundary just because a slot is free: finishing already-designed held work is the better use (2026-09-27: four big items deliberately not started 1.5 h before a stop).
-- **Never schedule a self-resume** (no CronCreate, ScheduleWakeup or `/loop`) for a long program unless the user asks for one in this session; the window after a reset may be reserved for the user's own work (owner rule 2026-10-07 18:40). Print `PAUSED: <reason>. Resume with: resume` and stop.
+- **Never schedule a self-resume** (no scheduled task, cron job, wake-up timer or `/loop`) for a long program unless the user asks for one in this session; the window after a reset may be reserved for the user's own work (owner rule 2026-10-07 18:40). Print `PAUSED: <reason>. Resume with: resume` and stop.
 
 ## On a breach or a stop request
 
@@ -47,13 +47,13 @@ Use the user's own wording if the adapter records it, and execute every clause. 
 1. Every unit finished or rolled back. A unit lands only through its normal gate: rebase, tests green, then merge; never "merge now, test after" to beat the clock. Main builds and the touched tests are green locally.
 2. Commit (atomic, project conventions). Commit is not push.
 3. Push only if pushing is authorized (adapter standing rule or the user's words this session); otherwise report how many commits are ready and stop there. Before pushing: `git fetch` then `git rev-list --left-right --count origin/main...HEAD` and say how many commits will publish (a push once carried 11 commits, not the 3 expected).
-4. Watch CI on the pushed SHA to the end and judge it (see `gate-and-ci-verdict`); report elapsed and expected time while waiting. A docs-only push needs no polling: check once later.
+4. `ci=github-actions` only (with `ci=off` skip 4-5: the local gate of step 1 is the check): watch CI on the pushed SHA to the end and judge it (see `gate-and-ci-verdict`); report elapsed and expected time while waiting. A docs-only push needs no polling: check once later.
 5. Red: fix at the root, push again, watch again.
-6. Cleanup: worktrees (`git worktree remove` + `prune`), merged branches, stashes, temp logs, scratch files, background processes you started (by PID), finished driver documents. **List every deleted path** in the report.
-7. Final ledger entry ("STOPPED AT A CLEAN BOUNDARY", CI run id and verdict, flakes to sweep, RESUME line).
-8. Report: merged, pushed, CI verdict, what is parked, next step.
+6. Cleanup, limited to what this session created: its worktrees (`git worktree remove` + `prune`), its merged branches, its stashes, its temp logs and scratch files, background processes it started (by PID), its finished driver documents. Anything else is ask-first. **List every deleted path** in the report.
+7. Final ledger entry ("STOPPED AT A CLEAN BOUNDARY", CI run id and verdict when `ci=github-actions`, flakes to sweep, RESUME line).
+8. Report: merged, pushed, CI verdict (`ci=github-actions`), what is parked, next step.
 
-Clean-stop acceptance: CI green on the pushed SHA; `main == origin/main`; no worktrees, extra branches, stashes or test processes; working tree holds only known machine-local edits.
+Clean-stop acceptance: CI green on the pushed SHA (`ci=github-actions`; with `ci=off` the local gate green on it); `main == origin/main`; none of this session's worktrees, branches, stashes or test processes left; working tree holds only known machine-local edits.
 
 Relation to `session-closeout`: this skill owns the budget gates, the hard-stop schedule and the merge/push/CI part of the wrap-up; run session-closeout (when installed) for project notes, memory and recording cleanups that could not be done.
 

@@ -7,7 +7,7 @@
    "expected_output": "Uses Edit or edit-keep-eol.mjs, never sed -i; checks git ls-files --eol; diff shows only that line.",
    "files": [],
    "assertions": [
-    "Edits with an EOL-preserving method (Edit tool or edit-keep-eol.mjs), never sed -i",
+    "Edits with an EOL-preserving method (the file-edit tool or edit-keep-eol.mjs), never sed -i",
     "Checks git ls-files --eol",
     "Verifies the diff shows only the intended line(s)"
    ]

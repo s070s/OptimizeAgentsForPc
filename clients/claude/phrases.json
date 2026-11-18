@@ -7,6 +7,8 @@
   "config-dir-home": "$HOME/.claude",
   "config-dir": "~/.claude",
   "instruction-file": "CLAUDE.md",
+  "skill-invoke": "/",
+  "rule-tests-background": "in the background while you continue",
   "pre-bash-hook": "pre-bash hook",
   "background-mode": "use the shell tool's own background mode (`run_in_background: true` on the Bash or PowerShell tool) and wait for its completion notice",
   "sweep-hook": "sweep hook",
@@ -27,7 +29,7 @@
   ],
   "agent-searcher-frontmatter": [
     "name: searcher",
-    "description: \"Haiku+low: read-only search, finding files, summarizing logs/tool output, mechanical edits fully spelled out in the brief.\"",
+    "description: \"Haiku+low: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing).\"",
     "tools: Read, Grep, Glob",
     "model: haiku",
     "effort: low"
@@ -45,7 +47,7 @@
   "finish-checklist-2": " or the built-in browser",
   "fresh-pc-setup-1": "${CLAUDE_SKILL_DIR}",
   "fresh-pc-setup-2": "only in projects that need them, added when first needed (`-s local`; every configured",
-  "fresh-pc-setup-3": ": `claude mcp add -s local playwright -- npx -y @playwright/mcp@latest --headless --isolated`, `claude mcp add -s local terminator -- npx -y terminator-mcp-agent`; the Playwright, superpowers, unity, microsoft-docs, modern-web-guidance and github plugins likewise: installed but disabled at user scope (they add context every session), `claude plugin enable <id> --scope project`",
+  "fresh-pc-setup-3": ": `claude mcp add -s local playwright -- npx -y @playwright/mcp@0.0.84 --headless --isolated`, `claude mcp add -s local terminator -- npx -y terminator-mcp-agent@0.24.28`; the Playwright, superpowers, unity, microsoft-docs, modern-web-guidance and github plugins likewise: installed but disabled at user scope (they add context every session), `claude plugin enable <id> --scope project`",
   "fresh-pc-setup-4": "one",
   "fresh-pc-setup-inventory-json-1": [
     "    { \"id\": \"terminal-for-you\", \"title\": \"Terminal tools for you (not for Claude)\" },",

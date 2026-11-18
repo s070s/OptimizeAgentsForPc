@@ -7,8 +7,8 @@
 - Damage check: `git diff --stat` shows every line of a file changed → endings flipped. To prove an edit touched only
   the intended lines, read the full `git diff` (`--stat` shows counts, not content).
 - `edit-keep-eol.mjs` refuses files with mixed CRLF/LF (it would rewrite them whole) and non-UTF-8 files (they would
-  come back with U+FFFD); use the Edit tool there. Fix:
-  `node -e` is unreliable in Git Bash (backslashes); write a small .mjs with the Write tool that re-joins with `\r\n`.
+  come back with U+FFFD); use the file-edit tool there. Fix:
+  `node -e` is unreliable in Git Bash (backslashes); write a small .mjs with the file-write tool that re-joins with `\r\n`.
 - A fresh `git clone` can differ from an existing checkout only in endings of a few files; use the real checkout or
   `git update-index --assume-unchanged <file>` for test baselines.
 

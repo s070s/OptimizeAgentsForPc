@@ -21,11 +21,11 @@ ask once: does the repo use CRLF in the working tree; may you set TEMP/TMP to a 
 there a system Chrome. Write the profile and continue.
 
 ## Quick rules
-- **Line endings:** check with `git ls-files --eol <file>` (`w/crlf` = CRLF working tree). Edit with the Edit/Write
+- **Line endings:** check with `git ls-files --eol <file>` (`w/crlf` = CRLF working tree). Edit with the file-edit/write
   tools (first choice) or a node script; never `sed -i` in Git Bash (it drops the CRs). Find-and-replace in one file
   that keeps its endings and BOM:
   `node "{{agents:skills-dir}}/windows-dev-env/scripts/edit-keep-eol.mjs" --file <f> --find "<text>" --replace "<text>" [--all]`.
-  Non-ASCII text (Greek): write the texts to UTF-8 files with the Write tool and pass `--find-file`/`--replace-file` —
+  Non-ASCII text (Greek): write the texts to UTF-8 files with the file-write tool and pass `--find-file`/`--replace-file` —
   the console code page can mangle it on the command line, and a mangled find just reports "not found". The script
   refuses mixed-ending and non-UTF-8 files. Verify with the full `git diff` (not `--stat`): only the intended lines.
 - **Slow tests/builds:** antivirus scans `%TEMP%`, `<temp>` included. When the profile names an AV-excluded work

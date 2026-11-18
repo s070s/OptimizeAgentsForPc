@@ -11,7 +11,7 @@ The source lives in `core/` (shared by every client) and `clients/<client>/` (wh
 | Claude Code (`claude`) | `~/.claude` (or `CLAUDE_CONFIG_DIR`) | `%TEMP%\claude` | `~/.claude/skills` |
 | OpenCode 2 (`opencode`) | `~/.config/opencode` (or `XDG_CONFIG_HOME\opencode`) | `%TEMP%\opencode` | `~/.config/opencode/skills` |
 | GitHub Copilot CLI (`copilot`) | `~/.copilot` (or `COPILOT_HOME`) | `%TEMP%\copilot` | `~/.copilot/skills` |
-| OpenAI Codex CLI (`codex`) | `~/.codex` (or `CODEX_HOME`) | `%TEMP%\codex` | `~/.agents/skills` (Codex's only user skills folder) |
+| OpenAI Codex CLI (`codex`) | `~/.codex` (or `CODEX_HOME`) | `%TEMP%\codex` | `~/.agents/skills` (Codex's documented user skills folder; it also reads `CODEX_HOME/skills`, which this setup leaves empty) |
 
 The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it.
 
@@ -74,7 +74,7 @@ Each client is installed on its own and touches only its own folders, so `-Clien
 - Work skills:
   - `refactor-modular`: refactor for DRY, single responsibility and reusable modules, behaviour unchanged, tests first.
   - `task-decompose`: split a task into small self-contained subtasks with exact briefs, repeated until a cheaper model can do each one.
-- Reverse-engineering skills (scope and guardrails first; no DRM removal, game cheats or antivirus evasion):
+- Reverse-engineering skills (scope and guardrails first; no DRM removal, online-game cheats or anti-cheat bypass, or antivirus evasion):
   - `re-start`: scope, permission, guardrails and routing.
   - `re-triage`: identify a file or app (format, packer, framework, engine).
   - `re-native`: native PE/ELF/Mach-O code with headless Ghidra.

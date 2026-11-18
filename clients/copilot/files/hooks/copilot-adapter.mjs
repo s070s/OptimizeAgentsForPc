@@ -40,6 +40,8 @@ const require = createRequire(import.meta.url);
 const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GUARDS_DIR = path.join(HOOKS_DIR, 'cc');
 export const CONFIG_DIR = path.dirname(HOOKS_DIR);
+// The rendered global rules (core/rules/global.md through the manifest's targets).
+const GLOBAL_RULES_FILE = 'optimize-agents.instructions.md';
 const OWN_CONFIG_DIR_ENV = 'COPILOT_HOME';
 
 let client = null;
@@ -501,12 +503,19 @@ function machineRules() {
   }
 }
 
+// Whether Copilot loads an `applyTo: "**"` instructions file before any file is in context is not verified
+// (CLIENT-FACTS), so the start note names the global rules file as required reading.
+function globalRulesNote() {
+  const rulesPath = path.join(CONFIG_DIR, 'instructions', GLOBAL_RULES_FILE).replaceAll('\\', '/');
+  return `global rules: ${rulesPath} (read it now unless it is already in your context)`;
+}
+
 function sessionStart(payload) {
   const source = SOURCE_NAMES[payload.source] || payload.source || 'startup';
   const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source }, payload.cwd).stdout.trim();
   if (source === 'startup') startDetachedSweep();
   // session-start.js prints the workflow line among its lines
-  const parts = [startText, machineRules()].filter(Boolean);
+  const parts = [startText, globalRulesNote(), machineRules()].filter(Boolean);
   return parts.length > 0 ? { additionalContext: parts.join('\n') } : null;
 }
 

@@ -7,7 +7,7 @@ description: "Turn requirements into task files. Use to plan, start, finish, res
 
 One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.1); `TASKS.md` and the resume point are generated. The script owns the files and the tracking; you own the cut and the wording.
 
-`T` below = `node "{{agents:config-dir}}/scripts/tasks.mjs"`. Run it anywhere inside the repo.
+`T` below = `node "{{agents:config-dir-home}}/scripts/tasks.mjs"`. Run it anywhere inside the repo.
 
 ## Plan tasks
 1. Read `REQUIREMENTS.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, `STACK.md` and `config.json` in `.agents/project/`. No folder yet → skill project-init first.

@@ -1,23 +1,23 @@
 ---
 name: workflow
-description: "Show or set workflow leniency: questions, plan, tests, review, commit, push. /workflow"
+description: "Show or set workflow leniency: questions, plan, tests, review, commit, push. {{agents:skill-invoke}}workflow"
 ---
 
 # Workflow
 
 Sixteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
-The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them, marked `(user)` when the user file does. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file (`(user)`), then the defaults (`ci=off`, `flow=per-task`). A line with `(ignored: …)` names keys in a file that the script skipped (unknown key or invalid value), or `whole file` when the file is not valid JSON or not an object; `(project file not read: …)` means git could not locate the project root (git not found, timed out or failed), so only the user file applies. Fix the file with `/workflow set` or `reset`.
+The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them, marked `(user)` when the user file does. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file (`(user)`), then the defaults (`ci=off`, `flow=per-task`). A line with `(ignored: …)` names keys in a file that the script skipped (unknown key or invalid value), or `whole file` when the file is not valid JSON or not an object; `(project file not read: …)` means git could not locate the project root (git not found, timed out or failed), so only the user file applies. Fix the file with `{{agents:skill-invoke}}workflow set` or `reset`.
 
 ## Usage
 
 | Command | Does |
 |---|---|
-| `/workflow` | show effective values and where each comes from |
-| `/workflow <preset>` | write a preset (`strict`, `balanced`, `fast`, `prototype`) |
-| `/workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set tests=scoped full_suite=push` (scoped tests while working, the full suite must pass before every push) |
-| `/workflow values` | list every key with its allowed values, and every preset |
-| `/workflow reset` | delete the user file (back to defaults) |
+| `{{agents:skill-invoke}}workflow` | show effective values and where each comes from |
+| `{{agents:skill-invoke}}workflow <preset>` | write a preset (`strict`, `balanced`, `fast`, `prototype`) |
+| `{{agents:skill-invoke}}workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set tests=scoped full_suite=push` (scoped tests while working, the full suite must pass before every push) |
+| `{{agents:skill-invoke}}workflow values` | list every key with its allowed values, and every preset |
+| `{{agents:skill-invoke}}workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
 
 Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line|values> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys and values given to `set` are case-insensitive; preset names and the files are lower-case. A bad key or value, a key given twice, or `tests=tdd` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
@@ -85,6 +85,6 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 - `tests=tdd` needs `test_writing=on`; the script refuses the pair. If the line still shows both (a hand edit, or a user file and a project file that combine), follow `test_writing=off` and treat `tests` as `full`.
 
 ## What is enforced
-Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push`, and every `land.mjs` run without `--no-push` and `gated-push.mjs` run without `--dry-run`, needs the user's approval: a dialog in Claude Code and OpenCode, a Codex prompt rule in Codex for `git push` and a guard refusal there for the two scripts, and a guard refusal in Copilot (ask in chat; the user runs the push). OpenCode's own rule also asks for `land.mjs --no-push` (its rules cannot leave out one flag). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook.
+Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push`, and every `land.mjs` run without `--no-push` and `gated-push.mjs` run without `--dry-run`, needs the user's approval: a dialog in Claude Code (none in bypassPermissions mode, where it counts as approved; refused in plan mode until the plan is approved) and OpenCode, a Codex prompt rule in Codex for `git push` and a guard refusal there for the two scripts, and a guard refusal in Copilot (ask in chat; the user runs the push). OpenCode's own rule also asks for `land.mjs --no-push` (its rules cannot leave out one flag). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook.
 
 A level never overrides a hard rule: ask-first items, the built-in safety rules and a project's own instructions stay in force. `push=auto` covers only a normal push of the current branch to its upstream; a force push and any push or merge into main, shared or others' branches stay ask-first.

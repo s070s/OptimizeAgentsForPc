@@ -13,7 +13,7 @@ const TOOL = path.join(REPO_DIR, 'tools', 'toml-merge.mjs');
 
 const BLOCK = [
   '[agents.searcher]', 'description = "Read-only search"', 'config_file = "agents/searcher.toml"', '',
-  '[mcp_servers.playwright]', 'command = "npx"', 'args = ["-y", "@playwright/mcp@latest"]', 'enabled = false', '',
+  '[mcp_servers.playwright]', 'command = "npx"', 'args = ["-y", "@playwright/mcp@0.0.84"]', 'enabled = false', '',
 ].join('\n');
 
 const plain = value => JSON.parse(JSON.stringify(value, (key, item) => (typeof item === 'bigint' ? Number(item) : item instanceof TomlDateTime ? item.text : item)));

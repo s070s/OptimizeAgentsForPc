@@ -58,10 +58,9 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    as its working directory {{agents:owner-started-server}}), never a background
    shell (a Playwright `webServer` stays allowed); note the server's PID. The gate still runs (chain + e2e) in `--repo`, with `BASE_URL` pointing at
    that server. A `--dry-run` that includes `--e2e` needs the server too; one without `--e2e` does not.
-4. **Run the gate** (long — run it {{agents:gated-ship-1}}):
+4. **Run the gate** (long — run it {{agents:gated-ship-1}}), as one line (a trailing `\` continues a line only in bash):
    ```
-   node "{{agents:skills-dir}}/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" \
-     --e2e "<profile e2e command>" --runs <N> --remote origin --branch <branch> --log <scratch>/gate.log
+   node "{{agents:skills-dir}}/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" --e2e "<profile e2e command>" --runs <N> --remote origin --branch <branch> --log <scratch>/gate.log
    ```
    - Environment variables (BASE_URL, E2E_SITES_DIR, TEMP/TMP, the temp secrets path): set them in the shell that
      launches the script; commands run in cmd.exe on Windows, so no `VAR=x cmd` inside `--chain` (`reference.md`).
@@ -79,8 +78,8 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    "tracked files changed" — commit the regenerated files and rerun. A local `--no-ff` merge stays unpushed meanwhile:
    fix forward (commit the fix on top, rerun). To abandon the merge instead, ask first, then
    `git reset --keep origin/<branch>` — the feature branch keeps its commits.
-6. **Watch CI once** after a real push, only with `ci=github-actions` (Settings in `{{agents:config-dir}}/{{agents:instruction-file}}` or the
-   project's {{agents:instruction-file}}); with `ci=off` skip this step and report "CI: off by setting", never "CI unchecked":
+6. **Watch CI once** after a real push, only with `ci=github-actions` (order: the project's `workflow.json`, then the `Settings:` line of its
+   {{agents:instruction-file}}, then the user file; the `workflow:` line printed at session start shows the two files' values); with `ci=off` skip this step and report "CI: off by setting", never "CI unchecked":
    ```
    node "{{agents:skills-dir}}/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <testedSha> --flaky "<pattern>" [--flaky "<pattern>"] [--timeout <minutes>]
    ```

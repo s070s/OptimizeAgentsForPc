@@ -20,4 +20,4 @@ When the new code must not derive from the original's code (the owner decides): 
 For each FR, add an acceptance criterion that compares the new software with the original on the same input (outputs, file bytes, protocol messages, measured timings within a stated tolerance). Record the comparison command or procedure.
 
 ## 4. Tasks
-Turn the requirements into task files with skill `project-tasks`: write the rows, then `node "{{agents:config-dir}}/scripts/tasks.mjs" import "<rows.json>"` and `node "{{agents:config-dir}}/scripts/tasks.mjs" check`. One task per independently testable piece; each task lists the requirement ids it covers and the parity checks it must pass.
+Turn the requirements into task files with skill `project-tasks`: write the rows, then `node "{{agents:config-dir-home}}/scripts/tasks.mjs" import "<rows.json>"` and `node "{{agents:config-dir-home}}/scripts/tasks.mjs" check`. One task per independently testable piece; each task lists the requirement ids it covers and the parity checks it must pass.
