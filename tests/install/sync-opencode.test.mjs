@@ -271,6 +271,25 @@ test('sync opencode: keeps a PC\'s own rule order in the permissions list', { sk
   assert.deepEqual(config.permissions.map(entry => entry.resource), ['*', 'my-deploy *', 'mine *']);
 });
 
+// install.ps1 renders the default */.config/opencode/* allow rule for a config dir XDG_CONFIG_HOME moved (below home
+// and outside it); sync gives the repo the default back and leaves other external_directory rules alone.
+test('sync opencode: the external_directory rule of a moved config dir goes back to the default glob', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const rule = resource => ({ action: 'external_directory', resource, effect: 'allow' });
+  const cases = [
+    { xdg: path.join(scratch.layout.home, 'Agent Configs é'), glob: '*/Agent Configs é/opencode/*' },
+    { xdg: path.join(scratchRoot, `outside-${caseNumber}`), glob: `${path.join(scratchRoot, `outside-${caseNumber}`, 'opencode').split(path.sep).join('/')}/*` },
+  ];
+  for (const { xdg, glob } of cases) {
+    const configDir = path.join(xdg, 'opencode');
+    writeJson(path.join(configDir, 'opencode.json'), { permissions: [rule('*/Temp/opencode/*'), rule(glob), rule('D:/work/*')] });
+    const result = runPwsh(['-File', SYNC, '-Client', 'opencode', '-RepoDir', scratch.repoDir], scratchEnv(scratch.layout, { XDG_CONFIG_HOME: xdg }));
+    assert.equal(result.status, 0, result.output);
+    const config = readJson(path.join(scratch.repoFiles, 'opencode.json'));
+    assert.deepEqual(config.permissions.map(entry => entry.resource), ['*/Temp/opencode/*', '*/.config/opencode/*', 'D:/work/*']);
+  }
+});
+
 const TEMPLATE_DIR = path.join(REPO_DIR, 'clients', 'opencode', 'files');
 const SHELL_ASK_MARKER = '{{agents:opencode-shell-asks}}';
 

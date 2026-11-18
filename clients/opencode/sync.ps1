@@ -74,6 +74,29 @@ function Merge-RepoConfig($Portable, $Repo) {
     $Portable['mcp']['servers'] = $merged
 }
 
+# The default config dir's external_directory allow rule. When XDG_CONFIG_HOME moves the config dir, the render names
+# the real folder instead (tools/render.mjs configDirGlob); sync puts the default back so the repo copy is the same on
+# every PC.
+$DefaultConfigDirGlob = '*/.config/opencode/*'
+
+# The glob tools/render.mjs writes for this config dir: */<path below home>/*, else <absolute path>/*.
+function Get-ConfigDirGlob {
+    $homeDir = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\', '/')
+    $relative = [IO.Path]::GetRelativePath($homeDir, $ConfigDir)
+    $isBelowHome = $relative -ne '.' -and -not $relative.StartsWith('..') -and -not [IO.Path]::IsPathRooted($relative)
+    if ($isBelowHome) { return '*/' + ($relative -replace '\\', '/') + '/*' }
+    return ($ConfigDir -replace '\\', '/') + '/*'
+}
+
+function Restore-DefaultConfigDirGlob($Config) {
+    $glob = Get-ConfigDirGlob
+    if ($glob -eq $DefaultConfigDirGlob -or $Config['permissions'] -isnot [System.Collections.IList]) { return }
+    foreach ($rule in $Config['permissions']) {
+        if ($rule -isnot [System.Collections.IDictionary]) { continue }
+        if ($rule['action'] -eq 'external_directory' -and $rule['resource'] -eq $glob) { $rule['resource'] = $DefaultConfigDirGlob }
+    }
+}
+
 # The opencode.json text sync writes and the dotted paths of the values it left out; $null without a live opencode.json.
 function Get-PortableConfig {
     if (-not (Test-Path -LiteralPath $LiveConfigPath)) { return $null }
@@ -106,6 +129,7 @@ function Get-PortableConfig {
         }
     }
     Clear-TokenValue -Node $config -Path '' -Removed $secretPaths
+    Restore-DefaultConfigDirGlob -Config $config
     $portable = ConvertTo-PortableNode $config
     $repoLayout = Read-RepoLayout 'opencode.json'
     $repoDocument = if ($repoLayout) { $repoLayout.document } else { $null }
