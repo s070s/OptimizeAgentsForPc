@@ -1,5 +1,6 @@
 'use strict';
-// Stop: blocks the stop once while a wip memory exists, files are uncommitted or a session commit carries AI attribution.
+// Stop: blocks the stop once while a wip memory exists, files are uncommitted or a session commit carries AI attribution;
+// none of that while background tasks still run. SubagentStop: blocks once while the agent's background tasks run.
 // (A client without hook events runs it from its plugin when a turn finishes; a block becomes a follow-up prompt.)
 const fs = require('fs');
 const path = require('path');
@@ -42,6 +43,11 @@ const QUESTION_MARKS = [0x3f, 0x37e, 0xff1f].map(code => String.fromCharCode(cod
 const ATTRIBUTION = new RegExp(lib.client.attributionPatterns.join('|'), 'i');
 // client.json questionTools: { name, inputField? }; with inputField the call asks only when that input is set
 const QUESTION_TOOLS = lib.client.questionTools;
+// client.json backgroundTasks: patterns whose first group is the id of a background task (shell or agent) that was
+// launched or that finished, matched in the transcript's user entries (tool results and completion notices)
+const toPatterns = texts => texts.map(text => new RegExp(text, 'g'));
+const BACKGROUND_LAUNCHED = toPatterns(lib.client.backgroundTasks.launched);
+const BACKGROUND_FINISHED = toPatterns(lib.client.backgroundTasks.finished);
 
 // The project memory folder name: the Windows path with every non-alphanumeric character as '-'
 // (<config dir>/projects/<slug>/memory/wip.md: the client's memory folder, which its rules name).
@@ -169,10 +175,64 @@ function endsWithQuestionMark(line) {
   return QUESTION_MARKS.some(mark => closing.endsWith(mark));
 }
 
+// The text of a user entry: plain text, text blocks and the text of tool results.
+function userEntryText(entry) {
+  const content = entry && entry.message ? entry.message.content : null;
+  if (typeof content === 'string') return content;
+  const texts = [];
+  for (const block of contentBlocks(entry)) {
+    if (typeof block.text === 'string') texts.push(block.text);
+    if (typeof block.content === 'string') texts.push(block.content);
+    if (Array.isArray(block.content)) {
+      for (const inner of block.content) if (inner && typeof inner.text === 'string') texts.push(inner.text);
+    }
+  }
+  return texts.join('\n');
+}
+
+function matchedIds(patterns, text, ids) {
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) ids.add(match[1]);
+  }
+}
+
+// The ids of the background tasks launched in the transcript tail that have no completion notice yet.
+function runningBackgroundTasks(entries) {
+  if (BACKGROUND_LAUNCHED.length === 0) return [];
+  const launched = new Set();
+  const finished = new Set();
+  for (const entry of entries) {
+    if (entry.type !== 'user') continue;
+    const text = userEntryText(entry);
+    matchedIds(BACKGROUND_LAUNCHED, text, launched);
+    matchedIds(BACKGROUND_FINISHED, text, finished);
+  }
+  return [...launched].filter(id => !finished.has(id));
+}
+
+// A subagent's transcript: the payload's agent_transcript_path, else <session transcript without .jsonl>/subagents/
+// agent-<agent_id>.jsonl (where Claude Code keeps it).
+function agentTranscriptPath(input) {
+  const given = lib.field(input, 'agent_transcript_path');
+  if (typeof given === 'string' && given !== '') return given;
+  const sessionTranscript = lib.field(input, 'transcript_path');
+  const agentId = lib.field(input, 'agent_id');
+  if (typeof sessionTranscript !== 'string' || typeof agentId !== 'string' || !/^[\w-]+$/.test(agentId)) return null;
+  return path.join(sessionTranscript.replace(/\.jsonl$/i, ''), 'subagents', `agent-${agentId}.jsonl`);
+}
+
+// SubagentStop: an agent that ends with its background commands still running leaves them to fire late notices (or
+// run on for good), so its stop is refused once with their ids. Nothing else is checked: the session's own stop does.
+function checkSubagentBackgroundTasks(input) {
+  if (lib.field(input, 'stop_hook_active') === true) return;
+  const running = runningBackgroundTasks(readTranscript(agentTranscriptPath(input)));
+  if (running.length === 0) return;
+  lib.block(HOOK, `background tasks still running: ${running.join(', ')}`, 'wait for each completion notice, or stop each task and then its leftover child processes by PID, before you report; this check runs once');
+}
+
 // True when the last assistant turn asks the user something: its last block is a question tool call nobody answered
 // yet (an answered one is followed by its tool_result), or its closing text ends with '?' (and maybe answer options).
-function isWaitingForAnswer(transcriptPath) {
-  const entries = readTranscript(transcriptPath);
+function isWaitingForAnswer(entries) {
   let turnStart = entries.length - 1;
   while (turnStart >= 0 && !(entries[turnStart].type === 'user' && !isToolResultOnly(entries[turnStart]))) turnStart--;
   const turnEntries = entries.slice(turnStart + 1);
@@ -227,6 +287,10 @@ function checkAttribution(cwd, sessionId) {
 }
 
 lib.main(HOOK, input => {
+  if (lib.field(input, 'hook_event_name') === 'SubagentStop') {
+    checkSubagentBackgroundTasks(input);
+    return;
+  }
   const cwdField = lib.field(input, 'cwd');
   const cwd = typeof cwdField === 'string' && cwdField !== '' ? cwdField : process.cwd();
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
@@ -238,7 +302,10 @@ lib.main(HOOK, input => {
     checkAttribution(cwd, sessionId);
     return;
   }
-  const waitingForAnswer = isWaitingForAnswer(lib.field(input, 'transcript_path'));
+  const entries = readTranscript(lib.field(input, 'transcript_path'));
+  // a closing question waits for the user, running background tasks wake the session again: either way the work is
+  // not over, so the wip and uncommitted checks wait
+  const waitingForAnswer = isWaitingForAnswer(entries) || runningBackgroundTasks(entries).length > 0;
   if (!waitingForAnswer && wipExists([cwd, topLevel.stdout.trim()])) {
     lib.block(HOOK, 'wip memory exists', 'continue the work; if you stopped at the deadline, say so in one line and stop again, this check runs once');
   }

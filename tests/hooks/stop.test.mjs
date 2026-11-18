@@ -205,6 +205,74 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stderr, /wip memory exists/);
   });
 
+  // Background tasks: the transcript text of a launch and of its completion notice, in this client's shape.
+  const backgroundSkip = lib.client.backgroundTasks.launched.length > 0 ? false : 'this client\'s transcript shows no background tasks';
+  const shellLaunch = id => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b1',
+    content: `Command running in background with ID: ${id}. Output is being written to: x.output. You will be notified when it completes.` }] } });
+  const agentLaunch = id => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a1',
+    content: [{ type: 'text', text: `Async agent launched successfully. (internal metadata)\nagentId: ${id} (internal ID)` }] }] } });
+  const taskNotice = id => ({ type: 'user', message: { content: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>` } });
+  const waitText = assistantText('Waiting for the test run.');
+
+  test('a background shell still running plus uncommitted changes -> 0', { skip: backgroundSkip }, () => {
+    const repo = dirtyRepo('bg-running');
+    const transcript = writeEntries('bg-running', [userText, shellLaunch('bq1'), waitText]);
+    const result = runStop({ cwd: repo, session_id: 'bg-running', transcript_path: transcript });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('a background agent still running with a wip memory -> 0', { skip: backgroundSkip }, () => {
+    const repo = makeRepo('bg-agent-wip');
+    const memoryDir = path.join(configDir, 'projects', projectSlug(repo), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\n');
+    const transcript = writeEntries('bg-agent-wip', [userText, agentLaunch('a1b2c3'), shellLaunch('bq2'), taskNotice('bq2'), waitText]);
+    const result = runStop({ cwd: repo, session_id: 'bg-agent-wip', transcript_path: transcript });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('every background task finished plus uncommitted changes -> 2', { skip: backgroundSkip }, () => {
+    const repo = dirtyRepo('bg-finished');
+    const transcript = writeEntries('bg-finished', [userText, shellLaunch('bq3'), agentLaunch('a4d5'), waitText,
+      taskNotice('bq3'), taskNotice('a4d5'), assistantText('Both finished; the work is done.')]);
+    const result = runStop({ cwd: repo, session_id: 'bg-finished', transcript_path: transcript });
+    assert.equal(result.status, 2, 'finished tasks must not disable the checks');
+    assert.match(result.stderr, /uncommitted changes/);
+  });
+
+  test('SubagentStop with a background task still running -> 2 once, and never the wip or uncommitted checks', { skip: backgroundSkip }, () => {
+    const repo = dirtyRepo('sub-running');
+    const agentTranscript = writeEntries('sub-running-agent', [userText, shellLaunch('bq9'), waitText]);
+    const input = { hook_event_name: 'SubagentStop', cwd: repo, session_id: 'sub-running', agent_id: 'a9', agent_transcript_path: agentTranscript };
+    const first = runStop(input);
+    assert.equal(first.status, 2, first.stderr);
+    assert.match(first.stderr, /background tasks still running: bq9/);
+    const again = runStop({ ...input, stop_hook_active: true });
+    assert.equal(again.status, 0, again.stderr);
+  });
+
+  test('SubagentStop finds the agent transcript beside the session transcript; finished tasks and a dirty repo -> 0', { skip: backgroundSkip }, () => {
+    const repo = dirtyRepo('sub-finished');
+    const sessionTranscript = writeEntries('sub-session', [userText, waitText]);
+    const agentDir = path.join(testDir, 'sub-session', 'subagents');
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, 'agent-a7.jsonl'), [userText, shellLaunch('bq7'), taskNotice('bq7'), assistantText('Done.')].map(entry => JSON.stringify(entry)).join('\n'));
+    const base = { hook_event_name: 'SubagentStop', cwd: repo, session_id: 'sub-finished', transcript_path: sessionTranscript };
+    const finished = runStop({ ...base, agent_id: 'a7' });
+    assert.equal(finished.status, 0, finished.stderr);
+    fs.writeFileSync(path.join(agentDir, 'agent-a8.jsonl'), [userText, shellLaunch('bq8')].map(entry => JSON.stringify(entry)).join('\n'));
+    const running = runStop({ ...base, agent_id: 'a8' });
+    assert.equal(running.status, 2, running.stderr);
+    assert.match(running.stderr, /bq8/);
+  });
+
+  test('a launch text quoted by the assistant is not a background task -> 2', { skip: backgroundSkip }, () => {
+    const repo = dirtyRepo('bg-quoted');
+    const transcript = writeEntries('bg-quoted', [userText, assistantText('Command running in background with ID: fake1. Done.')]);
+    const result = runStop({ cwd: repo, session_id: 'bg-quoted', transcript_path: transcript });
+    assert.equal(result.status, 2, result.stderr);
+  });
+
   function commitWithTrailer(repo, content, withTrailer) {
     fs.writeFileSync(path.join(repo, 'tracked.txt'), content);
     git(repo, ['commit', '-q', '-am', withTrailer ? `change ${content}\n\n${ATTRIBUTION_TRAILER}` : `change ${content}`]);

@@ -16,6 +16,7 @@
     "Claude-Session:",
     "claude\\.ai\\/code\\/session"
   ],
+  "backgroundTasks": { "launched": [], "finished": [] },
   "gitBashEnv": ["AGENT_GIT_BASH_PATH"],
   "hookBudgetsMs": {
     "session-start.js": 20000,

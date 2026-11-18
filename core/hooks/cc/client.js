@@ -11,7 +11,10 @@ const STRING_FIELDS = ['id', 'configDirEnv', 'tempName', 'instructionFile', 'loc
   'compactNote'];
 const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots',
   'ownedPaths'];
-const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint'];
+const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint', 'backgroundTasks'];
+// backgroundTasks lists: regular expression texts whose first group is a background task's id (empty lists: the client's
+// transcript shows no background tasks)
+const BACKGROUND_TASK_LISTS = ['launched', 'finished'];
 const SHELL_DIALECTS = new Set(['tool-name', 'posix', 'powershell']);
 const STRING_LIST_FIELDS = ['configDirDefault', 'attributionPatterns', 'gitBashEnv', 'foreignRoots', 'ownedPaths'];
 // foreignRoots entries (the other clients' folders and files) and ownedPaths entries (this client's folders and files
@@ -38,6 +41,12 @@ function isPattern(text) {
   } catch {
     return false;
   }
+}
+
+// The number of capture groups of a pattern that compiles: matching `(?:pattern)|` against '' takes the empty branch
+// and returns one slot per group.
+function captureGroupCount(text) {
+  return new RegExp(`(?:${text})|`).exec('').length - 1;
 }
 
 function isQuestionTool(tool) {
@@ -77,6 +86,18 @@ function invalidInnerFields(client) {
   for (const [name, innerNames] of Object.entries(OBJECT_STRING_FIELDS)) {
     if (!isPlainObject(client[name])) continue;
     for (const inner of innerNames) if (!isText(client[name][inner])) invalid.push(`${name}.${inner}`);
+  }
+  if (isPlainObject(client.backgroundTasks)) {
+    for (const name of BACKGROUND_TASK_LISTS) {
+      const list = client.backgroundTasks[name];
+      if (!Array.isArray(list)) {
+        invalid.push(`backgroundTasks.${name}`);
+        continue;
+      }
+      list.forEach((item, index) => {
+        if (!isText(item) || !isPattern(item) || captureGroupCount(item) < 1) invalid.push(`backgroundTasks.${name}[${index}]`);
+      });
+    }
   }
   if (isPlainObject(client.hookBudgetsMs)) {
     for (const [key, value] of Object.entries(client.hookBudgetsMs)) {

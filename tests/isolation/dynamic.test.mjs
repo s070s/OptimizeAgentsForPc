@@ -203,6 +203,7 @@ function claudePayloads(configDir) {
     PermissionRequest: [{ ...common, hook_event_name: 'PermissionRequest', permission_mode: 'plan', tool_name: 'Bash', tool_input: { command: 'git status' } }],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: { filePath: edit.file_path, success: true } }],
     Stop: [{ ...common, hook_event_name: 'Stop', stop_hook_active: false }],
+    SubagentStop: [{ ...common, hook_event_name: 'SubagentStop', agent_id: 'a1', stop_hook_active: false }],
     SessionEnd: [{ ...common, hook_event_name: 'SessionEnd', reason: 'exit' }],
   };
 }

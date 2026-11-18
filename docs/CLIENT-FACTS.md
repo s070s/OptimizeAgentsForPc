@@ -13,7 +13,7 @@ Version: the installed release on the owner's PC (not re-probed for this file; f
 | Skills | `<cfg>/skills/<id>/SKILL.md` | `legacy/claude-pc/claude/skills/` | run |
 | Agents | `<cfg>/agents/*.md`; frontmatter `tools`, `model`, `effort` | `.agents/project/DESIGN.md:9` | run |
 | Hook config | `<cfg>/settings.json`, key `hooks.<Event>[{matcher, hooks:[{type:"command", command, timeout}]}]` | `legacy/claude-pc/claude/settings.json:64-146` | run |
-| Events used | SessionStart (matcher `startup`), UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop | `legacy/claude-pc/claude/settings.json:64-146` | run |
+| Events used | SessionStart (matcher `startup`), UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Stop, SubagentStop (2026-11-18), SessionEnd | `legacy/claude-pc/claude/settings.json:64-146` | run |
 | Payload (stdin JSON) | `tool_name`, `tool_input`, `cwd`, `session_id`, `permission_mode`, `transcript_path`, `stop_hook_active` | `.agents/project/DESIGN.md:20`; `legacy/claude-pc/claude/hooks/cc/stop.js:114` | run |
 | Shell tool names | `Bash`, `PowerShell` (matcher `Bash\|PowerShell`); edit tools `Edit`, `MultiEdit`, `Write`, `NotebookEdit` with `file_path`, `old_string`, `new_string`, `content` | `legacy/claude-pc/claude/settings.json:98,113`; `.agents/project/DESIGN.md:22` | run |
 | Block | exit 2 + stderr text; the stderr reason reaches the model | `legacy/claude-pc/claude/hooks/cc/lib.js:93-96`; seen this session (a blocked `wc` printed its replacement hint) | run |
@@ -27,6 +27,9 @@ Version: the installed release on the owner's PC (not re-probed for this file; f
 | Sandbox default | none; permission modes `default`, plan, bypassPermissions | `legacy/claude-pc/claude/hooks/cc/pre-bash.js:2083-2095` | run |
 | Native config we merge | `settings.json` (`env`, `hooks`, permissions, plugins), `plugins.json` | `legacy/claude-pc/bootstrap.ps1:392-580`; `.agents/project/DESIGN.md:38` | run |
 | Data outside `~/.claude` | folders `%APPDATA%\Claude` (exists) and `%LOCALAPPDATA%\claude-cli-nodejs` (exists); `~/.local/share/claude` and `~/.local/state/claude` (absent here, listed as the XDG-style spellings); existence only, contents not read. The other clients list them in `foreignRoots`, Claude's `ownedPaths` | probe of this PC, 2026-11-17 | run |
+| Background tasks in the transcript | a `run_in_background` shell's tool result: `Command running in background with ID: <id>. Output is being written to: ...`; a background agent's: `Async agent launched successfully. ... agentId: <id>`; each finish arrives as a user entry `<task-notification>\n<task-id><id></task-id>...<status>completed</status>` (also inside a subagent's transcript for its own tasks) | session and subagent transcripts of this PC, 2026-11-18 | run |
+| Subagent transcript, SubagentStop | `<transcript without .jsonl>/subagents/agent-<agentId>.jsonl`; SubagentStop payload `hook_event_name:"SubagentStop"`, `agent_id`, `agent_transcript_path`, `stop_hook_active`; exit 2 + stderr keeps the agent working | folder seen on this PC 2026-11-18; payload fields from the Claude Code hooks docs | doc |
+| A background shell's process | `bash.exe -c "source <snapshot> ... && eval '<command>' < /dev/null && pwd -P >| <temp>/claude-<n>-cwd"`, a direct child of `claude.exe`, with its own `bash.exe` child; the command line carries neither the task id nor the output file | probe of this PC, 2026-11-18 | run |
 | Claude desktop app package | folder `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc` (exists; the MSIX package of the Claude desktop app); existence only. Listed in Claude's `ownedPaths` and the other clients' `foreignRoots` | probe of this PC, 2026-11-17 | run |
 
 ### Gaps and workarounds (Claude Code)

@@ -15,6 +15,7 @@
     "claude\\.ai\\/code\\/session",
     "opencode\\.ai\\/s\\/"
   ],
+  "backgroundTasks": { "launched": [], "finished": [] },
   "gitBashEnv": ["AGENT_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"],
   "hookBudgetsMs": {
     "session-start.js": 20000,

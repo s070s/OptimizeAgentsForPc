@@ -13,6 +13,7 @@
     "claude\\.ai\\/code\\/session",
     "chatgpt\\.com\\/codex"
   ],
+  "backgroundTasks": { "launched": [], "finished": [] },
   "gitBashEnv": ["AGENT_GIT_BASH_PATH"],
   "hookBudgetsMs": {
     "session-start.js": 20000,

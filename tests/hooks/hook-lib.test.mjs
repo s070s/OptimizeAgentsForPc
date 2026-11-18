@@ -269,7 +269,11 @@ describeEachClient(ALL_CLIENTS, target => {
   const CLIENT_FIELD_BREAKS = [
     ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
       'attributionPatterns', 'gitBashEnv', 'hookBudgetsMs', 'shellDialect', 'toolNames', 'devServerHint', 'compactNote',
-      'foreignRoots', 'ownedPaths'].map(name => [name, client => { delete client[name]; }]),
+      'foreignRoots', 'ownedPaths', 'backgroundTasks'].map(name => [name, client => { delete client[name]; }]),
+    ['backgroundTasks.launched', client => { delete client.backgroundTasks.launched; }],
+    // a pattern without a capture group yields no task id
+    ['backgroundTasks.finished[0]', client => { client.backgroundTasks.finished = ['task done']; }],
+    ['backgroundTasks.launched[0]', client => { client.backgroundTasks.launched = ['(unclosed']; }],
     // set, not changed in place: a client may have no question tool (Codex)
     ['questionTools[0]', client => { client.questionTools[0] = { ...client.questionTools[0], name: undefined }; }],
     ['questionTools[1]', client => { client.questionTools[1] = { name: 'question', inputField: 1 }; }],
