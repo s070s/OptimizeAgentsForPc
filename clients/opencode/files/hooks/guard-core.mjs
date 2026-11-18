@@ -74,6 +74,12 @@ const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep']
 // browser's file:///, say, cannot read another client's folders or a secret file.
 const UNGUARDED_TOOLS = new Set(['question', 'skill', 'subagent', 'execute', 'webfetch', 'websearch',
   'experimental_image_generate', 'todowrite', 'todoread', 'invalid']);
+// Of such a tool's input only what may name a file goes to pre-read.js: the fields whose key names a path, and texts
+// that are wholly an absolute path, a ~/ path or a file: URL.
+const PATH_KEY = /path|file|dir|cwd|uri|url/i;
+const WHOLE_PATH = /^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|file:)/i;
+// nested input deeper than this is not a tool's input shape (pre-read.js keeps the same limit)
+const MAX_INPUT_DEPTH = 8;
 // The key of the prompt note in a user message's stored metadata (never shown in the chat).
 export const NOTE_METADATA_KEY = 'opencodeGuardsNote';
 const MAX_TRANSCRIPT_ENTRIES = 40;
@@ -295,6 +301,31 @@ export function isUserFacingAgent(agentName) {
 // True for a tool whose input pre-read.js checks: the read tools and every tool OpenCode does not ship (MCP tools).
 function isCheckedByPreRead(tool) {
   return READ_TOOLS.has(tool) || (typeof tool === 'string' && tool !== SHELL_TOOL && !EDIT_TOOLS.has(tool) && !UNGUARDED_TOOLS.has(tool));
+}
+
+// The texts of a value that may name a file: all of them under a path-like key, else only those that are wholly a path.
+function pathTexts(value, underPathKey, depth, found) {
+  if (typeof value === 'string') {
+    if (underPathKey || WHOLE_PATH.test(value.trim())) found.push(value);
+  } else if (value && typeof value === 'object' && depth < MAX_INPUT_DEPTH) {
+    for (const [key, item] of Object.entries(value)) {
+      pathTexts(item, underPathKey || (!Array.isArray(value) && PATH_KEY.test(key)), depth + 1, found);
+    }
+  }
+  return found;
+}
+
+// The part of a non-read tool's input pre-read.js checks: its path-like fields and the texts that are wholly a path,
+// so free text (an issue body that mentions another client's folder) is no read. A top-level text keeps its field, so
+// pre-read still sees a `path` or `cwd` folder.
+export function pathLikeInput(input) {
+  const kept = {};
+  for (const [key, value] of Object.entries(input)) {
+    const texts = pathTexts(value, PATH_KEY.test(key), 0, []);
+    if (texts.length === 0) continue;
+    kept[key] = typeof value === 'string' ? value : texts;
+  }
+  return kept;
 }
 
 // Environment for every command the shell tool runs: <configDir>/env.json (the repo's env section), nothing else.
@@ -538,7 +569,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
           if (refusal) break;
         }
       } else if (isCheckedByPreRead(tool)) {
-        const payload = { tool_name: READ_TOOLS.get(tool) || tool, tool_input: input, cwd: directory, session_id: event.sessionID };
+        const toolInput = READ_TOOLS.has(tool) ? input : pathLikeInput(input);
+        const payload = { tool_name: READ_TOOLS.get(tool) || tool, tool_input: toolInput, cwd: directory, session_id: event.sessionID };
         const result = await run('pre-read.js', [], payload);
         refusal = failureOf('pre-read.js', result) || refusalOf(result);
       }

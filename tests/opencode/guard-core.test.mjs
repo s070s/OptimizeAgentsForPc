@@ -689,6 +689,20 @@ test('MCP and other non-built-in tools have their input checked by the read guar
   await beforeCall(guards, 'subagent', { agent: 'general', description: 'x', prompt: `never read ${foreignConfig}` });
 });
 
+// Every text of an MCP call was checked as a path: an issue body that mentioned another client's settings was refused.
+test('MCP tools: only path-like fields and texts that are wholly a path go to the read guard', async () => {
+  const guards = await newGuards();
+  await beforeCall(guards, 'github_create_issue', { title: 'docs', body: 'Claude reads ~/.claude/settings.json' });
+  await beforeCall(guards, 'github_create_issue', { title: 'x', labels: ['see ~/.claude', 'docs'], body: 'the .env file' });
+  await assert.rejects(beforeCall(guards, 'my-server_run', { options: { filePath: '~/.claude/settings.json' } }), /belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'my-server_run', { args: ['--config', '~/.claude/settings.json'] }), /belongs to another agent client/);
+  await assert.rejects(beforeCall(guards, 'my-server_open', { target: path.join(projectDir, '.env') }), /secret file/);
+  const foreignUrl = `file:///${path.join(os.homedir(), '.claude', 'settings.json').replace(/\\/g, '/')}`;
+  await assert.rejects(beforeCall(guards, 'my-server_open', { target: foreignUrl }), /belongs to another agent client/);
+  assert.deepEqual(core.pathLikeInput({ body: 'see ~/.claude', cwd: 'sub', uri: 'x', nested: { dir: ['a', 'b'], note: 'C:\\x\\y', text: 'not /a path' } }),
+    { cwd: 'sub', uri: 'x', nested: ['a', 'b', 'C:\\x\\y'] });
+});
+
 test('parsePatch lists files with their added and removed lines', () => {
   const files = core.parsePatch('*** Begin Patch\n*** Add File: a.txt\n+one\n+two\n*** Update File: b.txt\n@@ x\n-old\n+new\n context\n*** Delete File: c.txt\n*** End Patch');
   assert.deepEqual(files.map(file => [file.action, file.filePath, file.added, file.removed]), [
