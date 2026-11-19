@@ -3501,9 +3501,40 @@ function copyDestinationIndexes(name, args, dialect) {
   return new Set(destination === undefined || positionals.length < 2 ? [] : [destination]);
 }
 
+// The client's own scripts/workflow.mjs (the workflow skill) writes only workflow.json in the folder its --config-dir
+// names, and the skill passes the config dir itself: that value is read, not a guard the script changes.
+const OWN_WORKFLOW_SCRIPT = 'scripts/workflow.mjs';
+
+// A path spelled with ~, $HOME, an MSYS drive or backslashes as one comparable text (lower case, no trailing slash);
+// null when a variable in it is unknown.
+function comparablePath(word) {
+  const expanded = foreign.expandWord(word);
+  return expanded === null ? null : expanded.replace(/\/+$/, '').toLowerCase();
+}
+
+// The indexes of the --config-dir values when node runs this client's own scripts/workflow.mjs and every such value
+// is the config dir itself; else none. A word whose expansion the hook cannot read (HOME="$(cat f)" earlier in the
+// line) is never trusted: the hook's environment would spell it differently from the shell's.
+function ownWorkflowConfigDirIndexes(args, scriptIndex, tokens) {
+  const none = new Set();
+  const configDir = lib.configDir();
+  const ownDir = configDir ? comparablePath(configDir) : null;
+  if (scriptIndex < 0 || !ownDir) return none;
+  const unresolved = index => Boolean(tokens && tokens[index] && tokens[index].unresolved);
+  if (unresolved(scriptIndex) || comparablePath(args[scriptIndex]) !== `${ownDir}/${OWN_WORKFLOW_SCRIPT}`) return none;
+  const values = new Set();
+  for (let index = scriptIndex + 1; index < args.length; index++) {
+    if (args[index] !== '--config-dir') continue;
+    if (unresolved(index + 1) || comparablePath(args[index + 1] ?? '') !== ownDir) return none;
+    values.add(++index);
+  }
+  return values;
+}
+
 // How a command uses the guards it names at these argument indexes (-1: a word before the command, such as an
-// assignment it runs with): 'read', 'names' (prints their names) or 'write'.
-function guardUse(name, args, namedIndexes, dialect) {
+// assignment it runs with): 'read', 'names' (prints their names) or 'write'. `tokens`: the resolved words of args, when
+// the caller has them.
+function guardUse(name, args, namedIndexes, dialect, tokens) {
   const writeFlag = GUARD_WRITE_FLAGS.get(name);
   if (writeFlag && args.some(arg => writeFlag.test(arg))) return 'write';
   // uniq <input> <output> writes its second file
@@ -3518,7 +3549,9 @@ function guardUse(name, args, namedIndexes, dialect) {
   if (CODE_INTERPRETERS.has(name)) {
     const script = interpreterScriptIndex(name, args);
     const code = interpreterCodeIndex(args);
-    const harmless = index => index === script || (index === code && !WRITE_CODE.test(args[index]));
+    const configDirValues = name === 'node' ? ownWorkflowConfigDirIndexes(args, script, tokens) : new Set();
+    const harmless = index => index === script || configDirValues.has(index)
+      || (index === code && !WRITE_CODE.test(args[index]));
     return namedIndexes.every(harmless) ? 'read' : 'write';
   }
   if (name === 'tar' || name === 'bsdtar') return tarUse(args, namedIndexes);
@@ -3719,7 +3752,7 @@ function checkInstalledGuards(scope, command, context) {
     if (innerWrites || !outerReads || WRITE_CODE.test(concatenation.chain)) refuseGuard(shown, `${outerName} may write it`);
     return;
   }
-  const use = guardUse(name, args, namedIndexes, context.dialect);
+  const use = guardUse(name, args, namedIndexes, context.dialect, command.words.slice(start + 1));
   if (use === 'write') refuseGuard(shown, `${name} writes, moves, deletes or links it`);
   if (use !== 'names') return;
   if (PIPE_LINKS.has(command.after)) {
