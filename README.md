@@ -40,9 +40,9 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    - `-DryRun` lists what would be created, replaced or merged, and which live files differ. It writes nothing.
    - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console; otherwise the PC's last choice is used, else the essentials only.
    - `-SkipToolkit` installs only the client set-ups, no tools.
-   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (the OpenCode Desktop, Copilot CLI or Codex CLI check and install), `-Model` and `-AgentModel` (OpenCode models; `-AgentModel` takes only agents OpenCode, the repo or the PC defines).
+   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (no desktop app and no CLI is checked or installed), `-SkipCli` (the desktop apps only), `-Model` and `-AgentModel` (OpenCode models; `-AgentModel` takes only agents OpenCode, the repo or the PC defines).
 
-The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop, Copilot CLI and Codex CLI via winget; where winget gives Codex no `codex` command, the script links `codex.exe` to it, so run it again after each `winget upgrade OpenAI.Codex`; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
+The toolkit step runs first (it brings Node, which the render needs). Then, per client: its desktop app and its CLI, each installed with winget unless it is already there (Claude: `Anthropic.Claude` and `Anthropic.ClaudeCode`; Codex: the ChatGPT app `OpenAI.ChatGPT`, which holds the Codex app, and `OpenAI.Codex`; Copilot: `GitHub.CopilotApp` and `GitHub.Copilot`; OpenCode: `Anomaly.OpenCode.Desktop` and `Anomaly.OpenCode`). Where winget gives Codex no `codex` command, the script links `codex.exe` to it, so run it again after each `winget upgrade OpenAI.Codex`. Then the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
 
 ## Install over an existing set-up
 
@@ -58,6 +58,23 @@ Running `install.ps1` again, or over a set-up made by hand, is safe:
 ## One client or a selection
 
 Each client is installed on its own and touches only its own folders, so `-Clients opencode` leaves Claude Code alone. Add a client later with another run.
+
+## Removing a set-up: `uninstall.ps1`
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -DryRun
+```
+- `-Clients` works as for install.ps1. In an interactive console a question per part asks what goes; `-Parts` answers them (a run that is not interactive needs it): `setup`, `backups`, `temp`, `desktop`, `cli`, `app` (desktop and cli), `toolkit`, `all`.
+  - `setup`: the files install.ps1 put down (only those its `repo-files.json` lists), the repo's part of the native config, `pc-profile.json` and the machine rules. The PC's own keys, hooks, servers and text stay.
+  - `backups`: the `*.bak-<timestamp>` files of earlier installs. `temp`: the client's temp folder (logs, caches, browser profiles).
+  - `desktop`, `cli`: the client's programs (winget, npm or Claude Code's own installer). Sign-in, sessions, history and the client's own settings stay in the client's folders. The one exception is a packaged desktop app: Windows may remove that app's own data with it, so the plan warns you may sign in again after a reinstall. The Claude desktop app keeps its data.
+  - `toolkit`: tools and Claude Code plugins you pick, from a list or with `-Tools <names>|all`. A tool something still needs is refused, and the run names who needs it: Git and Node while a set-up stays, uv for the skills' scripts, mise while a mise tool stays, a tool's runtime (Node for npm tools, uv for pipx tools), PowerShell 7 itself. The shell profile lines and the PATH entry setup.ps1 added for a removed tool go with it; git config stays. An essential tool comes back with the next `install.ps1` run unless you pass `-SkipToolkit`. In a run that is not interactive, `-Parts all` leaves the toolkit out unless `-Tools` names tools.
+- A file or config value you changed since the install stays and is listed. A question, or `-RemoveChanged`, takes it too.
+- Everything removed goes to the Recycle Bin, and so does the old version of each config file it rewrites. When something cannot go there (too big for it, or a drive without one), Windows asks before deleting it for good; a No keeps it.
+- A config file it cannot clean (comments, a broken marker) keeps the set-up files it names, and the run says which file to fix.
+- A client that is running is left alone: close it and run again.
+- At the end every client is checked: its config still reads, names no removed file, and its command still starts.
+- `-DryRun` lists what would go and writes nothing.
 
 ## Pulling config back: `sync.ps1`
 
