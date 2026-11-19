@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { END_MARKER, START_MARKER, TomlDateTime, TomlError, exportManagedBlock, mergeManagedBlock, parseToml } from '../../tools/toml-merge.mjs';
+import { END_MARKER, START_MARKER, TomlDateTime, TomlError, exportManagedBlock, mergeManagedBlock, parseToml, removeManagedBlock } from '../../tools/toml-merge.mjs';
 import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -263,6 +263,64 @@ test('exportManagedBlock leaves out a long random word in an inline table or an 
   assert.ok(result.text.includes('PLAIN = "C:/tools/bin"'));
 });
 
+test('removeManagedBlock gives back the PC\'s own text, in its line endings, as it was before the merge', () => {
+  const own = 'model = "x"\n\n[tui]\nnotifications = true\n';
+  const merged = mergeManagedBlock(own, BLOCK).text;
+  assert.deepEqual(removeManagedBlock(merged), { state: 'removed', text: own, notes: [], kept: [] });
+  assert.equal(removeManagedBlock(merged.replace(/\n/g, '\r\n')).text, own.replace(/\n/g, '\r\n'));
+  assert.deepEqual(removeManagedBlock(mergeManagedBlock('', BLOCK).text), { state: 'removed', text: '', notes: [], kept: [] });
+});
+
+test('removeManagedBlock: the PC\'s key in a repo agent or server goes (noted), in another repo table it stays below, a foreign table stays', () => {
+  const block = `${BLOCK}[sandbox_workspace_write]\nwritable_roots = ["C:/t"]\n`;
+  const merged = mergeManagedBlock('model = "x"\n', block).text;
+  const edited = merged
+    .replace('config_file = "agents/searcher.toml"\n', 'config_file = "agents/searcher.toml"\nmodel = "m"\n')
+    .replace('[sandbox_workspace_write]\n', '[sandbox_workspace_write]\nnetwork_access = true\n')
+    .replace(`${END_MARKER}`, `[profiles.mine]\nmodel = "y"\n${END_MARKER}`);
+  const result = removeManagedBlock(edited);
+  assert.equal(result.state, 'removed');
+  const data = plain(parseToml(result.text).data);
+  assert.deepEqual(data, { model: 'x', profiles: { mine: { model: 'y' } }, sandbox_workspace_write: { network_access: true } });
+  assert.ok(!result.text.includes(START_MARKER) && !result.text.includes(END_MARKER));
+  assert.ok(result.notes.some(note => /model of \[agents\.searcher\] went/.test(note)), result.notes.join('\n'));
+  assert.ok(result.notes.some(note => /\[sandbox_workspace_write\] stayed/.test(note)), result.notes.join('\n'));
+  assert.ok(result.notes.some(note => /\[profiles\.mine\] was inside the managed block/.test(note)), result.notes.join('\n'));
+});
+
+test('removeManagedBlock with the template keeps and lists a repo value the PC changed (an agent whole); removeChanged takes them', () => {
+  const block = `${BLOCK}[sandbox_workspace_write]\nwritable_roots = ["C:/t"]\n`;
+  const merged = mergeManagedBlock('model = "x"\n', block).text;
+  const edited = merged
+    .replace('description = "Read-only search"', 'description = "mine"')
+    .replace('writable_roots = ["C:/t"]', 'writable_roots = ["C:/t", "D:/x"]')
+    .replace('enabled = false', 'enabled = true');
+  const result = removeManagedBlock(edited, { blockTemplate: block });
+  assert.equal(result.state, 'removed');
+  assert.deepEqual(result.kept, ['agents.searcher', 'sandbox_workspace_write.writable_roots']);
+  assert.deepEqual(plain(parseToml(result.text).data), {
+    model: 'x',
+    agents: { searcher: { description: 'mine', config_file: 'agents/searcher.toml' } },
+    sandbox_workspace_write: { writable_roots: ['C:/t', 'D:/x'] },
+  }, 'the server whose own enabled switch changed goes; the changed agent and value stay');
+  assert.ok(!result.notes.some(note => /your own key/.test(note)), result.notes.join('\n'));
+  // what stayed sits in a smaller managed block, so a later run still finds it
+  assert.ok(result.text.includes(START_MARKER) && result.text.includes(END_MARKER));
+  assert.deepEqual(removeManagedBlock(result.text, { blockTemplate: block }).kept, ['agents.searcher', 'sandbox_workspace_write.writable_roots']);
+  assert.deepEqual(removeManagedBlock(result.text, { blockTemplate: block, removeChanged: true }), { state: 'removed', text: 'model = "x"\n', notes: [], kept: [] });
+  assert.deepEqual(removeManagedBlock(edited, { blockTemplate: block, removeChanged: true }), { state: 'removed', text: 'model = "x"\n', notes: [], kept: [] });
+  assert.deepEqual(removeManagedBlock(merged, { blockTemplate: block }).kept, []);
+});
+
+test('removeManagedBlock leaves a file without a block, an empty one and invalid TOML alone', () => {
+  assert.equal(removeManagedBlock('model = "x"\n').state, 'unchanged');
+  assert.deepEqual(removeManagedBlock(''), { state: 'unchanged', text: '', notes: [], kept: [] });
+  const broken = `${mergeManagedBlock('', BLOCK).text}a = [1 2]\n`;
+  const refused = removeManagedBlock(broken);
+  assert.equal(refused.state, 'refused');
+  assert.equal(refused.text, broken);
+});
+
 test('the command line prints merge and check results as JSON', () => {
   const dir = fs.mkdtempSync(path.join(SCRATCH_BASE, 'toml-merge-'));
   try {
@@ -282,6 +340,10 @@ test('the command line prints merge and check results as JSON', () => {
     assert.equal(missing.state, 'created');
     fs.writeFileSync(live, 'a = [1 2]\n');
     assert.equal(JSON.parse(spawnSync(process.execPath, [TOOL, 'check', live], { encoding: 'utf8' }).stdout).valid, false);
+    fs.writeFileSync(live, mergeManagedBlock('', BLOCK).text);
+    const removed = JSON.parse(spawnSync(process.execPath, [TOOL, 'remove', live, block, '--remove-changed'], { encoding: 'utf8' }).stdout);
+    assert.deepEqual([removed.state, removed.text, removed.kept], ['removed', '', []]);
+    assert.equal(spawnSync(process.execPath, [TOOL, 'remove', live, '--remove-changed', block], { encoding: 'utf8' }).status, 2, 'the flag goes last');
     assert.equal(spawnSync(process.execPath, [TOOL, 'nope'], { encoding: 'utf8' }).status, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

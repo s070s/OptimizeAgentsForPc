@@ -11,6 +11,9 @@
 //       -> { state: created|merged|unchanged|refused, text, notes[], kept[] }; the file is not written
 //   node tools/toml-merge.mjs export <live config.toml> <repo template> <spec.json>
 //       -> { text, secretPaths[], notes[] }: the repo template with the live managed block's tables (sync.ps1)
+//   node tools/toml-merge.mjs remove <live config.toml> [<block template>] [--remove-changed]
+//       -> { state: removed|unchanged|refused, text, notes[], kept[] }: the managed block taken out (uninstall.ps1);
+//          with the template, repo values the PC changed stay and are named in kept, unless --remove-changed
 //   node tools/toml-merge.mjs check <file>   -> { valid, error? }
 // merge: a missing or empty file gets the block alone; a file without markers gets the block before its first table
 // (TOML keys above any table belong to the root table, so the block never goes above them); a file with markers gets
@@ -759,6 +762,126 @@ export function mergeManagedBlock(rawLive, blockTemplate, { omit = [] } = {}) {
   }
 }
 
+// --- remove (uninstall.ps1): the managed block taken out
+
+// Tables under these roots are whole entries the repo defines (an agent role, an MCP server): a key the PC added to
+// one cannot work without the repo's keys, so it goes with them (noted). In any other repo table it stays.
+const ENTRY_TABLE_ROOTS = new Set(['agents', 'mcp_servers']);
+
+// The PC's own keys of a repo table (those its repo-keys line does not name), under the table's header; '' for none.
+function pcKeySection(section, liveText, repoKeys, notes) {
+  if (!repoKeys) return '';
+  const pcPairs = pairsOf(section).filter(pair => !repoKeys.includes(keyId(pair.key)));
+  if (pcPairs.length === 0) return '';
+  const name = section.key.join('.');
+  if (ENTRY_TABLE_ROOTS.has(section.key[0])) {
+    notes.push(`config.toml: your own key(s) ${pcPairs.map(pair => pair.key.join('.')).join(', ')} of [${name}] went with the repo's table`);
+    return '';
+  }
+  notes.push(`config.toml: your own key(s) of [${name}] stayed, in [${name}] below`);
+  const header = section.statements[0];
+  return ensureNewline(liveText.slice(header.start, header.end)) + pcPairs.map(pair => ensureNewline(liveText.slice(pair.start, pair.end))).join('');
+}
+
+// The keys of a live repo table whose value differs from the repo's template section (an MCP server's own `enabled`
+// is the PC's switch, not a change).
+function changedRepoKeys(section, template) {
+  if (!template) return [];
+  const templateTable = tableOf(template);
+  const liveTable = tableOf(section);
+  const templateIds = new Set(repoKeyNames(template));
+  return pairsOf(section)
+    .filter(pair => templateIds.has(keyId(pair.key)) && !keepsPcValue(section.key, pair.key))
+    .filter(pair => !isDeepStrictEqual(lookUp(templateTable, pair.key).value, lookUp(liveTable, pair.key).value))
+    .map(pair => pair.key);
+}
+
+// What a repo table leaves: { rest: the PC's own keys ('' for none), keptSection }. A table holding a repo value the PC
+// changed (without removeChanged) stays whole as keptSection, which goes back into a smaller managed block with its repo
+// key names, so a later run with removeChanged still finds it. Names of what stayed for a change go into kept.
+function repoTableRest(section, liveText, template, repoKeys, { removeChanged, notes, kept }) {
+  const changed = removeChanged ? [] : changedRepoKeys(section, template);
+  if (changed.length === 0) return { rest: pcKeySection(section, liveText, repoKeys, notes), keptSection: null };
+  const name = section.key.join('.');
+  if (ENTRY_TABLE_ROOTS.has(section.key[0])) kept.push(name);
+  else for (const key of changed) kept.push(`${name}.${key.join('.')}`);
+  const text = `${section.text.replace(/\n+$/, '\n')}\n`;
+  return { rest: '', keptSection: { key: section.key, text, repoKeys: repoKeys || repoKeyNames(template) } };
+}
+
+// The removal on LF text: { text, notes[], kept[] }, or null when the text has no managed block. With the block
+// template, a repo value the PC changed stays and is named in kept (removeChanged: it goes too).
+function removeText(liveText, blockTemplate, removeChanged) {
+  const notes = [];
+  const kept = [];
+  const templates = new Map((blockTemplate ? templateSections(blockTemplate.replace(/\r\n/g, '\n'), []) : []).map(section => [keyId(section.key), section]));
+  let parsed;
+  try {
+    parsed = parseToml(liveText);
+  } catch (error) {
+    throw new Refusal(`it is not valid TOML (${error.message})`);
+  }
+  const block = findBlock(parsed.statements);
+  if (!block) return null;
+  const [preamble, ...inner] = sections(liveText, parsed.statements, block.bodyStart, block.bodyEnd);
+  const ownedIds = new Set(block.owned.map(keyId));
+  const keptPreamble = preamble.statements.some(statement => statement.kind === 'pair') ? preamble.text : '';
+  const foreign = inner.filter(section => !ownedIds.has(keyId(section.key)));
+  for (const section of foreign) notes.push(`[${section.key.join('.')}] was inside the managed block but is not the repo's: it stayed`);
+  const rests = inner
+    .filter(section => ownedIds.has(keyId(section.key)))
+    .map(section => {
+      const template = templates.get(keyId(section.key));
+      // an older block has no repo-keys line: the template's keys stand in for it
+      const repoKeys = block.repoKeys?.[keyId(section.key)] ?? (template ? repoKeyNames(template) : null);
+      return repoTableRest(section, liveText, template, repoKeys, { removeChanged, notes, kept });
+    });
+  const keptSections = rests.map(result => result.keptSection).filter(Boolean);
+  // the PC's own keys, then the block of what stayed for a change
+  const pcText = [...rests.map(result => result.rest), keptSections.length > 0 ? blockText(keptSections) : '']
+    .filter(rest => rest !== '')
+    .join('\n');
+  const before = liveText.slice(0, block.start) + keptPreamble;
+  const moved = foreign.map(section => section.text).join('');
+  const head = `${before}${moved !== '' ? ensureNewline(moved) : ''}`;
+  // the blank line merge put after the block is not doubled
+  const after = head.endsWith('\n\n') || head === '' ? liveText.slice(block.end).replace(/^\n+/, '') : liveText.slice(block.end);
+  // a block at the end leaves no blank line behind it
+  const userText = after === '' ? head.replace(/\n\n+$/, '\n') : `${head}${after}`;
+  // the PC's kept keys go last, after a blank line
+  let separator = '';
+  if (userText.endsWith('\n')) separator = userText.endsWith('\n\n') ? '' : '\n';
+  else separator = '\n\n';
+  const text = userText.trim() === '' ? pcText : `${userText}${pcText !== '' ? separator : ''}${pcText}`;
+  let userData;
+  let resultData;
+  try {
+    userData = parseToml(userText).data;
+    resultData = parseToml(text).data;
+  } catch (error) {
+    throw new Refusal(`without its managed block it is not valid TOML (${error.message})`);
+  }
+  const pcData = pcText !== '' ? parseToml(pcText).data : Object.create(null);
+  if (!isDeepStrictEqual(resultData, mergeData(userData, pcData))) throw new Refusal('the text without the block would not hold the same keys as before');
+  return { text: text.trim() === '' ? '' : text, notes, kept };
+}
+
+// config.toml text (or '' when missing) -> { state: removed|unchanged|refused, text, notes, kept }. blockTemplate (the
+// rendered block, optional): repo values the PC changed stay and are listed in kept, unless removeChanged.
+export function removeManagedBlock(rawLive, { blockTemplate = '', removeChanged = false } = {}) {
+  const layout = detectLayout(rawLive || '');
+  if (layout.text.trim() === '') return { state: 'unchanged', text: rawLive || '', notes: [], kept: [] };
+  try {
+    const result = removeText(layout.text, blockTemplate, removeChanged);
+    if (!result) return { state: 'unchanged', text: rawLive, notes: ['config.toml has no managed block'], kept: [] };
+    const text = result.text === '' ? '' : restoreLineEndings(result.text, layout);
+    return { state: text === rawLive ? 'unchanged' : 'removed', text, notes: result.notes, kept: result.kept };
+  } catch (error) {
+    if (!(error instanceof Refusal) && !(error instanceof TomlError)) throw error;
+    return { state: 'refused', text: rawLive, notes: [`config.toml was left alone: ${error.message}`], kept: [] };
+  }
+}
+
 // --- export (sync.ps1): the live managed block's tables back into the repo template
 
 // A pattern of the export spec: a regular expression text, or { source, flags }.
@@ -861,6 +984,12 @@ function main(args) {
     }
     return print(mergeManagedBlock(readText(rest[0]), readText(rest[1]), { omit }));
   }
+  if (command === 'remove' && rest.length >= 1 && rest.length <= 3) {
+    const removeChanged = rest.includes('--remove-changed');
+    const files = rest.filter(argument => argument !== '--remove-changed');
+    if (files.length < 1 || files.length > 2 || (removeChanged && rest.at(-1) !== '--remove-changed')) return usage();
+    return print(removeManagedBlock(readText(files[0]), { blockTemplate: files[1] ? readText(files[1]) : '', removeChanged }));
+  }
   if (command === 'export' && rest.length === 3) {
     const spec = JSON.parse(readText(rest[2]).replace(/^﻿/, ''));
     return print(exportManagedBlock(readText(rest[0]), readText(rest[1]), spec));
@@ -878,7 +1007,7 @@ function main(args) {
 }
 
 function usage() {
-  console.error('usage: node tools/toml-merge.mjs merge <live> <block> [--omit <key>]... | export <live> <template> <spec.json> | check <file>');
+  console.error('usage: node tools/toml-merge.mjs merge <live> <block> [--omit <key>]... | remove <live> [<block>] [--remove-changed] | export <live> <template> <spec.json> | check <file>');
   return USAGE_EXIT_CODE;
 }
 
