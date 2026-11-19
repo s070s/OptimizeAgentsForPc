@@ -220,6 +220,49 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [414]);
   });
 
+  test('sweep: stops a wait-loop shell whose launcher has exited, with the shells and Git tools below it; never a live one, nohup or a normal exit', () => {
+    resetReports();
+    const age = 30 * MINUTE_MS;
+    const gitLauncher = { p: 'C:\\Program Files\\Git\\bin\\bash.exe' };
+    const gitShell = { p: 'C:\\Program Files\\Git\\bin\\..\\usr\\bin\\bash.exe' };
+    const loop = 'bash -c "source snapshot.sh && eval \'until grep -q done tests1.txt 2>/dev/null; do sleep 5; done; tail -n 25 tests1.txt\'"';
+    const powershellLoop = 'pwsh -NoProfile -Command "while (-not (Test-Path done.txt)) { Start-Sleep -Seconds 5 }"';
+    writeState([
+      processInfo(300, 1, 'claude.exe', 90 * MINUTE_MS),
+      // the agent client exited: its Bash tool's launcher, the shell under it and that shell's sleep (seen 2026-11-18)
+      processInfo(500, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: loop }),
+      processInfo(501, 500, 'bash.exe', age, { ...gitShell, c: loop }),
+      gitTool(502, 'sleep.exe', 1000, { pp: 501, c: 'sleep 5' }),
+      processInfo(503, MISSING_PARENT, 'pwsh.exe', age, { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', c: powershellLoop }),
+      // the client is alive: its calls are its own
+      processInfo(504, 300, 'pwsh.exe', age, { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', c: powershellLoop }),
+      processInfo(505, 300, 'bash.exe', age, { ...gitLauncher, c: loop }),
+      // an orphaned launcher that runs no wait loop
+      processInfo(506, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "npm test"' }),
+      // a Git Bash wait loop started with nohup, by a shell that was then killed
+      processInfo(507, MISSING_PARENT, 'bash.exe', age, { ...gitShell, c: loop }),
+      // a Git Bash wait loop whose shell was killed
+      processInfo(508, MISSING_PARENT, 'bash.exe', age, { ...gitShell, c: loop }),
+      // started with a trailing & by a shell that then exited normally: handed to init, the caller's on purpose
+      processInfo(509, MISSING_PARENT, 'bash.exe', age, { ...gitShell, c: loop }),
+      // started with nohup under the exited launcher 500
+      processInfo(510, 500, 'bash.exe', age, { ...gitShell, c: loop }),
+      // a PID reused after the launcher 500 started
+      gitTool(511, 'sleep.exe', 2 * age, { pp: 500, c: 'sleep 5' }),
+    ], [
+      [60, 501, MSYS_INIT, 60],
+      [61, 502, 60, 60],
+      [62, 507, DEAD_LEADER, DEAD_LEADER, '0000000000000001'],
+      [63, 508, DEAD_LEADER, DEAD_LEADER],
+      [64, 509, MSYS_INIT, DEAD_LEADER],
+      [65, 510, MSYS_INIT, 65, '0000000000000001'],
+      [66, 511, MSYS_INIT, 66],
+    ]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(stoppedIds(result.stdout), [500, 501, 502, 503, 508]);
+  });
+
   test('sweep: stops busy Git tools a killed shell left behind, reports other busy orphans once, and the next prompt shows them once', () => {
     resetReports();
     const age = 5 * MINUTE_MS;

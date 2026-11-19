@@ -290,6 +290,22 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(again.status, 0, again.stderr);
   });
 
+  // Claude Code moves a foreground command that runs past its limit into the background; it keeps running like one
+  // started there (seen 2026-11-18: an agent ended with such a wait loop, which then ran for 11 h)
+  test('SubagentStop with a foreground command moved to the background still running -> 2', { skip: target.id === 'claude' ? false : 'only Claude Code moves foreground commands' }, () => {
+    const repo = dirtyRepo('sub-moved');
+    const movedLaunch = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'm1',
+      content: 'Command was moved to the background (ID: bm588w1ik) after running for 180s. Output is being written to: x.output. You will be notified when it completes.' }] } };
+    const agentTranscript = writeEntries('sub-moved-agent', [userText, movedLaunch, waitText]);
+    const input = { hook_event_name: 'SubagentStop', cwd: repo, session_id: 'sub-moved', agent_id: 'a10', agent_transcript_path: agentTranscript };
+    const running = runStop(input);
+    assert.equal(running.status, 2, running.stderr);
+    assert.match(running.stderr, /background tasks still running: bm588w1ik\. Use: /);
+    const finishedTranscript = writeEntries('sub-moved-done', [userText, movedLaunch, taskNotice('bm588w1ik'), assistantText('Done.')]);
+    const finished = runStop({ ...input, agent_transcript_path: finishedTranscript });
+    assert.equal(finished.status, 0, finished.stderr);
+  });
+
   test('SubagentStop finds the agent transcript beside the session transcript; finished tasks and a dirty repo -> 0', { skip: backgroundSkip }, () => {
     const repo = dirtyRepo('sub-finished');
     const sessionTranscript = writeEntries('sub-session', [userText, waitText]);

@@ -18,6 +18,7 @@
   "backgroundTasks": {
     "launched": [
       "Command running in background with ID: ([A-Za-z0-9_-]+)",
+      "Command was moved to the background \\(ID: ([A-Za-z0-9_-]+)\\)",
       "Async agent launched successfully[\\s\\S]{0,400}?agentId: ([A-Za-z0-9_-]+)"
     ],
     "finished": ["<task-notification>\\s*<task-id>([A-Za-z0-9_-]+)</task-id>", "Successfully stopped task: ([A-Za-z0-9_-]+)"]

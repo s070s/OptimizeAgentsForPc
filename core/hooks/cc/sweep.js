@@ -1,5 +1,5 @@
 'use strict';
-// SessionStart (--report) and SessionEnd: stops orphaned test browsers, Git's find.exe, MCP helpers and lighthouse runs
+// SessionStart (--report) and SessionEnd: stops orphaned test browsers, Git's find.exe, wait-loop shells, MCP helpers and lighthouse runs
 // of this tooling left by closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
 // PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
 // stale find.exe from killed commands or other agents or scripts are stopped during a long session too.
@@ -11,8 +11,8 @@
 // Scope by owner (every agent client runs its own sweep): a test browser or lighthouse run is stopped only when its
 // profile is in this client's own temp folder (%TEMP%\<tempName>); another client's, or one in %TEMP% itself (no
 // known owner), is reported, and only this client's own profile folders are deleted. Orphans with no traceable owner
-// stay PC-level, so any client's sweep may stop them: Git's Unix tools left by a killed shell and Playwright MCP
-// servers whose client has exited.
+// stay PC-level, so any client's sweep may stop them: Git's Unix tools left by a killed shell, wait-loop shells (and
+// the shells and Git tools below them) whose launcher has exited, and Playwright MCP servers whose client has exited.
 const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -90,6 +90,8 @@ const PROFILE_DELETE_RESERVE_MS = PROFILE_DELETE_RETRIES * PROFILE_DELETE_RETRY_
 const QUERY_TIMEOUT_MS = 20000;
 const BYTES_PER_GB_IN_KB = 1024 * 1024;
 const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
+const WAIT_LOOP_SHELLS = new Set(['bash.exe', 'sh.exe', 'pwsh.exe', 'powershell.exe']);
+const WAIT_LOOP_PATTERN = /\b(?:until|while)\b[\s\S]*?\b(?:start-)?sleep\b/i;
 const TEMP_PROFILE_PATTERNS = [/^playwright_chromiumdev_profile-/i, /^lighthouse\./i, /^HeadlessChrome/i];
 const PROCESS_QUERY = [
   '$procs = Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; p = $_.ExecutablePath; c = $_.CommandLine; k = [long](($_.KernelModeTime + $_.UserModeTime) / 10000); t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } }',
@@ -314,17 +316,26 @@ function isOwnBrowser(processInfo, scope) {
   return Boolean(profile && isUnderAny(profile, scope.ownTemps));
 }
 
+// A shell whose command is a sleep-based wait loop (until/while … sleep, PowerShell while … Start-Sleep): it only
+// waits for some text, so once the program that started it is gone nothing reads what it finds, and one whose text
+// never comes runs on for good (seen 2026-11-18: 11 h).
+function isWaitLoopShell(processInfo) {
+  return WAIT_LOOP_SHELLS.has(String(processInfo.n || '').toLowerCase()) && WAIT_LOOP_PATTERN.test(String(processInfo.c || ''));
+}
+
 // Git's find (usr\bin) only: Windows' own find.exe (System32) and others may be the user's.
 function isGitFind(processInfo) {
   return isFind(processInfo) && executablePath(processInfo).includes(MSYS_PATH_PATTERN);
 }
 
-// The orphans this sweep stops: Git's find, this client's own test browsers and lighthouse runs, and Playwright MCP
-// servers (their command line names no owner, and their client has exited).
+// The orphans this sweep stops: Git's find, wait-loop shells (Git's bash.exe launcher, PowerShell), this client's own
+// test browsers and lighthouse runs, and Playwright MCP servers (their command line names no owner, and their client
+// has exited).
 function isSweepTarget(processInfo, scope, processesById) {
   const name = String(processInfo.n || '').toLowerCase();
   const commandLine = String(processInfo.c || '').toLowerCase();
   if (isFind(processInfo)) return isGitFind(processInfo);
+  if (isWaitLoopShell(processInfo)) return true;
   if (isBrowser(processInfo)) return isOwnBrowser(processInfo, scope);
   if (isLighthouse(processInfo)) return isOwnLighthouse(processInfo, processesById, scope);
   if (name === 'node.exe') return commandLine.includes('@playwright/mcp');
@@ -383,15 +394,15 @@ function isReportable(processInfo) {
 }
 
 // 'stop', 'report' or null.
-// Git Bash programs: a find or busy Unix tool a killed shell left behind is stopped; one started on purpose, or
-// any other busy one, is reported. Other programs: the known leftovers are stopped, other busy ones, lighthouse runs
-// and test browsers that are not this client's reported.
+// Git Bash programs: a find, wait-loop shell or busy Unix tool a killed shell left behind is stopped; one started on
+// purpose, or any other busy one, is reported. Other programs: the known leftovers are stopped, other busy ones,
+// lighthouse runs and test browsers that are not this client's reported.
 function verdict(processInfo, processesById, msysTable, scope) {
   if (!isOrphan(processInfo, processesById, msysTable)) return null;
   const busy = isBusy(processInfo);
   if (msysEntryOf(processInfo, msysTable)) {
     const leftover = leftByKilledShell(processInfo, processesById, msysTable);
-    if (leftover && (isGitFind(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
+    if (leftover && (isGitFind(processInfo) || isWaitLoopShell(processInfo) || (busy && isLeftoverTool(processInfo)))) return 'stop';
     return busy && isReportable(processInfo) ? 'report' : null;
   }
   if (isSweepTarget(processInfo, scope, processesById)) return 'stop';
@@ -457,6 +468,29 @@ function queueReports(reports) {
   lib.writeFileAtomic(lib.BUSY_ORPHANS_FILE, JSON.stringify([...new Set([...queued, ...reports])]));
 }
 
+// A stopped wait loop takes the shells and Git tools below it along (the Git Bash shell under Git's launcher, its
+// sleep), which still have a live parent in this list; one started with nohup stays, and a child that started before
+// its parent holds a reused PID.
+function withWaitLoopChildren(targets, candidates, msysTable) {
+  const result = new Set(targets);
+  const parents = new Map(targets.filter(isWaitLoopShell).map(target => [target.i, target]));
+  for (let step = 0; parents.size > 0 && step < MAX_ANCESTOR_STEPS; step++) {
+    const children = candidates.filter(candidate => {
+      const parent = parents.get(candidate.pp);
+      if (!parent || result.has(candidate) || (parent.t && candidate.t && candidate.t < parent.t)) return false;
+      const msysEntry = msysEntryOf(candidate, msysTable);
+      if (msysEntry && msysEntry.ignoresHangup) return false;
+      return isWaitLoopShell(candidate) || isLeftoverTool(candidate);
+    });
+    parents.clear();
+    for (const child of children) {
+      result.add(child);
+      parents.set(child.i, child);
+    }
+  }
+  return [...result];
+}
+
 function stopStaleProcesses(processes, dryRun) {
   const processesById = new Map(processes.map(processInfo => [processInfo.i, processInfo]));
   const protectedIds = ownAncestors(processesById);
@@ -464,7 +498,7 @@ function stopStaleProcesses(processes, dryRun) {
   const msysTable = readMsysTable();
   const candidates = processes.filter(processInfo => !protectedIds.has(processInfo.i));
   const verdicts = new Map(candidates.map(processInfo => [processInfo, verdict(processInfo, processesById, msysTable, scope)]));
-  const targets = candidates.filter(processInfo => verdicts.get(processInfo) === 'stop');
+  const targets = withWaitLoopChildren(candidates.filter(processInfo => verdicts.get(processInfo) === 'stop'), candidates, msysTable);
   const busyOthers = candidates.filter(processInfo => verdicts.get(processInfo) === 'report');
   const reports = firstReports(busyOthers, processes, scope);
   if (dryRun) {
