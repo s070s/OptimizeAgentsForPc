@@ -273,11 +273,17 @@ test('install codex links codex.exe to the build-named program of winget\'s pack
   assert.doesNotMatch(dry.output, /winget install/);
   assert.equal(fs.existsSync(link), false, 'a dry run makes no link');
 
+  // a hard link: one file under two names
+  const assertLinkedTo = target => {
+    assert.equal(fs.statSync(link).nlink, 2);
+    assert.ok(fs.readFileSync(link).equals(fs.readFileSync(target)), 'codex.exe holds the program');
+  };
   const first = run([]);
   assert.equal(first.status, 0, first.output);
   assert.match(first.output, /^linked: .*\\codex\.exe \(winget kept the build name codex-x86_64-pc-windows-msvc\.exe\)\r?$/m);
   assert.match(first.output, /^present: codex \(.*\\codex\.exe\)\r?$/m);
-  assert.equal(fs.statSync(link).size, fs.statSync(program).size);
+  assert.match(first.output, /after each `winget upgrade OpenAI\.Codex` run install\.ps1 -Clients codex again/);
+  assertLinkedTo(program);
 
   const again = run([]);
   assert.equal(again.status, 0, again.output);
@@ -290,5 +296,14 @@ test('install codex links codex.exe to the build-named program of winget\'s pack
   const upgraded = run([]);
   assert.equal(upgraded.status, 0, upgraded.output);
   assert.match(upgraded.output, /^linked: /m);
-  assert.equal(fs.statSync(link).size, fs.statSync(program).size);
+  assertLinkedTo(program);
+
+  // the package's codex-package.json names its entrypoint, whatever its name
+  const named = path.join(packageFolder, 'codex-next.exe');
+  fs.copyFileSync(path.join(system32, 'whoami.exe'), named);
+  fs.writeFileSync(path.join(packageFolder, 'codex-package.json'), JSON.stringify({ layoutVersion: 1, entrypoint: 'codex-next.exe' }));
+  const described = run([]);
+  assert.equal(described.status, 0, described.output);
+  assert.match(described.output, /^linked: .*\\codex\.exe \(winget kept the build name codex-next\.exe\)\r?$/m);
+  assertLinkedTo(named);
 });

@@ -9,6 +9,7 @@ $CodexPackageId = 'OpenAI.Codex'
 # the program's name in winget's package folder (the build target), and the command name it is linked to
 $CodexBuildNamePattern = '^codex-(x86_64|aarch64)-pc-windows-msvc\.exe$'
 $CodexCommandFile = 'codex.exe'
+$CodexPackageDescriptionFile = 'codex-package.json'
 # winget exit codes that mean "nothing to do": already installed, no applicable update
 $WingetNothingToDoCodes = @(-1978335135, -1978335189)
 $ConfigTemplateName = 'config.toml'
@@ -50,13 +51,29 @@ function Complete-ClientInstall {
     $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
 }
 
+# The program a package folder's codex-package.json names as its entrypoint (docs/CLIENT-FACTS.md), else the one
+# with the build name; $null without either.
+function Get-CodexFolderProgram([string]$Folder) {
+    $description = Join-Path $Folder $CodexPackageDescriptionFile
+    $entrypoint = $null
+    if (Test-Path -LiteralPath $description) {
+        try { $entrypoint = (ConvertFrom-JsonText (Get-Content -LiteralPath $description -Raw -ErrorAction Stop)).entrypoint }
+        catch { $entrypoint = $null }
+    }
+    if ($entrypoint) {
+        $named = Get-Item -LiteralPath (Join-Path $Folder $entrypoint) -ErrorAction SilentlyContinue
+        if ($named -and -not $named.PSIsContainer) { return $named }
+    }
+    return Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue | Where-Object Name -Match $CodexBuildNamePattern | Select-Object -First 1
+}
+
 # The Codex program of winget's package folder (%LOCALAPPDATA%\Microsoft\WinGet\Packages\OpenAI.Codex_<source>);
 # $null without one.
 function Get-CodexWingetProgram {
     $packages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
     if (-not (Test-Path -LiteralPath $packages)) { return $null }
     foreach ($folder in Get-ChildItem -LiteralPath $packages -Directory -Filter "$($CodexPackageId)_*" -ErrorAction SilentlyContinue) {
-        $program = Get-ChildItem -LiteralPath $folder.FullName -File | Where-Object Name -Match $CodexBuildNamePattern | Select-Object -First 1
+        $program = Get-CodexFolderProgram $folder.FullName
         if ($program) { return $program }
     }
     return $null
@@ -64,23 +81,32 @@ function Get-CodexWingetProgram {
 
 # winget installs Codex as a portable package. Without the right to make symbolic links (Developer Mode off) it puts
 # the package folder on the user PATH instead of a `codex` link, and the program there keeps its build name, so
-# `codex` is not found (seen 2026-11-19). A codex.exe hard link beside it (no extra right needed) fixes that; it is
-# made again once winget has replaced the program, so it never runs an older build.
+# `codex` is not found (seen 2026-11-19). A codex.exe hard link beside it (no extra right needed) fixes that. A winget
+# upgrade replaces the program but leaves the link on the old build, so the next install.ps1 run links it again (the
+# link then no longer shares the program's file); with winget's own `codex` link (Developer Mode on) none is made.
 function Sync-CodexCommand {
     $program = Get-CodexWingetProgram
     if (-not $program) { return }
     $link = Join-Path $program.DirectoryName $CodexCommandFile
     $current = Get-Item -LiteralPath $link -ErrorAction SilentlyContinue
-    if ($current -and $current.Length -eq $program.Length -and $current.LastWriteTimeUtc -eq $program.LastWriteTimeUtc) { return }
-    if ($DryRun) { Write-Output "dry-run: hard link $link to $($program.Name)"; return }
-    try {
-        if ($current) { Remove-Item -LiteralPath $link -Force }
-        New-Item -ItemType HardLink -Path $link -Target $program.FullName | Out-Null
-        Write-Output "linked: $link (winget kept the build name $($program.Name))"
+    if (-not $current) {
+        $elsewhere = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($elsewhere -and (Split-Path -Parent $elsewhere.Source) -ne $program.DirectoryName) { return }
     }
-    catch {
-        $Issues.Add("could not link $link to $($program.Name) (quit every codex window, then run install.ps1 again): $($_.Exception.Message)")
+    $sameFile = $current -and $current.LinkType -eq 'HardLink' -and $current.Length -eq $program.Length -and $current.LastWriteTimeUtc -eq $program.LastWriteTimeUtc
+    if (-not $sameFile) {
+        if ($DryRun) { Write-Output "dry-run: hard link $link to $($program.Name)"; return }
+        try {
+            if ($current) { Remove-Item -LiteralPath $link -Force }
+            New-Item -ItemType HardLink -Path $link -Target $program.FullName | Out-Null
+            Write-Output "linked: $link (winget kept the build name $($program.Name))"
+        }
+        catch {
+            $Issues.Add("could not link $link to $($program.Name) (quit every codex window, then run install.ps1 again): $($_.Exception.Message)")
+            return
+        }
     }
+    $ManualSteps.Add('after each `winget upgrade OpenAI.Codex` run install.ps1 -Clients codex again: `codex` is a link to the build installed before, which stays until then')
 }
 
 # The Codex CLI from winget; a copy on PATH counts as present.
@@ -92,7 +118,8 @@ function Install-CodexApp {
     $program = Get-CodexWingetProgram
     if ($program) {
         Write-Output "present: Codex CLI ($($program.FullName))"
-        Add-CodexPathStep $program.DirectoryName
+        # a dry run or a failed link (an issue already) leaves no codex.exe for a PATH to find
+        if (-not $DryRun -and (Test-Path -LiteralPath (Join-Path $program.DirectoryName $CodexCommandFile))) { Add-CodexPathStep $program.DirectoryName }
         return
     }
     if ($DryRun) { Write-Output "dry-run: winget install -e --id $CodexPackageId"; return }
@@ -106,6 +133,8 @@ function Install-CodexApp {
     if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -in $WingetNothingToDoCodes) {
         Write-Output "done: winget install $CodexPackageId"
         Sync-CodexCommand
+        $installed = Get-CodexWingetProgram
+        if ($installed -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexPathStep $installed.DirectoryName }
         return
     }
     $text = ($output -join ' ')
