@@ -101,23 +101,29 @@ function quoteForCmd(argument) {
   return `"${argument.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
-// The timeout of a shell: true call ends only its cmd.exe; the program it started runs on, and `taskkill /T` cannot
-// follow a parent that is gone. So the children still naming the dead cmd.exe as their parent are found first and
-// each is ended with its whole tree. Windows never clears ParentProcessId and reuses PIDs, so only a process created
-// between `startedAt` and `endedAt` (the span the cmd.exe ran in) counts as its child.
-const CHILD_SEARCH_MAX_MS = 5000;
-// leaves the hook time to end its own work after the search
-const CHILD_SEARCH_RESERVE_MS = 500;
+// A .cmd/.bat tool needs a shell, and the timeout of a shell: true call ends only its cmd.exe: the program it started
+// runs on, and `taskkill /T` cannot follow a parent that is gone (Windows keeps no usable parent link, and a search for
+// orphans is too slow on a loaded PC). So a small node supervisor runs the shell and, at its own limit, ends the tree
+// with `taskkill /T /F` while cmd.exe still lives. It tells run() through fd 3 that the limit was reached.
+// node -e puts the first argument at argv[1]: the limit in ms, then the command line.
+const SUPERVISOR_SOURCE = [
+  "const { spawn, spawnSync } = require('child_process');",
+  'const limitMs = Number(process.argv[1]);',
+  "const child = spawn(process.argv[2], { shell: true, stdio: 'inherit', windowsHide: true });",
+  "child.on('error', error => { process.stderr.write(String(error.message) + '\\n');process.exit(1); });",
+  "child.on('exit', code => process.exit(code === null ? 1 : code));",
+  'setTimeout(() => {',
+  "  spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });",
+  "  require('fs').writeSync(3, 'timeout');",
+  '  process.exit(1);',
+  '}, limitMs);',
+].join('\n');
+// time for taskkill and the supervisor's exit before run()'s own timeout would end the supervisor
+const SUPERVISOR_EXIT_MS = 500;
+const SUPERVISOR_TIMEOUT_MARK = 'timeout';
 
-function killOrphanedTree(parentPid, startedAt, endedAt) {
-  const asUtc = date => `[DateTimeOffset]::Parse('${date.toISOString()}', [Globalization.CultureInfo]::InvariantCulture).UtcDateTime`;
-  const inWindow = `$_.CreationDate.ToUniversalTime() -ge ${asUtc(startedAt)} -and $_.CreationDate.ToUniversalTime() -le ${asUtc(endedAt)}`;
-  const script = `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${Number(parentPid)}' | Where-Object { ${inWindow} } | ForEach-Object { taskkill /T /F /PID $_.ProcessId }`;
-  const timeout = Math.max(MIN_RUN_MS, Math.min(CHILD_SEARCH_MAX_MS, remainingMs() + BUDGET_MARGIN_MS - CHILD_SEARCH_RESERVE_MS));
-  childProcess.spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout });
-}
-
-// Runs a program without a shell; .cmd/.bat files need one, so they get shell: true and quoted arguments.
+// Runs a program without a shell; .cmd/.bat files need one, so they get quoted arguments and a supervisor on Windows
+// (see SUPERVISOR_SOURCE), a plain shell: true elsewhere.
 // The timeout never reaches past the hook's own (see HOOK_TIME_BUDGETS_MS); without time left nothing runs.
 function run(command, args, options = {}) {
   // spawnSync takes whole milliseconds only
@@ -132,14 +138,21 @@ function run(command, args, options = {}) {
     windowsHide: true,
   };
   const isBatchFile = /\.(cmd|bat)$/i.test(command);
-  const startedAt = new Date();
-  const result = isBatchFile
-    ? childProcess.spawnSync([command, ...args].map(quoteForCmd).join(' '), { ...spawnOptions, shell: true })
-    : childProcess.spawnSync(command, args, spawnOptions);
-  const endedAt = new Date();
-  if (isBatchFile && result.error && result.error.code === 'ETIMEDOUT' && process.platform === 'win32' && result.pid) {
-    killOrphanedTree(result.pid, startedAt, endedAt);
-  }
+  if (!isBatchFile) return toRunResult(childProcess.spawnSync(command, args, spawnOptions));
+  const commandLine = [command, ...args].map(quoteForCmd).join(' ');
+  if (process.platform !== 'win32') return toRunResult(childProcess.spawnSync(commandLine, { ...spawnOptions, shell: true }));
+  const limitMs = timeout - SUPERVISOR_EXIT_MS;
+  if (limitMs < MIN_RUN_MS) return { status: -1, stdout: '', stderr: 'no time left in the hook\'s timeout' };
+  const result = childProcess.spawnSync(process.execPath, ['-e', SUPERVISOR_SOURCE, String(limitMs), commandLine], {
+    ...spawnOptions,
+    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+  });
+  const markOutput = result.output && result.output[3];
+  if (markOutput && String(markOutput).includes(SUPERVISOR_TIMEOUT_MARK)) return { ...toRunResult(result), status: -1 };
+  return toRunResult(result);
+}
+
+function toRunResult(result) {
   return {
     status: result.status === null ? -1 : result.status,
     stdout: result.stdout || '',
@@ -193,7 +206,6 @@ module.exports = {
   HOOK_TIME_BUDGETS_MS,
   block,
   field,
-  killOrphanedTree,
   log,
   main,
   quoteForCmd,

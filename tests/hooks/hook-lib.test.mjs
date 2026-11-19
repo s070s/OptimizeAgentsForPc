@@ -90,10 +90,9 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(outcome.current, /^\S+ probe: fresh\n$/);
   });
 
-  // Windows keeps a dead parent's PID in its children's ParentProcessId and reuses PIDs, so the orphan search only ends
-  // processes created while the cmd.exe ran. This test process stands in for the parent.
-  test('killOrphanedTree ends a child created in the time window and spares one that predates it', { skip: process.platform !== 'win32' && 'taskkill only' }, async () => {
-    const proc = createRequire(import.meta.url)(path.join(path.dirname(LIB), 'proc.js'));
+  // Windows ends only cmd.exe at a timeout, so run() ends the tree with taskkill /T while cmd.exe still lives. A process
+  // that started before run() is not part of the tree and must stay.
+  test('run() ends the .cmd tool\'s tree at its timeout and spares a process started before it', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
     const isAlive = pid => {
       try {
@@ -103,28 +102,44 @@ describeEachClient(ALL_CLIENTS, target => {
         return false;
       }
     };
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-spare-'));
     const startedPids = [];
-    const startSleeper = () => {
-      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
-      startedPids.push(child.pid);
-      return child.pid;
-    };
     try {
-      const stalePid = startSleeper();
+      const earlier = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+      startedPids.push(earlier.pid);
       await pause(500);
-      const startedAt = new Date();
-      await pause(300);
-      const inWindowPid = startSleeper();
-      await pause(500);
-      const endedAt = new Date();
-      proc.killOrphanedTree(process.pid, startedAt, endedAt);
-      for (let attempt = 0; attempt < 20 && isAlive(inWindowPid); attempt++) await pause(250);
-      assert.equal(isAlive(inWindowPid), false, `the child ${inWindowPid} created in the window survived`);
-      assert.equal(isAlive(stalePid), true, `the child ${stalePid} that predates the window was ended`);
+      const pidFile = path.join(folder, 'grandchild.pid');
+      const sleeper = path.join(folder, 'sleeper.js');
+      fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
+      const tool = path.join(folder, 'sleep.cmd');
+      fs.writeFileSync(tool, `@"${process.execPath}" "${sleeper}"\r\n`);
+      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000 })));`);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).status, -1);
+      const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
+      startedPids.push(grandchildPid);
+      for (let attempt = 0; attempt < 20 && isAlive(grandchildPid); attempt++) await pause(250);
+      assert.equal(isAlive(grandchildPid), false, `the tool's child ${grandchildPid} survived the timeout`);
+      assert.equal(isAlive(earlier.pid), true, `the process ${earlier.pid} started before run() was ended`);
     } finally {
       for (const pid of startedPids) {
         if (isAlive(pid)) process.kill(pid);
       }
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
+  });
+
+  test('run() passes a .cmd tool\'s exit code, stdout and stderr through', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-exit-'));
+    try {
+      const tool = path.join(folder, 'exit3.cmd');
+      fs.writeFileSync(tool, '@echo out& echo err 1>&2& exit /b 3\r\n');
+      const result = lib.run(tool, []);
+      assert.equal(result.status, 3);
+      assert.equal(result.stdout.trim(), 'out');
+      assert.equal(result.stderr.trim(), 'err');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
     }
   });
 
@@ -136,8 +151,9 @@ describeEachClient(ALL_CLIENTS, target => {
       fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
       const tool = path.join(folder, 'sleep.cmd');
       fs.writeFileSync(tool, `@"${process.execPath}" "${sleeper}"\r\n`);
-      const result = runLibScript(`lib.run(${JSON.stringify(tool)}, [], { timeout: 2000 });`);
+      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000 })));`);
       assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).status, -1);
       const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
       let alive = true;
       for (let attempt = 0; attempt < 20 && alive; attempt++) {
