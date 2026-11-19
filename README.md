@@ -42,7 +42,7 @@ The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsFo
    - `-SkipToolkit` installs only the client set-ups, no tools.
    - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (the OpenCode Desktop, Copilot CLI or Codex CLI check and install), `-Model` and `-AgentModel` (OpenCode models; `-AgentModel` takes only agents OpenCode, the repo or the PC defines).
 
-The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop, Copilot CLI and Codex CLI via winget; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
+The toolkit step runs first (it brings Node, which the render needs). Then, per client: the client app (OpenCode Desktop, Copilot CLI and Codex CLI via winget; where winget gives Codex no `codex` command, the script links `codex.exe` to it, so run it again after each `winget upgrade OpenAI.Codex`; Claude Code is not installed by the script, it is listed as a manual step when missing, unless `-SkipPlugins`), the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
 
 ## Install over an existing set-up
 
