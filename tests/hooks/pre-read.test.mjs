@@ -155,9 +155,9 @@ describeEachClient(ALL_CLIENTS, target => {
   }
   fs.writeFileSync(path.join(IGNORED_SECRETS, '.gitignore'), '.env\nmise.local.toml\nserver.key\n');
   spawnSync('git', ['init', '-q', IGNORED_SECRETS], { timeout: HOOK_TIMEOUT_MS });
-  test('8.3 short names are on for the scratch folder (the short-name cases rely on it)', () => {
-    assert.ok(fs.existsSync(path.join(OPEN_SECRETS, 'ENV~1')));
-  });
+  // a drive with 8.3 short names off (fsutil 8dot3name) makes none: the cases that name the files by them skip there
+  const SHORT_NAMES_SKIP = fs.existsSync(path.join(OPEN_SECRETS, 'ENV~1')) ? false : '8.3 short names are not enabled on this drive';
+  const shortNameSkip = toolInput => (/~\d/.test(path.basename(toolInput.file_path ?? toolInput.path ?? '')) ? SHORT_NAMES_SKIP : false);
   const SECRET_CASES = [
     ['Read of .env in the project', 'Read', { file_path: path.join(REPO_DIR, '.env') }, 2],
     ['Read of .env.local outside the working directory', 'Read', { file_path: path.join(OUTSIDE, '.env.local') }, 2],
@@ -198,7 +198,7 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep whose pattern names .env (a pattern is text)', 'Grep', { pattern: '.env', path: REPO_DIR }, 0],
   ];
   for (const [name, tool, toolInput, expect] of SECRET_CASES) {
-    test(`${name} -> ${expect}`, () => {
+    test(`${name} -> ${expect}`, { skip: shortNameSkip(toolInput) }, () => {
       const result = runHook(tool, toolInput);
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, SECRET_REFUSAL);

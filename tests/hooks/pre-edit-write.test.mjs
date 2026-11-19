@@ -126,9 +126,9 @@ describeEachClient(ALL_CLIENTS, target => {
   const SHORT_NAMES_DIR = path.join(HOOK_TEMP, CLIENT.tempName, 'short-names');
   fs.mkdirSync(SHORT_NAMES_DIR, { recursive: true });
   for (const name of ['.env', 'mise.local.toml', 'readme-long-name.md']) fs.writeFileSync(path.join(SHORT_NAMES_DIR, name), 'x\n');
-  test('8.3 short names are on for the scratch folder (the short-name cases rely on it)', () => {
-    assert.ok(fs.existsSync(path.join(SHORT_NAMES_DIR, 'ENV~1')));
-  });
+  // a drive with 8.3 short names off (fsutil 8dot3name) makes none: the cases that name the files by them skip there
+  const SHORT_NAMES_SKIP = fs.existsSync(path.join(SHORT_NAMES_DIR, 'ENV~1')) ? false : '8.3 short names are not enabled on this drive';
+  const shortNameSkip = filePath => (path.dirname(filePath) === SHORT_NAMES_DIR ? SHORT_NAMES_SKIP : false);
   const PATH_CASES = [
     ['lockfile', path.join(REPO_DIR, 'tests', 'package-lock.json'), 2],
     ['lockfile in any case', path.join(REPO_DIR, 'tests', 'Cargo.lock'), 2],
@@ -186,7 +186,7 @@ describeEachClient(ALL_CLIENTS, target => {
   }
 
   for (const [name, filePath, expect] of PATH_CASES) {
-    test(`path: ${name} -> ${expect}`, () => {
+    test(`path: ${name} -> ${expect}`, { skip: shortNameSkip(filePath) }, () => {
       const result = runHook({ file_path: filePath, content: 'const a = 1;\n' });
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
     });
