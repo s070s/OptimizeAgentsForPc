@@ -445,6 +445,26 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.rmSync(path.join(testDir, 'memory'), { recursive: true, force: true });
   });
 
+  test('a wip memory in a folder the session moved into: another session\'s (its originSessionId) -> 0; this session\'s or one naming none -> 2', () => {
+    const { file } = nativeTranscript('wip-moved-launch', 'wip-moved');
+    const other = path.join(testDir, 'wip-moved-other');
+    fs.mkdirSync(other, { recursive: true });
+    const memoryDir = path.join(configDir, 'projects', projectSlug(other), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    const writeWip = origin => fs.writeFileSync(path.join(memoryDir, 'wip.md'),
+      `---\r\nname: wip\r\nmetadata:\r\n  type: project\r\n  originSessionId: ${origin}\r\n---\r\n\r\n- next: finish\r\n`);
+    const stopIn = () => runStop({ cwd: other, session_id: 'wip-moved', transcript_path: file });
+    writeWip('10f02553-8bb1-4f3b-bb09-50d1c1c04145');
+    const othersWip = stopIn();
+    assert.equal(othersWip.status, 0, othersWip.stderr);
+    writeWip('wip-moved');
+    const ownWip = stopIn();
+    assert.equal(ownWip.status, 2, ownWip.stderr);
+    assert.match(ownWip.stderr, /wip memory exists/);
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\noriginSessionId: someone-else\n');
+    assert.equal(stopIn().status, 2, 'a wip without frontmatter names no session: it counts');
+  });
+
   test('session start and stop in repo/sub: an edit elsewhere in the repo -> 2', () => {
     const repo = makeRepo('subfolder');
     fs.mkdirSync(path.join(repo, 'sub'));

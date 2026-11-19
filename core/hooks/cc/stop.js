@@ -38,6 +38,8 @@ const MAX_SESSION_COMMITS = 200;
 // The HEAD reflog entries read to tell this worktree's commits from other worktrees' (twice the commit cap: amends,
 // resets and checkouts add entries too).
 const MAX_REFLOG_ENTRIES = 400;
+// enough of a wip memory to hold its frontmatter
+const WIP_HEAD_BYTES = 2048;
 // Fields of one commit record; records end with NUL (git log -z), which a commit message cannot contain.
 const FIELD_SEPARATOR = '\x1f';
 // ASCII, Greek (U+037E) and fullwidth (U+FF1F) question marks, as code points so the file stays plain ASCII.
@@ -72,13 +74,37 @@ function nativeProjectDir(transcriptPath) {
   return samePath(path.dirname(projectDir), path.join(lib.configDir(), 'projects')) ? projectDir : null;
 }
 
+// True when the wip memory's frontmatter names another session as the one that wrote it (originSessionId, where the
+// client records one): a session that moved into another project's folder finds that project's own sessions' wip there.
+function isOtherSessionsWip(wipFile, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false;
+  let head = '';
+  try {
+    const descriptor = fs.openSync(wipFile, 'r');
+    try {
+      const buffer = Buffer.alloc(WIP_HEAD_BYTES);
+      head = buffer.toString('utf8', 0, fs.readSync(descriptor, buffer, 0, WIP_HEAD_BYTES, 0));
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  } catch {
+    return false;
+  }
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+  const origin = frontmatter && /^\s*originSessionId:\s*["']?([\w-]+)/m.exec(frontmatter[1]);
+  return Boolean(origin) && origin[1] !== sessionId;
+}
+
 // The transcript's own project folder first (it holds the launch folder's memory even when cwd is a repo below it or
-// no repo at all), then the folders derived from the given directories.
-function wipExists(transcriptPath, directories) {
+// no repo at all), then the folders derived from the given directories, unless another session wrote their wip.
+function wipExists(transcriptPath, directories, sessionId) {
   const projectDir = nativeProjectDir(transcriptPath);
   if (projectDir && fs.existsSync(path.join(projectDir, 'memory', 'wip.md'))) return true;
   const projectsDir = path.join(lib.configDir(), 'projects');
-  return directories.some(directory => fs.existsSync(path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md')));
+  return directories.some(directory => {
+    const wipFile = path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md');
+    return fs.existsSync(wipFile) && !isOtherSessionsWip(wipFile, sessionId);
+  });
 }
 
 // Shas of the user's commits made since the session started whose message carries AI attribution. Only commits this
@@ -405,7 +431,7 @@ lib.main(HOOK, input => {
   // not over, so the wip and uncommitted checks wait
   const waitingForAnswer = isWaitingForAnswer(entries) || runningBackgroundTasks(entries).length > 0;
   // outside git too: a session launched in a plain folder keeps its wip memory all the same
-  if (!waitingForAnswer && wipExists(transcriptPath, root ? [cwd, root] : [cwd])) {
+  if (!waitingForAnswer && wipExists(transcriptPath, root ? [cwd, root] : [cwd], sessionId)) {
     lib.block(HOOK, 'wip memory exists', 'continue the work; if you stopped at the deadline, say so in one line and stop again, this check runs once');
   }
   if (!root) return;
