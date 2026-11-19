@@ -242,3 +242,53 @@ test('install codex leaves an unreadable config.toml and a broken AGENTS.md bloc
   assert.equal(readText(path.join(layout.codex, 'config.toml')), brokenConfig);
   assert.equal(readText(path.join(layout.codex, 'AGENTS.md')), brokenInstructions);
 });
+
+// pwsh by full path: the Codex CLI test runs with a PATH of only its own folders
+function pwshPath() {
+  for (const folder of (process.env.PATH || process.env.Path || '').split(path.delimiter)) {
+    const candidate = path.join(folder, 'pwsh.exe');
+    if (folder && fs.lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
+  }
+  return 'pwsh';
+}
+
+// winget without the right to make symbolic links puts its package folder on PATH, where the program keeps its build
+// name: the step links codex.exe to it, and links again once winget has replaced the program (seen 2026-11-19).
+test('install codex links codex.exe to the build-named program of winget\'s package folder, again after an upgrade', { skip: noPwsh }, () => {
+  const layout = newCodexHome('winget-cli');
+  const packageFolder = path.join(layout.localAppData, 'Microsoft', 'WinGet', 'Packages', 'OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe');
+  fs.mkdirSync(packageFolder, { recursive: true });
+  const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  const program = path.join(packageFolder, 'codex-x86_64-pc-windows-msvc.exe');
+  const link = path.join(packageFolder, 'codex.exe');
+  // any small programs stand in for two Codex builds
+  fs.copyFileSync(path.join(system32, 'whoami.exe'), program);
+  const extraEnv = { PATH: `${packageFolder};${layout.bin};${path.dirname(process.execPath)};${system32}` };
+  const run = extra => runInstall(layout, ['-Clients', 'codex', '-Set', 'Essentials', '-SkipToolkit', '-SkipPlugins', ...extra], { keepSteps: true, extraEnv, pwsh: pwshPath() });
+
+  const dry = run(['-DryRun']);
+  assert.equal(dry.status, 0, dry.output);
+  assert.match(dry.output, /^dry-run: hard link .*\\codex\.exe to codex-x86_64-pc-windows-msvc\.exe\r?$/m);
+  assert.match(dry.output, /^present: Codex CLI \(.*\\codex-x86_64-pc-windows-msvc\.exe\)\r?$/m);
+  assert.doesNotMatch(dry.output, /winget install/);
+  assert.equal(fs.existsSync(link), false, 'a dry run makes no link');
+
+  const first = run([]);
+  assert.equal(first.status, 0, first.output);
+  assert.match(first.output, /^linked: .*\\codex\.exe \(winget kept the build name codex-x86_64-pc-windows-msvc\.exe\)\r?$/m);
+  assert.match(first.output, /^present: codex \(.*\\codex\.exe\)\r?$/m);
+  assert.equal(fs.statSync(link).size, fs.statSync(program).size);
+
+  const again = run([]);
+  assert.equal(again.status, 0, again.output);
+  assert.doesNotMatch(again.output, /^linked: /m);
+  assert.match(again.output, /^present: codex \(/m);
+
+  // winget's upgrade writes a new program file; the old link still holds the old build
+  fs.rmSync(program);
+  fs.copyFileSync(path.join(system32, 'hostname.exe'), program);
+  const upgraded = run([]);
+  assert.equal(upgraded.status, 0, upgraded.output);
+  assert.match(upgraded.output, /^linked: /m);
+  assert.equal(fs.statSync(link).size, fs.statSync(program).size);
+});

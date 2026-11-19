@@ -6,6 +6,9 @@
 # common.ps1 describes: $ConfigDir, $ClientTree, $Inventory, $Selection, $PcProfile, $ClientOptions, $StagingDir.
 
 $CodexPackageId = 'OpenAI.Codex'
+# the program's name in winget's package folder (the build target), and the command name it is linked to
+$CodexBuildNamePattern = '^codex-(x86_64|aarch64)-pc-windows-msvc\.exe$'
+$CodexCommandFile = 'codex.exe'
 # winget exit codes that mean "nothing to do": already installed, no applicable update
 $WingetNothingToDoCodes = @(-1978335135, -1978335189)
 $ConfigTemplateName = 'config.toml'
@@ -47,11 +50,51 @@ function Complete-ClientInstall {
     $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
 }
 
+# The Codex program of winget's package folder (%LOCALAPPDATA%\Microsoft\WinGet\Packages\OpenAI.Codex_<source>);
+# $null without one.
+function Get-CodexWingetProgram {
+    $packages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (-not (Test-Path -LiteralPath $packages)) { return $null }
+    foreach ($folder in Get-ChildItem -LiteralPath $packages -Directory -Filter "$($CodexPackageId)_*" -ErrorAction SilentlyContinue) {
+        $program = Get-ChildItem -LiteralPath $folder.FullName -File | Where-Object Name -Match $CodexBuildNamePattern | Select-Object -First 1
+        if ($program) { return $program }
+    }
+    return $null
+}
+
+# winget installs Codex as a portable package. Without the right to make symbolic links (Developer Mode off) it puts
+# the package folder on the user PATH instead of a `codex` link, and the program there keeps its build name, so
+# `codex` is not found (seen 2026-11-19). A codex.exe hard link beside it (no extra right needed) fixes that; it is
+# made again once winget has replaced the program, so it never runs an older build.
+function Sync-CodexCommand {
+    $program = Get-CodexWingetProgram
+    if (-not $program) { return }
+    $link = Join-Path $program.DirectoryName $CodexCommandFile
+    $current = Get-Item -LiteralPath $link -ErrorAction SilentlyContinue
+    if ($current -and $current.Length -eq $program.Length -and $current.LastWriteTimeUtc -eq $program.LastWriteTimeUtc) { return }
+    if ($DryRun) { Write-Output "dry-run: hard link $link to $($program.Name)"; return }
+    try {
+        if ($current) { Remove-Item -LiteralPath $link -Force }
+        New-Item -ItemType HardLink -Path $link -Target $program.FullName | Out-Null
+        Write-Output "linked: $link (winget kept the build name $($program.Name))"
+    }
+    catch {
+        $Issues.Add("could not link $link to $($program.Name) (quit every codex window, then run install.ps1 again): $($_.Exception.Message)")
+    }
+}
+
 # The Codex CLI from winget; a copy on PATH counts as present.
 function Install-CodexApp {
     Write-Output '--- OpenAI Codex CLI'
+    Sync-CodexCommand
     $onPath = Get-Command codex -ErrorAction SilentlyContinue
     if ($onPath) { Write-Output "present: codex ($($onPath.Source))"; return }
+    $program = Get-CodexWingetProgram
+    if ($program) {
+        Write-Output "present: Codex CLI ($($program.FullName))"
+        Add-CodexPathStep $program.DirectoryName
+        return
+    }
     if ($DryRun) { Write-Output "dry-run: winget install -e --id $CodexPackageId"; return }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add("install the Codex CLI (winget install -e --id $CodexPackageId once winget is available)")
@@ -60,9 +103,25 @@ function Install-CodexApp {
     Assert-NotTestInstall 'the Codex CLI step'
     $PSNativeCommandUseErrorActionPreference = $false
     $output = & winget install -e --id $CodexPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -in $WingetNothingToDoCodes) { Write-Output "done: winget install $CodexPackageId"; return }
+    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -in $WingetNothingToDoCodes) {
+        Write-Output "done: winget install $CodexPackageId"
+        Sync-CodexCommand
+        return
+    }
     $text = ($output -join ' ')
     $Issues.Add("Codex CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+}
+
+# winget adds its package folder to the user PATH, which reaches only terminals opened afterwards; a folder missing
+# from the user PATH needs adding by hand.
+function Add-CodexPathStep([string]$Folder) {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $entries = if ($userPath) { $userPath -split ';' | ForEach-Object { $_.TrimEnd('\') } } else { @() }
+    if ($entries -contains $Folder.TrimEnd('\')) {
+        $ManualSteps.Add('open a new terminal for `codex`: the PATH that reaches it applies to terminals opened after the install')
+        return
+    }
+    $ManualSteps.Add("add $Folder to your user PATH, so ``codex`` is found")
 }
 
 function Get-ForwardPath([string]$Path) {
