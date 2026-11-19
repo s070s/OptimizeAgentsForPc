@@ -30,8 +30,146 @@ $InstructionEndPrefix = '<!-- <<< optimize-agents'
 # Codex's default project_doc_max_bytes: it reads no more of the instruction files than this.
 $InstructionByteLimit = 32768
 
+# The Codex app (the ChatGPT desktop app, which shares this config dir with the CLI, docs/CLIENT-FACTS.md) first, then
+# the CLI (-SkipApp: neither; -SkipCli: no CLI).
 function Install-ClientApp {
-    if (-not $ClientOptions.SkipApp) { Install-CodexApp }
+    if ($ClientOptions.SkipApp) { return }
+    $desktop = @(Get-ClientApp | Where-Object { $_['kind'] -eq 'desktop' })[0]
+    Write-Output "--- $($desktop['name'])"
+    Install-AppPackage $desktop
+    if (-not $ClientOptions.SkipCli) { Install-CodexApp }
+}
+
+function Get-ClientApp {
+    return @(
+        [ordered]@{ kind = 'desktop'; name = 'Codex app (ChatGPT)'; package = 'OpenAI.ChatGPT'; command = ''; processes = @('ChatGPT', 'Codex') }
+        [ordered]@{ kind = 'cli'; name = 'Codex CLI'; package = $CodexPackageId; command = 'codex'; npm = '@openai/codex'
+            processes = @('codex', 'codex-x86_64-pc-windows-msvc', 'codex-aarch64-pc-windows-msvc')
+        }
+    )
+}
+
+function Get-ClientConfigFile {
+    return @($ConfigTemplateName, $HookFileName)
+}
+
+# uninstall.ps1: the codex.exe hard link Sync-CodexCommand made beside winget's program goes before the program, so no
+# `codex` is left pointing at it.
+function Clear-ClientAppLink {
+    $program = Get-CodexWingetProgram
+    if (-not $program) { return }
+    $link = Get-Item -LiteralPath (Join-Path $program.DirectoryName $CodexCommandFile) -ErrorAction SilentlyContinue
+    if (-not $link -or $link.FullName -ieq $program.FullName -or $link.LinkType -ne 'HardLink') { return }
+    if (-not $DryRun) { Remove-Item -LiteralPath $link.FullName -Force }
+    $RemovedFiles.Add($link.FullName)
+    Write-Change 'removed' $link.FullName
+}
+
+# uninstall.ps1: config.toml's managed block, the guard hook group of hooks.json and the managed block of AGENTS.md go;
+# the PC's own tables, hooks and text stay.
+function Clear-ClientConfig {
+    Clear-CodexConfig
+    Clear-CodexHook
+    Clear-CodexInstruction
+}
+
+# Writes a text that keeps what it held of the PC's (the old copy goes to the Recycle Bin first); an empty one: the
+# file goes.
+function Save-ReducedText([string]$Path, [string]$Text, [string]$Label) {
+    if ($Text.Trim() -eq '' -or $Text -eq [string][char]0xFEFF) { Move-PathToBin @($Path) $ConfigDir $Label; return }
+    Save-OldCopy $Path
+    if (-not $DryRun) { [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false)) }
+    $TouchedConfigFiles.Add($Path)
+    Write-Change 'reduced' $Label
+}
+
+function Clear-CodexConfig {
+    Write-Output '--- config.toml'
+    $targetPath = Join-Path $ConfigDir $ConfigTemplateName
+    if (-not (Test-Path -LiteralPath $targetPath)) { return }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $Issues.Add('config.toml: node is not on PATH, so its managed block stayed'); return }
+    $arguments = @((Join-Path $RepoDir 'tools\toml-merge.mjs'), 'remove', $targetPath)
+    # the rendered block as install.ps1 merged it, so a repo value this PC changed is told apart and kept
+    $template = Read-TreeText $ConfigTemplateName
+    if ($null -ne $template) {
+        $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
+        Write-Utf8LfFile $blockPath $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
+        $arguments += $blockPath
+    }
+    if ($RemoveChangedValues) { $arguments += '--remove-changed' }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & node @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { $Issues.Add("config.toml: toml-merge.mjs failed: $(($output | ForEach-Object { "$_" }) -join ' ')"); return }
+    $result = ($output -join "`n") | ConvertFrom-Json -AsHashtable
+    foreach ($note in @($result['notes'])) { if ($note) { Write-Output "note: $note" } }
+    foreach ($kept in @($result['kept'])) { if ($kept) { $ChangedItems.Add("$ConfigTemplateName`: $kept") } }
+    switch ($result['state']) {
+        'refused' { $Issues.Add((@($result['notes']) -join '; ')) }
+        'unchanged' { Write-Output "unchanged: $ConfigTemplateName" }
+        default { Save-ReducedText -Path $targetPath -Text $result['text'] -Label $ConfigTemplateName }
+    }
+}
+
+# The repo's handler leaves each hooks.json group that holds it; a group with only it goes. Codex keys its trust by a
+# group's position, so the PC's own groups that move up need a new /hooks approval.
+function Clear-CodexHook {
+    Write-Output "--- $HookFileName"
+    $moved = [System.Collections.Generic.List[string]]::new()
+    $withoutAdapter = {
+        param($Document)
+        if ($Document['hooks'] -isnot [System.Collections.IDictionary]) { return $Document }
+        $events = Merge-Dictionary $Document['hooks'] ([ordered]@{})
+        foreach ($eventName in @($events.Keys)) {
+            $groups = [System.Collections.Generic.List[object]]::new()
+            $removedBefore = $false
+            foreach ($group in @($events[$eventName] | Where-Object { $null -ne $_ })) {
+                if (-not (Test-AdapterGroup $group)) {
+                    if ($removedBefore) { $moved.Add($eventName) }
+                    $groups.Add($group)
+                    continue
+                }
+                $others = @(@($group['hooks']) | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName)) })
+                if ($others.Count -eq 0) { $removedBefore = $true; continue }
+                $copy = Merge-Dictionary $group ([ordered]@{})
+                $copy['hooks'] = $others
+                $groups.Add($copy)
+                $moved.Add($eventName)
+            }
+            if ($groups.Count -eq 0) { $events.Remove($eventName) } else { $events[$eventName] = $groups.ToArray() }
+        }
+        if ($events.Count -eq 0) { $Document.Remove('hooks') } else { $Document['hooks'] = $events }
+        return $Document
+    }
+    Clear-RepoJson -Path (Join-Path $ConfigDir $HookFileName) -Label $HookFileName -Incoming ([ordered]@{}) -Prepare $withoutAdapter
+    if ($moved.Count -gt 0) {
+        $ManualSteps.Add("Codex: your own hooks of $(@($moved | Select-Object -Unique) -join ', ') moved in $HookFileName (or lost a handler beside them): start ``codex``, run ``/hooks`` and approve them again")
+    }
+}
+
+# AGENTS.md without the managed block (and the blank line install.ps1 put after a block it placed first); the PC's
+# text stays as it is, its BOM and line ends included. A broken marker pair is left alone.
+function Clear-CodexInstruction {
+    Write-Output "--- $InstructionFileName"
+    $targetPath = Join-Path $ConfigDir $InstructionFileName
+    if (-not (Test-Path -LiteralPath $targetPath)) { return }
+    $original = [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes($targetPath))
+    $bom = if ($original.StartsWith([char]0xFEFF)) { [string][char]0xFEFF } else { '' }
+    $live = $original.Substring($bom.Length)
+    $startCount = ([regex]::Matches($live, [regex]::Escape($InstructionStartPrefix))).Count
+    $endCount = ([regex]::Matches($live, [regex]::Escape($InstructionEndPrefix))).Count
+    if ($startCount -eq 0 -and $endCount -eq 0) { Write-Output "unchanged: $InstructionFileName (no managed block)"; return }
+    $start = $live.IndexOf($InstructionStartPrefix, [StringComparison]::Ordinal)
+    $end = $live.IndexOf($InstructionEndPrefix, [StringComparison]::Ordinal)
+    if ($startCount -ne 1 -or $endCount -ne 1 -or $end -lt $start) {
+        $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: delete the block by hand")
+        return
+    }
+    $lineEnd = $live.IndexOf("`n", $end)
+    $after = if ($lineEnd -lt 0) { $live.Length } else { $lineEnd + 1 }
+    $rest = $live.Substring($after)
+    $before = $live.Substring(0, $start)
+    if ($before -eq '') { $rest = $rest -replace '^\r?\n', '' }
+    Save-ReducedText -Path $targetPath -Text ($bom + $before + $rest) -Label $InstructionFileName
 }
 
 function Merge-ClientConfig {

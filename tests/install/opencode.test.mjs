@@ -435,10 +435,10 @@ test('install opencode: the OpenCode step installs OpenCode Desktop (dry run), k
   assert.match(missing, /--- OpenCode\r?\ndry-run: winget install -e --id Anomaly\.OpenCode\.Desktop/);
   const present = openCodeStepOutput({}, { desktop: true });
   assert.match(present, /present: OpenCode Desktop/);
-  assert.doesNotMatch(present, /winget install/);
+  assert.doesNotMatch(present, /winget install -e --id Anomaly\.OpenCode\.Desktop/);
   const presentOldFolder = openCodeStepOutput({}, { desktop: true, desktopFolder: '@opencodedesktop' });
   assert.match(presentOldFolder, /present: OpenCode Desktop/);
-  assert.doesNotMatch(presentOldFolder, /winget install/);
+  assert.doesNotMatch(presentOldFolder, /winget install -e --id Anomaly\.OpenCode\.Desktop/);
   const oldCli = openCodeStepOutput({ 'opencode.cmd': ['echo 1.19.5'] }, { desktop: true });
   assert.match(oldCli, /present: opencode 1\.19\.5/);
   assert.match(oldCli, /is OpenCode 1\.19\.5, which rejects this repo's OpenCode 2 config: remove it \(npm uninstall -g opencode-ai\)/);

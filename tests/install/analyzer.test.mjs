@@ -9,7 +9,7 @@ import path from 'node:path';
 import { PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, newScratchRoot, pwshAvailable, quotePwsh, removeScratchRoot, runPwsh } from './helpers.mjs';
 
 const CLIENTS = ['claude', 'opencode', 'copilot', 'codex'];
-const INSTALLER_SCRIPTS = ['install.ps1', 'sync.ps1', 'installer/common.ps1',
+const INSTALLER_SCRIPTS = ['install.ps1', 'sync.ps1', 'uninstall.ps1', 'installer/common.ps1', 'installer/apps.ps1', 'installer/remove.ps1',
   ...CLIENTS.flatMap(client => [`clients/${client}/install.ps1`, `clients/${client}/sync.ps1`])];
 const TOOLKIT_SCRIPTS = ['setup.ps1', 'inventory.ps1', 'shared.ps1'];
 

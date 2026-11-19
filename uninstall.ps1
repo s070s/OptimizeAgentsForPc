@@ -1,0 +1,575 @@
+#Requires -Version 7.4
+<#
+.SYNOPSIS
+Removes what install.ps1 set up, for one or more clients (Claude Code, OpenCode 2, GitHub Copilot CLI, OpenAI Codex CLI),
+part by part, without breaking a client or anything else.
+.DESCRIPTION
+Parts, asked one by one in an interactive console (-Parts answers them; non-interactive runs need it):
+  setup    the client's installed tree (only the files its repo-files.json lists, as installed), the repo's part of
+           its native config (the PC's own keys, hooks, servers and text stay), pc-profile.json and the machine rules
+  backups  the *.bak-<timestamp> files earlier installs left in the client's folders
+  temp     the client's temp folder (%TEMP%\<client>: logs, caches, browser profiles)
+  desktop  the client's desktop app;  cli  its command-line program (the program only: sign-in, sessions, history and
+           the client's own settings always stay)
+  toolkit  toolkit tools and Claude Code plugins you pick (-Tools), once for the PC
+A file or config value the PC changed since the install stays and is listed; a prompt (or -RemoveChanged) takes it too.
+Everything removed goes to the Recycle Bin, a rewritten config file's old version too. A client that is running is left
+alone (close it first). A tool something still needs (Git, Node, mise, PowerShell 7, a tool another tool needs) is
+refused, naming who needs it. At the end every client is checked: its config still reads, names no removed file, and
+its command still starts. -DryRun lists what would go and writes nothing.
+.EXAMPLE
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Parts setup,backups,temp -DryRun
+.EXAMPLE
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients all -Parts toolkit -Tools hyperfine,python
+#>
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    # claude, opencode, copilot, codex or all; comma-separated works too. A menu asks when omitted in a console.
+    [string[]]$Clients,
+    # setup, backups, temp, desktop, cli, toolkit, app (desktop and cli) or all; a question per part when omitted.
+    [string[]]$Parts,
+    # With the toolkit part: tool or plugin names, or all; a menu asks when omitted in a console.
+    [string[]]$Tools,
+    # Files and config values changed on this PC since the install go too.
+    [switch]$RemoveChanged,
+    [switch]$DryRun
+)
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$PreviousOutputEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+$RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
+. (Join-Path $RepoDir 'installer\common.ps1')
+. (Join-Path $RepoDir 'installer\apps.ps1')
+. (Join-Path $RepoDir 'installer\remove.ps1')
+if (Test-PackagedProcess) {
+    throw 'Run uninstall.ps1 from a normal terminal, not from inside the Claude desktop app (its MSIX container redirects %LOCALAPPDATA%).'
+}
+
+$KnownClients = @('claude', 'opencode', 'copilot', 'codex')
+$script:PlannedClients = @{}
+$script:TreeDir = ''
+$ClientParts = @('setup', 'backups', 'temp', 'desktop', 'cli')
+$AllParts = $ClientParts + @('toolkit')
+$Timestamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID"
+$script:Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
+$Issues = [System.Collections.Generic.List[string]]::new()
+$PrintedIssueCount = 0
+$ManualSteps = [System.Collections.Generic.List[string]]::new()
+$ChangedItems = [System.Collections.Generic.List[string]]::new()
+$RemoveChangedValues = [bool]$RemoveChanged
+$script:RemovedFiles = [System.Collections.Generic.List[string]]::new()
+$script:TouchedConfigFiles = [System.Collections.Generic.List[string]]::new()
+$SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
+$ClientsFilePath = Get-ClientsFilePath
+$SharedFolder = Split-Path -Parent $ClientsFilePath
+$StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\uninstall-$Timestamp"
+$script:ClientOptions = [ordered]@{ SkipPlugins = $true; SkipApp = $true; SkipCli = $true; Model = ''; AgentModel = @() }
+$script:Selection = [ordered]@{ chosen = @(); optional = @(); toolIds = @(); pluginIds = @(); mcpIds = @() }
+$PcProfile = $null
+$script:RemovalSucceeded = $false
+# The tools every part of this PC's set-up runs on, and why (Get-ToolNeed adds the cases that depend on what stays).
+$UninstallerTool = 'pwsh'
+# The runtime each mise backend installs and runs its tools with (an npm: tool needs node, ...).
+$BackendNeeds = [ordered]@{ 'npm:' = 'node'; 'pipx:' = 'uv'; 'dotnet:' = 'dotnet-sdk'; 'go:' = 'go-sdk'; 'cargo:' = 'rustup' }
+$ProfileMarkers = [ordered]@{ mise = @('mise activate pwsh', 'mise activate bash'); direnv = @('direnv hook pwsh', 'direnv hook bash') }
+
+function Write-NewIssue {
+    for ($index = $script:PrintedIssueCount; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
+    $script:PrintedIssueCount = $Issues.Count
+}
+
+# y or n (empty = n), asked again until it is one of them.
+function Read-YesNo([string]$Question) {
+    for (;;) {
+        $answer = (Read-Host -Prompt "$Question [y/N]").Trim().ToLowerInvariant()
+        if ($answer -in @('', 'n', 'no')) { return $false }
+        if ($answer -in @('y', 'yes')) { return $true }
+    }
+}
+
+# -Parts as part names (app = desktop and cli, all = every part); $null when not given.
+function Resolve-PartName([string[]]$Requested) {
+    if (-not $Requested) { return $null }
+    $names = @($Requested | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+    if ('all' -in $names) { return $AllParts }
+    $expanded = @($names | ForEach-Object { if ($_ -eq 'app') { 'desktop'; 'cli' } else { $_ } })
+    $unknown = @($expanded | Where-Object { $_ -notin $AllParts })
+    if ($unknown.Count -gt 0) { throw "unknown part(s): $($unknown -join ', '); known: $($AllParts -join ', '), app, all" }
+    return @($AllParts | Where-Object { $_ -in $expanded })
+}
+
+# --- what each client has on this PC
+
+# A client's parts that are present here: set-up, backups, temp folder, and each of its programs.
+function Get-ClientInventory([string]$Client) {
+    Select-Client $Client
+    $roots = Get-ClientRoot $ClientManifest $ConfigDir
+    $backups = @(foreach ($root in $roots) { Find-BackupFile $root.dir })
+    $apps = @(Invoke-ClientStep $Client 'Get-ClientApp')
+    $present = [ordered]@{}
+    if (Test-ClientSetup $ClientManifest) { $present['setup'] = "its set-up in $(@($roots | ForEach-Object { $_.dir }) -join ', ')" }
+    if ($backups.Count -gt 0) { $present['backups'] = "$($backups.Count) backup file(s) (*.bak-*) of earlier installs" }
+    $tempDir = Get-ClientTempDir $ClientManifest
+    if (Test-Path -LiteralPath $tempDir) { $present['temp'] = "its temp folder $tempDir (logs, caches, browser profiles)" }
+    foreach ($app in $apps) {
+        $source = Get-AppSource $app
+        if (-not $source) { continue }
+        # a packaged desktop app's own data may go with it (Windows removes it), unless the facts say it stays
+        $dataNote = if ($app['kind'] -eq 'desktop' -and -not ($app.Contains('dataStays') -and $app['dataStays'])) { '; Windows may remove its own data with it, so you may have to sign in again after a reinstall' } else { '' }
+        $present[$app['kind']] = "$($app['name']) (installed by $source$dataNote)"
+    }
+    return [ordered]@{ client = $Client; present = $present; backups = $backups; apps = $apps; chosen = [System.Collections.Generic.List[string]]::new() }
+}
+
+# The parts to remove per client: -Parts where given, else a question per present part.
+function Select-ClientPart($Plans, $RequestedParts) {
+    foreach ($plan in $Plans) {
+        if ($plan.present.Count -eq 0) { Write-Output "$($plan.client): nothing of it on this PC"; continue }
+        foreach ($part in $ClientParts) {
+            if (-not $plan.present.Contains($part)) { continue }
+            $wanted = if ($null -ne $RequestedParts) { $part -in $RequestedParts } else { Read-YesNo "$($plan.client): remove $($plan.present[$part])?" }
+            if ($wanted) { $plan.chosen.Add($part) }
+        }
+    }
+}
+
+# --- toolkit
+
+# The toolkit items of the inventory that are on this PC: tools (winget, mise, PowerShell module) and Claude plugins.
+function Get-ToolkitCandidate {
+    $installed = Get-InstalledPackage
+    $candidates = [System.Collections.Generic.List[object]]::new()
+    foreach ($tool in @($Inventory['tools'] | Where-Object { $_ -and (Test-InstallableItem $_) })) {
+        $key = switch ($tool['kind']) {
+            'winget' { $tool['package'] }
+            'mise' { "mise:$(Get-MiseToolName $tool['package'])" }
+            'psmodule' { "psmodule:$($tool['package'])" }
+            default { '' }
+        }
+        if ($key -and $installed.Contains($key)) { $candidates.Add([ordered]@{ name = $tool['id']; kind = $tool['kind']; package = $tool['package']; item = $tool }) }
+    }
+    foreach ($plugin in @($(if ($Inventory.Contains('plugins')) { $Inventory['plugins'] }) | Where-Object { $_ })) {
+        if ($installed.Contains("plugin:$($plugin['id'])")) { $candidates.Add([ordered]@{ name = Get-PluginName $plugin['id']; kind = 'plugin'; package = $plugin['id']; item = $plugin }) }
+    }
+    return , $candidates
+}
+
+# The clients whose set-up stays after this run, and the client programs that stay.
+function Get-RemainingClient($Plans) {
+    $setups = @($Plans | Where-Object { $_.present.Contains('setup') -and 'setup' -notin $_.chosen } | ForEach-Object { $_.client })
+    $apps = @(foreach ($plan in $Plans) {
+            foreach ($app in $plan.apps) {
+                if ($plan.present.Contains($app['kind']) -and $app['kind'] -notin $plan.chosen) { [ordered]@{ client = $plan.client; app = $app; source = Get-AppSource $app } }
+            }
+        })
+    return [ordered]@{ setups = $setups; apps = $apps }
+}
+
+# Why a picked tool must stay ('' when it may go): what the set-up, the programs and the other tools that stay need.
+function Get-ToolNeed($Candidate, $Remaining, $StayingTools, $GoingTools) {
+    $name = $Candidate['name']
+    $setupText = if ($Remaining.setups.Count -gt 0) { "the set-up of $($Remaining.setups -join ', ')" } else { '' }
+    if ($name -eq $UninstallerTool) { return 'uninstall.ps1 runs on it (remove it afterwards: winget uninstall Microsoft.PowerShell)' }
+    if ($name -eq 'git') {
+        if ($setupText) { return "$setupText (Git Bash runs the guard hooks and the shell rules)" }
+        $claudeApps = @($Remaining.apps | Where-Object { $_.client -eq 'claude' })
+        if ($claudeApps.Count -gt 0) { return 'Claude Code (it needs Git for Windows on Windows)' }
+    }
+    if ($name -eq 'node') {
+        if ($setupText) { return "$setupText (every guard hook runs on Node)" }
+        $npmApps = @($Remaining.apps | Where-Object { $_.source -eq 'npm' } | ForEach-Object { $_.app['name'] })
+        if ($npmApps.Count -gt 0) { return "$($npmApps -join ', ') (installed with npm)" }
+    }
+    if ($name -eq 'uv' -and $setupText) { return "$setupText (uv runs the skills' Python scripts)" }
+    if ($Candidate['kind'] -eq 'plugin' -and -not (Get-Command claude -ErrorAction SilentlyContinue)) { return 'claude is not on PATH, so the plugin cannot be uninstalled' }
+    $dependents = @($StayingTools | Where-Object { $name -in @(Get-ToolDependency $_) } | ForEach-Object { $_['name'] })
+    if ($name -eq 'mise') {
+        # every mise tool that stays, the PC's own ones too, runs through mise
+        $goingMiseTools = @($GoingTools | Where-Object { $_['kind'] -eq 'mise' } | ForEach-Object { "mise:$(Get-MiseToolName $_['package'])" })
+        $installed = Get-InstalledPackage
+        $dependents += @($installed | Where-Object { $_.StartsWith('mise:') -and $_ -notin $goingMiseTools } | ForEach-Object { $_.Substring(5) })
+    }
+    $dependents = @($dependents | Select-Object -Unique)
+    if ($dependents.Count -gt 0) { return "$($dependents -join ', ') (they need it)" }
+    return ''
+}
+
+# What a toolkit item needs: its inventory needs, the runtime its mise backend runs on, and Git for direnv's hook.
+function Get-ToolDependency($Candidate) {
+    $needs = @(Get-ItemDependency $Candidate['item'])
+    foreach ($prefix in @($BackendNeeds.Keys)) {
+        if ($Candidate['kind'] -eq 'mise' -and "$($Candidate['package'])".StartsWith($prefix)) { $needs += $BackendNeeds[$prefix] }
+    }
+    if ($Candidate['name'] -eq 'direnv') { $needs += 'git' }
+    return @($needs | Select-Object -Unique)
+}
+
+# The picked tools split into those that may go and those that stay (with why), repeated until nothing changes: a
+# refused tool stays, so what it needs stays too.
+function Split-PickedTool($Candidates, [string[]]$PickedNames, $Remaining) {
+    $refused = [ordered]@{}
+    for (;;) {
+        $going = @($Candidates | Where-Object { $_['name'] -in $PickedNames -and -not $refused.Contains($_['name']) })
+        $staying = @($Candidates | Where-Object { $_['name'] -notin @($going | ForEach-Object { $_['name'] }) })
+        $newlyRefused = 0
+        foreach ($candidate in $going) {
+            $need = Get-ToolNeed $candidate $Remaining $staying $going
+            if ($need) { $refused[$candidate['name']] = $need; $newlyRefused++ }
+        }
+        if ($newlyRefused -eq 0) { return [ordered]@{ going = $going; refused = $refused } }
+    }
+}
+
+function Read-ToolPick($Candidates) {
+    $lines = for ($index = 0; $index -lt $Candidates.Count; $index++) {
+        $item = $Candidates[$index]['item']
+        $why = if ($item.Contains('why')) { $item['why'] } else { '' }
+        '{0,3}. {1} ({2}): {3}' -f ($index + 1), $Candidates[$index]['name'], $Candidates[$index]['kind'], $why
+    }
+    $prompt = "Toolkit items on this PC:`n$($lines -join "`n")`nNumbers or names to remove, comma-separated, or all (empty = none)"
+    for (;;) {
+        $answer = (Read-Host -Prompt $prompt).Trim()
+        if ($answer -eq '') { return @() }
+        $names = Resolve-ToolName $Candidates @($answer) -Quiet
+        if ($null -ne $names) { return $names }
+        $prompt = "Numbers go from 1 to $($Candidates.Count), names as listed; numbers or names, comma-separated, or all (empty = none)"
+    }
+}
+
+# Tool names or numbers (all = every candidate); throws on an unknown one ($null with -Quiet).
+function Resolve-ToolName($Candidates, [string[]]$Requested, [switch]$Quiet) {
+    $tokens = @($Requested | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ })
+    $known = @($Candidates | ForEach-Object { $_['name'] })
+    if ('all' -in $tokens) { return $known }
+    $names = @($tokens | ForEach-Object {
+            if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $Candidates.Count) { $known[[int]$_ - 1] } else { $_ }
+        })
+    $unknown = @($names | Where-Object { $_ -notin $known })
+    if ($unknown.Count -gt 0) {
+        if ($Quiet) { return $null }
+        throw "not a toolkit item on this PC: $($unknown -join ', '); on this PC: $(Get-ListText $known)"
+    }
+    return @($names | Select-Object -Unique)
+}
+
+# --- removal steps
+
+# Runs one removal command; $RemovalSucceeded says whether it worked (a dry run counts as worked). Functions that
+# print lines return nothing: a returned value would carry the printed lines with it.
+function Invoke-RemovalCommand([string]$Program, [string[]]$Arguments, [string]$Label) {
+    $script:RemovalSucceeded = $false
+    if ($DryRun) { Write-Output "dry-run: $Program $($Arguments -join ' ')"; $script:RemovalSucceeded = $true; return }
+    Assert-NotTestInstall $Label
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & $Program @Arguments 2>&1
+    if ($LASTEXITCODE -eq 0) { Write-Output "done: $Label"; $script:RemovalSucceeded = $true; return }
+    $text = ($output -join ' ')
+    $Issues.Add("$Label failed (exit $LASTEXITCODE): $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+}
+
+# Whether the changed files and values of the set-up just reduced go too: -RemoveChanged, else a question in a
+# console; otherwise they stay and a step says how to remove them.
+function Test-ChangedRemoval([string]$Client, [int]$Count) {
+    if ($Count -eq 0) { return $false }
+    if ($RemoveChangedValues) { return $true }
+    if ($DryRun -or -not (Test-InteractiveConsole)) {
+        $ManualSteps.Add("$Client`: $Count file(s) and config value(s) changed on this PC stayed (listed above as kept); run uninstall.ps1 again with -RemoveChanged to remove them too")
+        return $false
+    }
+    return Read-YesNo "$Client`: remove these $Count changed file(s) and value(s) too?"
+}
+
+# The set-up of the selected client: config first (so nothing names a file that is gone), then the files; the client
+# joins $RemovedSetups when its set-up went.
+function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
+    Write-Output '--- set-up'
+    $script:ClientTree = Get-ClientTree $Client
+    if (-not $ClientTree) {
+        $Issues.Add("$Client`: its set-up stayed: without the repo's rendered copy its config cannot be told apart from yours")
+        return
+    }
+    $ChangedItems.Clear()
+    $issuesBefore = $Issues.Count
+    Invoke-ClientStep $Client 'Clear-ClientConfig'
+    if ($Issues.Count -gt $issuesBefore) {
+        # a config that still names the hooks and files must keep them, or the client breaks
+        $Issues.Add("$Client`: its set-up files stayed, because its config could not be cleaned (see above); fix that file, then run uninstall.ps1 again")
+        return
+    }
+    $roots = Get-ClientRoot $ClientManifest $ConfigDir
+    $states = foreach ($root in $roots) { [ordered]@{ root = $root; files = Get-InstalledRepoFile $root.dir } }
+    $configFiles = @(Invoke-ClientStep $Client 'Get-ClientConfigFile')
+    $repoFiles = @(foreach ($state in $states) { $state.files.same; $state.files.changed })
+    # a file a kept config value names stays with it (a dry run rewrote no config, so it cannot tell)
+    $named = @(if (-not $DryRun) { Get-StillNamedFile $ConfigDir $configFiles $repoFiles })
+    foreach ($state in $states) { Move-PathToBin @($state.files.same | Where-Object { $_ -notin $named }) $state.root.dir 'set-up' }
+    $changedFiles = @(foreach ($state in $states) { foreach ($path in $state.files.changed) { "$($state.root.prefix)$([IO.Path]::GetRelativePath($state.root.dir, $path))" } })
+    foreach ($item in @($changedFiles) + @($ChangedItems)) { Write-Output "kept (changed on this PC): $item" }
+    foreach ($path in @($named | Where-Object { $_ -notin @($states | ForEach-Object { $_.files.changed }) })) { Write-Output "kept (a kept config value names it): $path" }
+    $keptCount = $changedFiles.Count + $ChangedItems.Count + $named.Count
+    if (Test-ChangedRemoval $Client $keptCount) {
+        $script:RemoveChangedValues = $true
+        if ($ChangedItems.Count -gt 0) {
+            $ChangedItems.Clear()
+            Invoke-ClientStep $Client 'Clear-ClientConfig'
+        }
+        $named = @(if (-not $DryRun) { Get-StillNamedFile $ConfigDir $configFiles $repoFiles })
+        foreach ($state in $states) { Move-PathToBin @(@($state.files.same) + @($state.files.changed) | Where-Object { $_ -notin $named }) $state.root.dir 'set-up' }
+        $script:RemoveChangedValues = [bool]$RemoveChanged
+        $keptCount = $ChangedItems.Count + $named.Count
+    }
+    $machineRule = $ClientManifest['install']['machineRule']
+    if ($machineRule) { Clear-GeneratedFile $machineRule }
+    Clear-GeneratedFile 'pc-profile.json'
+    foreach ($state in $states) {
+        # with changed items kept, repo-files.json stays too: a later -RemoveChanged run finds them through it
+        if ($keptCount -eq 0) { Move-PathToBin @(Join-Path $state.root.dir $OwnManifestName) $state.root.dir 'set-up' }
+        Clear-EmptyFolder (@($state.files.same) + @($state.files.changed)) $state.root.dir
+    }
+    if ($keptCount -eq 0) { $RemovedSetups.Add($Client) }
+}
+
+# One client program: winget, npm or its own files; a program found only on PATH is a step for you.
+function Uninstall-ClientApp([string]$Client, $App) {
+    Write-Output "--- $($App['name'])"
+    $source = Get-AppSource $App
+    $removedBefore = $RemovedFiles.Count
+    $script:RemovalSucceeded = $false
+    if ($App['kind'] -eq 'cli') { Invoke-ClientStep $Client 'Clear-ClientAppLink' }
+    switch ($source) {
+        'winget' { Invoke-RemovalCommand 'winget' @('uninstall', '-e', '--id', $App['package'], '--disable-interactivity', '--accept-source-agreements') "winget uninstall $($App['package'])" }
+        'npm' { Invoke-RemovalCommand 'npm' @('uninstall', '-g', $App['npm']) "npm uninstall -g $($App['npm'])" }
+        'native' { Move-PathToBin @(Get-AppNativePath $App) $HOME $App['name'] }
+        'command' {
+            $path = (Get-Command $App['command'] -CommandType Application | Select-Object -First 1).Source
+            $ManualSteps.Add("remove $($App['name']) yourself: it is at $path, installed neither by winget, npm nor its own installer")
+        }
+        default { Write-Output "absent: $($App['name'])" }
+    }
+    $linkGone = $RemovedFiles.Count -gt $removedBefore
+    if ($linkGone -and $source -in @('winget', 'npm') -and -not $RemovalSucceeded) {
+        $Issues.Add("$($App['name'])`: its command link went but the program stayed; run install.ps1 -Clients $Client again to bring the command back")
+    }
+}
+
+# A picked toolkit item; it joins $RemovedTools when it went, and its PC settings go with it.
+function Uninstall-ToolkitItem($Candidate, $RemovedTools) {
+    $package = $Candidate['package']
+    $script:RemovalSucceeded = $false
+    switch ($Candidate['kind']) {
+        'plugin' { Invoke-RemovalCommand 'claude' @('plugin', 'uninstall', $package, '--scope', 'user') "claude plugin uninstall $package" }
+        'mise' { Invoke-RemovalCommand 'mise' @('unuse', '-g', $package) "mise unuse -g $package" }
+        'winget' { Invoke-RemovalCommand 'winget' @('uninstall', '-e', '--id', $package, '--disable-interactivity', '--accept-source-agreements') "winget uninstall $package" }
+        'psmodule' {
+            if ($DryRun) { Write-Output "dry-run: Uninstall-Module $package -AllVersions"; $script:RemovalSucceeded = $true }
+            else {
+                Assert-NotTestInstall "Uninstall-Module $package"
+                try { Uninstall-Module -Name $package -AllVersions -Force -ErrorAction Stop; Write-Output "done: Uninstall-Module $package"; $script:RemovalSucceeded = $true }
+                catch { $Issues.Add("Uninstall-Module $package failed: $($_.Exception.Message)") }
+            }
+        }
+        default { $Issues.Add("$($Candidate['name'])`: no way to uninstall a $($Candidate['kind']) item") }
+    }
+    if (-not $RemovalSucceeded) { return }
+    $RemovedTools.Add($Candidate['name'])
+    Clear-ToolSetting $Candidate['name']
+}
+
+# One picked toolkit item; a failure (a refused test step, a command that throws) is an issue, and the next item runs.
+function Invoke-ToolkitRemoval($Candidate, $RemovedTools) {
+    try { Uninstall-ToolkitItem $Candidate $RemovedTools }
+    catch { $Issues.Add("toolkit: $($Candidate['name']) stayed: $($_.Exception.Message)") }
+}
+
+# What of these client programs runs now: their processes, and for an npm-installed one the node process running it.
+function Get-RunningApp($Apps) {
+    $names = @($Apps | ForEach-Object { @($_['processes']) } | Where-Object { $_ } | Select-Object -Unique)
+    $npmPackages = @($Apps | Where-Object { $_.Contains('npm') -and (Get-AppSource $_) -eq 'npm' } | ForEach-Object { $_['npm'] })
+    return @(@(Get-RunningClientProcess $names) + @(Get-RunningNpmProgram $npmPackages))
+}
+
+# setup.ps1's PC settings for a removed tool: its shell profile lines, and for mise its shims folder on the PATH.
+function Clear-ToolSetting([string]$Name) {
+    if (-not $ProfileMarkers.Contains($Name)) { return }
+    Clear-ProfileLine $PROFILE $ProfileMarkers[$Name][0]
+    Clear-ProfileLine (Join-Path $HOME '.bashrc') $ProfileMarkers[$Name][1]
+    if ($Name -eq 'mise') { Clear-UserPathEntry (Join-Path $env:LOCALAPPDATA 'mise\shims') }
+}
+
+# selection.json without the removed items, so the next install does not bring back an optional one it chose (an
+# essential tool, or one of a chosen group, comes back unless that install runs with -SkipToolkit).
+function Save-SelectionWithout([string[]]$Names) {
+    $document = Read-JsonFile $SelectionPath
+    if ($document -isnot [System.Collections.IDictionary]) { return }
+    foreach ($key in @('chosen', 'optional')) {
+        if ($document.Contains($key)) { $document[$key] = @(@($document[$key]) | Where-Object { $_ -notin $Names }) }
+    }
+    Save-RewrittenFile $SelectionPath (($document | ConvertTo-Json -Depth 5) + "`n")
+}
+
+# clients.json without the clients whose set-up went; with no set-up left, it and selection.json go too.
+function Save-SharedState([string[]]$RemovedSetups, [bool]$AnySetupLeft, [bool]$RemoveBackups) {
+    Write-Output '--- this PC'
+    if (-not $AnySetupLeft) {
+        Move-PathToBin @($ClientsFilePath, $SelectionPath) $SharedFolder 'shared'
+    }
+    elseif ($RemovedSetups.Count -gt 0 -and (Test-Path -LiteralPath $ClientsFilePath)) {
+        $document = Read-JsonFile $ClientsFilePath
+        if ($document -is [System.Collections.IDictionary] -and $document['clients'] -is [System.Collections.IDictionary]) {
+            foreach ($client in $RemovedSetups) { $document['clients'].Remove($client) }
+            Save-RewrittenFile $ClientsFilePath (($document | ConvertTo-Json -Depth 5) + "`n")
+        }
+    }
+    if ($RemoveBackups) { Move-PathToBin @(Find-BackupFile $SharedFolder) $SharedFolder 'backups' }
+    if (-not $DryRun -and (Test-Path -LiteralPath $SharedFolder) -and @(Get-ChildItem -LiteralPath $SharedFolder -Force).Count -eq 0) { Remove-Item -LiteralPath $SharedFolder -Force }
+}
+
+# Every client after the run: its config reads and names no removed file; with its set-up left, Node (and for Claude
+# Code Git Bash) is there; each of its programs that stays still starts.
+function Test-PcHealth($Plans) {
+    Write-Output '--- check'
+    # a dry run rewrote no config, so the configs still name the files it only listed
+    if ($DryRun) { Write-Output 'skipped in a dry run: nothing changed'; return }
+    $before = $Issues.Count
+    foreach ($plan in $Plans) {
+        Select-Client $plan.client
+        $configFiles = @(Invoke-ClientStep $plan.client 'Get-ClientConfigFile')
+        Test-ClientConfigHealth $plan.client $ClientManifest $configFiles
+        if (Test-ClientSetup $ClientManifest) {
+            if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $Issues.Add("$($plan.client)`: its set-up stays but node is not on PATH, so its guard hooks cannot run") }
+            if ($plan.client -eq 'claude' -and -not (Get-GitBashPath)) { $Issues.Add('claude: its set-up stays but Git Bash was not found') }
+        }
+        foreach ($app in $plan.apps) {
+            if ($app['kind'] -ne 'cli' -or -not $app['command'] -or $app['kind'] -in $plan.chosen) { continue }
+            $started = Test-CommandStart $app['command']
+            if ($started -eq $false) { $Issues.Add("$($plan.client)`: ``$($app['command']) --version`` failed after the uninstall") }
+        }
+    }
+    if ($Issues.Count -eq $before) { Write-Output "ok: every client's config reads and names no removed file, and the programs that stay start" }
+}
+
+# --- run
+
+$requestedClients = @(Get-RequestedClient $Clients)
+$requestedParts = Resolve-PartName $Parts
+$AllPartsAsked = 'all' -in @($Parts | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() })
+if ($null -eq $requestedParts -and -not (Test-InteractiveConsole)) { throw "-Parts is required in a non-interactive run: $($AllParts -join ', '), app or all" }
+$writeRoots = @($SelectionPath, $ClientsFilePath)
+$tempDirs = @()
+foreach ($client in $KnownClients) {
+    if (-not (Read-ClientManifest $client)) { continue }
+    Select-Client $client
+    $writeRoots += @(Get-ClientRoot $ClientManifest $ConfigDir | ForEach-Object { $_.dir })
+    $tempDirs += Get-ClientTempDir $ClientManifest
+}
+Assert-ScratchHome -WriteRoots $writeRoots -TempDirs $tempDirs
+Write-Output "uninstall $($requestedClients -join ', ')$(if ($DryRun) { ' (dry run)' })"
+
+try {
+    # Every client is looked at: what stays decides which tools must stay, and the check covers them all.
+    $plans = @(foreach ($client in @(Get-AvailableClient)) { Get-ClientInventory $client })
+    $chosenPlans = @($plans | Where-Object { $_.client -in $requestedClients })
+    Select-ClientPart $chosenPlans $requestedParts
+
+    $toolkitWanted = if ($null -ne $requestedParts) { 'toolkit' -in $requestedParts } else { Read-YesNo 'Remove toolkit tools or Claude Code plugins (you pick them)?' }
+    $toolPlan = [ordered]@{ going = @(); refused = [ordered]@{} }
+    if ($toolkitWanted) {
+        $toolkitDirs = @(foreach ($client in @(Get-AvailableClient)) { Expand-ToolkitTree $client (Join-Path $StagingDir "toolkit-$client") (Get-ConfigDirOverride (Read-ClientManifest $client)) })
+        . (Join-Path $toolkitDirs[0] 'scripts\inventory.ps1')
+        $Inventory = Merge-Inventory @($toolkitDirs | ForEach-Object { Read-JsonFile (Join-Path $_ 'inventory.json') })
+        foreach ($client in @(Get-AvailableClient)) { Select-Client $client; Invoke-ClientStep $client 'Add-ClientInventoryItem' }
+        $candidates = Get-ToolkitCandidate
+        $picked = @()
+        if ($Tools) { $picked = @(Resolve-ToolName $candidates $Tools) }
+        elseif (Test-InteractiveConsole) { $picked = @(Read-ToolPick $candidates) }
+        elseif ($AllPartsAsked) { Write-Output 'toolkit: left out (-Parts all without -Tools in a run that is not interactive: name the tools with -Tools)' }
+        else { throw '-Parts toolkit needs -Tools <names> or -Tools all in a non-interactive run' }
+        $toolPlan = Split-PickedTool $candidates $picked (Get-RemainingClient $plans)
+    }
+
+    Write-Output '--- plan'
+    foreach ($plan in $chosenPlans) {
+        foreach ($part in $plan.chosen) { Write-Output "$($plan.client): $($plan.present[$part])" }
+    }
+    foreach ($tool in $toolPlan.going) { Write-Output "toolkit: $($tool['name']) ($($tool['kind']))" }
+    foreach ($name in @($toolPlan.refused.Keys)) { Write-Output "stays: $name, needed by $($toolPlan.refused[$name])" }
+    $anything = @($chosenPlans | Where-Object { $_.chosen.Count -gt 0 }).Count -gt 0 -or $toolPlan.going.Count -gt 0
+    if (-not $anything) { Write-Output 'nothing to remove' }
+    elseif (-not $DryRun -and $null -eq $requestedParts -and -not (Read-YesNo 'Go ahead (everything removed goes to the Recycle Bin)?')) { Write-Output 'stopped: nothing was removed'; $anything = $false }
+
+    if ($anything) {
+        if (@($chosenPlans | Where-Object { 'setup' -in $_.chosen }).Count -gt 0) { $script:PcProfile = Get-PcProfile }
+        $removedSetups = [System.Collections.Generic.List[string]]::new()
+        foreach ($plan in $chosenPlans) {
+            if ($plan.chosen.Count -eq 0) { continue }
+            Select-Client $plan.client
+            Write-Output "=== $($plan.client)$(if ($DryRun) { ' (dry run)' })"
+            $running = @(Get-RunningApp $plan.apps)
+            if ($running.Count -gt 0) {
+                $Issues.Add("$($plan.client)`: it is running ($($running -join ', ')), so nothing of it was removed: close every window and terminal of it, then run uninstall.ps1 again")
+                $plan.chosen.Clear()
+                Write-NewIssue
+                continue
+            }
+            try {
+                if ('setup' -in $plan.chosen) {
+                    Uninstall-ClientSetup $plan.client $removedSetups
+                    if ($plan.client -notin $removedSetups) { [void]$plan.chosen.Remove('setup') }
+                }
+                if ('backups' -in $plan.chosen) {
+                    Write-Output '--- backups'
+                    foreach ($root in (Get-ClientRoot $ClientManifest $ConfigDir)) { Move-PathToBin @(Find-BackupFile $root.dir) $root.dir 'backups' }
+                }
+                if ('temp' -in $plan.chosen) {
+                    Write-Output '--- temp folder'
+                    Move-PathToBin @(Get-ClientTempDir $ClientManifest) $env:TEMP 'temp folder'
+                }
+            }
+            catch { $Issues.Add("$($plan.client)`: uninstall stopped: $($_.Exception.Message)") }
+            Write-NewIssue
+        }
+        # Plugins go while claude is still there; tools after the programs that may need them.
+        $removedTools = [System.Collections.Generic.List[string]]::new()
+        foreach ($tool in @($toolPlan.going | Where-Object { $_['kind'] -eq 'plugin' })) { Invoke-ToolkitRemoval $tool $removedTools }
+        foreach ($plan in $chosenPlans) {
+            foreach ($app in @($plan.apps | Where-Object { $_['kind'] -in $plan.chosen })) {
+                $running = @(Get-RunningApp @($app))
+                if ($running.Count -gt 0) { $Issues.Add("$($app['name'])`: it started during the uninstall ($($running -join ', ')), so it stayed: close it, then run uninstall.ps1 again"); continue }
+                try { Uninstall-ClientApp $plan.client $app } catch { $Issues.Add("$($app['name'])`: uninstall stopped: $($_.Exception.Message)") }
+            }
+        }
+        $remainingTools = @($toolPlan.going | Where-Object { $_['kind'] -ne 'plugin' })
+        if ($remainingTools.Count -gt 0 -and -not $DryRun) {
+            # what really stays now (a running client, a failed uninstall) decides again which tools may go
+            $script:InstalledPackageCache = $null
+            $actual = @(foreach ($client in @(Get-AvailableClient)) { Get-ClientInventory $client })
+            $recheck = Split-PickedTool (Get-ToolkitCandidate) @($remainingTools | ForEach-Object { $_['name'] }) (Get-RemainingClient $actual)
+            foreach ($name in @($recheck.refused.Keys)) { $Issues.Add("toolkit: $name stayed, needed by $($recheck.refused[$name])") }
+            $remainingTools = @($recheck.going)
+        }
+        # dependents first: mise tools and modules, then winget packages (mise itself among them)
+        $orderedTools = @($remainingTools | Where-Object { $_['kind'] -eq 'mise' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'psmodule' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'winget' })
+        foreach ($tool in $orderedTools) { Invoke-ToolkitRemoval $tool $removedTools }
+        Write-NewIssue
+        $anySetupLeft = @($plans | Where-Object { $_.present.Contains('setup') -and $_.client -notin $removedSetups }).Count -gt 0
+        $backupsChosen = @($chosenPlans | Where-Object { 'backups' -in $_.chosen }).Count -gt 0
+        if ($removedSetups.Count -gt 0 -or $backupsChosen) { Save-SharedState @($removedSetups) $anySetupLeft $backupsChosen }
+        if ($anySetupLeft -and $removedTools.Count -gt 0) { Save-SelectionWithout @($removedTools) }
+        Test-PcHealth $plans
+    }
+}
+finally {
+    if (Test-Path -LiteralPath $StagingDir) { Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue }
+    $stagingParent = Split-Path -Parent $StagingDir
+    if ((Test-Path -LiteralPath $stagingParent) -and -not (Get-ChildItem -LiteralPath $stagingParent -Force)) { Remove-Item -LiteralPath $stagingParent -Force -ErrorAction SilentlyContinue }
+    [Console]::OutputEncoding = $PreviousOutputEncoding
+}
+
+Write-NewIssue
+Write-Output '--- steps only you can do'
+foreach ($step in $ManualSteps) { Write-Output "- $step" }
+Write-Output '- restart each client whose set-up or tools changed, so it loads what is left; anything removed is in the Recycle Bin'
+if ($Issues.Count -gt 0) { exit 1 }

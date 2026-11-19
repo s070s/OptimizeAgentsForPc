@@ -270,7 +270,7 @@ test('install codex links codex.exe to the build-named program of winget\'s pack
   assert.equal(dry.status, 0, dry.output);
   assert.match(dry.output, /^dry-run: hard link .*\\codex\.exe to codex-x86_64-pc-windows-msvc\.exe\r?$/m);
   assert.match(dry.output, /^present: Codex CLI \(.*\\codex-x86_64-pc-windows-msvc\.exe\)\r?$/m);
-  assert.doesNotMatch(dry.output, /winget install/);
+  assert.doesNotMatch(dry.output, /winget install -e --id OpenAI\.Codex\r?$/m, 'the CLI is present; the Codex app line is the desktop step');
   assert.equal(fs.existsSync(link), false, 'a dry run makes no link');
 
   // a hard link: one file under two names

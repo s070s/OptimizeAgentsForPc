@@ -65,6 +65,76 @@ function Install-ClientApp {
     if (-not $ClientOptions.SkipApp) { Install-OpenCodeApp }
 }
 
+$CliPackageId = 'Anomaly.OpenCode'
+
+# OpenCode Desktop and the OpenCode 2 CLI; both read this config dir (docs/CLIENT-FACTS.md). opencode-ai on npm is the
+# OpenCode 1 CLI.
+function Get-ClientApp {
+    return @(
+        [ordered]@{ kind = 'desktop'; name = 'OpenCode Desktop'; package = $DesktopPackageId; command = ''; processes = @('OpenCode', 'opencode-cli') }
+        [ordered]@{ kind = 'cli'; name = 'OpenCode CLI'; package = $CliPackageId; command = 'opencode'; npm = 'opencode-ai'; processes = @('opencode') }
+    )
+}
+
+function Get-ClientConfigFile {
+    return @('opencode.json', 'env.json')
+}
+
+# uninstall.ps1: opencode.json and env.json without the repo's part, and the rule record.
+function Clear-ClientConfig {
+    Clear-OpenCodeConfig
+    $envPath = Join-Path $ClientTree 'env.json'
+    if (Test-Path -LiteralPath $envPath) {
+        Write-Output '--- env.json'
+        Clear-RepoJson -Path (Join-Path $ConfigDir 'env.json') -Label 'env.json' -Incoming (ConvertFrom-PortableNode (Read-JsonFile $envPath))
+    }
+    Clear-GeneratedFile $RuleRecordName
+}
+
+# The repo's permission rules (the record of the last install and the repo's current ones) go; a PC rule with a
+# stricter effect for the same thing is the PC's and stays. The repo's MCP servers and agents go whole (with the PC's
+# tokens and model for them: the agent files go too), unless the PC changed their repo keys. The Git Bash shell the
+# install set goes while it still names this PC's Git Bash. The rest as Select-NonRepoValue says.
+function Clear-OpenCodeConfig {
+    Write-Output '--- opencode.json'
+    $incomingPath = Join-Path $ClientTree 'opencode.json'
+    if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: opencode.json'; return }
+    $incoming = Merge-Dictionary (ConvertFrom-PortableNode (Read-JsonFile $incomingPath)) ([ordered]@{})
+    $repoRules = @(@($(if ($incoming.Contains('permissions')) { $incoming['permissions'] })) + @(Read-RuleRecord) | Where-Object { $null -ne $_ })
+    $repoRuleKeys = @($repoRules | ForEach-Object { Get-RuleKey $_ })
+    $repoServers = if ($incoming['mcp'] -is [System.Collections.IDictionary] -and $incoming['mcp']['servers'] -is [System.Collections.IDictionary]) { $incoming['mcp']['servers'] } else { [ordered]@{} }
+    $repoAgents = if ($incoming['agents'] -is [System.Collections.IDictionary]) { $incoming['agents'] } else { [ordered]@{} }
+    $gitBash = Get-GitBashPath
+    $incoming.Remove('permissions')
+    $incoming.Remove('agents')
+    if ($incoming['mcp'] -is [System.Collections.IDictionary]) {
+        $incoming['mcp'] = Merge-Dictionary $incoming['mcp'] ([ordered]@{})
+        $incoming['mcp'].Remove('servers')
+    }
+    $withoutRepoEntries = {
+        param($Document)
+        if ($Document['permissions'] -is [System.Collections.IList]) {
+            $kept = @($Document['permissions'] | Where-Object { (Get-RuleKey $_) -notin $repoRuleKeys })
+            if ($kept.Count -eq 0) { $Document.Remove('permissions') } else { $Document['permissions'] = $kept }
+        }
+        if ($Document['mcp'] -is [System.Collections.IDictionary] -and $Document['mcp']['servers'] -is [System.Collections.IDictionary]) {
+            $mcp = Merge-Dictionary $Document['mcp'] ([ordered]@{})
+            $servers = Merge-Dictionary $mcp['servers'] ([ordered]@{})
+            [void](Clear-RepoEntry $servers $repoServers 'opencode.json: mcp.servers' @('environment', 'headers', 'disabled'))
+            if ($servers.Count -eq 0) { $mcp.Remove('servers') } else { $mcp['servers'] = $servers }
+            if ($mcp.Count -eq 0) { $Document.Remove('mcp') } else { $Document['mcp'] = $mcp }
+        }
+        if ($Document['agents'] -is [System.Collections.IDictionary]) {
+            $agents = Merge-Dictionary $Document['agents'] ([ordered]@{})
+            [void](Clear-RepoEntry $agents $repoAgents 'opencode.json: agents' @('model'))
+            if ($agents.Count -eq 0) { $Document.Remove('agents') } else { $Document['agents'] = $agents }
+        }
+        if ($gitBash -and $Document.Contains('shell') -and "$($Document['shell'])" -eq $gitBash) { $Document.Remove('shell') }
+        return $Document
+    }
+    Clear-RepoJson -Path (Join-Path $ConfigDir 'opencode.json') -Label 'opencode.json' -Incoming $incoming -Prepare $withoutRepoEntries
+}
+
 function Merge-ClientConfig {
     Install-OpenCodeConfig
     Install-EnvConfig
@@ -124,8 +194,8 @@ function Get-OpenCodeVersion([string]$Program) {
     return ($text -replace '^opencode\s+', '' -replace '^v', '')
 }
 
-# OpenCode Desktop (OpenCode 2, with its own CLI), from winget: this repo's config uses the 2.x schema. An OpenCode 1
-# CLI from npm (opencode-ai) rejects it; it is reported, never removed (that is the user's call).
+# OpenCode Desktop (OpenCode 2, with its own CLI) and the 2.x CLI, from winget: this repo's config uses the 2.x schema.
+# An OpenCode 1 CLI from npm (opencode-ai) rejects it; it is reported, never removed here (uninstall.ps1 can).
 function Install-OpenCodeApp {
     Write-Output '--- OpenCode'
     $desktopCli = Get-DesktopCliPath
@@ -148,6 +218,8 @@ function Install-OpenCodeApp {
             $Issues.Add("OpenCode Desktop install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
         }
     }
+    # the 2.x CLI for terminals (`opencode`), unless one is on PATH already (an OpenCode 1 one is reported below)
+    if (-not $ClientOptions.SkipCli) { Install-AppPackage @(Get-ClientApp | Where-Object { $_['kind'] -eq 'cli' })[0] }
     $onPath = Get-Command opencode -ErrorAction SilentlyContinue
     if (-not $onPath) { return }
     $version = Get-OpenCodeVersion $onPath.Source

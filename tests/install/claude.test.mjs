@@ -270,7 +270,7 @@ test('install claude leaves the other clients\' existing folders as they were', 
 // no plugins, so the step would install the essential ones).
 test('with AGENTS_INSTALL_TEST=1 a real plugin step is refused', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'guard-plugins');
-  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipToolkit'], { keepSteps: true });
+  const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials', '-SkipToolkit', '-SkipApp'], { keepSteps: true });
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /AGENTS_INSTALL_TEST=1: the plugin step installs programs on this PC/);
   assert.doesNotMatch(result.output, /done: install /);

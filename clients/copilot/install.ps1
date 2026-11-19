@@ -17,8 +17,89 @@ $DisabledServersKey = 'disabledMcpServers'
 # disabledMcpServers (a later run leaves the PC's own enable or disable choice alone).
 $NewlyDisabledServers = [System.Collections.Generic.List[string]]::new()
 
+# The MCP servers uninstall.ps1 took out of mcp-config.json (they leave disabledMcpServers too).
+$RemovedServers = [System.Collections.Generic.List[string]]::new()
+
+# The GitHub Copilot app (built on the CLI, docs/CLIENT-FACTS.md) first, then the CLI (-SkipApp: neither; -SkipCli: no
+# CLI).
 function Install-ClientApp {
-    if (-not $ClientOptions.SkipApp) { Install-CopilotApp }
+    if ($ClientOptions.SkipApp) { return }
+    $desktop = @(Get-ClientApp | Where-Object { $_['kind'] -eq 'desktop' })[0]
+    Write-Output "--- $($desktop['name'])"
+    Install-AppPackage $desktop
+    if (-not $ClientOptions.SkipCli) { Install-CopilotApp }
+}
+
+function Get-ClientApp {
+    return @(
+        [ordered]@{ kind = 'desktop'; name = 'GitHub Copilot app'; package = 'GitHub.CopilotApp'; command = ''; processes = @('GitHub Copilot', 'GitHubCopilot') }
+        [ordered]@{ kind = 'cli'; name = 'GitHub Copilot CLI'; package = $CopilotPackageId; command = 'copilot'; npm = '@github/copilot'; processes = @('copilot') }
+    )
+}
+
+# The native config files, and every hook file Copilot reads (hooks/*.json).
+function Get-ClientConfigFile {
+    $hookFolder = Join-Path $ConfigDir 'hooks'
+    $hookFiles = if (Test-Path -LiteralPath $hookFolder) { @(Get-ChildItem -LiteralPath $hookFolder -Filter '*.json' -File | ForEach-Object { "hooks\$($_.Name)" }) } else { @() }
+    return @(@('settings.json', 'mcp-config.json') + $hookFiles)
+}
+
+# uninstall.ps1: mcp-config.json and settings.json without the repo's part, and the repo's hook file.
+function Clear-ClientConfig {
+    $RemovedServers.Clear()
+    Clear-CopilotMcpConfig
+    Clear-CopilotSetting
+    Clear-GeneratedFile $HookFileRelativePath
+}
+
+# The repo's servers go whole (with the PC's tokens for them) unless the PC changed their repo keys.
+function Clear-CopilotMcpConfig {
+    Write-Output '--- mcp-config.json'
+    $incoming = Read-TreeJson 'mcp-config.json'
+    if ($null -eq $incoming) { Write-Output 'absent in repo: mcp-config.json'; return }
+    $incoming = Merge-Dictionary $incoming ([ordered]@{})
+    $repoServers = if ($incoming['mcpServers'] -is [System.Collections.IDictionary]) { $incoming['mcpServers'] } else { [ordered]@{} }
+    $incoming.Remove('mcpServers')
+    $withoutRepoServers = {
+        param($Document)
+        if ($Document['mcpServers'] -isnot [System.Collections.IDictionary]) { return $Document }
+        $servers = Merge-Dictionary $Document['mcpServers'] ([ordered]@{})
+        foreach ($name in (Clear-RepoEntry $servers $repoServers 'mcp-config.json: mcpServers' @('headers', 'env'))) { $RemovedServers.Add($name) }
+        if ($servers.Count -eq 0) { $Document.Remove('mcpServers') } else { $Document['mcpServers'] = $servers }
+        return $Document
+    }
+    Clear-RepoJson -Path (Join-Path $ConfigDir 'mcp-config.json') -Label 'mcp-config.json' -Incoming $incoming -Prepare $withoutRepoServers
+}
+
+# The repo's agents go whole (with the PC's model for them: the agent files go too); a removed server leaves
+# disabledMcpServers; the rest as Select-NonRepoValue says (the union lists lose the repo's items).
+function Clear-CopilotSetting {
+    Write-Output '--- settings.json'
+    $incoming = Read-TreeJson 'settings.json'
+    if ($null -eq $incoming) { Write-Output 'absent in repo: settings.json'; return }
+    $incoming = Merge-Dictionary $incoming ([ordered]@{})
+    $repoAgents = [ordered]@{}
+    if ($incoming['subagents'] -is [System.Collections.IDictionary]) {
+        $incoming['subagents'] = Merge-Dictionary $incoming['subagents'] ([ordered]@{})
+        if ($incoming['subagents']['agents'] -is [System.Collections.IDictionary]) { $repoAgents = $incoming['subagents']['agents'] }
+        $incoming['subagents'].Remove('agents')
+    }
+    $withoutRepoEntries = {
+        param($Document)
+        if ($Document['subagents'] -is [System.Collections.IDictionary] -and $Document['subagents']['agents'] -is [System.Collections.IDictionary]) {
+            $subagents = Merge-Dictionary $Document['subagents'] ([ordered]@{})
+            $agents = Merge-Dictionary $subagents['agents'] ([ordered]@{})
+            [void](Clear-RepoEntry $agents $repoAgents 'settings.json: subagents.agents' @('model'))
+            if ($agents.Count -eq 0) { $subagents.Remove('agents') } else { $subagents['agents'] = $agents }
+            if ($subagents.Count -eq 0) { $Document.Remove('subagents') } else { $Document['subagents'] = $subagents }
+        }
+        if ($Document[$DisabledServersKey] -is [System.Collections.IList]) {
+            $kept = @($Document[$DisabledServersKey] | Where-Object { $_ -notin $RemovedServers })
+            if ($kept.Count -eq 0) { $Document.Remove($DisabledServersKey) } else { $Document[$DisabledServersKey] = $kept }
+        }
+        return $Document
+    }
+    Clear-RepoJson -Path (Join-Path $ConfigDir 'settings.json') -Label 'settings.json' -Incoming $incoming -MapPaths @('subagents') -Prepare $withoutRepoEntries
 }
 
 function Merge-ClientConfig {

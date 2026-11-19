@@ -150,6 +150,8 @@ function Write-Change([string]$State, [string]$Label) {
         'created' { 'would create' }
         'replaced' { 'would replace (live file differs)' }
         'merged' { 'would merge (live file differs)' }
+        'removed' { 'would remove' }
+        'reduced' { 'would take the repo''s part out of' }
         default { "would be $State" }
     }
     Write-Output "$dryRunText`: $Label"
@@ -293,6 +295,74 @@ function Invoke-ClientStep([string]$Client, [string]$Step) {
     if (-not (Test-Path -LiteralPath $clientScript)) { return }
     . $clientScript
     if (Get-Command -Name $Step -CommandType Function -ErrorAction SilentlyContinue) { & $Step }
+}
+
+# --- client choice (install.ps1, uninstall.ps1: they set $KnownClients, $PlannedClients, $TreeDir, $StagingDir)
+
+function Get-AvailableClient {
+    return @($KnownClients | Where-Object { Read-ClientManifest $_ })
+}
+
+function Read-ClientChoice([string[]]$Available) {
+    $prompt = "Clients: $($Available -join ', '); names or numbers (1-$($Available.Count)), comma-separated, or all"
+    for (;;) {
+        $answer = (Read-Host -Prompt $prompt).Trim()
+        if ($answer) {
+            $names = @($answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object {
+                    if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $Available.Count) { $Available[[int]$_ - 1] } else { $_ }
+                })
+            try { return @(Resolve-ClientName $names) } catch { $prompt = "$($_.Exception.Message); names or numbers, comma-separated, or all" }
+        }
+    }
+}
+
+# The requested clients in a fixed order; a client without an installer yet is refused with its task.
+function Resolve-ClientName([string[]]$Requested) {
+    $available = Get-AvailableClient
+    $names = @($Requested | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+    if ('all' -in $names) { return $available }
+    $unknown = @($names | Where-Object { $_ -notin $KnownClients })
+    if ($unknown.Count -gt 0) { throw "unknown client(s): $($unknown -join ', '); known: $($KnownClients -join ', '), all" }
+    $missing = @($names | Where-Object { $_ -notin $available })
+    if ($missing.Count -gt 0) {
+        throw "no installer yet for: $(($missing | ForEach-Object { "$_ (planned in $($PlannedClients[$_]))" }) -join ', '); available: $($available -join ', ')"
+    }
+    return @($KnownClients | Where-Object { $_ -in $names })
+}
+
+function Get-RequestedClient([string[]]$Requested) {
+    if ($Requested) { return @(Resolve-ClientName $Requested) }
+    if (-not (Test-InteractiveConsole)) { throw "-Clients is required in a non-interactive run: $((Get-AvailableClient) -join ', ') or all" }
+    return @(Read-ClientChoice (Get-AvailableClient))
+}
+
+# Sets the script-scope state the common functions and client steps read for one client.
+function Select-Client([string]$Client) {
+    $script:ClientId = $Client
+    $script:ClientManifest = Read-ClientManifest $Client
+    $script:ConfigDir = Get-ClientConfigDir $ClientManifest
+    $script:ClientFiles = if ($TreeDir) { Get-FullPath $TreeDir } else { Join-Path $RepoDir "clients\$Client\files" }
+    $script:ClientTree = $null
+}
+
+# The client's full tree: the given -TreeDir, else a render into the staging folder; $null when it cannot be built.
+function Get-ClientTree([string]$Client) {
+    if ($TreeDir) { return Get-FullPath $TreeDir }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        $Issues.Add("$Client`: node is not on PATH, so the tree could not be rendered; run the toolkit step (or install Node) and run install.ps1 again")
+        return $null
+    }
+    $outputDir = Join-Path $StagingDir "tree-$Client"
+    $PSNativeCommandUseErrorActionPreference = $false
+    # A config dir set by its variable is named in the rendered text instead of the default one.
+    $configDirOverride = Get-ConfigDirOverride $ClientManifest
+    $renderArgs = @($Client, $outputDir) + $(if ($configDirOverride) { @('--config-dir', $configDirOverride) } else { @() })
+    $output = & node (Join-Path $RepoDir 'tools\render.mjs') @renderArgs 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $Issues.Add("$Client`: render failed: $(($output | ForEach-Object { "$_" }) -join ' ')")
+        return $null
+    }
+    return $outputDir
 }
 
 # --- toolkit render (PowerShell, no Node needed: the toolkit step installs Node)

@@ -4,7 +4,8 @@
 Installs this repo's agent set-up for one or more clients (Claude Code, OpenCode 2, GitHub Copilot CLI, OpenAI Codex CLI).
 .DESCRIPTION
 Order: toolkit selection (PC-level) -> toolkit (setup.ps1, once for the PC) -> for each client: render its tree from
-core/ and clients/<client>/files (node tools/render.mjs), copy it into the client's own config dir, merge the
+core/ and clients/<client>/files (node tools/render.mjs), its programs (the desktop app, then the CLI, from winget,
+unless present), copy the tree into the client's own config dir, merge the
 client's native config, write the per-PC files (pc-profile.json, rules/machine.md) into that dir, print the steps only
 a person can do.
 Safe to re-run: identical files are skipped, a file that would change is backed up next to itself as
@@ -30,10 +31,12 @@ param(
     [switch]$DryRun,
     # Claude Code: no `claude plugin` calls.
     [switch]$SkipPlugins,
-    # OpenCode, Copilot and Codex: no check or install of OpenCode Desktop, the Copilot CLI or the Codex CLI
-    # (-SkipCli and -SkipOpenCode are the old bootstrap names).
-    [Alias('SkipOpenCode', 'SkipCli')]
+    # No check or install of the client programs: the desktop apps (Claude, Codex app, GitHub Copilot app, OpenCode
+    # Desktop) and the CLIs (-SkipOpenCode is the old bootstrap name).
+    [Alias('SkipOpenCode')]
     [switch]$SkipApp,
+    # The desktop apps only, no CLI (Claude Code, Codex CLI, Copilot CLI, OpenCode CLI).
+    [switch]$SkipCli,
     # OpenCode: the model (provider/model-id, optionally #variant) and per-agent models (searcher=provider/model,...).
     [string]$Model,
     [string[]]$AgentModel,
@@ -50,12 +53,13 @@ $PreviousOutputEncoding = [Console]::OutputEncoding
 
 $RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
 . (Join-Path $RepoDir 'installer\common.ps1')
+. (Join-Path $RepoDir 'installer\apps.ps1')
 if (Test-PackagedProcess) {
     throw 'Run install.ps1 from a normal terminal, not from inside the Claude desktop app (its MSIX container redirects %LOCALAPPDATA%).'
 }
 
-$KnownClients = @('claude', 'opencode', 'copilot', 'codex')
-$PlannedClients = @{}
+$script:KnownClients = @('claude', 'opencode', 'copilot', 'codex')
+$script:PlannedClients = @{}
 # Milliseconds and the process id: two runs in the same second must not share a backup name.
 $Timestamp = "$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')-$PID"
 $Counts = [ordered]@{ created = 0; replaced = 0; unchanged = 0 }
@@ -67,73 +71,7 @@ $ClientsFilePath = Get-ClientsFilePath
 # %TEMP% may be an 8.3 short path (C:\Users\LONGSE~1\...): the staging path is spelled in full.
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\install-$Timestamp"
 # What the client steps read besides the shared state.
-$script:ClientOptions = [ordered]@{ SkipPlugins = [bool]$SkipPlugins; SkipApp = [bool]$SkipApp; Model = $Model; AgentModel = @($AgentModel) }
-
-function Get-AvailableClient {
-    return @($KnownClients | Where-Object { Read-ClientManifest $_ })
-}
-
-function Read-ClientChoice([string[]]$Available) {
-    $prompt = "Clients: $($Available -join ', '); names or numbers (1-$($Available.Count)), comma-separated, or all"
-    for (;;) {
-        $answer = (Read-Host -Prompt $prompt).Trim()
-        if ($answer) {
-            $names = @($answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object {
-                    if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $Available.Count) { $Available[[int]$_ - 1] } else { $_ }
-                })
-            try { return @(Resolve-ClientName $names) } catch { $prompt = "$($_.Exception.Message); names or numbers, comma-separated, or all" }
-        }
-    }
-}
-
-# The requested clients in a fixed order; a client without an installer yet is refused with its task.
-function Resolve-ClientName([string[]]$Requested) {
-    $available = Get-AvailableClient
-    $names = @($Requested | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
-    if ('all' -in $names) { return $available }
-    $unknown = @($names | Where-Object { $_ -notin $KnownClients })
-    if ($unknown.Count -gt 0) { throw "unknown client(s): $($unknown -join ', '); known: $($KnownClients -join ', '), all" }
-    $missing = @($names | Where-Object { $_ -notin $available })
-    if ($missing.Count -gt 0) {
-        throw "no installer yet for: $(($missing | ForEach-Object { "$_ (planned in $($PlannedClients[$_]))" }) -join ', '); available: $($available -join ', ')"
-    }
-    return @($KnownClients | Where-Object { $_ -in $names })
-}
-
-function Get-RequestedClient([string[]]$Requested) {
-    if ($Requested) { return @(Resolve-ClientName $Requested) }
-    if (-not (Test-InteractiveConsole)) { throw "-Clients is required in a non-interactive run: $((Get-AvailableClient) -join ', ') or all" }
-    return @(Read-ClientChoice (Get-AvailableClient))
-}
-
-# Sets the script-scope state the common functions and client steps read for one client.
-function Select-Client([string]$Client) {
-    $script:ClientId = $Client
-    $script:ClientManifest = Read-ClientManifest $Client
-    $script:ConfigDir = Get-ClientConfigDir $ClientManifest
-    $script:ClientFiles = if ($TreeDir) { Get-FullPath $TreeDir } else { Join-Path $RepoDir "clients\$Client\files" }
-    $script:ClientTree = $null
-}
-
-# The client's full tree: the given -TreeDir, else a render into the staging folder; $null when it cannot be built.
-function Get-ClientTree([string]$Client) {
-    if ($TreeDir) { return Get-FullPath $TreeDir }
-    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-        $Issues.Add("$Client`: node is not on PATH, so the tree could not be rendered; run the toolkit step (or install Node) and run install.ps1 again")
-        return $null
-    }
-    $outputDir = Join-Path $StagingDir "tree-$Client"
-    $PSNativeCommandUseErrorActionPreference = $false
-    # A config dir set by its variable is named in the rendered text instead of the default one.
-    $configDirOverride = Get-ConfigDirOverride $ClientManifest
-    $renderArgs = @($Client, $outputDir) + $(if ($configDirOverride) { @('--config-dir', $configDirOverride) } else { @() })
-    $output = & node (Join-Path $RepoDir 'tools\render.mjs') @renderArgs 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        $Issues.Add("$Client`: render failed: $(($output | ForEach-Object { "$_" }) -join ' ')")
-        return $null
-    }
-    return $outputDir
-}
+$script:ClientOptions = [ordered]@{ SkipPlugins = [bool]$SkipPlugins; SkipApp = [bool]$SkipApp; SkipCli = [bool]$SkipCli; Model = $Model; AgentModel = @($AgentModel) }
 
 # Names of tools, plugins and MCP servers this selection installs (essentials plus the chosen ones).
 function Get-SelectedId($Items, [string[]]$ChosenOptional) {

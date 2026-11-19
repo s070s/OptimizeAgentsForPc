@@ -41,6 +41,55 @@ function Merge-ClientConfig {
     Install-Setting
 }
 
+# The Claude desktop app and the Claude Code CLI; both read this config dir (docs/CLIENT-FACTS.md). nativeFiles: what
+# Claude Code's own installer puts down (its uninstall removes them; ~/.claude and ~/.claude.json stay).
+function Get-ClientApp {
+    return @(
+        [ordered]@{ kind = 'desktop'; name = 'Claude desktop app'; package = 'Anthropic.Claude'; command = ''; processes = @('claude'); dataStays = $true }
+        [ordered]@{ kind = 'cli'; name = 'Claude Code CLI'; package = 'Anthropic.ClaudeCode'; command = 'claude'; npm = '@anthropic-ai/claude-code'
+            nativeFiles = @('~/.local/bin/claude.exe', '~/.local/share/claude'); processes = @('claude')
+        }
+    )
+}
+
+# The desktop app, then the CLI (-SkipApp: neither; -SkipCli: no CLI).
+function Install-ClientApp {
+    if ($ClientOptions.SkipApp) { return }
+    Write-Output '--- Claude programs'
+    foreach ($app in @(Get-ClientApp)) {
+        if ($app['kind'] -eq 'cli' -and $ClientOptions.SkipCli) { continue }
+        Install-AppPackage $app
+    }
+}
+
+function Get-ClientConfigFile {
+    return @('settings.json')
+}
+
+# uninstall.ps1: settings.json without the repo's part: its hook handlers (known by their path), and the env values,
+# permission rules and settings it wrote while they still hold the repo's values. The PC's own keys and hooks stay;
+# enabledPlugins and the marketplaces belong to the plugins (the toolkit part uninstalls those with `claude plugin`).
+function Clear-ClientConfig {
+    Write-Output '--- settings.json'
+    $incomingPath = Join-Path $ClientTree 'settings.json'
+    if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
+    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
+    foreach ($key in @('enabledPlugins', 'extraKnownMarketplaces', 'hooks')) { $incoming.Remove($key) }
+    Add-PcSetting $incoming
+    $withoutOwnHooks = {
+        param($Document)
+        if ($Document['hooks'] -isnot [System.Collections.IDictionary]) { return $Document }
+        $hooks = Merge-Dictionary $Document['hooks'] ([ordered]@{})
+        foreach ($eventName in @($hooks.Keys)) {
+            $kept = Select-ForeignHookEntry $hooks[$eventName]
+            if ($kept.Count -eq 0) { $hooks.Remove($eventName) } else { $hooks[$eventName] = $kept.ToArray() }
+        }
+        if ($hooks.Count -eq 0) { $Document.Remove('hooks') } else { $Document['hooks'] = $hooks }
+        return $Document
+    }
+    Clear-RepoJson -Path (Join-Path $ConfigDir 'settings.json') -Label 'settings.json' -Incoming $incoming -MapPaths @('env', 'permissions', 'modelSettings') -Prepare $withoutOwnHooks
+}
+
 function Complete-ClientInstall {
     if (-not $ClientOptions.SkipPlugins) { Install-Plugin }
     $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload')
