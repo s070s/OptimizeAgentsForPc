@@ -23,6 +23,29 @@ describeEachClient(ALL_CLIENTS, target => {
   let testDir;
   let scriptTemp;
 
+  // The gate's own Playwright lookup decides which tests can run: one real run of the script on a blank page, at
+  // registration, because skip values must be known then. A Playwright-stage error means no usable Chromium on this PC.
+  function findMissingBrowserReason() {
+    const probeDir = fs.mkdtempSync(path.join(SCRATCH_BASE, 'probe-gate-'));
+    try {
+      const run = spawnSync(process.execPath, [SCRIPT, '--url', 'about:blank', '--ready', 'true', '--run', '[]'], {
+        encoding: 'utf8',
+        timeout: RUN_TIMEOUT_MS,
+        env: { ...process.env, TEMP: probeDir, TMP: probeDir },
+      });
+      const lastLine = run.stdout.trim().split(/\r?\n/).filter(Boolean).pop();
+      const result = lastLine ? JSON.parse(lastLine) : {};
+      return result.stage === 'playwright' ? `no usable Playwright Chromium on this PC: ${result.error}` : null;
+    } finally {
+      fs.rmSync(probeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
+  }
+
+  const missingBrowserReason = findMissingBrowserReason();
+  // the tests that need a real headless browser skip with the reason when the gate finds none
+  const browserTest = missingBrowserReason ? (name, body) => test(name, { skip: missingBrowserReason }, body) : test;
+  const fullBrowserTest = fullTest === test ? browserTest : fullTest;
+
   before(() => {
     testDir = path.join(SCRATCH_BASE, `test-gate-${crypto.randomBytes(6).toString('hex')}`);
     scriptTemp = path.join(testDir, 'tmp');
@@ -68,7 +91,7 @@ describeEachClient(ALL_CLIENTS, target => {
   };
 </script>`;
 
-  test('all pass: one JSON summary, exit 0, a dialog on the page is accepted', () => {
+  browserTest('all pass: one JSON summary, exit 0, a dialog on the page is accepted', () => {
     const url = writePage('pass.html', PASSING_PAGE);
     const { status, json } = gate(['--url', url, '--ready', 'window.READY === true', '--run', 'window.runTests()']);
     assert.equal(status, 0, JSON.stringify(json));
@@ -79,7 +102,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(json.pageErrorCount, 0);
   });
 
-  fullTest('a failing test: exit 1 with the failing name and detail', () => {
+  fullBrowserTest('a failing test: exit 1 with the failing name and detail', () => {
     const url = writePage('fail.html', `<script>
     window.runTests = () => [{ name: 'good', pass: true }, { name: 'bad one', pass: false, detail: 'expected 3 got 4' }];
   </script>`);
@@ -91,7 +114,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures, [{ name: 'bad one', detail: 'expected 3 got 4' }]);
   });
 
-  fullTest('a truthy pass that is not true (a string, a number) counts as a failure', () => {
+  fullBrowserTest('a truthy pass that is not true (a string, a number) counts as a failure', () => {
     const url = writePage('truthy.html', `<script>
     window.runTests = () => [{ name: 'real', pass: true }, { name: 'string', pass: 'no' }, { name: 'number', pass: 1 }];
   </script>`);
@@ -101,7 +124,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures.map(failure => failure.name), ['string', 'number']);
   });
 
-  fullTest('a page whose CSP forbids eval still runs the --ready and --run strings', () => {
+  fullBrowserTest('a page whose CSP forbids eval still runs the --ready and --run strings', () => {
     const url = writePage('csp.html', `<!doctype html>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
     <script>
@@ -115,7 +138,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(json.pass, 1);
   });
 
-  fullTest('--summary turns a custom result shape into the summary; --viewport sets the window size', () => {
+  fullBrowserTest('--summary turns a custom result shape into the summary; --viewport sets the window size', () => {
     const url = writePage('custom.html', '<p>x</p>');
     const run = '({ checks: 4, broken: [{ name: "w", why: innerWidth + "x" + innerHeight }] })';
     const summary = 'r => ({ total: r.checks, pass: r.checks - r.broken.length, failures: r.broken.map(b => ({ name: b.name, detail: b.why })) })';
@@ -126,7 +149,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(json.failures, [{ name: 'w', detail: '800x600' }]);
   });
 
-  fullTest('ready timeout: exit 1, the failed stage is named, no hang past the timeout', () => {
+  fullBrowserTest('ready timeout: exit 1, the failed stage is named, no hang past the timeout', () => {
     const url = writePage('never-ready.html', '<p>never ready</p>');
     const started = Date.now();
     const { status, json } = gate(['--url', url, '--ready', 'window.NEVER === true', '--run', '[]', '--timeout', '3']);
@@ -137,7 +160,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(Date.now() - started < 60000);
   });
 
-  fullTest('a page that throws: the run error and the page error are reported, exit 1', () => {
+  fullBrowserTest('a page that throws: the run error and the page error are reported, exit 1', () => {
     const url = writePage('throws.html', '<script>throw new Error("page blew up");</script>');
     const { status, json } = gate(['--url', url, '--ready', 'true', '--run', '(() => { throw new Error("run blew up"); })()']);
     assert.equal(status, FAILED_EXIT_CODE);
@@ -149,7 +172,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(json.pageErrorCount >= 1);
   });
 
-  fullTest('results that are not an array and no --summary: exit 1 with a clear error', () => {
+  fullBrowserTest('results that are not an array and no --summary: exit 1 with a clear error', () => {
     const url = writePage('shape.html', '<p>x</p>');
     const { status, json } = gate(['--url', url, '--ready', 'true', '--run', '({ nope: 1 })']);
     assert.equal(status, FAILED_EXIT_CODE);
@@ -181,7 +204,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(json.error, /no matching Chromium/);
   });
 
-  test('TEMP that already ends in browser-profiles is used as it is, not nested again', () => {
+  browserTest('TEMP that already ends in browser-profiles is used as it is, not nested again', () => {
     const profiles = path.join(testDir, 'own', 'browser-profiles');
     fs.mkdirSync(profiles, { recursive: true });
     const url = writePage('already.html', '<p>x</p>');
@@ -192,7 +215,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(fs.readdirSync(profiles).filter(name => name.startsWith('playwright')), [], 'no profile folder left');
   });
 
-  test('no browser process and no profile folder is left after all runs above (also after the timeout and throw runs)', () => {
+  browserTest('no browser process and no profile folder is left after all runs above (also after the timeout and throw runs)', () => {
     assert.equal(browserProcessesLeft(), 0);
     const profiles = path.join(scriptTemp, target.tempName, 'browser-profiles');
     const leftovers = fs.existsSync(profiles) ? fs.readdirSync(profiles) : [];

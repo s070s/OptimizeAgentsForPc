@@ -156,7 +156,7 @@ Automated checks run on every test run, against scratch homes and scratch render
 
 ## Running the tests
 
-Needs Node 24 or later, PowerShell 7.4 or later and Git for Windows; a few tests skip with a reason when Python, Playwright or PSScriptAnalyzer is missing. From the repo root:
+Needs Node 24 or later, PowerShell 7.4 or later and Git for Windows; a few tests skip with a reason when Python, Playwright (or a Chromium that matches it) or PSScriptAnalyzer is missing. From the repo root:
 
 ```powershell
 node --test "tests/**/*.test.mjs"
