@@ -463,6 +463,13 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(ownWip.stderr, /wip memory exists/);
     fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\noriginSessionId: someone-else\n');
     assert.equal(stopIn().status, 2, 'a wip without frontmatter names no session: it counts');
+    // LF, a byte-order mark, a quoted top-level value; an id with characters beyond letters, digits and dashes
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '﻿---\nname: wip\noriginSessionId: "someone-else"\n---\n- next\n');
+    assert.equal(stopIn().status, 0, 'another session\'s wip with a byte-order mark and a quoted id');
+    const dotted = runStop({ cwd: other, session_id: 'wip.moved:2', transcript_path: file });
+    assert.equal(dotted.status, 0, dotted.stderr);
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), "---\noriginSessionId: 'wip.moved:2'\n---\n");
+    assert.equal(runStop({ cwd: other, session_id: 'wip.moved:2', transcript_path: file }).status, 2, 'the session\'s own wip, id with . and :');
   });
 
   test('session start and stop in repo/sub: an edit elsewhere in the repo -> 2', () => {

@@ -226,16 +226,25 @@ describeEachClient(ALL_CLIENTS, target => {
     const gitLauncher = { p: 'C:\\Program Files\\Git\\bin\\bash.exe' };
     const gitShell = { p: 'C:\\Program Files\\Git\\bin\\..\\usr\\bin\\bash.exe' };
     const loop = 'bash -c "source snapshot.sh && eval \'until grep -q done tests1.txt 2>/dev/null; do sleep 5; done; tail -n 25 tests1.txt\'"';
-    const powershellLoop = 'pwsh -NoProfile -Command "while (-not (Test-Path done.txt)) { Start-Sleep -Seconds 5 }"';
+    const powershellLoop = 'pwsh -NoProfile -NonInteractive -Command "while (-not (Test-Path done.txt)) { Start-Sleep -Seconds 5 }"';
+    const pwshPath = { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' };
     writeState([
+      // other agent forms: Git's sh, Windows PowerShell, a PowerShell do { } until ( ) loop
+      processInfo(512, MISSING_PARENT, 'sh.exe', age, { p: 'C:\\Program Files\\Git\\usr\\bin\\sh.exe', c: 'sh -c "while ! test -f done.txt; do sleep 2; done"' }),
+      processInfo(513, MISSING_PARENT, 'powershell.exe', age, { p: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        c: 'powershell.exe -NonInteractive -Command "do { Start-Sleep 5 } until (Test-Path done.txt)"' }),
+      // the user's own: WSL's bash, a detached PowerShell loop (reported only), a search for the words
+      processInfo(514, MISSING_PARENT, 'bash.exe', age, { p: 'C:\\Windows\\System32\\bash.exe', c: 'bash -c "while true; do sync; sleep 600; done"' }),
+      processInfo(515, MISSING_PARENT, 'pwsh.exe', age, { ...pwshPath, c: 'pwsh -WindowStyle Hidden -Command "while ($true) { Sync; Start-Sleep 300 }"' }),
+      processInfo(516, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "rg -n \'while.*sleep\' src"' }),
       processInfo(300, 1, 'claude.exe', 90 * MINUTE_MS),
       // the agent client exited: its Bash tool's launcher, the shell under it and that shell's sleep (seen 2026-11-18)
       processInfo(500, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: loop }),
       processInfo(501, 500, 'bash.exe', age, { ...gitShell, c: loop }),
       gitTool(502, 'sleep.exe', 1000, { pp: 501, c: 'sleep 5' }),
-      processInfo(503, MISSING_PARENT, 'pwsh.exe', age, { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', c: powershellLoop }),
+      processInfo(503, MISSING_PARENT, 'pwsh.exe', age, { ...pwshPath, c: powershellLoop }),
       // the client is alive: its calls are its own
-      processInfo(504, 300, 'pwsh.exe', age, { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', c: powershellLoop }),
+      processInfo(504, 300, 'pwsh.exe', age, { ...pwshPath, c: powershellLoop }),
       processInfo(505, 300, 'bash.exe', age, { ...gitLauncher, c: loop }),
       // an orphaned launcher that runs no wait loop
       processInfo(506, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "npm test"' }),
@@ -257,10 +266,26 @@ describeEachClient(ALL_CLIENTS, target => {
       [64, 509, MSYS_INIT, DEAD_LEADER],
       [65, 510, MSYS_INIT, 65, '0000000000000001'],
       [66, 511, MSYS_INIT, 66],
+      [67, 512, DEAD_LEADER, DEAD_LEADER],
     ]);
     const result = runHook(SWEEP, ['--orphans']);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(stoppedIds(result.stdout), [500, 501, 502, 503, 508]);
+    assert.deepEqual(stoppedIds(result.stdout), [500, 501, 502, 503, 508, 512, 513]);
+    const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8'));
+    assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [515]);
+  });
+
+  test('sweep: with Git Bash\'s table unreadable, a stopped wait-loop launcher leaves the Git Bash programs below it', () => {
+    resetReports();
+    const loop = 'bash -c "until grep -q done tests1.txt; do sleep 5; done"';
+    writeState([
+      processInfo(530, MISSING_PARENT, 'bash.exe', 30 * MINUTE_MS, { p: 'C:\\Program Files\\Git\\bin\\bash.exe', c: loop }),
+      processInfo(531, 530, 'bash.exe', 30 * MINUTE_MS, { p: 'C:\\Program Files\\Git\\bin\\..\\usr\\bin\\bash.exe', c: loop }),
+    ]);
+    fs.rmSync(msysFile, { force: true });
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(stoppedIds(result.stdout), [530]);
   });
 
   test('sweep: stops busy Git tools a killed shell left behind, reports other busy orphans once, and the next prompt shows them once', () => {

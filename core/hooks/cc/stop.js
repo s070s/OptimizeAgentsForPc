@@ -90,8 +90,8 @@ function isOtherSessionsWip(wipFile, sessionId) {
   } catch {
     return false;
   }
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
-  const origin = frontmatter && /^\s*originSessionId:\s*["']?([\w-]+)/m.exec(frontmatter[1]);
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head.replace(/^﻿/, ''));
+  const origin = frontmatter && /^\s*originSessionId:\s*["']?([^\s"'#]+)/m.exec(frontmatter[1]);
   return Boolean(origin) && origin[1] !== sessionId;
 }
 
