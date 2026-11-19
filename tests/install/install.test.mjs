@@ -298,6 +298,23 @@ test('Test-PackagedProcess is false in a normal terminal',{ skip: noPwsh }, () =
   assert.match(result.output, /packaged=False/);
 });
 
+test('Test-VirtualizedPackageName passes the Microsoft Store PowerShell and no package, refuses other packages', { skip: noPwsh }, () => {
+  const names = {
+    'Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe': 'False',
+    'Microsoft.PowerShellPreview_7.8.0.0_x64__8wekyb3d8bbwe': 'False',
+    '': 'False',
+    'Claude_1.2.3.0_x64__pzs8sxrjxfjjc': 'True',
+    'Microsoft.PowerShell_7.7.0.0_x64__otherpublisher': 'True',
+    'Microsoft.PowerShell.Other_1.0.0.0_x64__8wekyb3d8bbwe': 'True',
+    'Microsoft.PowerShellX_1.0.0.0_x64__8wekyb3d8bbwe': 'True',
+    'Microsoft.PowerShell_7.7.0.0_neutral_split.scale-100_8wekyb3d8bbwe': 'False',
+    '<error 87>': 'True',
+  };
+  const result = runCommon(newHome(scratchRoot, 'virtualized-name'), Object.keys(names).map((name, index) => `Write-Output "name${index}=$(Test-VirtualizedPackageName ${quotePwsh(name)})"`));
+  assert.equal(result.status, 0, result.output);
+  Object.values(names).forEach((expected, index) => assert.match(result.output, new RegExp(`^name${index}=${expected}\\s*$`, 'm')));
+});
+
 test('install stops before writing anything when it runs inside a packaged app', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'packaged');
   const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials'], { extraEnv: { AGENTS_INSTALL_TEST_PACKAGED: '1' } });

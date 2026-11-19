@@ -60,13 +60,36 @@ $AppModelErrorNoPackage = 15700
 # Tests: with AGENTS_INSTALL_TEST=1 this variable set to 1 makes Test-PackagedProcess answer $true.
 $PackagedTestVariable = 'AGENTS_INSTALL_TEST_PACKAGED'
 
+# kernel32 answer when the name buffer is too small; the length then holds the size needed.
+$AppModelErrorInsufficientBuffer = 122
+# The Microsoft Store PowerShell (and its preview) has package identity, but its manifest turns off file system and
+# registry write virtualization (desktop6:FileSystemWriteVirtualization disabled), so its writes reach the real folders.
+$UnvirtualizedPackagePattern = '^Microsoft\.PowerShell(Preview)?_[^_]+_[^_]+_[^_]*_8wekyb3d8bbwe$'
+
+# This process's package full name; empty without package identity, '<error N>' when Windows gives no name.
+function Get-CurrentPackageName {
+    $length = [uint32]0
+    $result = [OptimizeAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $null)
+    if ($result -eq $AppModelErrorNoPackage) { return '' }
+    if ($result -ne $AppModelErrorInsufficientBuffer) { return "<error $result>" }
+    $name = [Text.StringBuilder]::new([int]$length)
+    $result = [OptimizeAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $name)
+    if ($result -ne 0) { return "<error $result>" }
+    return $name.ToString()
+}
+
+# True for a package whose writes Windows redirects into the package's private copy: every package except the
+# Microsoft Store PowerShell.
+function Test-VirtualizedPackageName([string]$PackageName) {
+    if (-not $PackageName) { return $false }
+    return $PackageName -notmatch $UnvirtualizedPackagePattern
+}
+
 # True inside an MSIX/packaged app (the Claude desktop app): Windows redirects its %LOCALAPPDATA% writes into the
 # package's private copy, so an install from there would not reach the real folders.
 function Test-PackagedProcess {
     if ($env:AGENTS_INSTALL_TEST -eq '1' -and [Environment]::GetEnvironmentVariable($PackagedTestVariable) -eq '1') { return $true }
-    $length = [uint32]0
-    $name = [Text.StringBuilder]::new()
-    return [OptimizeAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $name) -ne $AppModelErrorNoPackage
+    return Test-VirtualizedPackageName (Get-CurrentPackageName)
 }
 
 # The path with 8.3 short names (C:\Users\LONGSE~1) spelled out; the path itself when it does not exist.

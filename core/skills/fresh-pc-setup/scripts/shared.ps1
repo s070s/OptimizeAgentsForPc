@@ -23,6 +23,7 @@ function Add-RegistryPathToSession {
 # True inside an MSIX/packaged app (the Claude desktop app): Windows redirects its %LOCALAPPDATA% writes into the
 # package's private copy. Same check as Test-PackagedProcess in installer/common.ps1 (install.ps1 needs it before this
 # file is rendered, so the two stay separate); same test switch (AGENTS_INSTALL_TEST=1 plus AGENTS_INSTALL_TEST_PACKAGED=1).
+# The Microsoft Store PowerShell has package identity but no write virtualization (its manifest turns it off), so it passes.
 function Test-PackagedSetupProcess {
     if ($env:AGENTS_INSTALL_TEST -eq '1' -and [Environment]::GetEnvironmentVariable('AGENTS_INSTALL_TEST_PACKAGED') -eq '1') { return $true }
     if (-not ('OptimizeAgents.PackageProbe' -as [type])) {
@@ -32,8 +33,14 @@ public static extern int GetCurrentPackageFullName(ref uint length, System.Text.
 '@
     }
     $appModelErrorNoPackage = 15700
+    $appModelErrorInsufficientBuffer = 122
     $length = [uint32]0
-    return [OptimizeAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, [Text.StringBuilder]::new()) -ne $appModelErrorNoPackage
+    $result = [OptimizeAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, $null)
+    if ($result -eq $appModelErrorNoPackage) { return $false }
+    if ($result -ne $appModelErrorInsufficientBuffer) { return $true }
+    $name = [Text.StringBuilder]::new([int]$length)
+    if ([OptimizeAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, $name) -ne 0) { return $true }
+    return $name.ToString() -notmatch '^Microsoft\.PowerShell(Preview)?_[^_]+_[^_]+_[^_]*_8wekyb3d8bbwe$'
 }
 
 # Appends one line to a text file. A file whose last line has no line break gets one first, so the new line is not
