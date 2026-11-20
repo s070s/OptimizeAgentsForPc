@@ -1,6 +1,7 @@
 // Checks scripts/browser-gate.mjs against local file:// pages in a scratch folder. The script
 // runs with TEMP/TMP pointed at that folder, so its browser profiles land there and a leftover browser process or
-// profile folder can be found afterwards. Needs an installed Playwright (see the script header); no network.
+// profile folder can be found afterwards. The tests that need a browser skip with the gate's own reason when it finds no
+// Playwright with a matching Chromium (see the script header); no network.
 // It runs against the scratch render of every client (tests/support/rendered-clients.mjs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +11,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient, fullRunTest } from '../support/rendered-clients.mjs';
+
+// The gate's Playwright lookup is the same code in every render, so the first render's probe answers for all of them:
+// '' when a browser is usable, else the skip reason.
+let missingBrowserReasonOfPc;
 
 describeEachClient(ALL_CLIENTS, target => {
   const SCRIPT = path.join(target.treeDir, 'scripts', 'browser-gate.mjs');
@@ -33,15 +38,24 @@ describeEachClient(ALL_CLIENTS, target => {
         timeout: RUN_TIMEOUT_MS,
         env: { ...process.env, TEMP: probeDir, TMP: probeDir },
       });
+      // a killed probe (Windows ends only the gate's node) may leave its browser running in probeDir
+      if (run.error || run.signal) {
+        throw new Error(`browser-gate probe did not finish (${run.error ? run.error.message : run.signal}); a browser may be left under ${probeDir}`);
+      }
       const lastLine = run.stdout.trim().split(/\r?\n/).filter(Boolean).pop();
       const result = lastLine ? JSON.parse(lastLine) : {};
-      return result.stage === 'playwright' ? `no usable Playwright Chromium on this PC: ${result.error}` : null;
+      return result.stage === 'playwright' ? `no usable Playwright Chromium on this PC: ${result.error}` : '';
     } finally {
-      fs.rmSync(probeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+      try {
+        fs.rmSync(probeDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+      } catch {
+        // a browser left by a killed probe holds the folder; the error above names it
+      }
     }
   }
 
-  const missingBrowserReason = findMissingBrowserReason();
+  missingBrowserReasonOfPc ??= findMissingBrowserReason();
+  const missingBrowserReason = missingBrowserReasonOfPc;
   // the tests that need a real headless browser skip with the reason when the gate finds none
   const browserTest = missingBrowserReason ? (name, body) => test(name, { skip: missingBrowserReason }, body) : test;
   const fullBrowserTest = fullTest === test ? browserTest : fullTest;
