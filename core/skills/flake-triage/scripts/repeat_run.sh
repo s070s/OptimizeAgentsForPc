@@ -3,7 +3,9 @@
 # Runs cmd N times sequentially (the "alone" proof), judging each run with gate-and-ci-verdict's verdict.sh
 # when VERDICT_SH points at it (else exit code + VERDICT_ERROR_RE). With -P K, K extra copies of the same
 # command run concurrently as background load during every measured run (the "under load" proof).
-# Each noise copy has the same timeout (VERDICT_TIMEOUT, default 300 s) and is stopped with all its child processes.
+# Each noise copy is stopped with all its child processes when its measured run ends (VERDICT_TIMEOUT, default 300 s,
+# plus a 10 s kill grace at most). Its own timeout is only a backstop for a hard-killed script, set past that end, so
+# the tree kill stops it and not its timeout: on Windows a timeout can miss a native grandchild such as node.
 # Prints one line per run and a tally "PASS x/N"; exits 0 only when all N passed.
 set -uo pipefail
 n=${1:?N}; shift; noise=0
@@ -11,17 +13,26 @@ n=${1:?N}; shift; noise=0
 [ "${1:-}" = -- ] && shift
 [ $# -gt 0 ] || { echo "usage: repeat_run.sh N [-P K] -- cmd..." >&2; exit 2; }
 t=${VERDICT_TIMEOUT:-300}; err=${VERDICT_ERROR_RE:-}
+noise_backstop=$((t + 40))
 pass=0
 
-# Stops a process and everything it started. On Windows (Git Bash/MSYS) a plain kill misses native children such as
-# node or npx, so the whole Windows process tree goes (taskkill /T); elsewhere the children are stopped first.
+# The direct children of a process. Git Bash has no pgrep; its ps lists PID and PPID first, native programs (node)
+# started from its shells included.
+child_pids() {
+  if command -v pgrep > /dev/null; then pgrep -P "$1"; return; fi
+  ps | awk -v parent="$1" 'NR > 1 && $2 == parent { print $1 }'
+}
+
+# Stops a process and everything it started, children first. On Windows (Git Bash/MSYS) a plain kill misses native
+# programs such as node or npx, so each process's Windows tree goes too (taskkill /T). That tree alone is not enough:
+# Windows does not see a native grandchild under timeout and bash -c as part of it, so the walk follows the shell's own
+# parent links.
 kill_tree() {
   local pid=$1 child winpid
+  for child in $(child_pids "$pid" 2> /dev/null); do kill_tree "$child"; done
   if [ -r "/proc/$pid/winpid" ]; then
     winpid=$(cat "/proc/$pid/winpid")
     MSYS_NO_PATHCONV=1 taskkill /T /F /PID "$winpid" > /dev/null 2>&1
-  else
-    for child in $(pgrep -P "$pid" 2> /dev/null); do kill_tree "$child"; done
   fi
   kill "$pid" 2> /dev/null
 }
@@ -33,7 +44,7 @@ trap 'stop_noise; exit 130' INT TERM
 
 for i in $(seq 1 "$n"); do
   pids=()
-  for _ in $(seq 1 "$noise"); do ( timeout --kill-after=10 "$t" "$@" < /dev/null > /dev/null 2>&1 ) & pids+=($!); done
+  for _ in $(seq 1 "$noise"); do ( timeout --kill-after=10 "$noise_backstop" "$@" < /dev/null > /dev/null 2>&1 ) & pids+=($!); done
   log=$(mktemp "${TMPDIR:-/tmp}/repeat.$i.XXXX.log")
   if [ -n "${VERDICT_SH:-}" ]; then
     line=$(bash "$VERDICT_SH" -t "$t" ${err:+-e "$err"} -l "$log" -- "$@"); rc=$?
