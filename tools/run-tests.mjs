@@ -6,6 +6,7 @@
 // `node --test --test-concurrency=<n> <args>`, exiting with its code. AGENTS_TEST_CONCURRENCY (a positive integer)
 // sets the number instead.
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -43,7 +44,18 @@ function main(args) {
   process.stderr.write(`run-tests: ${concurrency} files at once (${cores} cores, ${(freeBytes / BYTES_PER_GB).toFixed(1)} GB free)\n`);
   const testArgs = args.length > 0 ? args : [DEFAULT_TEST_GLOB];
   const result = spawnSync(process.execPath, ['--test', `--test-concurrency=${concurrency}`, ...testArgs], { stdio: 'inherit' });
+  if (result.error) process.stderr.write(`run-tests: ${result.error.message}\n`);
   return result.status ?? 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+// Importing the file (for pickConcurrency, in tests) must not run the suite; a junction or symlink to the repo still runs it.
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(fileURLToPath(import.meta.url)).toLowerCase() === fs.realpathSync(process.argv[1]).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) process.exitCode = main(process.argv.slice(2));
