@@ -291,10 +291,10 @@ describeEachClient(ALL_CLIENTS, target => {
       env: { ...process.env, TMPDIR: folder, VERDICT_TIMEOUT: String(NOISE_TIMEOUT_SECONDS) },
     });
     const recorded = fs.readdirSync(pidFolder).map(Number);
-    assert.ok(recorded.length >= 1, `the sleeper recorded no pid within ${NOISE_TIMEOUT_SECONDS} s: ${result.stdout}${result.stderr}`);
     const survivors = recorded.filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
     survivors.forEach((pid) => { try { process.kill(pid); } catch { /* already gone */ } }); // clean up what the test started
-    assert.ok(recorded.length >= 1, `the commands ran: ${result.stdout}${result.stderr}`);
+    // -P 1: the measured run and one noise copy; the noise copy is the one this test is about
+    assert.equal(recorded.length, 2, `the measured run and the noise copy did not both record a pid within ${NOISE_TIMEOUT_SECONDS} s: ${result.stdout}${result.stderr}`);
     assert.deepEqual(survivors, [], 'no sleeper survived');
     assert.ok(Date.now() - started < 45000, 'the run ended without waiting for the 60 s sleepers');
   });

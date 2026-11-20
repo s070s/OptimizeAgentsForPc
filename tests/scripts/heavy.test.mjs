@@ -376,14 +376,15 @@ describeEachClient(ALL_CLIENTS, target => {
   fullTest('heavy: a waiting job puts back its own lock when another job removed it', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const busy = writeProcessList('busy-for-own-lock', otherClientJob(HOUR_MS, true));
-    const environment = testEnvironment({ HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '300', HEAVY_MAX_WAIT_MS: '6000' });
+    const environment = testEnvironment({ HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '300', HEAVY_MAX_WAIT_MS: '20000' });
     const waiting = spawn(process.execPath, [HEAVY, '--', 'echo never'], { env: environment, stdio: 'ignore' });
     const done = new Promise(resolve => waiting.on('close', resolve));
     try {
       const ownLockPath = path.join(lockDir(), `${waiting.pid}.lock`);
-      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 4000), 'the waiting job should write its lock');
+      // 15 s each: a cold node start on a slow, loaded PC can take several seconds; the 20 s wait leaves room for both
+      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 15000), 'the waiting job should write its lock');
       fs.rmSync(ownLockPath, { force: true });
-      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 4000), 'the waiting job should put its lock back');
+      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 15000), 'the waiting job should put its lock back');
       assert.equal(JSON.parse(fs.readFileSync(ownLockPath, 'utf8')).ownerPid, waiting.pid);
     } finally {
       assert.equal(await done, NO_SLOT_EXIT_CODE);

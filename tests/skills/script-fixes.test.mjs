@@ -20,7 +20,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const PAR_RUN = path.join(SKILLS_DIR, 'worktree-item-pipeline', 'scripts', 'par_run.sh');
   const LEFTOVERS = path.join(SKILLS_DIR, 'session-closeout', 'scripts', 'leftovers.mjs');
   const RUN_TIMEOUT_MS = 60000;
-  const LOCK_WAIT_TIMEOUT_MS = 4000;
+  const POLL_MS = 100;
   const STALE_LOCK_AGE_SECONDS = 200;
   // The run's own limit: a slow Git Bash start (several seconds under AV and load) must still fit inside it. The stale
   // lock age below stays far past this limit plus par_run.sh's 70 s margin.
@@ -265,13 +265,23 @@ syncBuiltinESMExports();
     makeFeatureBranch(repo, 'feat/lock');
     const lock = path.join(repo, '.git', 'merge_item.lock');
     fs.mkdirSync(lock);
-    const environment = { ...gitEnvironment, MAIN: forwardSlashes(repo), TMPDIR: forwardSlashes(testDir) };
+    // A shell function loaded through BASH_ENV marks the script's first try at the lock, so the check below runs once
+    // the script is in its wait loop, however slowly Git Bash starts (a fixed sleep could check before it got there).
+    const waitMark = path.join(testDir, 'mi-lock-tried');
+    const shimFile = path.join(testDir, 'mi-lock-shim.sh');
+    fs.writeFileSync(shimFile, 'mkdir() {\n  case "$1" in *merge_item.lock) : > "$WAIT_MARK";; esac\n  command mkdir "$@"\n}\n');
+    const environment = { ...gitEnvironment, MAIN: forwardSlashes(repo), TMPDIR: forwardSlashes(testDir),
+      BASH_ENV: forwardSlashes(shimFile), WAIT_MARK: forwardSlashes(waitMark) };
     const child = spawn(bash, [forwardSlashes(MERGE_ITEM), 'feat/lock'], { env: environment });
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { output += chunk; });
     const exited = new Promise(resolve => child.on('close', resolve));
-    await new Promise(resolve => setTimeout(resolve, LOCK_WAIT_TIMEOUT_MS));
+    const waitUntil = Date.now() + RUN_TIMEOUT_MS;
+    while (!fs.existsSync(waitMark) && child.exitCode === null && Date.now() < waitUntil) {
+      await new Promise(resolve => setTimeout(resolve, POLL_MS));
+    }
+    assert.ok(fs.existsSync(waitMark), `it never tried the lock: ${output}`);
     assert.equal(child.exitCode, null, `it did not wait for the lock: ${output}`);
     assert.notEqual(git(repo, 'rev-parse', 'main'), git(repo, 'rev-parse', 'feat/lock'));
     fs.rmdirSync(lock); // the same, still waiting run now takes the lock, merges and releases it
