@@ -24,7 +24,7 @@ describeEachClient(ALL_CLIENTS, target => {
       const tool = path.join(folder, 'echo-args.cmd');
       fs.writeFileSync(tool, `@"${process.execPath}" -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n`);
       // PATH is always set, so an unescaped %PATH% would be replaced by its value
-      const args = ['plain', 'a%PATH%b', '100%', 'with space', '%%', 'x&y'];
+      const args = ['plain', 'a%PATH%b', '100%', 'with space', '%%', 'x&y', 'tr ail\\', 'next arg'];
       const result = lib.run(tool, args);
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), args);
@@ -90,45 +90,6 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(outcome.current, /^\S+ probe: fresh\n$/);
   });
 
-  // Windows ends only cmd.exe at a timeout, so run() ends the tree with taskkill /T while cmd.exe still lives. A process
-  // that started before run() is not part of the tree and must stay.
-  test('run() ends the .cmd tool\'s tree at its timeout and spares a process started before it', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
-    const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
-    const isAlive = pid => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-spare-'));
-    const startedPids = [];
-    try {
-      const earlier = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
-      startedPids.push(earlier.pid);
-      await pause(500);
-      const pidFile = path.join(folder, 'grandchild.pid');
-      const sleeper = path.join(folder, 'sleeper.js');
-      fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
-      const tool = path.join(folder, 'sleep.cmd');
-      fs.writeFileSync(tool, `@"${process.execPath}" "${sleeper}"\r\n`);
-      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000 })));`);
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(JSON.parse(result.stdout).status, -1);
-      const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
-      startedPids.push(grandchildPid);
-      for (let attempt = 0; attempt < 20 && isAlive(grandchildPid); attempt++) await pause(250);
-      assert.equal(isAlive(grandchildPid), false, `the tool's child ${grandchildPid} survived the timeout`);
-      assert.equal(isAlive(earlier.pid), true, `the process ${earlier.pid} started before run() was ended`);
-    } finally {
-      for (const pid of startedPids) {
-        if (isAlive(pid)) process.kill(pid);
-      }
-      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
-    }
-  });
-
   test('run() passes a .cmd tool\'s exit code, stdout and stderr through', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
     const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-exit-'));
     try {
@@ -143,32 +104,57 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test('run() ends the whole process tree of a .cmd tool at its timeout',{ skip: process.platform !== 'win32' && 'cmd only' }, () => {
+  // Windows ends only cmd.exe at a timeout, so run() ends the tree with taskkill /T while cmd.exe still lives. A process
+  // that started before run() is not part of the tree and must stay. With slowStartMs, a NODE_OPTIONS preload keeps the
+  // supervisor (the only node whose first argument is a number) busy that long before it starts its timer; the .cmd clears
+  // NODE_OPTIONS so its own node child starts at once.
+  async function checkTreeEndedAtTimeout(slowStartMs) {
+    const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+    const isAlive = pid => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-tree-'));
+    const startedPids = [];
     try {
+      const earlier = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+      startedPids.push(earlier.pid);
+      await pause(500);
       const pidFile = path.join(folder, 'grandchild.pid');
       const sleeper = path.join(folder, 'sleeper.js');
       fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
+      const delay = path.join(folder, 'delay.js');
+      fs.writeFileSync(delay, "if (/^[0-9]+$/.test(process.argv[1] || '')) { const end = Date.now() + Number(process.env.SLOW_START_MS); while (Date.now() < end); }\n");
       const tool = path.join(folder, 'sleep.cmd');
-      fs.writeFileSync(tool, `@"${process.execPath}" "${sleeper}"\r\n`);
-      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000 })));`);
+      fs.writeFileSync(tool, `@set NODE_OPTIONS=\r\n@"${process.execPath}" "${sleeper}"\r\n`);
+      const env = { ...process.env, SLOW_START_MS: String(slowStartMs), NODE_OPTIONS: `--require "${delay.split(path.sep).join('/')}"` };
+      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000, env: ${JSON.stringify(env)} })));`);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(JSON.parse(result.stdout).status, -1);
+      assert.ok(fs.existsSync(pidFile), 'the tool never started its child before the timeout');
       const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
-      let alive = true;
-      for (let attempt = 0; attempt < 20 && alive; attempt++) {
-        try {
-          process.kill(grandchildPid, 0);
-          spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 250)']);
-        } catch {
-          alive = false;
-        }
-      }
-      if (alive) process.kill(grandchildPid);
-      assert.equal(alive, false, `the node child ${grandchildPid} outlived the timeout`);
+      startedPids.push(grandchildPid);
+      for (let attempt = 0; attempt < 20 && isAlive(grandchildPid); attempt++) await pause(250);
+      assert.equal(isAlive(grandchildPid), false, `the tool's child ${grandchildPid} survived the timeout`);
+      assert.equal(isAlive(earlier.pid), true, `the process ${earlier.pid} started before run() was ended`);
     } finally {
+      for (const pid of startedPids) {
+        if (isAlive(pid)) process.kill(pid);
+      }
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
     }
+  }
+
+  test('run() ends the whole process tree of a .cmd tool at its timeout and spares a process started before it', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
+    await checkTreeEndedAtTimeout(0);
+  });
+
+  test('run() still ends the tree when the supervisor itself starts 800 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
+    await checkTreeEndedAtTimeout(800);
   });
 
   // fs.renameSync failing as Windows does while antivirus holds the target, `failures` times, then the real rename

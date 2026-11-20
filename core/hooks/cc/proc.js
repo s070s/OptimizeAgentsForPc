@@ -98,29 +98,35 @@ function block(hookName, rule, replacement) {
 // ("100"^%"" is 100%), and the % never pairs with another into a variable name.
 function quoteForCmd(argument) {
   if (!/[\s"&|<>^()%]/.test(argument)) return argument;
-  return `"${argument.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
+  // backslashes before the closing quote are doubled, or the program reads the last one as an escaped quote
+  const withDoubledTrailingBackslashes = argument.replace(/(\\+)$/, '$1$1');
+  return `"${withDoubledTrailingBackslashes.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
 // A .cmd/.bat tool needs a shell, and the timeout of a shell: true call ends only its cmd.exe: the program it started
 // runs on, and `taskkill /T` cannot follow a parent that is gone (Windows keeps no usable parent link, and a search for
-// orphans is too slow on a loaded PC). So a small node supervisor runs the shell and, at its own limit, ends the tree
-// with `taskkill /T /F` while cmd.exe still lives. It tells run() through fd 3 that the limit was reached.
-// node -e puts the first argument at argv[1]: the limit in ms, then the command line.
+// orphans is too slow on a loaded PC). So a small node supervisor runs the shell and, at its limit, ends the tree
+// with `taskkill /T /F` while cmd.exe still lives. It tells run() through fd 3 why it ended ('timeout', or 'error' when
+// the shell did not start or was ended by a signal).
+// The limit is an absolute time (ms since the epoch), so the supervisor's own node start-up, which can be slow on a loaded
+// PC, does not push it past run()'s timeout; once taskkill has started it finishes even if the supervisor is then killed.
+// Every .cmd call pays this one extra node start-up (85 ms -> 304 ms per call measured here, e.g. for the formatter
+// run of post-edit-write); that is accepted, as a tree left running after a timeout costs more.
+// node -e puts the first argument at argv[1]: the deadline, then the command line.
 const SUPERVISOR_SOURCE = [
   "const { spawn, spawnSync } = require('child_process');",
-  'const limitMs = Number(process.argv[1]);',
+  "const reportAndExit = (reason, text) => { if (text) process.stderr.write(text + '\\n'); require('fs').writeSync(3, reason); process.exit(1); };",
   "const child = spawn(process.argv[2], { shell: true, stdio: 'inherit', windowsHide: true });",
-  "child.on('error', error => { process.stderr.write(String(error.message) + '\\n');process.exit(1); });",
-  "child.on('exit', code => process.exit(code === null ? 1 : code));",
+  "child.on('error', error => reportAndExit('error', String(error.message)));",
+  "child.on('exit', code => (code === null ? reportAndExit('error') : process.exit(code)));",
   'setTimeout(() => {',
   "  spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });",
-  "  require('fs').writeSync(3, 'timeout');",
-  '  process.exit(1);',
-  '}, limitMs);',
+  "  reportAndExit('timeout');",
+  '}, Math.max(0, Number(process.argv[1]) - Date.now()));',
 ].join('\n');
 // time for taskkill and the supervisor's exit before run()'s own timeout would end the supervisor
 const SUPERVISOR_EXIT_MS = 500;
-const SUPERVISOR_TIMEOUT_MARK = 'timeout';
+const SUPERVISOR_FAILURE_MARKS = ['timeout', 'error'];
 
 // Runs a program without a shell; .cmd/.bat files need one, so they get quoted arguments and a supervisor on Windows
 // (see SUPERVISOR_SOURCE), a plain shell: true elsewhere.
@@ -143,12 +149,13 @@ function run(command, args, options = {}) {
   if (process.platform !== 'win32') return toRunResult(childProcess.spawnSync(commandLine, { ...spawnOptions, shell: true }));
   const limitMs = timeout - SUPERVISOR_EXIT_MS;
   if (limitMs < MIN_RUN_MS) return { status: -1, stdout: '', stderr: 'no time left in the hook\'s timeout' };
-  const result = childProcess.spawnSync(process.execPath, ['-e', SUPERVISOR_SOURCE, String(limitMs), commandLine], {
+  const result = childProcess.spawnSync(process.execPath, ['-e', SUPERVISOR_SOURCE, String(Date.now() + limitMs), commandLine], {
     ...spawnOptions,
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
   });
   const markOutput = result.output && result.output[3];
-  if (markOutput && String(markOutput).includes(SUPERVISOR_TIMEOUT_MARK)) return { ...toRunResult(result), status: -1 };
+  if (result.error && result.error.code === 'ETIMEDOUT') return { ...toRunResult(result), status: -1 };
+  if (markOutput && SUPERVISOR_FAILURE_MARKS.includes(String(markOutput))) return { ...toRunResult(result), status: -1 };
   return toRunResult(result);
 }
 
