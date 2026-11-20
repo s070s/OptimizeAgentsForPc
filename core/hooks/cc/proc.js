@@ -109,7 +109,8 @@ function quoteForCmd(argument) {
 // with `taskkill /T /F` while cmd.exe still lives. It tells run() through fd 3 why it ended ('timeout', or 'error' when
 // the shell did not start or was ended by a signal).
 // The limit is an absolute time (ms since the epoch), so the supervisor's own node start-up, which can be slow on a loaded
-// PC, does not push it past run()'s timeout; once taskkill has started it finishes even if the supervisor is then killed.
+// PC, does not push it past run()'s timeout. Accepted: a grandchild that cmd.exe starts after taskkill took its snapshot
+// of the tree survives.
 // Every .cmd call pays this one extra node start-up (85 ms -> 304 ms per call measured here, e.g. for the formatter
 // run of post-edit-write); that is accepted, as a tree left running after a timeout costs more.
 // node -e puts the first argument at argv[1]: the deadline, then the command line.
@@ -127,6 +128,11 @@ const SUPERVISOR_SOURCE = [
 // time for taskkill and the supervisor's exit before run()'s own timeout would end the supervisor
 const SUPERVISOR_EXIT_MS = 500;
 const SUPERVISOR_FAILURE_MARKS = ['timeout', 'error'];
+// Run()'s own timeout is only a backstop for a supervisor that hangs, and lies this long after its deadline: ending the
+// supervisor from outside also ends the cmd.exe it started (measured: its PID is gone by then), after which the tree can
+// no longer be followed. So a supervisor that reaches its timer late under load (up to this much past the timeout) still
+// gets to run taskkill. It comes out of the hook's BUDGET_MARGIN_MS.
+const SUPERVISOR_BACKSTOP_MS = 1000;
 
 // Runs a program without a shell; .cmd/.bat files need one, so they get quoted arguments and a supervisor on Windows
 // (see SUPERVISOR_SOURCE), a plain shell: true elsewhere.
@@ -151,6 +157,7 @@ function run(command, args, options = {}) {
   if (limitMs < MIN_RUN_MS) return { status: -1, stdout: '', stderr: 'no time left in the hook\'s timeout' };
   const result = childProcess.spawnSync(process.execPath, ['-e', SUPERVISOR_SOURCE, String(Date.now() + limitMs), commandLine], {
     ...spawnOptions,
+    timeout: timeout + SUPERVISOR_BACKSTOP_MS,
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
   });
   const markOutput = result.output && result.output[3];

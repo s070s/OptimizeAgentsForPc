@@ -107,8 +107,10 @@ describeEachClient(ALL_CLIENTS, target => {
   // Windows ends only cmd.exe at a timeout, so run() ends the tree with taskkill /T while cmd.exe still lives. A process
   // that started before run() is not part of the tree and must stay. With slowStartMs, a NODE_OPTIONS preload keeps the
   // supervisor (the only node whose first argument is a number) busy that long before it starts its timer; the .cmd clears
-  // NODE_OPTIONS so its own node child starts at once.
-  async function checkTreeEndedAtTimeout(slowStartMs) {
+  // NODE_OPTIONS so its own node child starts at once. With slowAfterSpawnMs, the preload also makes the supervisor's first
+  // child.on call (made right after it spawned the shell and reported its PID) busy-wait that long, so the supervisor
+  // spawns cmd but reaches its timer and taskkill only after run()'s own timeout has ended it.
+  async function checkTreeEndedAtTimeout(slowStartMs, slowAfterSpawnMs = 0) {
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
     const isAlive = pid => {
       try {
@@ -128,10 +130,27 @@ describeEachClient(ALL_CLIENTS, target => {
       const sleeper = path.join(folder, 'sleeper.js');
       fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
       const delay = path.join(folder, 'delay.js');
-      fs.writeFileSync(delay, "if (/^[0-9]+$/.test(process.argv[1] || '')) { const end = Date.now() + Number(process.env.SLOW_START_MS); while (Date.now() < end); }\n");
+      fs.writeFileSync(delay, [
+        "if (/^[0-9]+$/.test(process.argv[1] || '')) {",
+        '  const wait = milliseconds => { const end = Date.now() + milliseconds; while (Date.now() < end); };',
+        '  wait(Number(process.env.SLOW_START_MS));',
+        "  const childProcess = require('child_process');",
+        '  const realSpawn = childProcess.spawn;',
+        '  childProcess.spawn = function (...spawnArguments) {',
+        '    const child = realSpawn.apply(this, spawnArguments);',
+        '    const realOn = child.on;',
+        '    let waited = false;',
+        '    child.on = function (...onArguments) {',
+        '      if (!waited) { waited = true; wait(Number(process.env.SLOW_AFTER_SPAWN_MS)); }',
+        '      return realOn.apply(this, onArguments);',
+        '    };',
+        '    return child;',
+        '  };',
+        '}',
+      ].join('\n'));
       const tool = path.join(folder, 'sleep.cmd');
       fs.writeFileSync(tool, `@set NODE_OPTIONS=\r\n@"${process.execPath}" "${sleeper}"\r\n`);
-      const env = { ...process.env, SLOW_START_MS: String(slowStartMs), NODE_OPTIONS: `--require "${delay.split(path.sep).join('/')}"` };
+      const env = { ...process.env, SLOW_START_MS: String(slowStartMs), SLOW_AFTER_SPAWN_MS: String(slowAfterSpawnMs), NODE_OPTIONS: `--require "${delay.split(path.sep).join('/')}"` };
       const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000, env: ${JSON.stringify(env)} })));`);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(JSON.parse(result.stdout).status, -1);
@@ -155,6 +174,10 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('run() still ends the tree when the supervisor itself starts 800 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
     await checkTreeEndedAtTimeout(800);
+  });
+
+  test('run() still ends the tree when the supervisor reaches its timer only after the whole timeout, 400 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
+    await checkTreeEndedAtTimeout(0, 2400);
   });
 
   // fs.renameSync failing as Windows does while antivirus holds the target, `failures` times, then the real rename
