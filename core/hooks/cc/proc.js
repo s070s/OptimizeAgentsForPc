@@ -166,11 +166,13 @@ function run(command, args, options = {}) {
   return toRunResult(result);
 }
 
+// errorCode: spawnSync's error code (ETIMEDOUT, ENOENT, ...) when the program did not run to its end, else undefined.
 function toRunResult(result) {
   return {
     status: result.status === null ? -1 : result.status,
     stdout: result.stdout || '',
     stderr: result.stderr || '',
+    errorCode: result.error ? result.error.code : undefined,
   };
 }
 
@@ -192,6 +194,32 @@ function resolveCommand(name) {
     }
   }
   return null;
+}
+
+// Why a run() result is no success, in a few words for a log line (lib.run reports a timeout and a program that could
+// not start alike, as status -1; errorCode tells them apart).
+function describeRunFailure(result) {
+  if (result.errorCode === 'ETIMEDOUT') return 'timeout';
+  if (result.errorCode) return `error ${result.errorCode}`;
+  if (result.status === -1) return 'timeout or no time left';
+  return result.status === 0 ? 'empty output' : `exit ${result.status}`;
+}
+
+const GIT_EXEC_PATH_TIMEOUT_MS = 3000;
+
+// Git's own bash on Windows, never a bare `bash` (on a PC with WSL that is System32\bash.exe, which runs Linux): the
+// first existing of the profile's gitBash, this client's environment variables, the bash next to the git on PATH
+// (git --exec-path is <git>\<mingw64|ucrt64|clangarm64>\libexec\git-core) and Git's default install folder. Null when there is none.
+function findGitBash() {
+  const profile = paths.readPcProfile();
+  const fromEnvironment = client.gitBashEnv.map(name => process.env[name]);
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const defaultPath = path.join(programFiles, 'Git', 'bin', 'bash.exe');
+  const fixed = [profile && profile.gitBash, ...fromEnvironment].find(candidate => candidate && fs.existsSync(candidate));
+  if (fixed) return fixed;
+  const execPath = run('git', ['--exec-path'], { timeout: GIT_EXEC_PATH_TIMEOUT_MS }).stdout.trim();
+  const besideGit = execPath ? path.resolve(execPath, '..', '..', '..', 'bin', 'bash.exe') : '';
+  return [besideGit, defaultPath].find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 
 // Runs a hook body; any error is logged. The hook then exits 0 (fail open), or, with `failClosed` (the guards that
@@ -219,7 +247,9 @@ function main(hookName, handler, options = {}) {
 module.exports = {
   HOOK_TIME_BUDGETS_MS,
   block,
+  describeRunFailure,
   field,
+  findGitBash,
   log,
   main,
   quoteForCmd,

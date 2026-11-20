@@ -64,7 +64,6 @@ const TOOL_FOLDER_PATTERNS = ['\\git\\usr\\bin\\'];
 const NEVER_STOPPED_NAMES = new Set(['mintty.exe', 'ssh-agent.exe', 'gpg-agent.exe']);
 const REPORTED_IN_LINE = 3;
 const MSYS_PATH_PATTERN = '\\usr\\bin\\';
-const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 // one line per Git Bash process: its Git Bash PID, Windows PID, parent, session leader and ignored-signal mask (hex),
 // read with bash builtins only (fast)
 const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && read -r p < "$d/ppid" && read -r s < "$d/sid" || continue; g=0; while read -r k v; do [ "$k" = "SigIgn:" ] && { g=$v; break; }; done < "$d/status"; echo "${d#/proc/} $w $p $s $g"; done 2>/dev/null; true';
@@ -87,7 +86,8 @@ const PROFILE_DELETE_RETRIES = 3;
 const PROFILE_DELETE_RETRY_DELAY_MS = 2000;
 const PROFILE_DELETE_RESERVE_MS = PROFILE_DELETE_RETRIES * PROFILE_DELETE_RETRY_DELAY_MS + 1000;
 // lib.run cuts each query short when less of the hook's own timeout is left
-const QUERY_TIMEOUT_MS = 20000;
+// (AGENT_SWEEP_QUERY_TIMEOUT_MS: tests shorten it)
+const QUERY_TIMEOUT_MS = Number(process.env.AGENT_SWEEP_QUERY_TIMEOUT_MS) || 20000;
 const BYTES_PER_GB_IN_KB = 1024 * 1024;
 const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
 const GIT_SHELL_NAMES = new Set(['bash.exe', 'sh.exe']);
@@ -130,18 +130,16 @@ function parseSystemState(text) {
 function readSystemState() {
   // tests pass a fixed process list instead of this PC's
   if (process.env.AGENT_SWEEP_STATE_FILE) return parseSystemState(fs.readFileSync(process.env.AGENT_SWEEP_STATE_FILE, 'utf8'));
+  const failures = [];
   for (const shell of ['pwsh', 'powershell.exe']) {
     const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', PROCESS_QUERY], { timeout: QUERY_TIMEOUT_MS });
     if (result.status === 0 && result.stdout.trim() !== '') return parseSystemState(result.stdout);
+    failures.push(`${shell}: ${lib.describeRunFailure(result)}`);
   }
+  // lib.run reports a timeout and a program that could not start alike (status -1): without this line the sweep would
+  // silently do nothing on a loaded PC
+  lib.log(HOOK, `process query failed (${failures.join('; ')}), no process list`);
   return null;
-}
-
-function gitBashPath() {
-  const profile = lib.readPcProfile();
-  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
-  const candidates = [profile && profile.gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
-  return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 
 function parseMsysTable(text) {
@@ -167,7 +165,7 @@ function readMsysTable() {
     if (!fs.existsSync(process.env.AGENT_SWEEP_MSYS_FILE)) return null;
     return parseMsysTable(fs.readFileSync(process.env.AGENT_SWEEP_MSYS_FILE, 'utf8'));
   }
-  const bash = gitBashPath();
+  const bash = lib.findGitBash();
   if (!bash) return null;
   const result = lib.run(bash, ['--noprofile', '--norc', '-c', MSYS_TABLE_SCRIPT], { timeout: QUERY_TIMEOUT_MS });
   return result.status === 0 ? parseMsysTable(result.stdout) : null;

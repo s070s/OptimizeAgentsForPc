@@ -11,9 +11,10 @@
 // without running. The same code, already tested, is not tested twice (implementer, reviewer, landing gate).
 // --gate (landing gates, full suites, e2e): waits ahead of every job without it and up to MAX_GATE_WAIT_MS; a job
 // already running keeps its slot. Every waiting job prints its place in line.
-// The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
-// otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
-// free-RAM floor applies always.
+// The CPU check ("a calm PC") and the free-RAM floor apply only while another heavy job is running: a running heavy
+// job's own load would otherwise keep every further slot shut, and the slot count already limits how many heavy jobs
+// run at once. The floor exists to stop heavy jobs stacking; with none running, waiting cannot free the RAM the user's
+// own programs hold, so a lone job below the floor runs and says so.
 // The slot count is PC-wide: each agent client keeps its slot locks in its own temp folder, so heavy.mjs also counts
 // the heavy.mjs jobs of every other client in the process list (by script name; its own parent chain left out, so a
 // heavy job that runs heavy.mjs again never waits for itself). Every heavy.mjs ranks all jobs by process start time,
@@ -86,7 +87,6 @@ const DURATIONS_LOCK_WAIT_MS = 2000;
 const DURATIONS_LOCK_RETRY_MS = 20;
 const DURATIONS_LOCK_STALE_MS = 10000;
 const COMMAND_HASH_LENGTH = 12;
-const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 const PROCESS_LIST_TIMEOUT_MS = 15000;
 const PROCESS_LIST_MAX_BYTES = 64 * 1024 * 1024;
 // Starts each PowerShell helper of heavy.mjs, so another heavy.mjs never takes a helper for a running job.
@@ -144,7 +144,7 @@ function readLimits() {
   if (!profile) console.log('heavy: no pc-profile.json, using 1 slot and a 2 GB RAM floor (run install.ps1)');
   const slots = Number.isInteger(profile?.heavySlots) && profile.heavySlots > 0 ? profile.heavySlots : FALLBACK_HEAVY_SLOTS;
   const ramFloorGb = typeof profile?.freeRamFloorGb === 'number' ? profile.freeRamFloorGb : FALLBACK_RAM_FLOOR_GB;
-  return { slots, ramFloorGb, gitBash: profile?.gitBash };
+  return { slots, ramFloorGb };
 }
 
 function readLock(lockPath) {
@@ -481,7 +481,7 @@ function slotState(limits, processes) {
   // Inside a running heavy job this job runs in that job's slot: queueing would make the outer job wait for a job
   // that waits for it. A heavy.mjs ancestor that runs no job (a node shim that started this one) gives no slot.
   const heavyParent = heavyParentPid();
-  if (jobs.some(job => job.ancestor && (job.running || job.ownerPid === heavyParent))) return { reason: null, otherJobRuns: true };
+  if (jobs.some(job => job.ancestor && (job.running || job.ownerPid === heavyParent))) return { reason: null, otherJobRuns: true, insideHeavyJob: true };
   // the parent chain is not in line (it waits for this job), but its running job still counts for the CPU check
   const line = jobs.filter(job => !job.ancestor).sort((first, second) => lineRank(first) - lineRank(second)
     || first.order - second.order || first.ownerPid - second.ownerPid);
@@ -513,10 +513,17 @@ async function waitReason(limits) {
     const busy = await cpuBusyPercent();
     if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
   }
-  const freeGb = os.freemem() / BYTES_PER_GB;
-  if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
   // checked again: another job may have taken the slot during the CPU sample
-  return slotState(limits, processes).reason;
+  const recheck = slotState(limits, processes);
+  if (recheck.reason) return recheck.reason;
+  const freeGb = os.freemem() / BYTES_PER_GB;
+  if (freeGb >= limits.ramFloorGb) return null;
+  const ramText = `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
+  // the floor stops heavy jobs stacking: a job inside a running heavy job runs in that job's slot, and waiting for the
+  // floor there would make the outer job wait for a job that waits for it
+  if (recheck.otherJobRuns && !recheck.insideHeavyJob) return ramText;
+  console.log(`heavy: ${ramText}; running anyway (${recheck.insideHeavyJob ? 'inside a running heavy job' : 'no other heavy job'})`);
+  return null;
 }
 
 function waitLimitMs(isGate) {
@@ -541,13 +548,11 @@ async function takeSlot(lockPath, limits, isGate) {
   return null;
 }
 
-function shellFor(usePwsh, command, gitBash) {
+// null when Git Bash is not found: never a bare `bash`, which can resolve to WSL's bash.exe in System32 (see lib.findGitBash)
+function shellFor(usePwsh, command) {
   if (usePwsh) return { program: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', command] };
-  // a bare `bash` can resolve to WSL's bash.exe in System32, so prefer a known Git Bash path
-  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
-  const candidates = [gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
-  const bash = candidates.find(candidate => candidate && fs.existsSync(candidate)) || 'bash';
-  return { program: bash, args: ['-c', command] };
+  const bash = lib.findGitBash();
+  return bash ? { program: bash, args: ['-c', command] } : null;
 }
 
 // The program name of a command line, safe for a file name.
@@ -821,13 +826,18 @@ async function main() {
     process.exit(130);
   });
   try {
+    // before the wait: a PC without Git Bash would otherwise wait for a slot and then fail
+    const shell = shellFor(usePwsh, command);
+    if (!shell) {
+      console.log('heavy: Git Bash not found, so the shell could not be started (install Git for Windows or set gitBash in pc-profile.json)');
+      return START_FAILED_EXIT_CODE;
+    }
     const reason = await takeSlot(lockPath, limits, isGate);
     if (reason) {
       console.log(`heavy: not started after ${Math.round(waitLimitMs(isGate) / 1000)} s (${reason}); ask before running it anyway`);
       return NO_SLOT_EXIT_CODE;
     }
     const logPath = logPathFor(command);
-    const shell = shellFor(usePwsh, command, limits.gitBash);
     const startedAt = Date.now();
     lowerOwnPriority();
     const result = await runJob(shell, logPath, child => {

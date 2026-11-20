@@ -753,4 +753,63 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.rmSync(path.join(configDir, 'pc-profile.json'), { force: true });
     assert.match(runSessionStart().stdout, /no pc-profile\.json/);
   });
+
+  // A floor above this PC's whole RAM: the free RAM is always below it.
+  const UNREACHABLE_FLOOR_GB = 1000000;
+
+  fullTest('heavy: the free-RAM floor holds a job back only while another heavy job runs; alone it runs and says so', () => {
+    writeProfile({ heavySlots: 2, freeRamFloorGb: UNREACHABLE_FLOOR_GB });
+    const alone = runHeavy(['--', 'echo ran-alone']);
+    assert.equal(alone.status, 0, alone.stdout + alone.stderr);
+    assert.match(alone.stdout, /heavy: free RAM \d+(\.\d+)? GB below the 1000000 GB floor; running anyway \(no other heavy job\)/);
+    assert.match(alone.stdout, /ran-alone/);
+    const running = writeProcessList('floor-other-running', otherClientJob(HOUR_MS, true));
+    const stacked = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: running, HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(stacked.status, NO_SLOT_EXIT_CODE, stacked.stdout + stacked.stderr);
+    assert.match(stacked.stdout, /heavy: waiting \(free RAM \d+(\.\d+)? GB below the 1000000 GB floor\)/);
+    assert.doesNotMatch(stacked.stdout, /running anyway/);
+  });
+  // The environment for a Git Bash lookup: no configured Git Bash, and Git's default install folder moved to an empty one,
+  // so only the git on PATH can lead to it.
+  function gitBashLookupEnvironment(pathValue) {
+    const emptyProgramFiles = path.join(testDir, 'no-program-files');
+    fs.mkdirSync(emptyProgramFiles, { recursive: true });
+    const base = Object.fromEntries(Object.entries(testEnvironment()).filter(([name]) => !/^(path|programfiles|programw6432|agent_git_bash_path|\w+_GIT_BASH_PATH)$/i.test(name)));
+    return { ...base, Path: pathValue, ProgramFiles: emptyProgramFiles, ProgramW6432: emptyProgramFiles };
+  }
+
+  fullTest('heavy: finds Git Bash beside the git on PATH, and never falls back to a bare bash (WSL) when there is none', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const found = spawnSync(process.execPath, [HEAVY, '--', 'echo bash-via-git'], { env: gitBashLookupEnvironment(process.env.PATH || process.env.Path), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(found.status, 0, found.stdout + found.stderr);
+    assert.match(found.stdout, /bash-via-git/);
+    const emptyBin = path.join(testDir, 'empty-bin-for-bash');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    const missing = spawnSync(process.execPath, [HEAVY, '--', 'echo never'], { env: gitBashLookupEnvironment(emptyBin), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(missing.status, START_FAILED_EXIT_CODE, missing.stdout + missing.stderr);
+    assert.match(missing.stdout, /Git Bash not found/);
+    assert.doesNotMatch(missing.stdout, /never\n/);
+  });
+
+  fullTest('heavy: a heavy.mjs inside a running heavy job runs below the free-RAM floor too, and says so', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: UNREACHABLE_FLOOR_GB });
+    const nested = writeProcessList('floor-nested', runningOuterJob(Date.now() - 2 * HOUR_MS));
+    const inside = runHeavy(['--', 'echo nested-floor-ran'], { HEAVY_PROCESS_LIST_FILE: nested, HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(inside.status, 0, inside.stdout + inside.stderr);
+    assert.match(inside.stdout, /running anyway \(inside a running heavy job\)/);
+    assert.match(inside.stdout, /nested-floor-ran/);
+  });
+
+  fullTest('heavy: a missing Git Bash gives exit 127 at once, not after the wait for a slot', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const emptyBin = path.join(testDir, 'empty-bin-before-slot');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    const busy = writeProcessList('no-bash-busy', otherClientJob(HOUR_MS, true));
+    const started = Date.now();
+    const result = spawnSync(process.execPath, [HEAVY, '--', 'echo never'], {
+      env: { ...gitBashLookupEnvironment(emptyBin), HEAVY_PROCESS_LIST_FILE: busy, HEAVY_MAX_WAIT_MS: '20000' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(result.status, START_FAILED_EXIT_CODE, result.stdout + result.stderr);
+    assert.match(result.stdout, /Git Bash not found/);
+    assert.ok(Date.now() - started < 15000, 'it did not wait for the busy slot');
+  });
 });

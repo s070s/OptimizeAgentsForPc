@@ -630,4 +630,20 @@ describeEachClient(ALL_CLIENTS, target => {
     runHook(SWEEP, ['--quick']);
     assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
   });
+
+  // The process query (pwsh, then powershell.exe) can fail or run out of time on a loaded PC: the sweep then does nothing,
+  // and the hook log says why.
+  function runSweepWithShells(shellFolder, extra = {}) {
+    const environment = { ...testEnvironment(), PATH: shellFolder, AGENT_SWEEP_QUERY_TIMEOUT_MS: '1000', ...extra };
+    delete environment.AGENT_SWEEP_STATE_FILE;
+    return spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: environment, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+  }
+
+  test('sweep: a process query that cannot start is logged as an error, not silently skipped', () => {
+    const emptyFolder = path.join(testDir, 'no-shells');
+    fs.mkdirSync(emptyFolder, { recursive: true });
+    const result = runSweepWithShells(emptyFolder);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: process query failed \(pwsh: error \w+; powershell\.exe: error \w+\), no process list/);
+  });
 });

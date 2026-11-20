@@ -9,6 +9,15 @@ import path from 'node:path';
 import { readClient } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
+// The first PATH folder holding the command (rg), or null.
+function lookupOnPath(name) {
+  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+  for (const folder of (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean)) {
+    for (const extension of extensions) if (fs.existsSync(path.join(folder, name + extension))) return path.join(folder, name + extension);
+  }
+  return null;
+}
+
 describeEachClient(ALL_CLIENTS, target => {
   const TREE_DIR = target.treeDir;
   // the hook's TEMP: a scratch folder, so no hook log reaches the real %TEMP%\<client>
@@ -229,8 +238,9 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep of that repo whose glob *.toml reaches the ignored mise.local.toml', { pattern: 'x', path: IGNORED_SECRETS, glob: '*.toml' }, REPO_DIR, 2],
     ['Grep with the glob *.toml in this repo', { pattern: 'x', glob: '*.toml' }, REPO_DIR, 0],
   ];
+  const RG_MISSING_SKIP = lookupOnPath('rg') ? false : 'rg is not installed (toolkit essential)';
   for (const [name, toolInput, cwd, expect] of LISTING_CASES) {
-    test(`${name} -> ${expect}`, () => {
+    test(`${name} -> ${expect}`, { skip: RG_MISSING_SKIP }, () => {
       const result = runHook('Grep', toolInput, cwd);
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, LISTING_REFUSAL);
@@ -318,5 +328,17 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.equal(custom.status, 0, `${file}: ${custom.stderr}`);
       assert.equal(readWith(file, path.join(FOREIGN_CONFIG, 'settings.json')).status, 2, file);
     }
+  });
+
+  // A PC without rg: the Grep is refused (fail closed) for that cause, not as a listing that ran out of time.
+  test('a Grep on a PC without rg is refused because rg is not installed, not as a timeout', () => {
+    const pathWithoutRg = [path.dirname(process.execPath), path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
+      .filter(folder => !fs.existsSync(path.join(folder, process.platform === 'win32' ? 'rg.exe' : 'rg'))).join(path.delimiter);
+    const input = { tool_name: 'Grep', tool_input: { pattern: 'SECRET', path: REPO_DIR }, cwd: REPO_DIR };
+    const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+      env: hookEnvironment(TEMP_ROOT, { PATH: pathWithoutRg }) });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /rg is not installed, so the files .* holds cannot be checked for secret files\. Use: install the toolkit \(skill fresh-pc-setup\)/);
+    assert.doesNotMatch(result.stderr, /could not be listed in time/);
   });
 });

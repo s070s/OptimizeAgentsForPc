@@ -121,22 +121,27 @@ function grepGlobs(glob) {
   return glob.split(/\s+/).flatMap(part => (part.includes('{') ? [part] : part.split(','))).filter(Boolean);
 }
 
+const RG_MISSING = Symbol('rg is not installed');
+
 // The secret files (secrets.js) a Grep reads: rg lists the files the search covers as Grep runs it (hidden files
 // included, the ignore files honoured, its glob and type applied; a glob overrides the ignore files), and the secret
 // ones are picked out. A git-ignored .env is thus no reason to refuse; an unignored one, or *.toml reaching an ignored
-// mise.local.toml, is. Null when rg could not list them in time.
+// mise.local.toml, is. Null when rg could not list them in time, RG_MISSING when rg does not start (lib.run reports
+// both as status -1).
 function secretFilesSearched(folder, toolInput) {
   const search = narrowedSearch(folder, typeof toolInput.glob === 'string' ? toolInput.glob : '');
   const args = ['--files', '--hidden', ...grepGlobs(search.glob).flatMap(glob => ['--glob', glob])];
   if (typeof toolInput.type === 'string' && toolInput.type !== '') args.push('--type', toolInput.type);
   const timeout = Math.min(LISTING_MAX_MS, lib.remainingMs() - LISTING_RESERVE_MS);
   const result = lib.run('rg', [...args, '--', search.folder], { timeout });
+  if (result.errorCode === 'ENOENT') return RG_MISSING;
   if (result.status === -1) return null;
   return result.stdout.split(/\r?\n/).filter(line => line !== '' && lib.secrets.isSecretPath(line));
 }
 
 function refuseSecretsSearched(folder, toolInput) {
   const found = secretFilesSearched(folder, toolInput);
+  if (found === RG_MISSING) stop(`rg is not installed, so the files ${folder} holds cannot be checked for secret files`, 'install the toolkit (skill fresh-pc-setup)');
   if (found === null) stop(`the files ${folder} holds could not be listed in time for secret files (rg)`, 'search a smaller folder or name a glob');
   if (found.length > 0) stop(`${shownText(found[0])} is a secret file this search would read`, `${SECRET_HINT}, or a glob that leaves it out`);
 }
