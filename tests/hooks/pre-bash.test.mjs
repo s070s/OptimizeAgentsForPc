@@ -131,8 +131,11 @@ function createHarness(target, tempRoot = TEMP_ROOT) {
 }
 
 // The case tests run this many hooks at once, each harness with its own scratch TEMP (so its hooks.log check sees
-// only its own case); every case is still its own test, checked and reported by name.
-const CASE_CONCURRENCY = os.availableParallelism();
+// only its own case); every case is still its own test, checked and reported by name. One per core, but no more than
+// the free RAM holds at HOOK_RAM_BYTES per hook process (a hook's node is ~50 MB; the rest is room for its children),
+// so a small PC (8 GB, under 1 GB free) does not page and run the hooks out of their time budgets.
+const HOOK_RAM_BYTES = 128 * 1024 * 1024;
+const CASE_CONCURRENCY = Math.max(1, Math.min(os.availableParallelism(), Math.floor(os.freemem() / HOOK_RAM_BYTES)));
 
 // CASE_CONCURRENCY harnesses for one client; withHarness lends one to a case while it runs.
 function createHarnessPool(target) {
