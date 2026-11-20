@@ -15,6 +15,9 @@ describeEachClient(ALL_CLIENTS, target => {
   // every test runs against the full-run render; the others run only the tests of what differs between clients
   const fullTest = fullRunTest(target);
   const RUN_TIMEOUT_MS = 60000;
+  // The sleeper gate must start node twice and record its grandchild's pid before this limit; the script has no ready
+  // signal, so the limit fits two cold node starts on a slow, loaded PC (the test always lasts the whole limit).
+  const GATE_TIMEOUT_MINUTES = '0.3'; // 18 seconds
   const FAILED_EXIT_CODE = 1;
   const USAGE_EXIT_CODE = 2;
   const MAIN_MOVED_EXIT_CODE = 12;
@@ -320,7 +323,8 @@ describeEachClient(ALL_CLIENTS, target => {
     ].join('\n'));
     let grandchildPid = null;
     try {
-      const { status, json } = land(fixture, ['--gate', `node "${slash(sleeper)}"`, '--timeout', '0.1']);
+      const { status, json } = land(fixture, ['--gate', `node "${slash(sleeper)}"`, '--timeout', GATE_TIMEOUT_MINUTES]);
+      assert.ok(fs.existsSync(pidFile), `the gate never recorded its grandchild pid before the timeout: ${JSON.stringify(json)}`);
       grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
       assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
       assert.equal(json.failedStep, 'gate');
