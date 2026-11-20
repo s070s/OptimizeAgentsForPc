@@ -17,6 +17,20 @@ When the variable sets the config dir, the installed rules, skills and agents na
 
 The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it. Next to it, `clients.json` records each installed client's config dir, install roots, temp folder and owned paths; only the installer writes it, and every client's guards read it, so they refuse another client's folders wherever its variable put them (a missing or broken file leaves the built-in defaults).
 
+## Supported PCs
+
+- Windows 11 x64 (the owner's desktop and laptop). Windows 10 22H2 with winget should work but is not tested.
+- 4 or more CPU threads and 8 GB RAM or more. On a PC with little free RAM, `tools/run-tests.mjs` runs fewer test files at once (down to one), so the suite takes longer but does not page.
+- PowerShell 7.4 or later, from winget or the Microsoft Store (the Store one works too), Git for Windows and Node 24 or later (the toolkit installs Node).
+- Any drive: with or without 8.3 short names.
+
+Optional features (the set-up and the hooks work without them; their tests skip with a reason):
+- Playwright with a matching Chromium headless shell, for `scripts/browser-gate.mjs`.
+- Python (or uv with a Python), Git Bash and PSScriptAnalyzer, for the scripts and checks that use them.
+- Developer Mode (symbolic links): without it winget makes no `codex` link, and install.ps1 puts a `codex.exe` hard link beside the program instead.
+
+`rg` (ripgrep) is part of the toolkit essentials: the read guard needs it to check a Grep for secret files and refuses the Grep without it.
+
 ## Install on a fresh PC
 
 1. Install the prerequisites and sign in to GitHub (the repo is private):
