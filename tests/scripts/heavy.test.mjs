@@ -180,9 +180,17 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(JSON.parse(fs.readFileSync(durationsPath, 'utf8').trim().split('\n').at(-1)).program, 'echo');
   });
 
+  // A job command that holds its slot until the test creates releasePath (never a fixed sleep: on a slow PC the second
+  // heavy.mjs could start after a fixed window ended). Its own 2-minute deadline leaves no job behind a failed test.
+  function holdUntilReleased(releasePath) {
+    const posixPath = releasePath.replaceAll('\\', '/');
+    return `n=0; while [ ! -f "${posixPath}" ] && [ $n -lt 600 ]; do sleep 0.2; n=$((n+1)); done`;
+  }
+
   fullTest('heavy: a second job waits for the only slot, and gives up with 75 after the wait limit', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
-    const first = spawn(process.execPath, [HEAVY, '--', 'sleep 8'], { env: testEnvironment(), stdio: 'ignore' });
+    const releasePath = path.join(tempDir, 'release-second-waits');
+    const first = spawn(process.execPath, [HEAVY, '--', holdUntilReleased(releasePath)], { env: testEnvironment(), stdio: 'ignore' });
     const firstDone = new Promise(resolve => first.on('close', resolve));
     try {
       await waitForRunningLock(first.pid);
@@ -190,6 +198,7 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.equal(second.status, NO_SLOT_EXIT_CODE, second.stdout + second.stderr);
       assert.match(second.stdout, /heavy slot\(s\) in use/);
     } finally {
+      fs.writeFileSync(releasePath, '');
       assert.equal(await firstDone, 0);
     }
   });
@@ -367,14 +376,15 @@ describeEachClient(ALL_CLIENTS, target => {
   fullTest('heavy: a waiting job puts back its own lock when another job removed it', async () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
     const busy = writeProcessList('busy-for-own-lock', otherClientJob(HOUR_MS, true));
-    const environment = testEnvironment({ HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '300', HEAVY_MAX_WAIT_MS: '6000' });
+    const environment = testEnvironment({ HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '300', HEAVY_MAX_WAIT_MS: '20000' });
     const waiting = spawn(process.execPath, [HEAVY, '--', 'echo never'], { env: environment, stdio: 'ignore' });
     const done = new Promise(resolve => waiting.on('close', resolve));
     try {
       const ownLockPath = path.join(lockDir(), `${waiting.pid}.lock`);
-      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 4000), 'the waiting job should write its lock');
+      // 15 s each: a cold node start on a slow, loaded PC can take several seconds; the 20 s wait leaves room for both
+      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 15000), 'the waiting job should write its lock');
       fs.rmSync(ownLockPath, { force: true });
-      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 4000), 'the waiting job should put its lock back');
+      assert.ok(await eventually(() => fs.existsSync(ownLockPath), 15000), 'the waiting job should put its lock back');
       assert.equal(JSON.parse(fs.readFileSync(ownLockPath, 'utf8')).ownerPid, waiting.pid);
     } finally {
       assert.equal(await done, NO_SLOT_EXIT_CODE);
@@ -479,13 +489,15 @@ describeEachClient(ALL_CLIENTS, target => {
     const alone = runHeavy(['--', 'echo never'], busyPc);
     assert.equal(alone.status, NO_SLOT_EXIT_CODE, alone.stdout + alone.stderr);
     assert.match(alone.stdout, /CPU at/);
-    const first = startHeavy(['--', 'sleep 6']);
+    const releasePath = path.join(tempDir, 'release-cpu-check');
+    const first = startHeavy(['--', holdUntilReleased(releasePath)]);
     try {
       await waitForRunningLock(first.pid);
       const second = runHeavy(['--', 'echo second-ran'], busyPc);
       assert.equal(second.status, 0, second.stdout + second.stderr);
       assert.match(second.stdout, /second-ran/);
     } finally {
+      fs.writeFileSync(releasePath, '');
       const { code, output } = await first.done;
       assert.equal(code, 0, output);
     }

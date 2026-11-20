@@ -12,9 +12,11 @@ import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/render
 
 describeEachClient(ALL_CLIENTS, target => {
   const SCRIPT = path.join(target.treeDir, 'skills', 'gated-ship', 'scripts', 'gated-push.mjs');
-  const RUN_TIMEOUT_MS = 40000;
+  const RUN_TIMEOUT_MS = 60000;
   const STEP_FAILED_EXIT_CODE = 1;
-  const TINY_STEP_TIMEOUT_MINUTES = '0.1'; // 6 seconds
+  // The sleeper step must start node twice and record its grandchild's pid before this limit; the script has no ready
+  // signal, so the limit fits two cold node starts on a slow, loaded PC (the test always lasts the whole limit).
+  const TINY_STEP_TIMEOUT_MINUTES = '0.3'; // 18 seconds
   const PASSING_STEP = 'node -e "process.exit(0)"';
   const FAILING_STEP = 'node -e "process.exit(3)"';
 
@@ -122,6 +124,7 @@ describeEachClient(ALL_CLIENTS, target => {
     let grandchildPid = null;
     try {
       const run = gatedPush(fixture, ['--chain', `node "${sleeper}"`, '--step-timeout', TINY_STEP_TIMEOUT_MINUTES]);
+      assert.ok(fs.existsSync(pidFile), `the step never recorded its grandchild pid before the timeout: ${run.stdout}${run.stderr}`);
       grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
       assert.equal(run.status, STEP_FAILED_EXIT_CODE, run.stdout + run.stderr);
       assert.match(run.summary.reason, /timed out/);
