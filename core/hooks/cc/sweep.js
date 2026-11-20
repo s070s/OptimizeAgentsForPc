@@ -87,7 +87,8 @@ const PROFILE_DELETE_RETRIES = 3;
 const PROFILE_DELETE_RETRY_DELAY_MS = 2000;
 const PROFILE_DELETE_RESERVE_MS = PROFILE_DELETE_RETRIES * PROFILE_DELETE_RETRY_DELAY_MS + 1000;
 // lib.run cuts each query short when less of the hook's own timeout is left
-const QUERY_TIMEOUT_MS = 20000;
+// (AGENT_SWEEP_QUERY_TIMEOUT_MS: tests shorten it)
+const QUERY_TIMEOUT_MS = Number(process.env.AGENT_SWEEP_QUERY_TIMEOUT_MS) || 20000;
 const BYTES_PER_GB_IN_KB = 1024 * 1024;
 const BROWSER_NAMES = new Set(['chrome.exe', 'chrome-headless-shell.exe', 'msedge.exe']);
 const GIT_SHELL_NAMES = new Set(['bash.exe', 'sh.exe']);
@@ -127,13 +128,25 @@ function parseSystemState(text) {
   }
 }
 
+function queryFailureCause(result) {
+  if (result.errorCode === 'ETIMEDOUT') return 'timeout';
+  if (result.errorCode) return `error ${result.errorCode}`;
+  if (result.status === -1) return 'timeout or no time left';
+  return result.status === 0 ? 'empty output' : `exit ${result.status}`;
+}
+
 function readSystemState() {
   // tests pass a fixed process list instead of this PC's
   if (process.env.AGENT_SWEEP_STATE_FILE) return parseSystemState(fs.readFileSync(process.env.AGENT_SWEEP_STATE_FILE, 'utf8'));
+  const failures = [];
   for (const shell of ['pwsh', 'powershell.exe']) {
     const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', PROCESS_QUERY], { timeout: QUERY_TIMEOUT_MS });
     if (result.status === 0 && result.stdout.trim() !== '') return parseSystemState(result.stdout);
+    failures.push(`${shell}: ${queryFailureCause(result)}`);
   }
+  // lib.run reports a timeout and a program that could not start alike (status -1): without this line the sweep would
+  // silently do nothing on a loaded PC
+  lib.log(HOOK, `process query failed (${failures.join('; ')}), no process list`);
   return null;
 }
 

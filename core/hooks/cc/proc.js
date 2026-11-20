@@ -166,11 +166,13 @@ function run(command, args, options = {}) {
   return toRunResult(result);
 }
 
+// errorCode: spawnSync's error code (ETIMEDOUT, ENOENT, ...) when the program did not run to its end, else undefined.
 function toRunResult(result) {
   return {
     status: result.status === null ? -1 : result.status,
     stdout: result.stdout || '',
     stderr: result.stderr || '',
+    errorCode: result.error ? result.error.code : undefined,
   };
 }
 
