@@ -159,9 +159,11 @@ Automated checks run on every test run, against scratch homes and scratch render
 Needs Node 24 or later, PowerShell 7.4 or later and Git for Windows; a few tests skip with a reason when Python, Playwright (or a Chromium that matches it) or PSScriptAnalyzer is missing. From the repo root:
 
 ```powershell
-node --test "tests/**/*.test.mjs"
+node tools/run-tests.mjs
 ```
 
-On a PC with this set-up installed, run it through the client's `heavy.mjs`, so it waits for a free heavy slot: `node <config dir>/scripts/heavy.mjs --cache -- node --test "tests/**/*.test.mjs"`. Tests never touch the real config dirs: they use scratch renders and scratch homes under `%TEMP%\claude` (or `AGENTS_TEST_SCRATCH_DIR`).
+The script runs `node --test` with as many test files at once as the free RAM holds (at most one per core less one; `AGENTS_TEST_CONCURRENCY=<n>` sets the number) and prints that number. `node --test` alone starts one file per core whatever the RAM, and on a small PC (8 GB) the installs and hooks of that many files page until the hooks' time budgets run out. Scoped runs name the files: `node tools/run-tests.mjs tests/hooks/pre-read.test.mjs`.
+
+On a PC with this set-up installed, run it through the client's `heavy.mjs`, so it waits for a free heavy slot: `node <config dir>/scripts/heavy.mjs --cache -- node tools/run-tests.mjs`. Tests never touch the real config dirs: they use scratch renders and scratch homes under `%TEMP%\claude` (or `AGENTS_TEST_SCRATCH_DIR`).
 
 After a change to `core/hooks/cc/pre-bash.js`, also run `node tools/replay-pre-bash.mjs`: it replays this PC's Claude Code shell commands through the committed and the working-tree hook and lists every changed verdict.
