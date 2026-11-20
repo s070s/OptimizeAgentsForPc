@@ -11,9 +11,10 @@
 // without running. The same code, already tested, is not tested twice (implementer, reviewer, landing gate).
 // --gate (landing gates, full suites, e2e): waits ahead of every job without it and up to MAX_GATE_WAIT_MS; a job
 // already running keeps its slot. Every waiting job prints its place in line.
-// The CPU check ("a calm PC") applies only while no other heavy job is running: a running heavy job's own load would
-// otherwise keep every further slot shut, and the slot count already limits how many heavy jobs run at once. The
-// free-RAM floor applies always.
+// The CPU check ("a calm PC") and the free-RAM floor apply only while another heavy job is running: a running heavy
+// job's own load would otherwise keep every further slot shut, and the slot count already limits how many heavy jobs
+// run at once. The floor exists to stop heavy jobs stacking; with none running, waiting cannot free the RAM the user's
+// own programs hold, so a lone job below the floor runs and says so.
 // The slot count is PC-wide: each agent client keeps its slot locks in its own temp folder, so heavy.mjs also counts
 // the heavy.mjs jobs of every other client in the process list (by script name; its own parent chain left out, so a
 // heavy job that runs heavy.mjs again never waits for itself). Every heavy.mjs ranks all jobs by process start time,
@@ -514,9 +515,14 @@ async function waitReason(limits) {
     if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
   }
   const freeGb = os.freemem() / BYTES_PER_GB;
-  if (freeGb < limits.ramFloorGb) return `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
+  const belowFloor = freeGb < limits.ramFloorGb;
+  const ramText = `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
+  if (belowFloor && slot.otherJobRuns) return ramText;
   // checked again: another job may have taken the slot during the CPU sample
-  return slotState(limits, processes).reason;
+  const recheck = slotState(limits, processes);
+  if (recheck.reason) return recheck.reason;
+  if (belowFloor) console.log(`heavy: ${ramText}; running anyway (no other heavy job)`);
+  return null;
 }
 
 function waitLimitMs(isGate) {

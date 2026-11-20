@@ -753,4 +753,20 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.rmSync(path.join(configDir, 'pc-profile.json'), { force: true });
     assert.match(runSessionStart().stdout, /no pc-profile\.json/);
   });
+
+  // A floor above this PC's whole RAM: the free RAM is always below it.
+  const UNREACHABLE_FLOOR_GB = 1000000;
+
+  fullTest('heavy: the free-RAM floor holds a job back only while another heavy job runs; alone it runs and says so', () => {
+    writeProfile({ heavySlots: 2, freeRamFloorGb: UNREACHABLE_FLOOR_GB });
+    const alone = runHeavy(['--', 'echo ran-alone']);
+    assert.equal(alone.status, 0, alone.stdout + alone.stderr);
+    assert.match(alone.stdout, /heavy: free RAM \d+(\.\d+)? GB below the 1000000 GB floor; running anyway \(no other heavy job\)/);
+    assert.match(alone.stdout, /ran-alone/);
+    const running = writeProcessList('floor-other-running', otherClientJob(HOUR_MS, true));
+    const stacked = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: running, HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(stacked.status, NO_SLOT_EXIT_CODE, stacked.stdout + stacked.stderr);
+    assert.match(stacked.stdout, /heavy: waiting \(free RAM \d+(\.\d+)? GB below the 1000000 GB floor\)/);
+    assert.doesNotMatch(stacked.stdout, /running anyway/);
+  });
 });
