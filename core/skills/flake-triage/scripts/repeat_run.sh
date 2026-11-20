@@ -13,28 +13,31 @@ n=${1:?N}; shift; noise=0
 [ "${1:-}" = -- ] && shift
 [ $# -gt 0 ] || { echo "usage: repeat_run.sh N [-P K] -- cmd..." >&2; exit 2; }
 t=${VERDICT_TIMEOUT:-300}; err=${VERDICT_ERROR_RE:-}
+case $t in ''|*[!0-9]*) echo "repeat_run.sh: VERDICT_TIMEOUT must be whole seconds" >&2; exit 2 ;; esac
 noise_backstop=$((t + 40))
 pass=0
 
-# The direct children of a process. Git Bash has no pgrep; its ps lists PID and PPID first, native programs (node)
-# started from its shells included.
+# The direct children of a process. Git Bash has no pgrep; its ps lists PID and PPID first, after a status letter on
+# some lines (S for a stopped process), native programs (node) started from its shells included.
 child_pids() {
   if command -v pgrep > /dev/null; then pgrep -P "$1"; return; fi
-  ps | awk -v parent="$1" 'NR > 1 && $2 == parent { print $1 }'
+  ps | awk -v parent="$1" 'NR > 1 { offset = ($1 ~ /^[0-9]+$/) ? 0 : 1; if ($(2 + offset) == parent) print $(1 + offset) }'
 }
 
 # Stops a process and everything it started, children first. On Windows (Git Bash/MSYS) a plain kill misses native
 # programs such as node or npx, so each process's Windows tree goes too (taskkill /T). That tree alone is not enough:
 # Windows does not see a native grandchild under timeout and bash -c as part of it, so the walk follows the shell's own
-# parent links.
+# parent links. The process is frozen during the walk, so a shell cannot start its next command meanwhile.
 kill_tree() {
   local pid=$1 child winpid
+  kill -STOP "$pid" 2> /dev/null
   for child in $(child_pids "$pid" 2> /dev/null); do kill_tree "$child"; done
   if [ -r "/proc/$pid/winpid" ]; then
     winpid=$(cat "/proc/$pid/winpid")
     MSYS_NO_PATHCONV=1 taskkill /T /F /PID "$winpid" > /dev/null 2>&1
   fi
   kill "$pid" 2> /dev/null
+  kill -CONT "$pid" 2> /dev/null
 }
 
 pids=()
