@@ -19,17 +19,22 @@ describeEachClient(ALL_CLIENTS, target => {
   const GDRIVE_TREE_DIR = path.join(SKILLS_DIR, 'licensed-asset-sourcing', 'scripts');
   const VERDICT = path.join(SKILLS_DIR, 'gate-and-ci-verdict', 'scripts', 'verdict.sh');
   const REPEAT_RUN = path.join(SKILLS_DIR, 'flake-triage', 'scripts', 'repeat_run.sh');
-  const GIT_BASH = 'C:/Program Files/Git/bin/bash.exe';
   const RUN_TIMEOUT_MS = 60000;
-  const NOISE_TIMEOUT_SECONDS = 3;
+  // The sleeper must start (bash, then node) and record its pid before this limit stops the run; the run always lasts
+  // the whole limit, so it is sized for a cold, loaded PC (several seconds per process start), not for a desktop.
+  const NOISE_TIMEOUT_SECONDS = 12;
 
   let scratchDir;
   let bashPath;
   let pythonPath;
 
+  // Git Bash, never the WSL bash.exe that PATH may find first on Windows.
   function findBash() {
-    const candidates = [GIT_BASH, 'bash'];
-    return candidates.find((candidate) => spawnSync(candidate, ['-c', 'exit 0'], { timeout: RUN_TIMEOUT_MS }).status === 0);
+    if (process.platform !== 'win32') return 'bash';
+    const execPath = spawnSync('git', ['--exec-path'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS }).stdout?.trim();
+    if (!execPath) return null;
+    const candidate = path.resolve(execPath, '..', '..', '..', 'bin', 'bash.exe');
+    return fs.existsSync(candidate) ? candidate : null;
   }
 
   function findPython() {
@@ -286,6 +291,7 @@ describeEachClient(ALL_CLIENTS, target => {
       env: { ...process.env, TMPDIR: folder, VERDICT_TIMEOUT: String(NOISE_TIMEOUT_SECONDS) },
     });
     const recorded = fs.readdirSync(pidFolder).map(Number);
+    assert.ok(recorded.length >= 1, `the sleeper recorded no pid within ${NOISE_TIMEOUT_SECONDS} s: ${result.stdout}${result.stderr}`);
     const survivors = recorded.filter((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } });
     survivors.forEach((pid) => { try { process.kill(pid); } catch { /* already gone */ } }); // clean up what the test started
     assert.ok(recorded.length >= 1, `the commands ran: ${result.stdout}${result.stderr}`);
