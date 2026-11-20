@@ -64,7 +64,6 @@ const TOOL_FOLDER_PATTERNS = ['\\git\\usr\\bin\\'];
 const NEVER_STOPPED_NAMES = new Set(['mintty.exe', 'ssh-agent.exe', 'gpg-agent.exe']);
 const REPORTED_IN_LINE = 3;
 const MSYS_PATH_PATTERN = '\\usr\\bin\\';
-const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 // one line per Git Bash process: its Git Bash PID, Windows PID, parent, session leader and ignored-signal mask (hex),
 // read with bash builtins only (fast)
 const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && read -r p < "$d/ppid" && read -r s < "$d/sid" || continue; g=0; while read -r k v; do [ "$k" = "SigIgn:" ] && { g=$v; break; }; done < "$d/status"; echo "${d#/proc/} $w $p $s $g"; done 2>/dev/null; true';
@@ -150,13 +149,6 @@ function readSystemState() {
   return null;
 }
 
-function gitBashPath() {
-  const profile = lib.readPcProfile();
-  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
-  const candidates = [profile && profile.gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
-  return candidates.find(candidate => candidate && fs.existsSync(candidate)) || null;
-}
-
 function parseMsysTable(text) {
   const byWindowsPid = new Map();
   const byPid = new Map();
@@ -180,7 +172,7 @@ function readMsysTable() {
     if (!fs.existsSync(process.env.AGENT_SWEEP_MSYS_FILE)) return null;
     return parseMsysTable(fs.readFileSync(process.env.AGENT_SWEEP_MSYS_FILE, 'utf8'));
   }
-  const bash = gitBashPath();
+  const bash = lib.findGitBash();
   if (!bash) return null;
   const result = lib.run(bash, ['--noprofile', '--norc', '-c', MSYS_TABLE_SCRIPT], { timeout: QUERY_TIMEOUT_MS });
   return result.status === 0 ? parseMsysTable(result.stdout) : null;

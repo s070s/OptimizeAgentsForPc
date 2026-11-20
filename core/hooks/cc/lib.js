@@ -26,6 +26,7 @@ module.exports = {
   dirtySignatures: git.dirtySignatures,
   ensureTempDir: paths.ensureTempDir,
   field: proc.field,
+  findGitBash: proc.findGitBash,
   foreign,
   formatDuration: timefmt.formatDuration,
   localIso: timefmt.localIso,

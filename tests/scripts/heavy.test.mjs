@@ -769,4 +769,25 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(stacked.stdout, /heavy: waiting \(free RAM \d+(\.\d+)? GB below the 1000000 GB floor\)/);
     assert.doesNotMatch(stacked.stdout, /running anyway/);
   });
+  // The environment for a Git Bash lookup: no configured Git Bash, and Git's default install folder moved to an empty one,
+  // so only the git on PATH can lead to it.
+  function gitBashLookupEnvironment(pathValue) {
+    const emptyProgramFiles = path.join(testDir, 'no-program-files');
+    fs.mkdirSync(emptyProgramFiles, { recursive: true });
+    const base = Object.fromEntries(Object.entries(testEnvironment()).filter(([name]) => !/^(path|programfiles|programw6432|agent_git_bash_path|\w+_GIT_BASH_PATH)$/i.test(name)));
+    return { ...base, Path: pathValue, ProgramFiles: emptyProgramFiles, ProgramW6432: emptyProgramFiles };
+  }
+
+  fullTest('heavy: finds Git Bash beside the git on PATH, and never falls back to a bare bash (WSL) when there is none', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const found = spawnSync(process.execPath, [HEAVY, '--', 'echo bash-via-git'], { env: gitBashLookupEnvironment(process.env.PATH || process.env.Path), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(found.status, 0, found.stdout + found.stderr);
+    assert.match(found.stdout, /bash-via-git/);
+    const emptyBin = path.join(testDir, 'empty-bin-for-bash');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    const missing = spawnSync(process.execPath, [HEAVY, '--', 'echo never'], { env: gitBashLookupEnvironment(emptyBin), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(missing.status, START_FAILED_EXIT_CODE, missing.stdout + missing.stderr);
+    assert.match(missing.stdout, /Git Bash not found/);
+    assert.doesNotMatch(missing.stdout, /never\n/);
+  });
 });

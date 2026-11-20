@@ -87,7 +87,6 @@ const DURATIONS_LOCK_WAIT_MS = 2000;
 const DURATIONS_LOCK_RETRY_MS = 20;
 const DURATIONS_LOCK_STALE_MS = 10000;
 const COMMAND_HASH_LENGTH = 12;
-const DEFAULT_GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 const PROCESS_LIST_TIMEOUT_MS = 15000;
 const PROCESS_LIST_MAX_BYTES = 64 * 1024 * 1024;
 // Starts each PowerShell helper of heavy.mjs, so another heavy.mjs never takes a helper for a running job.
@@ -145,7 +144,7 @@ function readLimits() {
   if (!profile) console.log('heavy: no pc-profile.json, using 1 slot and a 2 GB RAM floor (run install.ps1)');
   const slots = Number.isInteger(profile?.heavySlots) && profile.heavySlots > 0 ? profile.heavySlots : FALLBACK_HEAVY_SLOTS;
   const ramFloorGb = typeof profile?.freeRamFloorGb === 'number' ? profile.freeRamFloorGb : FALLBACK_RAM_FLOOR_GB;
-  return { slots, ramFloorGb, gitBash: profile?.gitBash };
+  return { slots, ramFloorGb };
 }
 
 function readLock(lockPath) {
@@ -547,13 +546,11 @@ async function takeSlot(lockPath, limits, isGate) {
   return null;
 }
 
-function shellFor(usePwsh, command, gitBash) {
+// null when Git Bash is not found: never a bare `bash`, which can resolve to WSL's bash.exe in System32 (see lib.findGitBash)
+function shellFor(usePwsh, command) {
   if (usePwsh) return { program: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', command] };
-  // a bare `bash` can resolve to WSL's bash.exe in System32, so prefer a known Git Bash path
-  const fromEnvironment = lib.client.gitBashEnv.map(name => process.env[name]);
-  const candidates = [gitBash, ...fromEnvironment, DEFAULT_GIT_BASH];
-  const bash = candidates.find(candidate => candidate && fs.existsSync(candidate)) || 'bash';
-  return { program: bash, args: ['-c', command] };
+  const bash = lib.findGitBash();
+  return bash ? { program: bash, args: ['-c', command] } : null;
 }
 
 // The program name of a command line, safe for a file name.
@@ -833,7 +830,11 @@ async function main() {
       return NO_SLOT_EXIT_CODE;
     }
     const logPath = logPathFor(command);
-    const shell = shellFor(usePwsh, command, limits.gitBash);
+    const shell = shellFor(usePwsh, command);
+    if (!shell) {
+      console.log('heavy: Git Bash not found, so the shell could not be started (install Git for Windows or set gitBash in pc-profile.json)');
+      return START_FAILED_EXIT_CODE;
+    }
     const startedAt = Date.now();
     lowerOwnPriority();
     const result = await runJob(shell, logPath, child => {

@@ -196,6 +196,23 @@ function resolveCommand(name) {
   return null;
 }
 
+const GIT_EXEC_PATH_TIMEOUT_MS = 3000;
+
+// Git's own bash on Windows, never a bare `bash` (on a PC with WSL that is System32\bash.exe, which runs Linux): the
+// first existing of the profile's gitBash, this client's environment variables, the bash next to the git on PATH
+// (git --exec-path is <git>\mingw64\libexec\git-core) and Git's default install folder. Null when there is none.
+function findGitBash() {
+  const profile = paths.readPcProfile();
+  const fromEnvironment = client.gitBashEnv.map(name => process.env[name]);
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const defaultPath = path.join(programFiles, 'Git', 'bin', 'bash.exe');
+  const fixed = [profile && profile.gitBash, ...fromEnvironment].find(candidate => candidate && fs.existsSync(candidate));
+  if (fixed) return fixed;
+  const execPath = run('git', ['--exec-path'], { timeout: GIT_EXEC_PATH_TIMEOUT_MS }).stdout.trim();
+  const besideGit = execPath ? path.resolve(execPath, '..', '..', '..', 'bin', 'bash.exe') : '';
+  return [besideGit, defaultPath].find(candidate => candidate && fs.existsSync(candidate)) || null;
+}
+
 // Runs a hook body; any error is logged. The hook then exits 0 (fail open), or, with `failClosed` (the guards that
 // refuse a call), refuses with exit 2 so that a crash never lets the call through.
 function main(hookName, handler, options = {}) {
@@ -222,6 +239,7 @@ module.exports = {
   HOOK_TIME_BUDGETS_MS,
   block,
   field,
+  findGitBash,
   log,
   main,
   quoteForCmd,
