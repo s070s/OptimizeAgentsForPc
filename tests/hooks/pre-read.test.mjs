@@ -16,6 +16,8 @@ describeEachClient(ALL_CLIENTS, target => {
   const HOOK = path.join(TREE_DIR, 'hooks', 'cc', 'pre-read.js');
   const CLIENT = readClient(TREE_DIR);
   const HOOK_TIMEOUT_MS = 10000;
+  // proc.js BUDGET_MARGIN_MS: the part of a hook's budget kept back for start-up and exit
+  const BUDGET_MARGIN_MS = 2000;
   // a path inside a foreign root "belongs to" it; a search folder that only contains one "holds" it
   const REFUSAL = /^hook pre-read: .* (?:belongs to another agent client|holds another agent client's folder \(.*\); (?:give the search a path|search a folder below it))\. Use: this client's own config dir/;
   // another client's config dir below the home folder and its temp folder (the first such foreignRoots entries)
@@ -234,6 +236,27 @@ describeEachClient(ALL_CLIENTS, target => {
       if (expect === 2) assert.match(result.stderr, LISTING_REFUSAL);
     });
   }
+
+  // The rg listing out of time is refused, not let through. The hook's budget is cut to just above proc.js's 2000 ms
+  // margin in a scratch copy of the hooks, so no time is left at the listing on any PC speed. The input has no text to
+  // check (a pattern only), so the text loop's own time guard never runs first.
+  test('a Grep whose rg listing has no time left is refused as not listed in time', () => {
+    const scratchRoot = makeScratchTemp('pre-read-no-time');
+    const hooksDir = path.join(scratchRoot, 'hooks', 'cc');
+    fs.cpSync(path.join(TREE_DIR, 'hooks', 'cc'), hooksDir, { recursive: true });
+    const clientFile = path.join(hooksDir, 'client.json');
+    const clientData = JSON.parse(fs.readFileSync(clientFile, 'utf8'));
+    clientData.hookBudgetsMs['pre-read.js'] = BUDGET_MARGIN_MS + 1;
+    fs.writeFileSync(clientFile, JSON.stringify(clientData, null, 2));
+    const projectDir = path.join(scratchRoot, 'project');
+    fs.mkdirSync(projectDir);
+    fs.writeFileSync(path.join(projectDir, 'notes.md'), 'line\n');
+    const input = { tool_name: 'Grep', tool_input: { pattern: 'line' }, cwd: projectDir };
+    const result = spawnSync(process.execPath, [path.join(hooksDir, 'pre-read.js')], { input: JSON.stringify(input), encoding: 'utf8',
+      timeout: HOOK_TIMEOUT_MS, env: hookEnvironment(TEMP_ROOT) });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr.trim(), /^hook pre-read: the files .* holds could not be listed in time for secret files \(rg\)\. Use: search a smaller folder or name a glob/);
+  });
 
   test('an input of more texts than the guard checks is refused unchecked, one of fewer runs in time', () => {
     const paths = count => Array.from({ length: count }, (unused, index) => `${forward(REPO_DIR)}/missing-${index}.txt`);

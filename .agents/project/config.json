@@ -46,8 +46,8 @@
   ],
   "validation_commands": [
     {
-      "command": "node ~/.claude/scripts/heavy.mjs --cache -- node --test \"tests/**/*.test.mjs\"",
-      "purpose": "Full suite, about 23 min on this PC (plain node --test where no heavy.mjs is installed)",
+      "command": "node ~/.claude/scripts/heavy.mjs --cache -- node tools/run-tests.mjs",
+      "purpose": "Full suite, about 23 min on this PC (plain node tools/run-tests.mjs where no heavy.mjs is installed)",
       "required": true
     },
     {
