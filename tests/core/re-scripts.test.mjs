@@ -25,7 +25,9 @@ const RE_DESCRIPTION_BUDGET_CHARS = 420;
 const SCRIPT_TIMEOUT_MS = 120000;
 
 const UV_AVAILABLE = spawnSync('uv', ['--version'], { encoding: 'utf8', shell: false }).status === 0;
-const SKIP_REASON = UV_AVAILABLE ? false : 'uv is not installed (toolkit essential)';
+// uv downloads a Python when it finds none, which a slow or offline PC cannot do inside a test.
+const PYTHON_AVAILABLE = UV_AVAILABLE && spawnSync('uv', ['python', 'find'], { encoding: 'utf8', shell: false, timeout: SCRIPT_TIMEOUT_MS }).status === 0;
+const SKIP_REASON = PYTHON_AVAILABLE ? false : UV_AVAILABLE ? 'uv finds no Python on this PC (it would download one)' : 'uv is not installed (toolkit essential)';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(SCRATCH_BASE, 'test-re-'));
@@ -146,7 +148,7 @@ test('every bundled Python script compiles', { skip: SKIP_REASON }, () => {
     ...fs.readdirSync(NATIVE_SCRIPTS).map(name => path.join(NATIVE_SCRIPTS, name))].filter(file => file.endsWith('.py'));
   assert.ok(scripts.length >= 5, `found ${scripts.length} scripts`);
   const source = 'import ast,sys\nfor p in sys.argv[1:]:\n    ast.parse(open(p,encoding="utf-8").read(),p)\n';
-  const result = spawnSync('uv', ['run', '--no-project', 'python', '-I', '-c', source, ...scripts], { encoding: 'utf8' });
+  const result = spawnSync('uv', ['run', '--no-project', 'python', '-I', '-c', source, ...scripts], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
   assert.equal(result.status, 0, result.stderr);
 });
 
