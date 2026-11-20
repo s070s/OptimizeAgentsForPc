@@ -136,6 +136,8 @@ function secretFilesSearched(folder, toolInput) {
 }
 
 function refuseSecretsSearched(folder, toolInput) {
+  // lib.run reports a missing rg as status -1, like a timeout: tell the two apart before listing
+  if (!lib.resolveCommand('rg')) stop(`rg is not installed, so the files ${folder} holds cannot be checked for secret files`, 'install the toolkit (skill fresh-pc-setup)');
   const found = secretFilesSearched(folder, toolInput);
   if (found === null) stop(`the files ${folder} holds could not be listed in time for secret files (rg)`, 'search a smaller folder or name a glob');
   if (found.length > 0) stop(`${shownText(found[0])} is a secret file this search would read`, `${SECRET_HINT}, or a glob that leaves it out`);
