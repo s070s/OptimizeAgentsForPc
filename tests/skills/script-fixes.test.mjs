@@ -22,7 +22,9 @@ describeEachClient(ALL_CLIENTS, target => {
   const RUN_TIMEOUT_MS = 60000;
   const LOCK_WAIT_TIMEOUT_MS = 4000;
   const STALE_LOCK_AGE_SECONDS = 200;
-  const SHORT_RUN_TIMEOUT_SECONDS = 5;
+  // The run's own limit: a slow Git Bash start (several seconds under AV and load) must still fit inside it. The stale
+  // lock age below stays far past this limit plus par_run.sh's 70 s margin.
+  const SHORT_RUN_TIMEOUT_SECONDS = 15;
 
   let testDir;
   let gitEnvironment;
@@ -328,7 +330,7 @@ syncBuiltinESMExports();
     fs.utimesSync(lock, old, old);
     const outFile = path.join(testDir, 'pr-stale.txt');
     const environment = { ...process.env, TMPDIR: forwardSlashes(testDir), RUN_TIMEOUT: String(SHORT_RUN_TIMEOUT_SECONDS) };
-    const result = spawnSync(bash, [forwardSlashes(PAR_RUN), forwardSlashes(worktree), '1', forwardSlashes(outFile), 'true {}', key], { encoding: 'utf8', env: environment, timeout: 20000 });
+    const result = spawnSync(bash, [forwardSlashes(PAR_RUN), forwardSlashes(worktree), '1', forwardSlashes(outFile), 'true {}', key], { encoding: 'utf8', env: environment, timeout: RUN_TIMEOUT_MS });
     assert.equal(result.status, 0, `${result.stdout}${result.stderr}${result.error ?? ''}`);
     assert.match(fs.readFileSync(outFile, 'utf8'), /stale-key rc=0/);
     assert.ok(!fs.existsSync(lock), 'the lock was left behind');
@@ -348,7 +350,7 @@ syncBuiltinESMExports();
       ...process.env, TMPDIR: forwardSlashes(testDir), RUN_TIMEOUT: String(SHORT_RUN_TIMEOUT_SECONDS), VERDICT_ERROR_RE: 'never-matches',
       RECREATE_LOCK: forwardSlashes(lock), BASH_ENV: forwardSlashes(shimFile),
     };
-    const result = spawnSync(bash, [forwardSlashes(PAR_RUN), forwardSlashes(worktree), '1', forwardSlashes(outFile), 'true {}', key], { encoding: 'utf8', env: environment, timeout: 20000 });
+    const result = spawnSync(bash, [forwardSlashes(PAR_RUN), forwardSlashes(worktree), '1', forwardSlashes(outFile), 'true {}', key], { encoding: 'utf8', env: environment, timeout: RUN_TIMEOUT_MS });
     assert.equal(result.status, 0, `${result.stdout}${result.stderr}${result.error ?? ''}`);
     assert.ok(fs.existsSync(lock), 'the exit trap removed a lock the run no longer owned');
   });
