@@ -127,13 +127,6 @@ function parseSystemState(text) {
   }
 }
 
-function queryFailureCause(result) {
-  if (result.errorCode === 'ETIMEDOUT') return 'timeout';
-  if (result.errorCode) return `error ${result.errorCode}`;
-  if (result.status === -1) return 'timeout or no time left';
-  return result.status === 0 ? 'empty output' : `exit ${result.status}`;
-}
-
 function readSystemState() {
   // tests pass a fixed process list instead of this PC's
   if (process.env.AGENT_SWEEP_STATE_FILE) return parseSystemState(fs.readFileSync(process.env.AGENT_SWEEP_STATE_FILE, 'utf8'));
@@ -141,7 +134,7 @@ function readSystemState() {
   for (const shell of ['pwsh', 'powershell.exe']) {
     const result = lib.run(shell, ['-NoProfile', '-NonInteractive', '-Command', PROCESS_QUERY], { timeout: QUERY_TIMEOUT_MS });
     if (result.status === 0 && result.stdout.trim() !== '') return parseSystemState(result.stdout);
-    failures.push(`${shell}: ${queryFailureCause(result)}`);
+    failures.push(`${shell}: ${lib.describeRunFailure(result)}`);
   }
   // lib.run reports a timeout and a program that could not start alike (status -1): without this line the sweep would
   // silently do nothing on a loaded PC

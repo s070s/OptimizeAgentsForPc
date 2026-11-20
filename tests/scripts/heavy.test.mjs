@@ -790,4 +790,26 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(missing.stdout, /Git Bash not found/);
     assert.doesNotMatch(missing.stdout, /never\n/);
   });
+
+  fullTest('heavy: a heavy.mjs inside a running heavy job runs below the free-RAM floor too, and says so', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: UNREACHABLE_FLOOR_GB });
+    const nested = writeProcessList('floor-nested', runningOuterJob(Date.now() - 2 * HOUR_MS));
+    const inside = runHeavy(['--', 'echo nested-floor-ran'], { HEAVY_PROCESS_LIST_FILE: nested, HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(inside.status, 0, inside.stdout + inside.stderr);
+    assert.match(inside.stdout, /running anyway \(inside a running heavy job\)/);
+    assert.match(inside.stdout, /nested-floor-ran/);
+  });
+
+  fullTest('heavy: a missing Git Bash gives exit 127 at once, not after the wait for a slot', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const emptyBin = path.join(testDir, 'empty-bin-before-slot');
+    fs.mkdirSync(emptyBin, { recursive: true });
+    const busy = writeProcessList('no-bash-busy', otherClientJob(HOUR_MS, true));
+    const started = Date.now();
+    const result = spawnSync(process.execPath, [HEAVY, '--', 'echo never'], {
+      env: { ...gitBashLookupEnvironment(emptyBin), HEAVY_PROCESS_LIST_FILE: busy, HEAVY_MAX_WAIT_MS: '20000' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(result.status, START_FAILED_EXIT_CODE, result.stdout + result.stderr);
+    assert.match(result.stdout, /Git Bash not found/);
+    assert.ok(Date.now() - started < 15000, 'it did not wait for the busy slot');
+  });
 });

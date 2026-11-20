@@ -481,7 +481,7 @@ function slotState(limits, processes) {
   // Inside a running heavy job this job runs in that job's slot: queueing would make the outer job wait for a job
   // that waits for it. A heavy.mjs ancestor that runs no job (a node shim that started this one) gives no slot.
   const heavyParent = heavyParentPid();
-  if (jobs.some(job => job.ancestor && (job.running || job.ownerPid === heavyParent))) return { reason: null, otherJobRuns: true };
+  if (jobs.some(job => job.ancestor && (job.running || job.ownerPid === heavyParent))) return { reason: null, otherJobRuns: true, insideHeavyJob: true };
   // the parent chain is not in line (it waits for this job), but its running job still counts for the CPU check
   const line = jobs.filter(job => !job.ancestor).sort((first, second) => lineRank(first) - lineRank(second)
     || first.order - second.order || first.ownerPid - second.ownerPid);
@@ -513,14 +513,16 @@ async function waitReason(limits) {
     const busy = await cpuBusyPercent();
     if (busy >= CPU_BUSY_LIMIT_PERCENT) return `CPU at ${busy} %`;
   }
-  const freeGb = os.freemem() / BYTES_PER_GB;
-  const belowFloor = freeGb < limits.ramFloorGb;
-  const ramText = `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
-  if (belowFloor && slot.otherJobRuns) return ramText;
   // checked again: another job may have taken the slot during the CPU sample
   const recheck = slotState(limits, processes);
   if (recheck.reason) return recheck.reason;
-  if (belowFloor) console.log(`heavy: ${ramText}; running anyway (no other heavy job)`);
+  const freeGb = os.freemem() / BYTES_PER_GB;
+  if (freeGb >= limits.ramFloorGb) return null;
+  const ramText = `free RAM ${freeGb.toFixed(1)} GB below the ${limits.ramFloorGb} GB floor`;
+  // the floor stops heavy jobs stacking: a job inside a running heavy job runs in that job's slot, and waiting for the
+  // floor there would make the outer job wait for a job that waits for it
+  if (recheck.otherJobRuns && !recheck.insideHeavyJob) return ramText;
+  console.log(`heavy: ${ramText}; running anyway (${recheck.insideHeavyJob ? 'inside a running heavy job' : 'no other heavy job'})`);
   return null;
 }
 
@@ -824,17 +826,18 @@ async function main() {
     process.exit(130);
   });
   try {
+    // before the wait: a PC without Git Bash would otherwise wait for a slot and then fail
+    const shell = shellFor(usePwsh, command);
+    if (!shell) {
+      console.log('heavy: Git Bash not found, so the shell could not be started (install Git for Windows or set gitBash in pc-profile.json)');
+      return START_FAILED_EXIT_CODE;
+    }
     const reason = await takeSlot(lockPath, limits, isGate);
     if (reason) {
       console.log(`heavy: not started after ${Math.round(waitLimitMs(isGate) / 1000)} s (${reason}); ask before running it anyway`);
       return NO_SLOT_EXIT_CODE;
     }
     const logPath = logPathFor(command);
-    const shell = shellFor(usePwsh, command);
-    if (!shell) {
-      console.log('heavy: Git Bash not found, so the shell could not be started (install Git for Windows or set gitBash in pc-profile.json)');
-      return START_FAILED_EXIT_CODE;
-    }
     const startedAt = Date.now();
     lowerOwnPriority();
     const result = await runJob(shell, logPath, child => {

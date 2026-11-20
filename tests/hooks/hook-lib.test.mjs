@@ -76,6 +76,24 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(JSON.parse(result.stdout), { status: 0, length: 5000000 });
   });
 
+  test('run() reports a timeout as status -1 with errorCode ETIMEDOUT, and a program that does not exist as ENOENT', () => {
+    const slow = lib.run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { timeout: 300 });
+    assert.equal(slow.status, -1);
+    assert.equal(slow.errorCode, 'ETIMEDOUT');
+    const missing = lib.run('no-such-program-for-the-test', []);
+    assert.equal(missing.status, -1);
+    assert.equal(missing.errorCode, 'ENOENT');
+    assert.equal(lib.run(process.execPath, ['-e', '0']).errorCode, undefined);
+  });
+
+  test('describeRunFailure() names the cause of a failed run() result', () => {
+    assert.equal(lib.describeRunFailure({ status: -1, errorCode: 'ETIMEDOUT' }), 'timeout');
+    assert.equal(lib.describeRunFailure({ status: -1, errorCode: 'ENOENT' }), 'error ENOENT');
+    assert.equal(lib.describeRunFailure({ status: -1 }), 'timeout or no time left');
+    assert.equal(lib.describeRunFailure({ status: 3 }), 'exit 3');
+    assert.equal(lib.describeRunFailure({ status: 0 }), 'empty output');
+  });
+
   test('log() renames a hooks.log over 5 MB to hooks.log.1 before appending', () => {
     const result = runLibScript([
       "const fs = require('fs');",

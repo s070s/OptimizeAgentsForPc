@@ -196,11 +196,20 @@ function resolveCommand(name) {
   return null;
 }
 
+// Why a run() result is no success, in a few words for a log line (lib.run reports a timeout and a program that could
+// not start alike, as status -1; errorCode tells them apart).
+function describeRunFailure(result) {
+  if (result.errorCode === 'ETIMEDOUT') return 'timeout';
+  if (result.errorCode) return `error ${result.errorCode}`;
+  if (result.status === -1) return 'timeout or no time left';
+  return result.status === 0 ? 'empty output' : `exit ${result.status}`;
+}
+
 const GIT_EXEC_PATH_TIMEOUT_MS = 3000;
 
 // Git's own bash on Windows, never a bare `bash` (on a PC with WSL that is System32\bash.exe, which runs Linux): the
 // first existing of the profile's gitBash, this client's environment variables, the bash next to the git on PATH
-// (git --exec-path is <git>\mingw64\libexec\git-core) and Git's default install folder. Null when there is none.
+// (git --exec-path is <git>\<mingw64|ucrt64|clangarm64>\libexec\git-core) and Git's default install folder. Null when there is none.
 function findGitBash() {
   const profile = paths.readPcProfile();
   const fromEnvironment = client.gitBashEnv.map(name => process.env[name]);
@@ -238,6 +247,7 @@ function main(hookName, handler, options = {}) {
 module.exports = {
   HOOK_TIME_BUDGETS_MS,
   block,
+  describeRunFailure,
   field,
   findGitBash,
   log,

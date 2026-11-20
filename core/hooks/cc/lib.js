@@ -23,6 +23,7 @@ module.exports = {
   block: proc.block,
   client,
   configDir: paths.configDir,
+  describeRunFailure: proc.describeRunFailure,
   dirtySignatures: git.dirtySignatures,
   ensureTempDir: paths.ensureTempDir,
   field: proc.field,

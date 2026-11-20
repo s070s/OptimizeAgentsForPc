@@ -646,12 +646,4 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: process query failed \(pwsh: error \w+; powershell\.exe: error \w+\), no process list/);
   });
-
-  // Windows PowerShell alone on PATH, and a time limit it cannot meet: its start-up takes longer than that
-  const WINDOWS_POWERSHELL_FOLDER = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0');
-  test('sweep: a process query that runs out of time is logged as a timeout', { skip: !fs.existsSync(path.join(WINDOWS_POWERSHELL_FOLDER, 'powershell.exe')) && 'Windows PowerShell is not installed' }, () => {
-    const result = runSweepWithShells(WINDOWS_POWERSHELL_FOLDER, { AGENT_SWEEP_QUERY_TIMEOUT_MS: '300' });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: process query failed \(pwsh: error \w+; powershell\.exe: timeout\), no process list/);
-  });
 });
