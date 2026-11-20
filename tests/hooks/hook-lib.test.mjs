@@ -111,6 +111,9 @@ describeEachClient(ALL_CLIENTS, target => {
   // child.on call (made right after it spawned the shell) busy-wait until that long after the supervisor's deadline (an
   // absolute time, so the result does not depend on how slow start-up was), so it reaches its timer and taskkill only after
   // run()'s own timeout, but within the backstop.
+  // run()'s timeout for the tool: long enough for two node start-ups (supervisor, then the tool's child) and the 800 ms
+  // slow start on a loaded PC before taskkill runs at the supervisor's deadline (this timeout less 500 ms)
+  const TREE_TIMEOUT_MS = 4000;
   async function checkTreeEndedAtTimeout(slowStartMs, pastDeadlineMs = 0) {
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
     const isAlive = pid => {
@@ -152,7 +155,7 @@ describeEachClient(ALL_CLIENTS, target => {
       const tool = path.join(folder, 'sleep.cmd');
       fs.writeFileSync(tool, `@set NODE_OPTIONS=\r\n@"${process.execPath}" "${sleeper}"\r\n`);
       const env = { ...process.env, SLOW_START_MS: String(slowStartMs), SLOW_PAST_DEADLINE_MS: String(pastDeadlineMs), NODE_OPTIONS: `--require "${delay.split(path.sep).join('/')}"` };
-      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: 2000, env: ${JSON.stringify(env)} })));`);
+      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: ${TREE_TIMEOUT_MS}, env: ${JSON.stringify(env)} })));`);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(JSON.parse(result.stdout).status, -1);
       assert.ok(fs.existsSync(pidFile), 'the tool never started its child before the timeout');
