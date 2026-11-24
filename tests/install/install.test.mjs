@@ -35,6 +35,8 @@ test('install dry run on an empty home: every step runs, lists what it would cre
   assert.match(result.output, /would create: /);
   assert.match(result.output, /dry-run: claude plugin install /);
   assert.match(result.output, /dry-run: winget install -e --id /);
+  // a claude on PATH (the fake one) does not count as the installed program under test
+  assert.match(result.output, /dry-run: winget install -e --id Anthropic\.ClaudeCode/);
   assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, codex: {}, agentsSkills: {}, selection: {} }, 'a dry run writes nothing');
   assert.ok(!fs.existsSync(path.join(layout.temp, 'OptimizeAgentsForPc')), 'the staging folder is removed');
 });
@@ -320,7 +322,7 @@ test('install stops before writing anything when it runs inside a packaged app',
   const result = runInstall(layout, ['-Clients', 'claude', '-Set', 'Essentials'], { extraEnv: { AGENTS_INSTALL_TEST_PACKAGED: '1' } });
   assert.notEqual(result.status, 0, result.output);
   // pwsh wraps its error text at the console width: join the wrapped lines
-  assert.match(result.output.replace(/\r?\n\s*\|\s*/g, ' '), /Run install\.ps1 from a normal terminal, not from inside the Claude desktop app \(its MSIX container redirects %LOCALAPPDATA%\)\./);
+  assert.match(result.output.replace(/\r?\n\s*\|\s*/g, ' '), /Run install\.ps1 from a normal terminal, not from inside a packaged desktop app such as the Claude desktop app \(its MSIX container redirects %LOCALAPPDATA%\)\./);
   assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, codex: {}, agentsSkills: {}, selection: {} });
 });
 

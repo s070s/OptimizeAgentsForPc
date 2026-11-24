@@ -3,10 +3,11 @@
 // match tools/render.mjs byte for byte (ported from the toolkit tests of both legacy bootstrap test sets).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
-import { REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runPwsh, scratchEnv } from './helpers.mjs';
+import { PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runPwsh, scratchEnv, wingetPackages, writeFakeProgram, writeFakeWinget } from './helpers.mjs';
 
 const CLIENTS = ['claude', 'opencode', 'copilot', 'codex'];
 const TOOLKIT = path.join('skills', 'fresh-pc-setup');
@@ -157,7 +158,7 @@ test('toolkit: setup.ps1 refuses to run inside the Claude desktop app container'
   const setup = path.join(renders.claude, 'scripts', 'setup.ps1');
   const result = runPwsh(['-File', setup, '-DryRun'], scratchEnv(layout, { AGENTS_INSTALL_TEST_PACKAGED: '1' }));
   assert.notEqual(result.status, 0, result.output);
-  assert.match(result.output.replace(/\r?\n\s*\|\s*/g, ' '), /run setup\.ps1 from a normal terminal, not inside the Claude desktop app/i);
+  assert.match(result.output.replace(/\r?\n\s*\|\s*/g, ' '), /run setup\.ps1 from a normal terminal, not inside a packaged desktop app such as the Claude desktop app/i);
   assert.ok(!result.output.includes('DRY RUN'), result.output);
 });
 
@@ -316,9 +317,7 @@ test('toolkit: a dry run of the reverse-engineering group lists every new tool a
     const listed = listedTools(result.output);
     for (const id of [...REVERSE_ENGINEERING_NEW_IDS, 'openjdk21', 'dotnet-sdk']) assert.ok(listed.includes(id), `${id} in ${result.output}`);
     assert.ok(!listed.includes('binwalk') && !listed.includes('apktool'), 'reference items are not installed');
-    assert.match(result.output, /^by hand: binwalk - /m);
-    assert.match(result.output, /^by hand: apktool - /m);
-    assert.match(result.output, /^by hand: cpp2il - /m);
+    assert.match(result.output, /^by hand \(3\): apktool, cpp2il, binwalk; reasons in inventory\.json/m);
     for (const winget of ['SoftwareFreedomConservancy.QEMU', 'PCSX2Team.PCSX2', 'joncampbell123.DOSBox-X']) {
       assert.match(result.output, new RegExp(`DRY RUN: winget install -e --no-upgrade [^\\r\\n]* ${winget.replace(/\./g, '\\.')}`), result.output);
     }
@@ -350,7 +349,7 @@ test('toolkit: Install-ReleaseZip unpacks a verified zip once, refuses a wrong S
     "Set-Content -LiteralPath (Join-Path $work 'tool_1.0\\marker.txt') -Value 'x'",
     "$zip = Join-Path $work 'tool.zip'; Compress-Archive -Path (Join-Path $work 'tool_1.0') -DestinationPath $zip",
     '$script:Downloads = 0',
-    'function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) $script:Downloads++; Copy-Item -LiteralPath $zip -Destination $OutFile }',
+    'function Invoke-WebRequest { param($Uri, $OutFile, $ConnectionTimeoutSeconds, $OperationTimeoutSeconds, $MaximumRetryCount, $RetryIntervalSec) $script:Downloads++; Copy-Item -LiteralPath $zip -Destination $OutFile }',
     "$tool = @{ id = 'fake'; version = '1.0'; url = 'https://example.invalid/tool.zip'; folder = 'tool_1.0'; environmentVariable = $variable; sha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash }",
     'try {',
     "  $bad = $tool.Clone(); $bad['sha256'] = ('0' * 64); $bad['id'] = 'badhash'; Install-ReleaseZip $bad -VariableScope Process",
@@ -407,3 +406,149 @@ function groupInstallCount(inventory, groupId) {
     total: [...chosen].filter(name => installable(byName.get(name))).length,
   };
 }
+
+// --- what setup.ps1 skips, reports and gates (audit 3): fake winget and mise first on PATH, a scratch git config
+
+function setupRun(name, statements, { env = {}, fakes } = {}) {
+  const layout = newHome(scratchRoot, name);
+  const log = path.join(layout.home, 'calls.log');
+  fs.writeFileSync(log, '');
+  writeFakeWinget(layout);
+  fakes?.(layout);
+  const result = runPwsh(['-Command', setupHarness('claude', layout.home, ['$IsDryRun = $false', ...statements])], scratchEnv(layout, { FAKE_LOG: log, FAKE_WINGET_INSTALL_EXIT: '0', FAKE_WINGET_LIST_EXIT: '1', ...env }));
+  return { layout, calls: fs.readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean), ...result };
+}
+
+const wingetTool = id => `@{ id = '${id}'; kind = 'winget'; package = 'Pkg.${id}' }`;
+
+test('toolkit: winget items already listed by one export start no install call', { skip: noPwsh }, () => {
+  const allPresent = setupRun('winget-all-present', [`Install-WingetTool @(${wingetTool('a')}, ${wingetTool('b')})`], { env: { FAKE_WINGET_PACKAGES: wingetPackages(['Pkg.a', 'Pkg.b']) } });
+  assert.equal(allPresent.status, 0, allPresent.output);
+  assert.deepEqual(allPresent.calls.map(call => call.split(' ')[1]), ['export']);
+  const oneMissing = setupRun('winget-one-missing', [`Install-WingetTool @(${wingetTool('a')}, ${wingetTool('b')})`], { env: { FAKE_WINGET_PACKAGES: wingetPackages(['Pkg.a']) } });
+  assert.deepEqual(oneMissing.calls.map(call => call.split(' ')[1]), ['export', 'install']);
+  assert.match(oneMissing.calls[1], /--no-upgrade .*Pkg\.b\s*$/);
+  const noList = setupRun('winget-no-list', [`Install-WingetTool @(${wingetTool('a')}, ${wingetTool('b')})`], { env: { FAKE_WINGET_EXPORT_FAIL: '1' } });
+  assert.deepEqual(noList.calls.map(call => call.split(' ')[1]), ['export', 'install', 'install'], 'without a list every item is tried');
+  const none = setupRun('winget-none', ['Install-WingetTool @()'], {});
+  assert.deepEqual(none.calls, [], 'no winget item, no winget process');
+});
+
+test('toolkit: a failed winget install reports the last line of winget\'s own text', { skip: noPwsh }, () => {
+  const { status, output } = setupRun('winget-failure-text', ["Install-WingetPackage 'Pkg.x'", '$Failures | ForEach-Object { "failure: $_" }', '"changed=$ToolkitChanged"'],
+    { env: { FAKE_WINGET_INSTALL_EXIT: '-1978335212', FAKE_WINGET_INSTALL_TEXT: 'No package found matching input criteria.' } });
+  assert.equal(status, 0, output);
+  assert.match(output, /^failure: .*winget exit code -1978335212: No package found matching input criteria\.\s*$/m);
+  assert.match(output, /^changed=True$/m);
+});
+
+test('toolkit: mise items already in the global config (at the pinned version) start no mise use', { skip: noPwsh }, () => {
+  const listing = '{"node":[{"installed":true,"requested_version":"lts"}],"npm:old":[{"installed":true,"requested_version":"latest"}],"npm:pinned":[{"installed":true,"requested_version":"1.0.0"}]}';
+  const fakeMise = layout => writeFakeProgram(layout, 'mise', ['echo mise %* >> "%FAKE_LOG%"', `if /i "%1"=="ls" echo ${listing}`]);
+  const { status, output, calls } = setupRun('mise-present', [
+    "Install-MiseToolList @(@{ package = 'node@lts' }, @{ package = 'npm:old' }, @{ package = 'npm:pinned@2.0.0' }, @{ package = 'npm:fresh' })",
+  ], { fakes: fakeMise });
+  assert.equal(status, 0, output);
+  assert.deepEqual(calls.map(call => call.replace(/^mise /, '').trim()).filter(call => !call.startsWith('ls ')), ['use -g npm:pinned@2.0.0', 'use -g npm:fresh', 'reshim']);
+  const nothing = setupRun('mise-all-present', ["Install-MiseToolList @(@{ package = 'node@lts' })"], { fakes: fakeMise });
+  assert.deepEqual(nothing.calls.map(call => call.trim()), ['mise ls -g --json'], 'nothing installed, so no reshim either');
+});
+
+test('toolkit: the by-hand items print on one line; -Verbose prints their reasons', { skip: noPwsh }, () => {
+  const statements = [
+    "$items = 1..126 | ForEach-Object { @{ id = \"reference-item-$_\"; kind = 'reference'; reason = ('why ' * 30) } }",
+    'Write-ReferenceItem $items', '"---"', '$VerbosePreference = "Continue"', 'Write-ReferenceItem $items 4>&1',
+  ];
+  const { status, output } = setupRun('by-hand', statements);
+  assert.equal(status, 0, output);
+  const [quiet, verbose] = output.split('---');
+  assert.ok(quiet.length < 3000, `${quiet.length} characters`);
+  assert.match(quiet, /^by hand \(126\): reference-item-1, reference-item-2, /);
+  assert.match(quiet, /reasons in inventory\.json/);
+  assert.match(verbose, /VERBOSE: by hand: reference-item-7 - why why/);
+});
+
+test('toolkit: the delta pager is set only when delta is installed', { skip: noPwsh }, () => {
+  const gitAvailable = spawnSync('git', ['--version'], { encoding: 'utf8' }).status === 0;
+  if (!gitAvailable) return;
+  for (const [present, expected] of [[false, ''], [true, 'delta']]) {
+    const layout = newHome(scratchRoot, `delta-${present}`);
+    const gitConfig = path.join(layout.home, 'gitconfig');
+    const result = runPwsh(['-Command', setupHarness('claude', layout.home, [
+      '$IsDryRun = $false', `function Test-ToolPresent([string]$Name) { $${present} }`, "Initialize-Git @('git', 'delta')",
+    ])], scratchEnv(layout, { GIT_CONFIG_GLOBAL: gitConfig }));
+    assert.equal(result.status, 0, result.output);
+    const read = key => spawnSync('git', ['config', '--file', gitConfig, '--get', key], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(read('core.longpaths'), 'true');
+    assert.equal(read('core.pager'), expected, `delta installed: ${present}`);
+    assert.equal(read('interactive.diffFilter'), expected && 'delta --color-only');
+  }
+});
+
+test('toolkit: a stalled download stops after the stall time and is a failed step, not a hang', { skip: noPwsh }, async () => {
+  const server = http.createServer((request, response) => { response.writeHead(200, { 'Content-Length': '1000000' }); response.write('x'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const layout = newHome(scratchRoot, 'stalled-download');
+  const script = setupHarness('claude', layout.home, [
+    '$IsDryRun = $false', '$DownloadStallSeconds = 2', '$DownloadRetries = 0',
+    `Install-ReleaseZip @{ id = 'stalltest'; version = '1'; url = 'http://127.0.0.1:${server.address().port}/x.zip'; sha256 = '00'; folder = 'x'; environmentVariable = 'AGENTS_STALLTEST_DIR' } 'Process'`,
+    '$Failures | ForEach-Object { "failure: $_" }',
+  ]);
+  const startedAt = Date.now();
+  const child = spawn('pwsh', [...PWSH_ARGS, '-Command', script], { env: scratchEnv(layout), stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const status = await new Promise(resolve => child.on('close', resolve));
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(status, 0, output);
+  assert.match(output, /^FAILED: download http:\/\/127\.0\.0\.1:\d+\/x\.zip/m);
+  assert.match(output, /^failure: download http:\/\/127\.0\.0\.1:\d+\/x\.zip.* -> /m);
+  assert.ok(Date.now() - startedAt < 60000, 'the stalled download did not hang');
+});
+
+test('toolkit: names the inventory dropped since pc-profile.json recorded them are reported and ignored', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'ignored-names');
+  fs.mkdirSync(layout.claude, { recursive: true });
+  fs.writeFileSync(path.join(layout.claude, 'pc-profile.json'), JSON.stringify({ selection: { chosen: ['hyperfine'], optional: ['hyperfine', 'gone-tool'] } }));
+  const inventoryPath = path.join(renders.claude, 'inventory.json');
+  const result = runPwsh(['-Command', setupHarness('claude', layout.home, [
+    `$inventory = Get-Content -LiteralPath ${quotePwsh(inventoryPath)} -Raw | ConvertFrom-Json -AsHashtable -Depth 10`,
+    '$names = @(Get-RequestedName -Inventory $inventory -OnlyNames $null 6>&1)', '$names | ForEach-Object { "name: $_" }',
+  ])], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /ignored \(not in this inventory\): gone-tool/);
+  assert.match(result.output, /^name: hyperfine$/m);
+  assert.ok(!/^name: gone-tool/m.test(result.output));
+});
+
+test('toolkit: install.ps1\'s menu keeps the PC\'s last choice on Enter, and says what it ignores', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'menu-keep');
+  const inventoryPath = path.join(renders.claude, 'inventory.json');
+  const prelude = [
+    "$ErrorActionPreference = 'Stop'", 'Set-StrictMode -Version 3.0', `$RepoDir = ${quotePwsh(REPO_DIR)}`,
+    `. ${quotePwsh(path.join(REPO_DIR, 'installer', 'common.ps1'))}`, `. ${quotePwsh(path.join(renders.claude, 'scripts', 'inventory.ps1'))}`,
+    `$inventory = Read-JsonFile ${quotePwsh(inventoryPath)}`, '$entries = Get-MenuEntry $inventory',
+  ];
+  const menuPrelude = [
+    '$script:answers = [System.Collections.Generic.Queue[string]]::new()', '$script:prompts = ""',
+    'function Read-Host { param($Prompt) $script:prompts += "$Prompt`n"; $script:answers.Dequeue() }',
+  ];
+  const ask = (answer, kept) => `$script:answers.Enqueue('${answer}'); "answer='${answer}' kept=${kept.length}: " + ((Read-SetChoice -Inventory $inventory -MenuEntries $entries -KeptNames @(${kept.map(name => `'${name}'`).join(',')})) -join ',')`;
+  const result = runPwsh(['-Command', [...prelude, ...menuPrelude, ask('', ['hyperfine']), ask('2', ['hyperfine']), ask('', []), '$script:prompts'].join('\n')], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^answer='' kept=1: hyperfine$/m, 'Enter keeps the last choice');
+  assert.match(result.output, /^answer='2' kept=1: $/m, '2 is essentials only');
+  assert.match(result.output, /^answer='' kept=0: $/m, 'with no last choice Enter means essentials only');
+  assert.match(result.output, /4 = keep this PC's last choice \(hyperfine\) \[4\]/);
+  assert.match(result.output, /3 = essentials \+ groups you pick \[2\]/);
+
+  const ignored = runPwsh(['-Command', [...prelude,
+    "$previous = [ordered]@{ chosen = @('hyperfine', 'gone-group'); migrated = @() }",
+    "$names = @(Resolve-Selection -Inventory $inventory -MenuEntries $entries -PreviousSelection $previous -SetChoice '' -OptionalChoice @() 6>&1)",
+    '$names | ForEach-Object { "out: $_" }'].join('\n')], scratchEnv(layout));
+  assert.equal(ignored.status, 0, ignored.output);
+  assert.match(ignored.output, /ignored \(not in this run's inventory; kept in selection\.json for other clients\): gone-group/);
+  assert.match(ignored.output, /^out: hyperfine$/m);
+});

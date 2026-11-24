@@ -92,7 +92,7 @@ function Clear-ClientConfig {
 
 function Complete-ClientInstall {
     if (-not $ClientOptions.SkipPlugins) { Install-Plugin }
-    $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload') }
     $ManualSteps.Add('sign in: `claude` then `/login`')
 }
 
@@ -288,7 +288,7 @@ function Install-Setting {
     Write-Output '--- settings.json'
     $incomingPath = Join-Path $ClientTree 'settings.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
-    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
+    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath) -BashCommand
     Add-PcSetting $incoming
     $targetPath = Join-Path $ConfigDir 'settings.json'
     $live = Read-LiveJson $targetPath 'settings.json'

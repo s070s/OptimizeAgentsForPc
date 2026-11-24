@@ -113,7 +113,7 @@ function Complete-ClientInstall {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Copilot starts the guard hooks with node, and without it no guard runs')
     }
-    $ManualSteps.Add('quit every running copilot session and start it again, so the new hooks, instructions, skills and agents load')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit every running copilot session and start it again, so the new hooks, instructions, skills and agents load') }
     $ManualSteps.Add('sign in: `copilot`, then `/login` (the sign-in stays in Copilot''s own store, never in this repo)')
 }
 
@@ -130,11 +130,7 @@ function Install-CopilotApp {
         return
     }
     Assert-NotTestInstall 'the Copilot CLI step'
-    $PSNativeCommandUseErrorActionPreference = $false
-    $output = & winget install -e --id $CopilotPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-    if ($LASTEXITCODE -eq 0) { Write-Output "done: winget install $CopilotPackageId"; return }
-    $text = ($output -join ' ')
-    $Issues.Add("GitHub Copilot CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+    Invoke-WingetInstall -PackageId $CopilotPackageId -Name 'GitHub Copilot CLI' | Out-Null
 }
 
 # A rendered tree's JSON file with the config-dir tokens filled in; $null when the tree lacks it (the caller says so:

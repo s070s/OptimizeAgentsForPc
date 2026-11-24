@@ -160,7 +160,7 @@ function Complete-ClientInstall {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): the guard plugin starts its scripts with node, and without it no guard runs')
     }
-    $ManualSteps.Add('quit OpenCode completely (the desktop app from its tray icon, and every terminal running opencode) and start it again, so the new config, plugin and skills load; OpenCode reads its config only at start')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit OpenCode completely (the desktop app from its tray icon, and every terminal running opencode) and start it again, so the new config, plugin and skills load; OpenCode reads its config only at start') }
     $ManualSteps.Add('sign in to a model provider in OpenCode Desktop (or `opencode auth login` with the 2.x CLI), then choose the model; the sign-in is stored in OpenCode''s own data folder, never in this repo')
 }
 
@@ -210,13 +210,7 @@ function Install-OpenCodeApp {
     }
     else {
         Assert-NotTestInstall 'the OpenCode Desktop step'
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = & winget install -e --id $DesktopPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-        if ($LASTEXITCODE -eq 0) { Write-Output "done: winget install $DesktopPackageId" }
-        else {
-            $text = ($output -join ' ')
-            $Issues.Add("OpenCode Desktop install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
-        }
+        Invoke-WingetInstall -PackageId $DesktopPackageId -Name 'OpenCode Desktop' | Out-Null
     }
     # the 2.x CLI for terminals (`opencode`), unless one is on PATH already (an OpenCode 1 one is reported below)
     if (-not $ClientOptions.SkipCli) { Install-AppPackage @(Get-ClientApp | Where-Object { $_['kind'] -eq 'cli' })[0] }

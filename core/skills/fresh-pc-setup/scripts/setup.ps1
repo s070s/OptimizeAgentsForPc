@@ -1,4 +1,4 @@
-#Requires -Version 7
+#Requires -Version 7.4
 <#
 .SYNOPSIS
     Installs or repairs the standard Windows toolkit. Idempotent: every step skips what is already present.
@@ -19,9 +19,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 . (Join-Path $PSScriptRoot 'inventory.ps1')
 . (Join-Path $PSScriptRoot 'shared.ps1')
-# Inside the Claude desktop app's MSIX container, mise tools and the PATH write would land in the package's private copy.
+# Inside a packaged desktop app's MSIX container (the Claude desktop app, for one), mise tools and the PATH write would land in the package's private copy.
 if (Test-PackagedSetupProcess) {
-    throw 'Run setup.ps1 from a normal terminal, not inside the Claude desktop app (its MSIX container redirects %LOCALAPPDATA%).'
+    throw 'Run setup.ps1 from a normal terminal, not inside a packaged desktop app such as the Claude desktop app (its MSIX container redirects %LOCALAPPDATA%).'
 }
 $InventoryPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'inventory.json'
 {{agents:fresh-pc-setup-setup-ps1-2}}
@@ -33,6 +33,11 @@ $WingetRebootCode = -1978334967
 # --no-upgrade: a package already installed (Git, PowerShell) is left alone; upgrading it asks for admin and replaces
 # files in use. Upgrades are the user's call (winget upgrade).
 $WingetInstallArguments = @('install', '-e', '--no-upgrade', '--disable-interactivity', '--accept-package-agreements', '--accept-source-agreements')
+# A download that waits this many seconds for the next bytes is stalled and stops (it is retried); a slow one that
+# keeps moving goes on, however long it takes.
+$DownloadStallSeconds = 60
+$DownloadConnectSeconds = 30
+$DownloadRetries = 2
 $GitSettings = [ordered]@{
     'core.longpaths'      = 'true'
     'merge.conflictStyle' = 'zdiff3'
@@ -55,6 +60,8 @@ $BashProfileLines = @{
 }
 $Failures = [System.Collections.Generic.List[string]]::new()
 $IsDryRun = $DryRun.IsPresent
+# Set when a step installed a program or changed PATH or a shell profile: install.ps1 then asks for a restart.
+$ToolkitChanged = $false
 
 function Invoke-Step {
     param([string]$Description, [scriptblock]$Action)
@@ -72,6 +79,13 @@ function Invoke-Step {
     }
 }
 
+# Invoke-Step for a step that really changes the PC (a program, PATH, a profile), so the run ends by saying so.
+function Invoke-ChangeStep {
+    param([string]$Description, [scriptblock]$Action)
+    Invoke-Step $Description $Action
+    if (-not $IsDryRun) { $script:ToolkitChanged = $true }
+}
+
 # Names the optional choice comes from: -Only, else the ones recorded for this PC, else none (essentials only).
 function Get-RequestedName {
     param($Inventory, [string[]]$OnlyNames)
@@ -79,9 +93,12 @@ function Get-RequestedName {
     if (-not (Test-Path -LiteralPath $PcProfilePath)) { return @() }
     $pcProfile = Get-Content -LiteralPath $PcProfilePath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
     if (-not $pcProfile.Contains('selection')) { return @() }
-    # Names dropped from the inventory since the choice was recorded are ignored.
-    $knownNames = @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] })
-    return @($pcProfile['selection']['optional'] | Where-Object { $_ -in $knownNames })
+    # Names dropped from the inventory since the choice was recorded are ignored, and said so.
+    $recordedNames = @($pcProfile['selection']['optional'])
+    $knownNames = @(Select-KnownName $Inventory $recordedNames)
+    $ignoredNames = @($recordedNames | Where-Object { $_ -notin $knownNames })
+    if ($ignoredNames.Count -gt 0) { Write-Information "ignored (not in this inventory): $($ignoredNames -join ', ')" -InformationAction Continue }
+    return $knownNames
 }
 
 function Get-SelectedTool {
@@ -98,13 +115,52 @@ function Get-NeededFirst {
     return @(@($Tools | Where-Object { $_['id'] -in $neededIds }) + @($Tools | Where-Object { $_['id'] -notin $neededIds }))
 }
 
+# The winget package ids this PC has, from one `winget export` (an install call per package costs about 1.7 s each, even
+# when the package is there); $null when winget gives no list, so every package is then tried.
+function Get-InstalledWingetId {
+    if ($IsDryRun -or -not (Get-Command winget -ErrorAction SilentlyContinue)) { return $null }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $exportPath = Join-Path ([IO.Path]::GetTempPath()) "winget-export-$PID.json"
+    try {
+        winget export -o $exportPath --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
+        if (-not (Test-Path -LiteralPath $exportPath)) { return $null }
+        $export = Get-Content -LiteralPath $exportPath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
+        $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($source in @($export['Sources'])) {
+            foreach ($package in @($source['Packages'])) { if ($package) { [void]$ids.Add("$($package['PackageIdentifier'])") } }
+        }
+        return , $ids
+    }
+    catch { return $null }
+    finally { Remove-Item -LiteralPath $exportPath -Force -ErrorAction SilentlyContinue }
+}
+
+# The mise tools of the global config as name -> requested version, from one `mise ls -g --json`; empty when mise gives none.
+function Get-InstalledMiseTool {
+    $tools = @{}
+    if (-not (Get-Command mise -ErrorAction SilentlyContinue)) { return $tools }
+    $PSNativeCommandUseErrorActionPreference = $false
+    try { $listing = (mise ls -g --json 2>$null) -join "`n" | ConvertFrom-Json -AsHashtable -Depth 10 } catch { return $tools }
+    foreach ($name in @($listing.Keys)) {
+        foreach ($entry in @($listing[$name])) {
+            if ($entry -is [System.Collections.IDictionary] -and $entry['installed']) { $tools[$name] = "$($entry['requested_version'])" }
+        }
+    }
+    return $tools
+}
+
 function Install-WingetPackage {
     param([string]$Id)
-    Invoke-Step "winget $($WingetInstallArguments -join ' ') $Id" {
+    Invoke-ChangeStep "winget $($WingetInstallArguments -join ' ') $Id" {
         $PSNativeCommandUseErrorActionPreference = $false
-        winget @WingetInstallArguments $Id | Out-Null
+        $output = winget @WingetInstallArguments $Id
         if ($LASTEXITCODE -eq $WingetRebootCode) { Write-Output "note: restart Windows to finish installing $Id"; return }
-        if ($LASTEXITCODE -notin $WingetOkCodes) { throw "winget exit code $LASTEXITCODE" }
+        if ($LASTEXITCODE -notin $WingetOkCodes) {
+            # winget's own text says why (no such package, no network); the last line that has any
+            $lastLine = @($output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^[-\\|/ ]+$' }) | Select-Object -Last 1
+            $detail = if ($lastLine) { ": $($lastLine.Substring(0, [Math]::Min(200, $lastLine.Length)))" } else { '' }
+            throw "winget exit code $LASTEXITCODE$detail"
+        }
     }
 }
 
@@ -130,7 +186,7 @@ function Add-MiseShimPath {
     $rawPath = Read-UserPathRaw
     $entries = @($rawPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
     if ($entries -notcontains $shims) {
-        Invoke-Step 'mise shims on the user PATH' {
+        Invoke-ChangeStep 'mise shims on the user PATH' {
             Write-UserPathRaw ((@($shims, $rawPath) | Where-Object { $_ }) -join ';')
         }
     }
@@ -141,7 +197,7 @@ function Add-MiseShimPath {
 
 function Install-MiseTool {
     param([string]$Tool)
-    Invoke-Step "mise use -g $Tool" { mise use -g $Tool }
+    Invoke-ChangeStep "mise use -g $Tool" { mise use -g $Tool }
 }
 
 # release-zip item: a pinned release zip, its SHA-256 checked, unpacked to %LOCALAPPDATA%\Programs\<id>\<folder> (outside
@@ -151,12 +207,12 @@ function Install-ReleaseZip {
     $programsRoot = Join-Path $env:LOCALAPPDATA "Programs\$($Tool['id'])"
     $installDir = Join-Path $programsRoot $Tool['folder']
     if (-not (Test-Path -LiteralPath $installDir)) {
-        Invoke-Step "download $($Tool['url']), check SHA-256 $($Tool['sha256']), unpack to $installDir" {
+        Invoke-ChangeStep "download $($Tool['url']), check SHA-256 $($Tool['sha256']), unpack to $installDir" {
             $ProgressPreference = 'SilentlyContinue'
             $zipPath = Join-Path ([IO.Path]::GetTempPath()) "$($Tool['id'])-$($Tool['version']).zip"
             $stagingDir = Join-Path $programsRoot '.staging'
             try {
-                Invoke-WebRequest -Uri $Tool['url'] -OutFile $zipPath -UseBasicParsing
+                Invoke-WebRequest -Uri $Tool['url'] -OutFile $zipPath -ConnectionTimeoutSeconds $DownloadConnectSeconds -OperationTimeoutSeconds $DownloadStallSeconds -MaximumRetryCount $DownloadRetries -RetryIntervalSec 5
                 $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
                 if ($actualHash -ne $Tool['sha256']) { throw "SHA-256 mismatch: expected $($Tool['sha256']), got $actualHash" }
                 if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
@@ -173,7 +229,7 @@ function Install-ReleaseZip {
     if (-not $IsDryRun -and -not (Test-Path -LiteralPath $installDir)) { return }
     $variableName = $Tool['environmentVariable']
     if ([Environment]::GetEnvironmentVariable($variableName, $VariableScope) -ne $installDir) {
-        Invoke-Step "set user environment variable $variableName=$installDir" {
+        Invoke-ChangeStep "set user environment variable $variableName=$installDir" {
             [Environment]::SetEnvironmentVariable($variableName, $installDir, $VariableScope)
             Set-Item -LiteralPath "Env:$variableName" -Value $installDir
         }
@@ -200,7 +256,7 @@ function Add-ProfileLine {
         # an older version's form of the same hook counts as present
         $marker = @($PwshProfileMarkers.Values | Where-Object { $line.Contains($_) }) | Select-Object -First 1
         if ($marker -and $null -ne $existing -and $existing.Contains($marker)) { continue }
-        Invoke-Step "add to ${ProfilePath}: $line" { Add-FileLine -Path $ProfilePath -Line $line -NewLine $NewLine }
+        Invoke-ChangeStep "add to ${ProfilePath}: $line" { Add-FileLine -Path $ProfilePath -Line $line -NewLine $NewLine }
     }
 }
 
@@ -248,6 +304,52 @@ function Initialize-GitHubCredential {
     }
 }
 
+# One line for the by-hand items (their reasons are in inventory.json; -Verbose prints them): with every group chosen
+# they were over a hundred lines.
+function Write-ReferenceItem {
+    param([object[]]$Items)
+    $referenceTools = @($Items | Where-Object { $_['kind'] -eq 'reference' })
+    if ($referenceTools.Count -eq 0) { return }
+    Write-Output "by hand ($($referenceTools.Count)): $(($referenceTools | ForEach-Object { $_['id'] }) -join ', '); reasons in inventory.json (or run with -Verbose)"
+    foreach ($tool in $referenceTools) { Write-Verbose "by hand: $($tool['id']) - $($tool['reason'])" }
+}
+
+# Installs the winget items that `winget export` does not list (the export is read once, only when there are items).
+function Install-WingetTool {
+    param([object[]]$Tools)
+    if ($Tools.Count -eq 0) { return }
+    $installedIds = Get-InstalledWingetId
+    foreach ($tool in $Tools) {
+        if ($installedIds -and $installedIds.Contains($tool['package'])) { continue }
+        Install-WingetPackage $tool['package']
+    }
+}
+
+# Installs the mise items that are not in mise's global config yet (at the pinned version when the item pins one), then
+# reshims when something was installed.
+function Install-MiseToolList {
+    param([object[]]$Tools)
+    $installedTools = if ($IsDryRun) { @{} } else { Get-InstalledMiseTool }
+    $installedAny = $false
+    foreach ($tool in $Tools) {
+        $toolName = Get-MiseToolName $tool['package']
+        $requestedVersion = if ($tool['package'].Length -gt $toolName.Length) { $tool['package'].Substring($toolName.Length + 1) } else { '' }
+        if ($installedTools.ContainsKey($toolName) -and (-not $requestedVersion -or $installedTools[$toolName] -eq $requestedVersion)) { continue }
+        Install-MiseTool $tool['package']
+        $installedAny = $true
+    }
+    if ($IsDryRun -or $installedAny) { Invoke-Step 'mise reshim' { mise reshim } }
+}
+
+function Initialize-Git {
+    param([string[]]$SelectedIds)
+    if ('git' -notin $SelectedIds) { return }
+    Initialize-GitSetting $GitSettings
+    # the pager only when delta is there: git prints "cannot run delta" for every diff otherwise
+    if ('delta' -in $SelectedIds -and ($IsDryRun -or (Test-ToolPresent 'delta'))) { Initialize-GitSetting $DeltaGitSettings }
+    if ('gh' -in $SelectedIds) { Invoke-Step 'GitHub credential helper' { Initialize-GitHubCredential } }
+}
+
 # a profile line for a tool that did not install would only print an error at every shell start
 function Get-ProfileTool {
     param([string[]]$SelectedIds)
@@ -259,19 +361,16 @@ $selected = @(Get-SelectedTool -Inventory $inventory -OnlyNames $Only)
 $selectedIds = @($selected | ForEach-Object { $_['id'] })
 $notInstallable = @($selected | Where-Object { -not (Test-InstallableItem $_) })
 Write-Output "tools: $(@($selected | Where-Object { Test-InstallableItem $_ } | ForEach-Object { $_['id'] }) -join ', ')"
-foreach ($tool in @($notInstallable | Where-Object { $_['kind'] -eq 'reference' })) {
-    Write-Output "by hand: $($tool['id']) - $($tool['reason'])"
-}
+Write-ReferenceItem $notInstallable
 
-foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'winget' })) { Install-WingetPackage $tool['package'] }
+Install-WingetTool @($selected | Where-Object { $_['kind'] -eq 'winget' })
 # runtimes winget added (go, dotnet, ruby) must be visible to mise right away
 Add-RegistryPathToSession
 
 $miseTools = @(Get-NeededFirst @($selected | Where-Object { $_['kind'] -eq 'mise' }))
 if ($miseTools.Count -gt 0) {
     Add-MiseShimPath
-    foreach ($tool in $miseTools) { Install-MiseTool $tool['package'] }
-    Invoke-Step 'mise reshim' { mise reshim }
+    Install-MiseToolList $miseTools
 }
 
 foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'release-zip' })) { Install-ReleaseZip $tool }
@@ -284,17 +383,14 @@ foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
 $profileTools = @(Get-ProfileTool $selectedIds)
 Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] }) ([Environment]::NewLine)
 Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] }) "`n"
-if ('git' -in $selectedIds) {
-    Initialize-GitSetting $GitSettings
-    if ('delta' -in $selectedIds) { Initialize-GitSetting $DeltaGitSettings }
-    if ('gh' -in $selectedIds) { Invoke-Step 'GitHub credential helper' { Initialize-GitHubCredential } }
-}
+Initialize-Git $selectedIds
 
 Invoke-Step 'browser-profiles folder' {
     New-Item -ItemType Directory -Force "{{agents:temp}}\browser-profiles" | Out-Null
 }
 
 {{agents:fresh-pc-setup-setup-ps1-3}}
+if ($ToolkitChanged) { Write-Output 'toolkit changed: programs, PATH or shell profiles (restart the clients and open a new terminal)' }
 if ($Failures.Count -gt 0) {
     Write-Output "FAILED STEPS ($($Failures.Count)):"
     $Failures | ForEach-Object { Write-Output "  $_" }

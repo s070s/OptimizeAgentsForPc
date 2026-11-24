@@ -10,8 +10,6 @@ $CodexPackageId = 'OpenAI.Codex'
 $CodexBuildNamePattern = '^codex-(x86_64|aarch64)-pc-windows-msvc\.exe$'
 $CodexCommandFile = 'codex.exe'
 $CodexPackageDescriptionFile = 'codex-package.json'
-# winget exit codes that mean "nothing to do": already installed, no applicable update
-$WingetNothingToDoCodes = @(-1978335135, -1978335189)
 $ConfigTemplateName = 'config.toml'
 $HookTemplateName = 'codex-hooks.json'
 $HookFileName = 'hooks.json'
@@ -185,7 +183,7 @@ function Complete-ClientInstall {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Codex starts the guard hooks with node, and without it no guard runs')
     }
     $ManualSteps.Add('trust the guard hooks: start `codex`, run `/hooks` and approve the OptimizeAgentsForPc hooks (Codex skips hooks it has not been told to trust; a session whose context lacks the "guards: active" line runs unguarded); again whenever /hooks lists them as new or changed')
-    $ManualSteps.Add('quit every running codex session and start it again, so the new hooks, rules, AGENTS.md, skills and agents load')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit every running codex session and start it again, so the new hooks, rules, AGENTS.md, skills and agents load') }
     $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
 }
 
@@ -266,17 +264,10 @@ function Install-CodexApp {
         return
     }
     Assert-NotTestInstall 'the Codex CLI step'
-    $PSNativeCommandUseErrorActionPreference = $false
-    $output = & winget install -e --id $CodexPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -in $WingetNothingToDoCodes) {
-        Write-Output "done: winget install $CodexPackageId"
-        Sync-CodexCommand
-        $installed = Get-CodexWingetProgram
-        if ($installed -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexPathStep $installed.DirectoryName }
-        return
-    }
-    $text = ($output -join ' ')
-    $Issues.Add("Codex CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+    if (-not (Invoke-WingetInstall -PackageId $CodexPackageId -Name 'Codex CLI')) { return }
+    Sync-CodexCommand
+    $installed = Get-CodexWingetProgram
+    if ($installed -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexPathStep $installed.DirectoryName }
 }
 
 # winget adds its package folder to the user PATH, which reaches only terminals opened afterwards; a folder missing
@@ -310,6 +301,7 @@ function Save-CodexText([string]$Path, [string]$Text, [string]$State, [string]$L
         New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
         [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
     }
+    $Counts[$State]++
     Write-Change $State $Label
 }
 
@@ -478,7 +470,7 @@ function Install-CodexInstruction {
     Write-Output "--- $InstructionFileName"
     $rules = Read-TreeText $InstructionFileName
     if ($null -eq $rules) { Write-Output "absent in repo: $InstructionFileName"; return }
-    $machine = Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames $Selection.chosen
+    $machine = Get-MachineRuleText -PcProfile $PcProfile -Inventory $MergedInventory -ChosenNames $Selection.chosen
     $block = "$InstructionStartMarker`n$($rules.TrimEnd())`n`n$($machine.TrimEnd())`n$InstructionEndMarker`n"
     $targetPath = Join-Path $ConfigDir $InstructionFileName
     $exists = Test-Path -LiteralPath $targetPath

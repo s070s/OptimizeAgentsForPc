@@ -1,6 +1,6 @@
 // Tests of the parity checker (skill re-verify) and the workspace script (skill re-start): both are bundled
 // standard-library Python scripts, run the same way as in re-scripts.test.mjs, in temp folders only.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,8 +25,16 @@ const SKIP_REASON = PYTHON_AVAILABLE ? false : UV_AVAILABLE ? 'uv finds no Pytho
 const PYTHON_FOR_CASES = process.platform === 'win32' ? 'python' : 'python3';
 const PYTHON_CASES_AVAILABLE = spawnSync(PYTHON_FOR_CASES, ['--version'], { encoding: 'utf8', shell: false }).status === 0;
 
+// Every folder made here is removed when the file's tests are done.
+const createdDirs = [];
+after(() => {
+  for (const directory of createdDirs) fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+});
+
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(SCRATCH_BASE, 'test-re-verify-'));
+  const directory = fs.mkdtempSync(path.join(SCRATCH_BASE, 'test-re-verify-'));
+  createdDirs.push(directory);
+  return directory;
 }
 
 function runScript(scriptPath, args, { cwd, env } = {}) {
