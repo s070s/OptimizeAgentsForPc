@@ -10,7 +10,10 @@ import { PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, installedHashes, ne
   writeTree } from './helpers.mjs';
 
 const RETIRED_DENY_RULES = ['Bash(git reset *)', 'Bash(git restore:*)', 'PowerShell(git restore *)',
-  'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)'];
+  'Bash(git stash)', 'Bash(git stash -*)', 'PowerShell(git stash pop *)',
+  'Bash(git clean *)', 'Bash(git clean:*)', 'PowerShell(git clean *)', 'Bash(git checkout --:*)'];
+const RETIRED_ALLOW_RULES = ['Bash(fd:*)', 'Bash(git diff:*)', 'Bash(rg:*)'];
+const CLEAN_DENY_RULE = 'Bash(git clean -*f*)';
 const RETIRED_ASK_RULE = 'Bash(git push *)';
 const OWN_DENY_RULE = 'Bash(my-own-tool --wipe *)';
 const HARD_RESET_RULE = 'Bash(git reset --hard*)';
@@ -29,7 +32,7 @@ function installClaude(layout, extraArgs = [], options = {}) {
 test('install claude drops retired rules and env values and keeps the PC\'s own rules', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'retired-rules');
   writeJson(path.join(layout.claude, 'settings.json'), {
-    permissions: { deny: [...RETIRED_DENY_RULES, OWN_DENY_RULE], ask: [RETIRED_ASK_RULE] },
+    permissions: { allow: [...RETIRED_ALLOW_RULES], deny: [...RETIRED_DENY_RULES, OWN_DENY_RULE], ask: [RETIRED_ASK_RULE] },
     env: { [RETIRED_ENV_KEY]: '600000' },
   });
   const result = installClaude(layout);
@@ -37,6 +40,8 @@ test('install claude drops retired rules and env values and keeps the PC\'s own 
   const settings = readJson(path.join(layout.claude, 'settings.json'));
   const deny = settings.permissions.deny;
   for (const rule of RETIRED_DENY_RULES) assert.ok(!deny.includes(rule), `${rule} should be gone`);
+  for (const rule of RETIRED_ALLOW_RULES) assert.ok(!settings.permissions.allow.includes(rule), `${rule} should be gone`);
+  assert.ok(deny.includes(CLEAN_DENY_RULE), `${CLEAN_DENY_RULE} should be present`);
   assert.ok(deny.includes(OWN_DENY_RULE), 'the PC\'s own deny rule should stay');
   assert.ok(deny.includes(HARD_RESET_RULE), `${HARD_RESET_RULE} should be present`);
   assert.ok(!(settings.permissions.ask || []).includes(RETIRED_ASK_RULE), `${RETIRED_ASK_RULE} should be gone`);

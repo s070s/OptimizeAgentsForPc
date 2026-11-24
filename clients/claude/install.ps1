@@ -14,7 +14,11 @@ $RetiredAskRules = foreach ($command in $RetiredAskCommands) { "Bash($command)";
 # Former deny rules that also blocked the safe forms (unstaging, reset --soft/--mixed); hooks/cc/pre-bash.js now
 # blocks only the forms that discard changes, and a narrower "git reset --hard*" deny rule stays as a backstop.
 $RetiredDenyRules = @('Bash(git reset *)', 'Bash(git reset:*)', 'Bash(git restore *)', 'Bash(git restore:*)',
-    'PowerShell(git reset *)', 'PowerShell(git restore *)')
+    'PowerShell(git reset *)', 'PowerShell(git restore *)',
+    'Bash(git clean *)', 'Bash(git clean:*)', 'PowerShell(git clean *)', 'Bash(git checkout --:*)')
+# Former allow rules in the old ':*' spelling (one spelling of permission rules now: the ' *' one).
+$RetiredAllowRules = @('Bash(fd:*)', 'Bash(gh pr checks:*)', 'Bash(gh pr view:*)', 'Bash(gh run list:*)', 'Bash(gh run view:*)',
+    'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git status:*)', 'Bash(jq:*)', 'Bash(rg:*)', 'Bash(yq:*)')
 # Former git stash deny rules: they also caught `git stash list` and `git stash show` in some forms; pre-bash.js now
 # blocks every git stash except list and show.
 $RetiredStashForms = @('git stash', 'git stash *', 'git stash -*', 'git stash:*', 'git stash apply *', 'git stash branch *',
@@ -210,6 +214,9 @@ function Merge-Setting($Existing, $Incoming) {
                 $permissions = Merge-Dictionary $existingValue $Incoming[$key]
                 foreach ($listName in @('allow', 'ask', 'deny')) {
                     if ($Incoming[$key].Contains($listName)) { $permissions[$listName] = Merge-UniqueList $(if ($existingValue) { $existingValue[$listName] }) $Incoming[$key][$listName] }
+                }
+                if ($permissions.Contains('allow')) {
+                    $permissions['allow'] = @(@($permissions['allow']) | Where-Object { $_ -notin $RetiredAllowRules })
                 }
                 if ($permissions.Contains('deny')) {
                     $permissions['deny'] = @(@($permissions['deny']) | Where-Object { $_ -notin $RetiredDenyRules })
