@@ -12,7 +12,7 @@ import { SCRATCH_BASE, renderClients } from '../support/rendered-clients.mjs';
 const TREE_DIR = renderClients(['opencode'])[0].treeDir;
 const USER_PROMPT_SUBMIT = path.join(TREE_DIR, 'hooks', 'cc', 'user-prompt-submit.js');
 const HOOK_TIMEOUT_MS = 10000;
-const BYPASS_LINE = /^mode bypassPermissions: ask-first items are approved$/m;
+const BYPASS_LINE = /^mode bypassPermissions$/m;
 
 let testDir;
 

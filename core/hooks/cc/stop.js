@@ -33,7 +33,7 @@ const ANSWER_WORDS = new Set(['yes', 'no', 'y', 'n', 'ok', 'okay', 'skip', 'late
 const INLINE_OPTIONS = /\s*\((?:y\/n|yes\/no|[\w ]{1,20}(?:\/[\w ]{1,20})+)\)\s*$/i;
 // A markdown heading or a wholly bold line.
 const HEADING_OR_BOLD_LINE = /^\s*(?:#{1,6}\s|\*\*.*\*\*\s*$)/;
-const MAX_OPTION_LINES = 10;
+const MAX_OPTION_LINES = 30;
 const MAX_SESSION_COMMITS = 200;
 // The HEAD reflog entries read to tell this worktree's commits from other worktrees' (twice the commit cap: amends,
 // resets and checkouts add entries too).
@@ -97,33 +97,36 @@ function isOtherSessionsWip(wipFile, sessionId) {
 
 // The transcript's own project folder first (it holds the launch folder's memory even when cwd is a repo below it or
 // no repo at all), then the folders derived from the given directories, unless another session wrote their wip.
-function wipExists(transcriptPath, directories, sessionId) {
+// Returns the wip memory's path, or null when there is none.
+function findWipFile(transcriptPath, directories, sessionId) {
   const projectDir = nativeProjectDir(transcriptPath);
-  if (projectDir && fs.existsSync(path.join(projectDir, 'memory', 'wip.md'))) return true;
+  const nativeWipFile = projectDir ? path.join(projectDir, 'memory', 'wip.md') : null;
+  if (nativeWipFile && fs.existsSync(nativeWipFile)) return nativeWipFile;
   const projectsDir = path.join(lib.configDir(), 'projects');
-  return directories.some(directory => {
-    const wipFile = path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md');
-    return fs.existsSync(wipFile) && !isOtherSessionsWip(wipFile, sessionId);
-  });
+  const wipFiles = directories.map(directory => path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md'));
+  return wipFiles.find(wipFile => fs.existsSync(wipFile) && !isOtherSessionsWip(wipFile, sessionId)) || null;
 }
 
 // Shas of the user's commits made since the session started whose message carries AI attribution. Only commits this
 // worktree's HEAD has pointed at count: a parallel session's commit in another worktree is not this session's to fix.
+// The messages are tested first: almost no commit matches, and the user's email and the reflog (two more git runs) are
+// read only for the few that do.
 function attributedSessionCommits(cwd, startFile) {
   const startSeconds = lib.readStartSeconds(startFile);
   if (startSeconds === null) return [];
-  const userEmail = lib.run('git', ['-C', cwd, 'config', 'user.email']).stdout.trim().toLowerCase();
   const log = lib.run('git', ['-C', cwd, 'log', '-z', '--branches', 'HEAD', `-n${MAX_SESSION_COMMITS}`, `--format=%H${FIELD_SEPARATOR}%ae${FIELD_SEPARATOR}%ct${FIELD_SEPARATOR}%B`]);
-  if (log.status !== 0 || userEmail === '') return [];
-  const ownShas = headReflogShas(cwd);
-  const shas = [];
+  if (log.status !== 0) return [];
+  const candidates = [];
   for (const record of log.stdout.split('\0')) {
     const [sha, authorEmail, committerTime, ...messageParts] = record.trim().split(FIELD_SEPARATOR);
-    if (!sha || !ownShas.has(sha) || (authorEmail || '').toLowerCase() !== userEmail) continue;
-    if (Number(committerTime) < startSeconds) continue;
-    if (ATTRIBUTION.test(messageParts.join(FIELD_SEPARATOR))) shas.push(sha);
+    if (!sha || Number(committerTime) < startSeconds) continue;
+    if (ATTRIBUTION.test(messageParts.join(FIELD_SEPARATOR))) candidates.push({ sha, authorEmail: (authorEmail || '').toLowerCase() });
   }
-  return shas;
+  if (candidates.length === 0) return [];
+  const userEmail = lib.run('git', ['-C', cwd, 'config', 'user.email']).stdout.trim().toLowerCase();
+  if (userEmail === '') return [];
+  const ownShas = headReflogShas(cwd);
+  return candidates.filter(({ sha, authorEmail }) => ownShas.has(sha) && authorEmail === userEmail).map(({ sha }) => sha);
 }
 
 function headReflogShas(cwd) {
@@ -397,6 +400,16 @@ function workflowCommitValue(cwd) {
   }
 }
 
+// What to do about the wip memory at wipFile; the stop is refused once, so the way out is named too.
+function wipAdvice(wipFile, uncommitted) {
+  const advice = `${wipFile}: task finished and every finish check done → delete it; otherwise continue the work, `
+    + 'or if I asked you to stop, you answered a question or you stopped at the deadline, say so in one line and stop again';
+  const uncommittedAdvice = uncommitted
+    ? '; uncommitted files: commit them as the workflow\'s commit setting says once the task\'s checks and review are done, or report them'
+    : '';
+  return `${advice}${uncommittedAdvice}; this check runs once`;
+}
+
 // Blocks once per attributed session commit; a stop_hook_active run reports only commits not reported before.
 function checkAttribution(cwd, sessionId) {
   const startFile = lib.startFilePath(sessionId);
@@ -431,8 +444,11 @@ lib.main(HOOK, input => {
   // not over, so the wip and uncommitted checks wait
   const waitingForAnswer = isWaitingForAnswer(entries) || runningBackgroundTasks(entries).length > 0;
   // outside git too: a session launched in a plain folder keeps its wip memory all the same
-  if (!waitingForAnswer && wipExists(transcriptPath, root ? [cwd, root] : [cwd], sessionId)) {
-    lib.block(HOOK, 'wip memory exists', 'continue the work; if you stopped at the deadline, say so in one line and stop again, this check runs once');
+  const wipFile = waitingForAnswer ? null : findWipFile(transcriptPath, root ? [cwd, root] : [cwd], sessionId);
+  if (wipFile) {
+    // one block for both: the block exits, so the uncommitted files would stay hidden until the wip memory is gone
+    const uncommitted = Boolean(root) && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath);
+    lib.block(HOOK, uncommitted ? 'wip memory exists; uncommitted changes' : 'wip memory exists', wipAdvice(wipFile, uncommitted));
   }
   if (!root) return;
 

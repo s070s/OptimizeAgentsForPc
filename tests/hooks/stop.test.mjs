@@ -195,6 +195,7 @@ describeEachClient(ALL_CLIENTS, target => {
     ['a question with (y/n) on its own line', 'Should I commit these files? (y/n)', 0],
     ['a question with its options in brackets', 'Push now or later? (now/later)', 0],
     ['a question followed by a sign-off word', 'Should I also update the README?\n\nThanks', 2],
+    ['a question followed by twelve numbered options', `Which one do you want?\n${Array.from({ length: 12 }, (unused, index) => `${index + 1}. choice ${index + 1}`).join('\n')}`, 0],
     ['a question with numbered options that explain themselves', 'Which approach?\n1. Rewrite: cleaner but slower\n2. Patch: quick', 0],
   ];
   for (const [label, text, expected] of closingQuestionCases) {
@@ -412,6 +413,32 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(first.stderr, /wip memory exists/);
     const second = runStop({ cwd: repo, session_id: 'wip', transcript_path: transcript, stop_hook_active: true });
     assert.equal(second.status, 0, second.stderr);
+  });
+
+  test('the wip block names the wip file and the ways out, and a clean repo adds no uncommitted note (L123-07, Z2-05)', () => {
+    const repo = makeRepo('wip-advice');
+    const memoryDir = path.join(configDir, 'projects', projectSlug(repo), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\n');
+    const result = runStop({ cwd: repo, session_id: 'wip-advice', transcript_path: writeTranscript('wip-advice', 'Done.') });
+    assert.equal(result.status, 2, result.stderr);
+    assert.ok(result.stderr.includes(path.join(memoryDir, 'wip.md')), result.stderr);
+    assert.match(result.stderr, /delete it/);
+    assert.match(result.stderr, /asked you to stop, you answered a question or you stopped at the deadline/);
+    assert.doesNotMatch(result.stderr, /uncommitted/);
+  });
+
+  test('a wip memory plus uncommitted files blocks once with both reasons, and the active rerun passes (L123-01)', () => {
+    const repo = dirtyRepo('wip-dirty');
+    const memoryDir = path.join(configDir, 'projects', projectSlug(repo), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\n');
+    const transcript = writeTranscript('wip-dirty', 'Done.');
+    const first = runStop({ cwd: repo, session_id: 'wip-dirty', transcript_path: transcript });
+    assert.equal(first.status, 2, first.stderr);
+    assert.match(first.stderr, /wip memory exists; uncommitted changes/);
+    assert.match(first.stderr, /once the task's checks and review are done/);
+    assert.equal(runStop({ cwd: repo, session_id: 'wip-dirty', transcript_path: transcript, stop_hook_active: true }).status, 0);
   });
 
   test('a wip memory beside the client\'s own transcript blocks in a non-git folder and in a repo below the launch folder', () => {

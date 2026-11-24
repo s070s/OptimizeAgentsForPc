@@ -32,12 +32,13 @@ function writeFileAtomic(file, text) {
   }
 }
 
-// Marks a live session's start, snapshot and attributed files as in use: the sweep deletes them only after 7 days untouched.
+// Marks a live session's start and attributed files as in use: the sweep deletes them only after 7 days untouched.
+// (The per-repo snapshot files, session-<id>-<hash>.snapshot, are touched by session-start.js and stop.js.)
 function touchSessionFiles(sessionId) {
   const now = new Date();
   const startFile = paths.startFilePath(sessionId);
   const attributedFile = startFile ? startFile.replace(/\.start$/, '.attributed') : null;
-  for (const file of [startFile, paths.snapshotFilePath(sessionId), attributedFile]) {
+  for (const file of [startFile, attributedFile]) {
     try {
       if (file) fs.utimesSync(file, now, now);
     } catch {

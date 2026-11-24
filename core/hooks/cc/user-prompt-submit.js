@@ -8,7 +8,7 @@ const { formatBusyReports } = require('./proc');
 // older entries may name processes that have exited (or PIDs reused) since
 const BUSY_REPORT_MAX_AGE_MS = 60 * 60 * 1000;
 const BYPASS_MODE = 'bypassPermissions';
-const BYPASS_NOTE = 'mode bypassPermissions: ask-first items are approved\n';
+const BYPASS_NOTE = 'mode bypassPermissions\n';
 
 // The queue is taken by renaming it to a name of this process first, then read and deleted: a sweep that writes a new
 // queue meanwhile creates a fresh file, which this prompt neither reads nor deletes. (The name matches the sweep's
@@ -50,8 +50,8 @@ lib.main('user-prompt-submit', input => {
     }
   }
   const elapsedSeconds = Math.max(0, nowSeconds - startSeconds);
-  lib.writeOut(`now ${lib.localIso(now)} | session elapsed (wall clock, incl. idle) ${lib.formatDuration(elapsedSeconds)}\n`);
-  // the global rules' ask-first items count as approved while this line shows
+  lib.writeOut(`now ${lib.localIso(now)} | elapsed ${lib.formatDuration(elapsedSeconds)}\n`);
+  // the global rules explain this line: ask-first items count as approved while it shows
   if (lib.field(input, 'permission_mode') === BYPASS_MODE) lib.writeOut(BYPASS_NOTE);
   const reports = takeBusyReports();
   if (reports.length > 0) lib.writeOut(`${formatBusyReports(reports)}\n`);

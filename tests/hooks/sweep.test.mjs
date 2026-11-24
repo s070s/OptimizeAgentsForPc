@@ -410,7 +410,8 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('sweep: the 7-day cleanup keeps the files of a session that is still in use', () => {
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
-    const names = ['session-live.start', 'session-live.snapshot', 'session-gone.start', 'session-gone.snapshot'];
+    // the live session's per-repo snapshot is kept by session-start.js and stop.js (tests/hooks/session-start.test.mjs), not by a prompt
+    const names = ['session-live.start', 'session-gone.start', 'session-gone-0123456789ab.snapshot'];
     for (const name of names) {
       fs.writeFileSync(clientTempFile(name), name.endsWith('.start') ? '1700000000' : '{}');
       fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
@@ -420,7 +421,7 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(prompt.status, 0, prompt.stderr);
     const end = runHook(SWEEP, []);
     assert.equal(end.status, 0, end.stderr);
-    assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, true, false, false]);
+    assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, false, false]);
     assert.equal(fs.readFileSync(clientTempFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
   });
 
