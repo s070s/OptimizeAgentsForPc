@@ -34,6 +34,9 @@ const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // edit outside the client's own config dir and temp folder (Claude Code's plan mode, whose dialogs are all approved)
 const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
 
+// tempName becomes a folder name under the OS temp folder: no path separators, no . or ..
+const TEMP_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+
 const isText = value => typeof value === 'string' && value !== '';
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -140,6 +143,7 @@ function invalidFields(client) {
   for (const name of STRING_FIELDS) if (!isText(client[name])) invalid.push(name);
   for (const name of LIST_FIELDS) if (!Array.isArray(client[name])) invalid.push(name);
   for (const name of OBJECT_FIELDS) if (!isPlainObject(client[name])) invalid.push(name);
+  if (isText(client.tempName) && !TEMP_NAME.test(client.tempName)) invalid.push('tempName');
   if (isText(client.shellDialect) && !SHELL_DIALECTS.has(client.shellDialect)) invalid.push('shellDialect');
   return [...invalid, ...invalidInnerFields(client)];
 }

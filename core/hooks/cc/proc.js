@@ -323,19 +323,26 @@ function findGitBash() {
   return [besideGit, defaultPath].find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 
+// A module that cannot be found or parsed: the install is partial, and rephrasing the command cannot help.
+function isBrokenInstall(error) {
+  return Boolean(error) && (error.code === 'MODULE_NOT_FOUND' || error instanceof SyntaxError);
+}
+
 // Runs a hook body; any error is logged. The hook then exits 0 (fail open), or, with `failClosed` (the guards that
 // refuse a call), refuses with exit 2 so that a crash never lets the call through.
 function main(hookName, handler, options = {}) {
   try {
     const budgetMs = HOOK_TIME_BUDGETS_MS[budgetKey(process.argv)];
     if (budgetMs) startTimeBudget(budgetMs);
-    paths.ensureTempDir();
     handler(readInput());
     process.exit(0);
   } catch (error) {
     log(hookName, `error: ${error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ') : error}`);
     if (options.failClosed) {
       try {
+        if (isBrokenInstall(error)) {
+          block(hookName, `hooks folder incomplete or unusable (${error.message}), so the guard refuses this to stay safe`, 'reinstall this client');
+        }
         block(hookName, 'the guard hit an internal error, so it refuses this to stay safe', 'rephrase or split the command');
       } catch {
         process.exit(2); // a block() that throws (a closed stderr) must still refuse, never end in exit 1

@@ -363,6 +363,10 @@ function readSnapshot(snapshotFile) {
 // known start time every dirty path counts.
 function hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath) {
   const current = lib.dirtySignatures(cwd, root);
+  if (current === null) {
+    lib.log('stop', `git status failed in ${root}, the change check is skipped`);
+    return false;
+  }
   const snapshotFile = git.repoSnapshotFilePath(sessionId, root);
   const before = snapshotFile ? readSnapshot(snapshotFile) : null;
   if (before) {

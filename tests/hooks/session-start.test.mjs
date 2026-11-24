@@ -46,6 +46,29 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(result.stdout.split('\n').length <= 61, 'the output stays short');
   });
 
+  test('session-start writes no snapshot when git status fails, and one when it works', () => {
+    const tempFolder = path.join(HOOK_TEMP, target.tempName);
+    const snapshots = () => (fs.existsSync(tempFolder) ? fs.readdirSync(tempFolder).filter(name => name.endsWith('.snapshot')) : []);
+    const before = snapshots().length;
+    // a preload that makes only `git status --porcelain` (the snapshot's call) time out
+    const preload = path.join(HOOK_TEMP, 'fail-status.cjs');
+    fs.writeFileSync(preload, [
+      `const proc = require(${JSON.stringify(path.join(target.treeDir, 'hooks', 'cc', 'proc.js'))});`,
+      'const realRun = proc.run;',
+      "proc.run = (command, args, options) => (args.includes('--porcelain') ? { status: -1, stdout: '', stderr: '', errorCode: 'ETIMEDOUT' } : realRun(command, args, options));",
+    ].join('\n'));
+    const projectDir = fs.mkdtempSync(path.join(HOOK_TEMP, 'project-'));
+    assert.equal(spawnSync('git', ['init', '-q', projectDir], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS }).status, 0);
+    const payload = JSON.stringify({ session_id: 'start-snapshot-fail', cwd: projectDir, source: 'startup' });
+    const environment = hookEnvironment(HOOK_TEMP, { [target.configDirEnv]: target.treeDir });
+    const failed = spawnSync(process.execPath, ['-r', preload, SESSION_START], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: environment });
+    assert.equal(failed.status, 0, failed.stderr);
+    assert.equal(snapshots().length, before, 'no snapshot after a failed status');
+    const worked = spawnSync(process.execPath, [SESSION_START], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: environment });
+    assert.equal(worked.status, 0, worked.stderr);
+    assert.equal(snapshots().length, before + 1, 'a snapshot after a working status');
+  });
+
   test('session-start prints the workflow line', () => {
     const result = runSessionStart();
     assert.equal(result.status, 0, result.stderr);

@@ -332,6 +332,63 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
+  test('writeFileAtomic leaves no temp file when the write itself fails after a partial write', () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'atomic-'));
+    const realWrite = fs.writeFileSync;
+    try {
+      const file = path.join(folder, 'queue.json');
+      fs.writeFileSync = (target, text) => {
+        realWrite(target, 'x');
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      };
+      try {
+        assert.throws(() => lib.writeFileAtomic(file, 'saved'), /disk full/);
+      } finally {
+        fs.writeFileSync = realWrite;
+      }
+      assert.deepEqual(fs.readdirSync(folder), []);
+    } finally {
+      fs.writeFileSync = realWrite;
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test('readStartSeconds returns null for a start file that is gone, and reads one that is there', () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'start-'));
+    try {
+      const file = path.join(folder, 'session-x.start');
+      assert.equal(lib.readStartSeconds(file), null);
+      fs.writeFileSync(file, '1700000000\n');
+      assert.equal(lib.readStartSeconds(file), 1700000000);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test('dirtySignatures returns null when git status fails or times out, the signatures when it works', () => {
+    const proc = createRequire(import.meta.url)(path.join(path.dirname(LIB), 'proc.js'));
+    const realRun = proc.run;
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'dirty-'));
+    try {
+      const init = spawnSync('git', ['init', '-q', folder], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(init.status, 0, init.stderr);
+      fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+      assert.deepEqual(Object.keys(lib.dirtySignatures(folder, folder)), ['a.txt']);
+      let seenTimeout = null;
+      proc.run = (command, args, options) => {
+        seenTimeout = options.timeout;
+        return { status: -1, stdout: '', stderr: '', errorCode: 'ETIMEDOUT' };
+      };
+      assert.equal(lib.dirtySignatures(folder, folder), null);
+      assert.ok(seenTimeout > 0 && seenTimeout <= 10000, 'git status has its own, shorter timeout');
+      proc.run = () => ({ status: 128, stdout: '', stderr: 'fatal' });
+      assert.equal(lib.dirtySignatures(folder, folder), null);
+    } finally {
+      proc.run = realRun;
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   const HOOKS_DIR = path.dirname(LIB);
   const loadModule = createRequire(import.meta.url);
 
@@ -399,6 +456,32 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   });
 
+  test('a guard whose failure note cannot be written (closed stderr) still exits 2', () => {
+    withHooksCopy(folder => {
+      fs.rmSync(path.join(folder, 'client.json'));
+      const script = 'require("fs").writeSync = () => { throw new Error("EPIPE"); };'
+        + `require(${JSON.stringify(path.join(folder, 'boot.js'))}).loadLib("pre-bash.js", "refuse");`;
+      const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+      assert.equal(result.status, 2, result.stderr);
+    });
+  });
+
+  test('a fail-closed guard with a missing module says to reinstall, a plain error says to rephrase', () => {
+    withHooksCopy(folder => {
+      const run = body => {
+        const script = `const lib = require(${JSON.stringify(path.join(folder, 'boot.js'))}).loadLib('pre-bash.js', 'refuse');`
+          + `lib.main('pre-bash.js', () => { ${body} }, { failClosed: true });`;
+        return spawnSync(process.execPath, ['-e', script], { input: '{}', encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+      };
+      const missing = run("require('./re-artifacts-gone');");
+      assert.equal(missing.status, 2, missing.stderr);
+      assert.match(missing.stderr, /hooks folder incomplete or unusable \(.*re-artifacts-gone.*\).*Use: reinstall this client\./s);
+      const plain = run("throw new Error('boom');");
+      assert.equal(plain.status, 2, plain.stderr);
+      assert.match(plain.stderr, /internal error.*Use: rephrase or split the command/s);
+    });
+  });
+
   // Each variant breaks one field of the client's own client.json; client.js must refuse it and name that field.
   const CLIENT_FIELD_BREAKS = [
     ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
@@ -408,6 +491,10 @@ describeEachClient(ALL_CLIENTS, target => {
     // a pattern without a capture group yields no task id
     ['backgroundTasks.finished[0]', client => { client.backgroundTasks.finished = ['task done']; }],
     ['backgroundTasks.launched[0]', client => { client.backgroundTasks.launched = ['(unclosed']; }],
+    // tempName is a folder name under the OS temp folder
+    ['tempName', client => { client.tempName = '..'; }],
+    ['tempName', client => { client.tempName = 'a/b'; }],
+    ['tempName', client => { client.tempName = '.hidden'; }],
     // set, not changed in place: a client may have no question tool (Codex)
     ['questionTools[0]', client => { client.questionTools[0] = { ...client.questionTools[0], name: undefined }; }],
     ['questionTools[1]', client => { client.questionTools[1] = { name: 'question', inputField: 1 }; }],

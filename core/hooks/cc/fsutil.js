@@ -16,8 +16,8 @@ function pauseMs(milliseconds) {
 
 function writeFileAtomic(file, text) {
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, text);
   try {
+    fs.writeFileSync(temporary, text);
     for (let attempt = 1; ; attempt += 1) {
       try {
         fs.renameSync(temporary, file);
