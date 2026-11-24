@@ -14,6 +14,8 @@ $ProgramChanged = $false
 # once per run, on first use (an install adds its id; an uninstall empties the cache).
 $InstalledPackageCache = $null
 $LoadedPackageSources = @{}
+# `claude plugin list --json` as read by the 'plugin' source ($null: not read, or nothing came back).
+$InstalledPluginList = $null
 # True when `winget export` produced nothing, so a program is looked for with `winget list` one by one.
 $WingetExportFailed = $false
 
@@ -64,7 +66,11 @@ function Add-InstalledPackageSource([string]$SourceName) {
         }
         'plugin' {
             if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { return }
-            foreach ($plugin in @(Invoke-ClaudeJsonSafe @('plugin', 'list', '--json'))) {
+            $plugins = @(Invoke-ClaudeJsonSafe @('plugin', 'list', '--json'))
+            # kept for Install-Plugin (id, scope, enabled), so the claude CLI lists the plugins once per run; an empty or
+            # failed list is not kept (it cannot be told apart), the reader then asks claude itself
+            if ($plugins.Count -gt 0) { $script:InstalledPluginList = $plugins }
+            foreach ($plugin in $plugins) {
                 if ($plugin -is [System.Collections.IDictionary] -and $plugin['scope'] -eq 'user') { [void]$set.Add("plugin:$($plugin['id'])") }
             }
         }
@@ -104,7 +110,8 @@ function Invoke-ClaudeJsonSafe([string[]]$Arguments) {
     $PSNativeCommandUseErrorActionPreference = $false
     $text = (& claude @Arguments 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) { return @() }
-    try { return @(ConvertFrom-JsonText $text) } catch { return @() }
+    # ConvertFrom-JsonText hands a JSON list back as one list: @() makes it the plugin items themselves
+    try { $parsed = ConvertFrom-JsonText $text; return @($parsed) } catch { return @() }
 }
 
 # How a client program is installed here: winget, npm, native (its files), command (on PATH by another way) or ''.
@@ -165,16 +172,14 @@ function Install-AppPackage($App) {
         return
     }
     Assert-NotTestInstall "the $($App['name']) step"
-    if (Invoke-WingetInstall -PackageId $App['package'] -Name $App['name']) {
-        # its command is on the registry PATH now; the later steps of this run (plugins) look for it here
-        if (Get-Command Add-RegistryPathToSession -ErrorAction SilentlyContinue) { Add-RegistryPathToSession }
-    }
+    Invoke-WingetInstall -PackageId $App['package'] -Name $App['name'] | Out-Null
 }
 
 # The one winget install of a client program (the desktop apps and every CLI use it): a package already there is left
-# alone (--no-upgrade, like setup.ps1), "nothing to do" exit codes count as done. Prints "done: ..." or adds an issue
-# with the first 200 characters of winget's text; returns whether it worked (the line goes to the information stream, not the
-# output, which carries the result). $ProgramChanged is set only by a real install.
+# alone (--no-upgrade, like setup.ps1), "nothing to do" exit codes count as done and the session PATH is refreshed.
+# Prints "done: ..." or adds an issue with the first 200 characters of winget's text; returns whether it worked (the
+# line goes to the information stream, not the output, which carries the result). $ProgramChanged is set only by a real
+# install.
 function Invoke-WingetInstall([string]$PackageId, [string]$Name) {
     $PSNativeCommandUseErrorActionPreference = $false
     $output = & winget install -e --no-upgrade --id $PackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
@@ -184,6 +189,8 @@ function Invoke-WingetInstall([string]$PackageId, [string]$Name) {
         if ($exitCode -eq 0) { $script:ProgramChanged = $true }
         # the next Get-AppSource of this run sees it without another `winget export`
         if ($null -ne $script:InstalledPackageCache) { [void]$script:InstalledPackageCache.Add($PackageId) }
+        # its command is on the registry PATH now; the later steps of this run look for it here
+        if (Get-Command Add-RegistryPathToSession -ErrorAction SilentlyContinue) { Add-RegistryPathToSession }
         return $true
     }
     $text = ($output -join ' ')

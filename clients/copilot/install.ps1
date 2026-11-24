@@ -268,7 +268,19 @@ function Get-NodeExecutablePath {
     if ($LASTEXITCODE -ne 0) { return $null }
     $nodePath = "$output".Trim()
     if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { return $null }
-    return $nodePath.Replace('\', '/')
+    return (Resolve-NodeVersionAlias $nodePath).Replace('\', '/')
+}
+
+# mise keeps node in installs/node/<x.y.z>/ and a routine upgrade plus prune deletes that folder, while its alias folder
+# installs/node/<major>/ stays. The alias path when it holds the same node.exe, else the versioned path as it is.
+function Resolve-NodeVersionAlias([string]$NodePath) {
+    $forwardPath = $NodePath.Replace('\', '/')
+    if ($forwardPath -notmatch '^(?<root>.+/installs/node)/(?<major>\d+)\.\d+\.\d+/(?<file>[^/]+)$') { return $NodePath }
+    $aliasPath = "$($Matches['root'])/$($Matches['major'])/$($Matches['file'])"
+    if (-not (Test-Path -LiteralPath $aliasPath -PathType Leaf)) { return $NodePath }
+    $sameFile = (Get-FileHash -LiteralPath $aliasPath -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $NodePath -Algorithm SHA256).Hash
+    if ($sameFile) { return $aliasPath }
+    return $NodePath
 }
 
 # Each hook entry that starts `node` gets the node executable's full path, so Copilot does not depend on the PATH it

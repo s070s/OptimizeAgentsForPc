@@ -926,7 +926,7 @@ function Read-LiveJson([string]$Path, [string]$Label) {
     if (-not "$($live.text)".Trim()) { $live.text = ''; return $live }
     try { $live.document = ConvertFrom-JsonText $live.text -Strict }
     catch {
-        $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: merge the keys of the repo copy by hand")
+        $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: remove the comments or the trailing comma from $Path (a rewrite would lose them) and run install.ps1 -Clients $ClientId again")
         return $null
     }
     $live.json = $live.document | ConvertTo-Json -Depth 50

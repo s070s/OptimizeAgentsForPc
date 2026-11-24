@@ -86,6 +86,28 @@ test('one winget install helper: --no-upgrade, nothing-to-do codes count as done
   assert.match(failed.output, /issue: App A install failed: .*No package found matching input criteria/);
 });
 
+test('Invoke-WingetInstall refreshes the session PATH after a done install, also for "nothing to do", not after a failure (I5-02)', { skip: noPwsh }, () => {
+  const statements = ['function Add-RegistryPathToSession { $script:Refreshes++ }', '$Refreshes = 0', '[void](Invoke-WingetInstall -PackageId Pkg.A -Name "App A")', '"refreshes=$Refreshes"'];
+  assert.match(runApps('path-refresh-installed', statements).output, /^refreshes=1$/m);
+  assert.match(runApps('path-refresh-nothing', statements, { env: { FAKE_WINGET_INSTALL_EXIT: String(NOTHING_TO_DO_EXIT) } }).output, /^refreshes=1$/m);
+  assert.match(runApps('path-refresh-failed', statements, { env: { FAKE_WINGET_INSTALL_EXIT: '-1978335212' } }).output, /^refreshes=0$/m);
+});
+
+test('the claude plugin list is read once per run: the inventory keeps it for Install-Plugin (I5-03)', { skip: noPwsh }, () => {
+  const { status, output, calls } = runApps('plugin-list-once', [
+    '[void](Get-InstalledPackage)', '[void](Get-InstalledPackage)',
+    '"kept=$(@($InstalledPluginList).Count) first=$($InstalledPluginList[0][\'id\']) enabled=$($InstalledPluginList[0][\'enabled\'])"',
+  ], {
+    fakes: layout => {
+      writeFakeProgram(layout, 'claude', ['echo claude %* >> "%FAKE_LOG%"', 'echo [{"id":"a@m","scope":"user","enabled":false}]']);
+      for (const name of ['npm', 'mise']) writeFakeProgram(layout, name, [`echo ${name} %* >> "%FAKE_LOG%"`, 'echo {}']);
+    },
+  });
+  assert.equal(status, 0, output);
+  assert.equal(calls.filter(call => call.startsWith('claude plugin list')).length, 1, calls.join('\n'));
+  assert.match(output, /^kept=1 first=a@m enabled=False$/m);
+});
+
 test('no client keeps its own winget install call: every program goes through Invoke-WingetInstall', () => {
   for (const client of CLIENTS) {
     const text = fs.readFileSync(path.join(REPO_DIR, 'clients', client, 'install.ps1'), 'utf8');

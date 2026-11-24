@@ -126,7 +126,8 @@ function Select-ForeignHookEntry($Entries) {
 function Select-KeptAskRule($Rules) {
     $kept = [System.Collections.Generic.List[object]]::new()
     foreach ($rule in @($Rules)) { if ($rule -notin $RetiredAskRules) { $kept.Add($rule) } }
-    foreach ($rule in $kept) { $ManualSteps.Add("settings.json permissions.ask still has `"$rule`" (not from this repo): ask rules show a dialog even in Bypass permissions mode; remove it if that is unwanted") }
+    # a note, not a manual step: the PC may keep the rule on purpose, and a step would repeat after every install
+    foreach ($rule in $kept) { Write-Information "note: settings.json permissions.ask still has `"$rule`" (not from this repo): ask rules show a dialog even in Bypass permissions mode; remove it if that is unwanted" -InformationAction Continue }
     return , $kept
 }
 
@@ -355,7 +356,9 @@ function Install-Plugin {
         Invoke-PluginCommand @('plugin', 'marketplace', 'add', $location) "marketplace add $($marketplace['name'])"
     }
     $present = @{}
-    foreach ($plugin in @(Invoke-ClaudeJson @('plugin', 'list', '--json'))) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
+    # the inventory step already listed them (installer/apps.ps1); ask claude only when it did not
+    $installedPlugins = if ($null -ne $script:InstalledPluginList) { $script:InstalledPluginList } else { Invoke-ClaudeJson @('plugin', 'list', '--json') }
+    foreach ($plugin in @($installedPlugins)) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
     # plugins.json is what the source PC had installed; the inventory decides what is wanted and which stay disabled.
     $listed = @{}
     foreach ($plugin in @($wanted['plugins'])) { $listed[$plugin['id']] = $plugin }

@@ -171,9 +171,17 @@ function Read-UserPathRaw {
     finally { $key.Dispose() }
 }
 
+# A test run (AGENTS_INSTALL_TEST=1) must never write the real user's registry environment: a test that reaches a real
+# write without mocking it fails here instead of leaving entries in the real user PATH (PERM-13).
+function Assert-NotTestUserEnvironmentWrite {
+    param([string]$What)
+    if ($env:AGENTS_INSTALL_TEST -eq '1') { throw "refused in a test run (AGENTS_INSTALL_TEST=1): $What would write the real user environment; mock it" }
+}
+
 # Written as REG_EXPAND_SZ so %VAR% entries keep working.
 function Write-UserPathRaw {
     param([string]$Value)
+    Assert-NotTestUserEnvironmentWrite 'Write-UserPathRaw'
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     try { $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
     finally { $key.Dispose() }
@@ -230,6 +238,7 @@ function Install-ReleaseZip {
     $variableName = $Tool['environmentVariable']
     if ([Environment]::GetEnvironmentVariable($variableName, $VariableScope) -ne $installDir) {
         Invoke-ChangeStep "set user environment variable $variableName=$installDir" {
+            if ($VariableScope -ne 'Process') { Assert-NotTestUserEnvironmentWrite "setting $variableName" }
             [Environment]::SetEnvironmentVariable($variableName, $installDir, $VariableScope)
             Set-Item -LiteralPath "Env:$variableName" -Value $installDir
         }

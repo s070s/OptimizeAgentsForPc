@@ -256,6 +256,9 @@ test('install opencode leaves an opencode.json with comments alone and reports i
   const result = installOpenCode(layout);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /issue: opencode\.json on this PC is not plain JSON/);
+  // the remedy names the file and the rerun, not a hand merge from the repo copy (I5-05)
+  assert.ok(result.output.includes(`remove the comments or the trailing comma from ${path.join(layout.opencode, 'opencode.json')}`), result.output);
+  assert.match(result.output, /run install\.ps1 -Clients opencode again/);
   assert.equal(fs.readFileSync(path.join(layout.opencode, 'opencode.json'), 'utf8'), original);
 });
 

@@ -289,3 +289,16 @@ test('install claude: the plugin step runs (dry run, fake claude)', { skip: noPw
   assert.doesNotMatch(result.output, /not recognized/);
   assert.ok(!fs.existsSync(layout.claude), 'a dry run writes nothing');
 });
+
+test('install claude shows a kept permissions.ask rule as a note on every run, never as a manual step (I5-04)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'kept-ask-rule');
+  const ownAskRule = 'Bash(foo *)';
+  writeJson(path.join(layout.claude, 'settings.json'), { permissions: { ask: [ownAskRule] } });
+  for (const run of [1, 2]) {
+    const result = installClaude(layout);
+    assert.equal(result.status, 0, `run ${run}: ${result.output}`);
+    assert.match(result.output, /note: settings\.json permissions\.ask still has "Bash\(foo \*\)"/, `run ${run}`);
+    assert.ok(!/^- .*permissions\.ask still has/m.test(result.output), `run ${run}: no manual step`);
+    assert.ok(readJson(path.join(layout.claude, 'settings.json')).permissions.ask.includes(ownAskRule), 'the rule stays');
+  }
+});

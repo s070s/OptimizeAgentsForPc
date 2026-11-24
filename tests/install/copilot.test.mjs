@@ -213,3 +213,32 @@ test('install copilot reports a settings.json that is not plain JSON and leaves 
   assert.equal(fs.readFileSync(copilotFile(layout, 'settings.json'), 'utf8'), text);
   assert.deepEqual(Object.keys(fileHashes(layout.copilot)).filter(name => name.startsWith('settings.json.bak-')), []);
 });
+
+function installWithMiseNode(layout, versionedFolder) {
+  const pathValue = `${versionedFolder};${layout.bin};${process.env.PATH || process.env.Path || ''}`;
+  return runInstall(layout, ['-Clients', 'copilot', '-Set', 'Essentials'], { extraEnv: { PATH: pathValue } });
+}
+
+test('install copilot writes the major-version alias of a mise node path into the hooks (I5-01)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'mise-node-alias');
+  const nodeFolder = path.join(layout.home, 'mise', 'installs', 'node');
+  const versionedFolder = path.join(nodeFolder, '24.22.3');
+  fs.mkdirSync(versionedFolder, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(versionedFolder, 'node.exe'));
+  fs.symlinkSync(versionedFolder, path.join(nodeFolder, '24'), 'junction');
+  const result = installWithMiseNode(layout, versionedFolder);
+  assert.equal(result.status, 0, result.output);
+  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  assert.equal(hooks.hooks.PreToolUse[0].exec.toLowerCase(), path.join(nodeFolder, '24', 'node.exe').replace(/\\/g, '/').toLowerCase());
+});
+
+test('install copilot keeps the versioned mise node path when no alias folder holds the same node.exe (I5-01)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'mise-node-no-alias');
+  const versionedFolder = path.join(layout.home, 'mise', 'installs', 'node', '24.22.3');
+  fs.mkdirSync(versionedFolder, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(versionedFolder, 'node.exe'));
+  const result = installWithMiseNode(layout, versionedFolder);
+  assert.equal(result.status, 0, result.output);
+  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  assert.equal(hooks.hooks.PreToolUse[0].exec.toLowerCase(), path.join(versionedFolder, 'node.exe').replace(/\\/g, '/').toLowerCase());
+});

@@ -261,6 +261,14 @@ test('toolkit: Add-MiseShimPath writes the raw user Path with the shims first an
   assert.equal(writtenLine(empty), `written=${empty.layout.localAppData}\\mise\\shims`);
 });
 
+test('toolkit: a test run refuses the real user PATH write instead of changing the registry (PERM-13)', { skip: noPwsh }, () => {
+  const { status, output } = runSetupHarness('claude', 'refuse-real-path', [
+    'try { Write-UserPathRaw "C:\\never" } catch { "refused=" + $_.Exception.Message }',
+  ]);
+  assert.equal(status, 0, output);
+  assert.match(output, /^refused=refused in a test run \(AGENTS_INSTALL_TEST=1\): Write-UserPathRaw would write the real user environment/m);
+});
+
 test('toolkit: the direnv profile line takes bash from the Git folder, not a fixed Program Files path', { skip: noPwsh }, () => {
   const { status, output } = runSetupHarness('claude', 'direnv-line', ["$PwshProfileLines['direnv']"]);
   assert.equal(status, 0, output);

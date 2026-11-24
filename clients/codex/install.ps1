@@ -372,8 +372,38 @@ function Merge-CodexHook($Existing, $Incoming) {
         if (-not $placed) { $groups.Add($ourGroup) }
         $events[$eventName] = $groups
     }
+    # an event the repo no longer defines: the adapter's handler leaves it (its subcommand is retired), the PC's own stay
+    $movedEvents = [System.Collections.Generic.List[string]]::new()
+    foreach ($eventName in @($events.Keys | Where-Object { $_ -notin @($Incoming['hooks'].Keys) })) {
+        $groups = Select-NonAdapterGroup $events[$eventName] $movedEvents $eventName
+        if ($groups.Count -eq 0) { $events.Remove($eventName) } else { $events[$eventName] = $groups }
+    }
+    if ($movedEvents.Count -gt 0) {
+        $ManualSteps.Add("Codex: your own hooks of $(@($movedEvents | Select-Object -Unique) -join ', ') moved in $HookFileName (or lost a handler beside them): start ``codex``, run ``/hooks`` and approve them again")
+    }
     $merged['hooks'] = $events
     return $merged
+}
+
+# One event's hooks.json groups without this repo's adapter handler; a group with only it goes. $Moved gets the event
+# name when a group of the PC moved up (Codex keys its trust by position) or lost the adapter beside its own handlers.
+function Select-NonAdapterGroup($Groups, $Moved, [string]$EventName) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    $removedBefore = $false
+    foreach ($group in @($Groups | Where-Object { $null -ne $_ })) {
+        if (-not (Test-AdapterGroup $group)) {
+            if ($removedBefore) { $Moved.Add($EventName) }
+            $kept.Add($group)
+            continue
+        }
+        $others = @(@($group['hooks']) | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName)) })
+        if ($others.Count -eq 0) { $removedBefore = $true; continue }
+        $copy = Merge-Dictionary $group ([ordered]@{})
+        $copy['hooks'] = $others
+        $kept.Add($copy)
+        $Moved.Add($EventName)
+    }
+    return , $kept
 }
 
 # hooks.json: the tree's hook template with this PC's config dir (quoted for the pwsh command line Codex runs).
@@ -455,12 +485,11 @@ function Merge-CodexInstruction([string]$Live, [string]$Block, [string]$LineEnd 
     $endCount = ([regex]::Matches($Live, [regex]::Escape($InstructionEndPrefix))).Count
     if ($startCount -eq 0 -and $endCount -eq 0) { return "$Block$LineEnd$Live" }
     $start = $Live.IndexOf($InstructionStartPrefix, [StringComparison]::Ordinal)
-    $end = $Live.IndexOf($InstructionEndMarker, [StringComparison]::Ordinal)
+    $end = $Live.IndexOf($InstructionEndPrefix, [StringComparison]::Ordinal)
     if ($startCount -ne 1 -or $endCount -ne 1 -or $end -lt $start) { return $null }
-    $after = $end + $InstructionEndMarker.Length
-    # the end marker's own line end (CRLF or LF) belongs to the block
-    if ($Live.Substring($after).StartsWith("`r`n")) { $after += 2 }
-    elseif ($after -lt $Live.Length -and $Live[$after] -eq "`n") { $after++ }
+    # the block ends with the end marker's line (hand-edited words and its CRLF or LF included)
+    $markerLineEnd = $Live.IndexOf("`n", $end)
+    $after = if ($markerLineEnd -lt 0) { $Live.Length } else { $markerLineEnd + 1 }
     return $Live.Substring(0, $start) + $Block + $Live.Substring($after)
 }
 
