@@ -64,7 +64,7 @@ test('install codex writes the managed config.toml block, the hook group and the
   assert.match(role.developer_instructions, /\S/);
 
   const hooks = readJson(path.join(layout.codex, 'hooks.json'));
-  assert.deepEqual(Object.keys(hooks.hooks).sort(), ['PermissionRequest', 'PostToolUse', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks.hooks).sort(), ['PermissionRequest', 'PostToolUse', 'PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   const command = hooks.hooks.PreToolUse[0].hooks[0].command;
   assert.ok(command.startsWith(`node '${forward(layout.codex)}/hooks/codex-adapter.mjs' pre-tool; if (-not $?) {`), command);
   assert.ok(hooks.hooks.SessionEnd[0].hooks[0].timeout <= 3, 'Codex waits at most 3 s at session end');
@@ -146,10 +146,10 @@ test('install codex says which guard hooks Codex has no trust entry for, and fin
   const layout = newCodexHome('trust-state');
   const first = installCodex(layout);
   assert.equal(first.status, 0, first.output);
-  assert.match(first.output, /not trusted yet: the guard hooks of SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, Stop, SessionEnd/);
+  assert.match(first.output, /not trusted yet: the guard hooks of SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, PreCompact, Stop, SessionEnd/);
   const configPath = path.join(layout.codex, 'config.toml');
   const hooksPath = path.join(layout.codex, 'hooks.json').replace(/\\/g, '\\\\');
-  const events = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'permission_request', 'post_tool_use', 'stop', 'session_end'];
+  const events = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'permission_request', 'post_tool_use', 'pre_compact', 'stop', 'session_end'];
   const trust = events.map(event => `[hooks.state."${hooksPath}:${event}:0:0"]\ntrusted_hash = "sha256:x"\n`).join('\n');
   fs.writeFileSync(configPath, `${readText(configPath)}\n${trust}`);
   const second = installCodex(layout);

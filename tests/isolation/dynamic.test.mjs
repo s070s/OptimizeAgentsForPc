@@ -275,6 +275,7 @@ function codexPayloads(configDir) {
     ],
     PermissionRequest: [{ ...common, hook_event_name: 'PermissionRequest', turn_id: 'turn-1', permission_mode: 'plan', tool_name: 'Bash', tool_input: { command: 'git push origin main' } }],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: 'apply_patch', tool_input: patch, tool_response: 'Success.' }],
+    PreCompact: [{ ...common, hook_event_name: 'PreCompact', trigger: 'auto' }],
     Stop: [{ ...common, hook_event_name: 'Stop', turn_id: 'turn-1', stop_hook_active: false, last_assistant_message: 'Done.' }],
     SessionEnd: [{ ...common, hook_event_name: 'SessionEnd', reason: 'exit' }],
   };
@@ -347,7 +348,8 @@ function payloadsFor(registration, table) {
   return payloads.filter(payload => matches(registration, payload));
 }
 
-// Claude Code's matcher rule (a list of names, or a regular expression); Codex's and Copilot's hooks have no matcher
+// Claude Code's matcher rule (a list of names, or a regular expression; Codex's PostToolUse matcher is a regular
+// expression read the same way); Copilot's hooks have no matcher
 function matches(registration, payload) {
   return !registration.matcher || matcherMatches(registration.matcher, payload.tool_name ?? payload.source ?? '');
 }
