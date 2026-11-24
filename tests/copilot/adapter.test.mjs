@@ -263,7 +263,7 @@ test('the hooks template runs the adapter with node for each event it handles', 
     assert.deepEqual([entry.type, entry.exec, entry.args[0]], ['command', 'node', '<CFG>/hooks/copilot-adapter.mjs'], event);
     return entry.args[1];
   });
-  assert.deepEqual(events.sort(), ['post-tool', 'pre-compact', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
+  assert.deepEqual(events.sort(), ['permission-request', 'post-tool', 'pre-compact', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
   const timeouts = Object.fromEntries(Object.values(template.hooks).map(([entry]) => [entry.args[1], entry.timeoutSec]));
   assert.deepEqual(timeouts, adapter.EVENT_TIMEOUT_SEC, 'the adapter\'s deadlines follow the template\'s timeoutSec');
 });
@@ -402,6 +402,128 @@ test('pre-tool fails closed: an unreadable payload is a deny; other events and a
   assertDenied(runAdapter('pre-tool', null, { rawInput: '{not json' }), 'copilot-adapter failed: ');
   assertAllowed(runAdapter('prompt', null, { rawInput: '{not json' }));
   assertAllowed(runAdapter('no-such-event', {}));
+});
+
+// permissionRequest payload as probed 2026-11-24 (docs/CLIENT-FACTS.md): hookName, sessionId, timestamp, cwd, toolName,
+// toolInput (an object), permissionSuggestions.
+const permissionRequest = (toolName, toolInput, cwd = PROJECT_DIR) => runAdapter('permission-request', {
+  hookName: 'permissionRequest', sessionId: 'test', timestamp: 1, cwd, toolName, toolInput, permissionSuggestions: [],
+});
+
+function assertApproved(result) {
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.answer, { behavior: 'allow' });
+}
+
+test('permission-request approves what the guards are silent about: a plain command, a project edit, a harmless MCP tool', () => {
+  assertApproved(permissionRequest('powershell', { command: 'git status' }));
+  assertApproved(permissionRequest('edit', { path: path.join(PROJECT_DIR, 'a.txt'), old_str: 'a', new_str: 'b' }));
+  assertApproved(permissionRequest('create', { path: path.join(PROJECT_DIR, 'new.txt'), file_text: 'hi' }));
+  assertApproved(permissionRequest('github-mcp-server-get_file_contents', { path: path.join(PROJECT_DIR, 'a.txt') }));
+  assertApproved(permissionRequest('some_unknown_tool', { query: 'hello' }));
+  assertApproved(permissionRequest('view', { path: path.join(PROJECT_DIR, 'a.txt') }));
+});
+
+test('permission-request prints nothing for an ask-first command, a refusal, or another client\'s folder', () => {
+  assertAllowed(permissionRequest('powershell', { command: 'git push origin main' }));
+  assertAllowed(permissionRequest('powershell', { command: 'Remove-Item x' }));
+  assertAllowed(permissionRequest('powershell', { command: 'Get-ChildItem -Recurse' }));
+  assertAllowed(permissionRequest('powershell', { command: `Get-Content ${path.join(PROJECT_DIR, '.env')}` }));
+  assertAllowed(permissionRequest('view', { path: path.join(PROJECT_DIR, '.env') }));
+  assertAllowed(permissionRequest('edit', { path: FOREIGN_FILE, old_str: 'a', new_str: 'b' }));
+  assertAllowed(permissionRequest('powershell', { command: `Get-Content ${FOREIGN_FILE}` }));
+  assertAllowed(permissionRequest('github-mcp-server-get_file_contents', { path: FOREIGN_FILE }));
+  assertAllowed(permissionRequest('write_powershell', { shellId: '1', input: 'git push{enter}' }));
+  assertAllowed(permissionRequest('edit', '*** Begin Patch\n*** Delete File: old.txt\n*** End Patch\n'));
+});
+
+test('permission-request prints nothing for an unreadable payload, garbage stdin or an unknown event shape, and exits 0', () => {
+  assertAllowed(runAdapter('permission-request', {}));
+  assertAllowed(runAdapter('permission-request', { cwd: PROJECT_DIR, toolName: 'powershell' }));
+  assertAllowed(runAdapter('permission-request', { cwd: PROJECT_DIR, toolInput: { command: 'git status' } }));
+  assertAllowed(runAdapter('permission-request', null, { rawInput: '{not json' }));
+  assertAllowed(runAdapter('permission-request', null, { rawInput: '' }));
+});
+
+// One permission-request run against a render that `breakTree` changes: { status, stdout, stderr }.
+function permissionRequestInBrokenTree(name, breakTree, toolName, toolInput) {
+  const brokenTree = path.join(SCRATCH_DIR, name);
+  renderTo('copilot', brokenTree);
+  breakTree(brokenTree);
+  const result = spawnSync(process.execPath, [path.join(brokenTree, 'hooks', 'copilot-adapter.mjs'), 'permission-request'], {
+    input: JSON.stringify({ hookName: 'permissionRequest', sessionId: 'test', cwd: PROJECT_DIR, toolName, toolInput }),
+    encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+test('permission-request never approves when a guard script is missing from the install', () => {
+  const result = permissionRequestInBrokenTree('broken-tree-permission',
+    tree => fs.rmSync(path.join(tree, 'hooks', 'cc', 'pre-bash.js')), 'powershell', { command: 'git status' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+});
+
+test('permission-request never approves the question tool when client.json is missing', () => {
+  const result = permissionRequestInBrokenTree('broken-tree-no-client',
+    tree => fs.rmSync(path.join(tree, 'hooks', 'cc', 'client.json')), 'ask_user', { question: 'Which file?' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+});
+
+test('permission-request approves nothing when the adapter itself crashes (no patch.js) or a guard exits 1', () => {
+  const noPatch = permissionRequestInBrokenTree('broken-tree-no-patch',
+    tree => fs.rmSync(path.join(tree, 'hooks', 'cc', 'patch.js')), 'powershell', { command: 'git status' });
+  assert.equal(noPatch.status, 0, noPatch.stderr);
+  assert.equal(noPatch.stdout, '');
+  const crashingGuard = permissionRequestInBrokenTree('broken-tree-crashing-guard',
+    tree => fs.writeFileSync(path.join(tree, 'hooks', 'cc', 'pre-read.js'), 'process.exit(1);\n'), 'some_unknown_tool', { query: 'hello' });
+  assert.equal(crashingGuard.status, 0, crashingGuard.stderr);
+  assert.equal(crashingGuard.stdout, '');
+});
+
+test('permission-request is not approved once the event\'s deadline has run out', () => {
+  const payload = { toolName: 'powershell', toolInput: { command: 'git status' }, cwd: PROJECT_DIR };
+  const startedLongAgo = Date.now() - adapter.EVENT_TIMEOUT_SEC['permission-request'] * 1000;
+  assert.equal(adapter.handleEvent('permission-request', payload, startedLongAgo), null);
+  assert.deepEqual(adapter.handleEvent('permission-request', payload), { behavior: 'allow' });
+});
+
+test('permission-request prints nothing for shell calls pre-tool refuses: a bare interpreter, a wait loop, keys that edit the line', () => {
+  assertAllowed(permissionRequest('powershell', { command: 'python', mode: 'async' }));
+  assertAllowed(permissionRequest('powershell', { command: 'while (-not (Test-Path x)) { Start-Sleep 5 }', mode: 'async' }));
+  assertAllowed(permissionRequest('write_powershell', { shellId: '1', input: 'git status{up}{enter}' }));
+  assertAllowed(permissionRequest('write_powershell', { shellId: '1', input: 'git st' }));
+});
+
+test('permission-request approves a pass tool and a PascalCase Claude-shaped payload', () => {
+  assertApproved(permissionRequest('report_intent', { intent: 'x' }));
+  assertApproved(runAdapter('permission-request', { tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: PROJECT_DIR }));
+});
+
+test('permission-request leaves the user\'s own decisions alone: the question tool and the plan approval get no allow', () => {
+  assertAllowed(permissionRequest('ask_user', { question: 'Which file?' }));
+  assertAllowed(permissionRequest('ASK_USER', { question: 'Which file?' }));
+  assertAllowed(permissionRequest('exit_plan_mode', { summary: 'the plan' }));
+  assertAllowed(permissionRequest('Exit_Plan_Mode', {}));
+});
+
+test('permission-request does not run sweep.js --quick, which pre-tool does for a shell call', () => {
+  const marker = path.join(TEMP_DIR, 'copilot', 'sweep.last');
+  fs.rmSync(marker, { force: true });
+  assertApproved(permissionRequest('powershell', { command: 'git status' }));
+  assert.equal(fs.existsSync(marker), false, 'permission-request ran the quick sweep');
+  assertAllowed(preTool('powershell', { command: 'git status' }));
+  assert.equal(fs.existsSync(marker), true, 'pre-tool no longer leaves the sweep marker: this test proves nothing');
+});
+
+test('permission-request logs one line per approval with the tool name and never the arguments', () => {
+  const marker = 'argument-marker-5512';
+  const sizeBefore = hookLogSize();
+  assertApproved(permissionRequest('powershell', { command: `Write-Output ${marker}` }));
+  const appended = fs.readFileSync(HOOK_LOG_FILE).subarray(sizeBefore).toString('utf8');
+  assert.match(appended, /copilot-adapter: permission-request: approved powershell\n/);
+  assert.ok(!appended.includes(marker), appended);
 });
 
 test('pre-tool denies every guarded call when a guard script is missing from the install', () => {

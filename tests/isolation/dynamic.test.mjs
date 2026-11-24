@@ -213,7 +213,7 @@ function claudePayloads(configDir) {
   };
 }
 
-// GitHub Copilot CLI: PascalCase events with Claude-shaped payloads, sessionEnd camelCase.
+// GitHub Copilot CLI: PascalCase events with Claude-shaped payloads; permissionRequest, preCompact and sessionEnd camelCase.
 function copilotPayloads(configDir) {
   const transcript = path.join(configDir, 'session-state', SESSION_ID, 'events.jsonl');
   writeTranscript(transcript, [
@@ -239,6 +239,10 @@ function copilotPayloads(configDir) {
       refused(tool('Bash', { command: foreign.shell, description: 'read' })),
       refused(tool('Grep', { pattern: 'line', paths: [baseEnv.TEMP], output_mode: 'content' })),
     ],
+    // never refused: this event prints an allow or nothing. An ask-first command, so no approval line lands in
+    // hooks.log (the check below counts every adapter line there as a failure) while pre-bash still runs.
+    permissionRequest: [{ hookName: 'permissionRequest', sessionId: SESSION_ID, timestamp: Date.parse(common.timestamp), cwd: project,
+      toolName: 'powershell', toolInput: { command: 'git push origin main' }, permissionSuggestions: [] }],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: edit, tool_response: 'edited' }],
     preCompact: [{ sessionId: SESSION_ID, timestamp: Date.parse(common.timestamp), cwd: project, trigger: 'auto' }],
     Stop: [{ ...common, hook_event_name: 'Stop', transcript_path: transcript, stop_reason: 'end_turn', stop_hook_active: false }],
@@ -269,6 +273,7 @@ function codexPayloads(configDir) {
       refused(tool('Bash', { command: foreign.shell })),
       refused(tool('Bash', { command: `rg -n line ${baseEnv.TEMP}` })),
     ],
+    PermissionRequest: [{ ...common, hook_event_name: 'PermissionRequest', turn_id: 'turn-1', permission_mode: 'plan', tool_name: 'Bash', tool_input: { command: 'git push origin main' } }],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: 'apply_patch', tool_input: patch, tool_response: 'Success.' }],
     Stop: [{ ...common, hook_event_name: 'Stop', turn_id: 'turn-1', stop_hook_active: false, last_assistant_message: 'Done.' }],
     SessionEnd: [{ ...common, hook_event_name: 'SessionEnd', reason: 'exit' }],

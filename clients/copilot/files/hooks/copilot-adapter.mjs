@@ -14,6 +14,9 @@
 //                stderr, or a deny decision) becomes stdout {"permissionDecision":"deny","permissionDecisionReason":...} with exit 0:
 //                Copilot does not forward the stderr of an exit 2 to the model. An "ask" becomes a deny with a hint,
 //                since Copilot cannot show a hook's question (in -p and autopilot an ask is a deny anyway).
+//   permission-request  permissionRequest (payload {hookName, sessionId, cwd, toolName, toolInput}): runs the same checks
+//                as pre-tool (no second sweep) and prints {"behavior":"allow"} only when the guards are silent about the
+//                call, so Copilot shows no prompt for it; any refusal, ask, failure or unreadable payload prints nothing.
 //   post-tool    PostToolUse of an edit: post-edit-write.js; its report goes back as additionalContext.
 //   session-start  SessionStart: session-start.js, the workflow line and this PC's rules/machine.md as
 //                {"additionalContext":...}; a startup also starts sweep.js --report in a process of its own.
@@ -24,7 +27,7 @@
 //   stop         Stop: stop.js on the session's events.jsonl turned into the transcript shape stop.js reads; a refusal
 //                becomes {"decision":"block","reason":...}, which makes Copilot continue the turn.
 //   session-end  sessionEnd: sweep.js.
-// camelCase payloads (sessionId, toolName, toolArgs) are read too. pre-tool fails closed: a guard script that is
+// camelCase payloads (sessionId, toolName, toolArgs or toolInput) are read too. pre-tool fails closed: a guard script that is
 // missing, crashes (any exit code but 0 and 2) or runs out of time, and any failure of this adapter, become a deny; the
 // refusing guard scripts also refuse on an internal error themselves (exit 2). Every other event fails open
 // (exit 0, no output, a line in the hooks.log of the client's temp folder), as its guard scripts do; a missing or
@@ -68,8 +71,8 @@ const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
 const DEFAULT_BUDGET_MS = 10000;
 // timeoutSec of each event in optimize-agents.hooks.json (the adapter test keeps the two equal)
-export const EVENT_TIMEOUT_SEC = { 'session-start': 45, prompt: 15, 'pre-tool': 30, 'post-tool': 75, 'pre-compact': 15, stop: 30,
-  'session-end': 75 };
+export const EVENT_TIMEOUT_SEC = { 'session-start': 45, prompt: 15, 'pre-tool': 30, 'permission-request': 30, 'post-tool': 75,
+  'pre-compact': 15, stop: 30, 'session-end': 75 };
 // time kept back from each event's timeout for node's start, the answer and Copilot's own overhead
 const DEADLINE_MARGIN_MS = 3000;
 const REINSTALL_HINT = 'Use: reinstall this client (install.ps1 -Clients copilot)';
@@ -147,7 +150,8 @@ const firstText = (...values) => values.find(isText);
 // The payload in Claude's field names, whichever casing Copilot sent.
 export function normalizePayload(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
-  let toolInput = input.tool_input ?? input.toolArgs;
+  // permissionRequest sends the arguments as toolInput, the other camelCase events as toolArgs
+  let toolInput = input.tool_input ?? input.toolArgs ?? input.toolInput;
   if (typeof toolInput === 'string' && !toolInput.startsWith(patch.PATCH_START)) {
     try { toolInput = JSON.parse(toolInput); } catch { /* a patch text or other plain text stays as it is */ }
   }
@@ -399,7 +403,8 @@ function patchDeletion(toolInput, directory) {
   return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation. ${ASK_HINT}.`;
 }
 
-function preShell(payload, base) {
+// runSweep = false: pre-tool runs sweep.js for every shell call; permission-request does not repeat it
+function preShell(payload, base, runSweep) {
   const keystrokes = isKeystrokeCall(payload.tool_name, payload.tool_input);
   if (keystrokes) {
     const keyRefusal = keystrokeRefusalOf(payload.tool_input);
@@ -418,7 +423,7 @@ function preShell(payload, base) {
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
   const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
   if (refusal) return deny(refusal);
-  runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
+  if (runSweep) runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
   return null;
 }
 
@@ -431,7 +436,9 @@ function preRead(payload, base) {
   return refusal ? deny(refusal) : null;
 }
 
-function preTool(payload) {
+// The checks of one tool call shared by pre-tool and permission-request: a deny decision, or null when the guards are
+// silent about the call.
+function checkTool(payload, runSweep) {
   const kind = toolKind(payload.tool_name);
   const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: DEFAULT_MODE };
   if (kind === 'edit') {
@@ -444,9 +451,37 @@ function preTool(payload) {
     const deletion = patchDeletion(payload.tool_input, payload.cwd);
     return deletion ? deny(deletion) : null;
   }
-  if (kind === 'shell' || isKeystrokeCall(payload.tool_name, payload.tool_input)) return preShell(payload, base);
+  if (kind === 'shell' || isKeystrokeCall(payload.tool_name, payload.tool_input)) return preShell(payload, base, runSweep);
   if (kind === 'pass') return null;
   return preRead(payload, base);
+}
+
+const preTool = payload => checkTool(payload, true);
+
+// Names of the tool that asks the user to approve a plan (not probed: whether Copilot routes it through permissionRequest
+// is unknown, CLIENT-FACTS), compared in lower case.
+const PLAN_EXIT_TOOLS = ['exit_plan_mode'];
+// Copilot's question tool, kept here too so a missing or broken client.json never makes it an approved tool
+const QUESTION_TOOLS = ['ask_user'];
+
+function userDecisionTools() {
+  const questionNames = ((client && client.questionTools) || []).map(tool => String(tool.name).toLowerCase());
+  return new Set([...questionNames, ...QUESTION_TOOLS, ...PLAN_EXIT_TOOLS]);
+}
+
+// permissionRequest: Copilot is about to show its permission prompt. The call is approved (no prompt) only when every
+// guard is silent about it; anything else prints nothing, so the prompt stays (an ask-first command is refused by
+// pre-tool with the ask hint anyway). A guard that fails or runs out of time is a refusal here too, never an approval.
+// Without a readable tool name and input nothing is checked, so nothing is approved.
+function permissionRequest(payload) {
+  const hasToolInput = payload.tool_input !== undefined && payload.tool_input !== null;
+  if (!isText(payload.tool_name) || !hasToolInput) return null;
+  // the user's own decisions (a question, the approval of a plan) always stay with the user
+  if (userDecisionTools().has(payload.tool_name.toLowerCase())) return null;
+  if (checkTool(payload, false) !== null) return null;
+  // the tool name only, never the input
+  log(`permission-request: approved ${payload.tool_name}`);
+  return { behavior: 'allow' };
 }
 
 function postTool(payload) {
@@ -632,8 +667,8 @@ function sessionEnd(payload) {
   return null;
 }
 
-const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, 'pre-compact': preCompact, stop,
-  'session-end': sessionEnd };
+const HANDLERS = { 'pre-tool': preTool, 'permission-request': permissionRequest, 'post-tool': postTool, 'session-start': sessionStart,
+  prompt, 'pre-compact': preCompact, stop, 'session-end': sessionEnd };
 
 // The answer for one event: the object to print on stdout, or null. Throws for an unknown event. `startedAt` is when
 // Copilot started the hook (Date.now() milliseconds): the event's deadline counts from there.

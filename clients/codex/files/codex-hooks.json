@@ -9,6 +9,9 @@
     "PreToolUse": [
       { "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' pre-tool; if (-not $?) { '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"the Codex guard adapter did not run (is node on PATH?), so the call was not run: tell the user\"}}' }", "timeout": 30 }] }
     ],
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' permission-request", "timeout": 30 }] }
+    ],
     "PostToolUse": [
       { "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' post-tool", "timeout": 75 }] }
     ],

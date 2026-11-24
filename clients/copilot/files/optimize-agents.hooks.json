@@ -10,6 +10,9 @@
     "PreToolUse": [
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "pre-tool"], "timeoutSec": 30 }
     ],
+    "permissionRequest": [
+      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "permission-request"], "timeoutSec": 30 }
+    ],
     "PostToolUse": [
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "post-tool"], "timeoutSec": 75 }
     ],

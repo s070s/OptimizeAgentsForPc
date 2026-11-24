@@ -169,6 +169,7 @@ test('the adapter\'s pre-tool and post-tool deadlines follow the hooks template\
   const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'codex-hooks.json'), 'utf8'));
   assert.equal(adapter.PRE_TOOL_TIMEOUT_SEC, template.hooks.PreToolUse[0].hooks[0].timeout);
   assert.equal(adapter.POST_TOOL_TIMEOUT_SEC, template.hooks.PostToolUse[0].hooks[0].timeout);
+  assert.equal(adapter.PERMISSION_REQUEST_TIMEOUT_SEC, template.hooks.PermissionRequest[0].hooks[0].timeout);
 });
 
 test('post-tool stops within its deadline and names each file it had no time to check', () => {
@@ -205,11 +206,11 @@ test('the hooks template runs the adapter through pwsh-safe quoting for each eve
     const match = /^node '<CFG>\/hooks\/codex-adapter\.mjs' ([a-z-]+)(; if \(-not \$\?\) \{ '[^']+' \})?$/.exec(handler.command);
     assert.ok(match, handler.command);
     assert.equal(handler.type, 'command');
-    assert.equal(Boolean(match[2]), match[1] === 'pre-tool', `only pre-tool prints a refusal when node fails: ${handler.command}`);
+    assert.equal(Boolean(match[2]), match[1] === 'pre-tool', `only pre-tool prints a refusal when node fails (permission-request stays silent, so Codex's prompt stays): ${handler.command}`);
     return [event, match[1]];
   });
   assert.deepEqual(Object.fromEntries(events), { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'pre-tool',
-    PostToolUse: 'post-tool', Stop: 'stop', SessionEnd: 'session-end' });
+    PermissionRequest: 'permission-request', PostToolUse: 'post-tool', Stop: 'stop', SessionEnd: 'session-end' });
   assert.ok(template.hooks.SessionEnd[0].hooks[0].timeout <= 3);
 });
 
@@ -414,6 +415,104 @@ test('pre-tool leaves a covered ask to Codex\'s prompt rule, refuses an uncovere
   assertAllowed(preTool('Bash', { command: 'git push origin main' }, { mode: 'bypassPermissions' }));
   const prompt = runAdapter('prompt', { hook_event_name: 'UserPromptSubmit', session_id: 'bypass', cwd: PROJECT_DIR, prompt: 'hi', permission_mode: 'bypassPermissions' });
   assert.ok(!prompt.stdout.includes('ask-first items are approved'), prompt.stdout);
+});
+
+// --- PermissionRequest: no prompt only where every guard is silent ---
+
+const permissionRequest = (toolName, toolInput, { cwd = PROJECT_DIR, mode = 'default' } = {}) => runAdapter('permission-request', {
+  hook_event_name: 'PermissionRequest', session_id: 'test', turn_id: 't', cwd, permission_mode: mode, tool_name: toolName, tool_input: toolInput,
+});
+
+function assertApproved(result) {
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.answer, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }, result.stdout);
+}
+
+const NEW_FILE_PATCH = '*** Begin Patch\n*** Add File: notes.txt\n+hello\n*** End Patch\n';
+
+test('permission-request approves a plain shell command in default and plan mode', () => {
+  assertApproved(permissionRequest('Bash', { command: 'git status' }));
+  assertApproved(permissionRequest('Bash', { command: 'git status' }, { mode: 'plan' }));
+});
+
+test('permission-request leaves an ask-first command to Codex\'s prompt in default and plan mode', () => {
+  assertAllowed(permissionRequest('Bash', { command: 'git push origin main' }));
+  assertAllowed(permissionRequest('Bash', { command: 'git push origin main' }, { mode: 'plan' }));
+});
+
+test('permission-request leaves a refused command to the prompt', () => {
+  assertAllowed(permissionRequest('Bash', { command: 'Get-Content .env' }));
+  assertAllowed(permissionRequest('Bash', { command: 'git status', tty: true }));
+});
+
+test('permission-request approves a project patch outside plan mode only', () => {
+  assertApproved(permissionRequest('apply_patch', { command: NEW_FILE_PATCH }));
+  assertAllowed(permissionRequest('apply_patch', { command: NEW_FILE_PATCH }, { mode: 'plan' }));
+  const deletion = `*** Begin Patch\n*** Delete File: ${path.join(PROJECT_DIR, 'old.txt').replace(/\\/g, '/')}\n*** End Patch\n`;
+  assertAllowed(permissionRequest('apply_patch', { command: deletion }));
+});
+
+test('permission-request approves an MCP tool with a harmless input and not one naming another client\'s folder', () => {
+  assertApproved(permissionRequest('mcp__docs__search', { query: 'codex hooks' }));
+  assertAllowed(permissionRequest('mcp__docs__search', { path: FOREIGN_FILE }));
+});
+
+test('permission-request approves Codex\'s own plan tools and never js_repl or a call without a tool name', () => {
+  assertApproved(permissionRequest('update_plan', { plan: [] }));
+  assertAllowed(permissionRequest('js_repl', { code: '1' }));
+  assertAllowed(permissionRequest('request_user_input', { questions: [] }));
+  assertAllowed(runAdapter('permission-request', { hook_event_name: 'PermissionRequest', cwd: PROJECT_DIR, tool_input: { command: 'git status' } }));
+});
+
+test('permission-request keeps plan mode read-only for an edit written through the shell', () => {
+  const command = `apply_patch <<'EOF'\n${NEW_FILE_PATCH}EOF`;
+  assertAllowed(permissionRequest('Bash', { command }, { mode: 'plan' }));
+  assertApproved(permissionRequest('Bash', { command }));
+});
+
+test('permission-request approves no edit in a mode that is unknown or missing', () => {
+  assertAllowed(permissionRequest('apply_patch', { command: NEW_FILE_PATCH }, { mode: 'yolo' }));
+  assertAllowed(runAdapter('permission-request', { hook_event_name: 'PermissionRequest', cwd: PROJECT_DIR, tool_name: 'apply_patch', tool_input: { command: NEW_FILE_PATCH } }));
+  assertAllowed(permissionRequest('Bash', { command: `apply_patch <<'EOF'\n${NEW_FILE_PATCH}EOF` }, { mode: 'yolo' }));
+});
+
+test('permission-request leaves an uncovered ask, a foreign workdir and a partial write_stdin line to the prompt', () => {
+  assertAllowed(permissionRequest('Bash', { command: 'pwsh -Command "git push"' }));
+  assertAllowed(permissionRequest('Bash', { command: 'git status', workdir: path.dirname(FOREIGN_FILE) }));
+  assertAllowed(permissionRequest('write_stdin', { chars: 'git status' }));
+});
+
+test('permission-request approves nothing when the hook\'s time ran out', () => {
+  const payload = { tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: PROJECT_DIR, permission_mode: 'default' };
+  assert.equal(adapter.handleEvent('permission-request', payload, Date.now() - adapter.PERMISSION_REQUEST_TIMEOUT_SEC * 1000), null);
+});
+
+test('permission-request prints nothing when a module or a guard of the adapter is missing', () => {
+  for (const [name, missing] of [['no-asks-tree-pr', ['codex-asks.mjs']], ['no-pre-bash-tree-pr', ['cc', 'pre-bash.js']]]) {
+    const brokenTree = path.join(SCRATCH_DIR, name);
+    fs.cpSync(path.join(TREE_DIR, 'hooks'), path.join(brokenTree, 'hooks'), { recursive: true });
+    fs.rmSync(path.join(brokenTree, 'hooks', ...missing));
+    const result = spawnSync(process.execPath, [path.join(brokenTree, 'hooks', 'codex-adapter.mjs'), 'permission-request'], {
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' }, cwd: PROJECT_DIR, permission_mode: 'default' }), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+    });
+    assert.deepEqual([result.status, result.stdout], [0, ''], name);
+  }
+});
+
+test('permission-request logs an approval with the tool name and mode only, never the command', () => {
+  const sizeBefore = hookLogSize();
+  assertApproved(permissionRequest('Bash', { command: 'git status --short' }));
+  const content = fs.readFileSync(HOOK_LOG_FILE);
+  const appended = content.subarray(Math.min(sizeBefore, content.length)).toString('utf8');
+  const lines = appended.split('\n').filter(line => line.includes('permission-request'));
+  assert.equal(lines.length, 1, appended);
+  assert.ok(lines[0].endsWith('codex-adapter: permission-request: approved Bash (default)'), lines[0]);
+  assert.ok(!appended.includes('status --short'), appended);
+});
+
+test('permission-request prints nothing and exits 0 on garbage input', () => {
+  assertAllowed(runAdapter('permission-request', null, { rawInput: '{not json' }));
+  assertAllowed(runAdapter('permission-request', null, { rawInput: '' }));
 });
 
 test('pre-tool passes a pre-bash block on as a deny with its replacement', () => {

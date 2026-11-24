@@ -23,6 +23,10 @@
 //                  get no prompt rule); write_stdin text is checked like a command, whole lines only, and every ask refused.
 //                  The probed shell payload holds only command: workdir, shell and tty (exec_command's fields) are
 //                  checked when Codex sends them (docs/CLIENT-FACTS.md, Codex).
+//   permission-request  PermissionRequest (Codex is about to ask for approval): answers {"decision":{"behavior":"allow"}}
+//                  (no prompt) only when the guards are silent about the call (pre-bash allows a shell command, no ask
+//                  and no refusal; an edit passes outside plan mode; pre-read passes any other tool); else it prints
+//                  nothing and Codex's prompt stays. It fails silent, so the prompt stays when the adapter fails.
 //   post-tool      PostToolUse of apply_patch: post-edit-write.js per file, all within the hook's timeout minus a
 //                  margin; its report goes back as additionalContext, with a line for each file it had no time for.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
@@ -73,11 +77,12 @@ try {
 
 const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
-// timeouts of the PreToolUse and PostToolUse hooks in codex-hooks.json (the adapter test keeps them equal); the
+// timeouts of the PreToolUse, PermissionRequest and PostToolUse hooks in codex-hooks.json (the adapter test keeps them equal); the
 // deadline of an event's guards is its timeout minus a margin for node's start and Codex's own overhead
 export const PRE_TOOL_TIMEOUT_SEC = 30;
 export const POST_TOOL_TIMEOUT_SEC = 75;
-const EVENT_TIMEOUTS_SEC = { 'pre-tool': PRE_TOOL_TIMEOUT_SEC, 'post-tool': POST_TOOL_TIMEOUT_SEC };
+export const PERMISSION_REQUEST_TIMEOUT_SEC = 30;
+const EVENT_TIMEOUTS_SEC = { 'pre-tool': PRE_TOOL_TIMEOUT_SEC, 'permission-request': PERMISSION_REQUEST_TIMEOUT_SEC, 'post-tool': POST_TOOL_TIMEOUT_SEC };
 const DEADLINE_MARGIN_MS = 3000;
 const OUT_OF_TIME = "the hook event's time ran out";
 const DEFAULT_BUDGET_MS = 10000;
@@ -138,6 +143,7 @@ export function normalizePayload(raw) {
     tool_name: firstText(input.tool_name) || '',
     tool_input: input.tool_input,
     permission_mode: PERMISSION_MODES.has(input.permission_mode) ? input.permission_mode : DEFAULT_MODE,
+    raw_permission_mode: typeof input.permission_mode === 'string' ? input.permission_mode : '',
     source: firstText(input.source) || 'startup',
     prompt: firstText(input.prompt) || '',
     last_assistant_message: typeof input.last_assistant_message === 'string' ? input.last_assistant_message : '',
@@ -215,7 +221,7 @@ export function shellTextOf(toolName, toolInput) {
 
 const isListCommand = toolInput => Boolean(toolInput) && typeof toolInput === 'object' && Array.isArray(toolInput.command ?? toolInput.cmd);
 
-// The deadline of the event's guards (Date.now() milliseconds); handleEvent sets it for pre-tool.
+// The deadline of the event's guards (Date.now() milliseconds); handleEvent sets it for pre-tool, permission-request and post-tool.
 let eventDeadline = Infinity;
 const timeLeftMs = () => eventDeadline - Date.now();
 
@@ -382,24 +388,37 @@ function checkShellPatch(command, base, directory) {
   return edits.length > 0 || runsPatch ? checkEdits(edits, base, directory, patchText) : null;
 }
 
-function preShell(payload, guardBase) {
+// Every check of a shell call up to pre-bash.js, shared by the PreToolUse and PermissionRequest hooks. Either
+// { early: true, answer } (a refusal, or null for an empty call: nothing more to check) or { early: false, verdict, ... }
+// with pre-bash's verdict.
+function checkShell(payload, guardBase) {
   const command = shellTextOf(payload.tool_name, payload.tool_input);
   const isStdin = String(payload.tool_name).toLowerCase() === STDIN_TOOL;
-  if (command === null) return deny(isStdin && typeof stdinTextOf(payload.tool_input) !== 'string' ? UNREADABLE_STDIN : UNCHECKABLE_INPUT_REFUSAL);
-  if (!isStdin && payload.tool_input && payload.tool_input.tty === true) return deny(TTY_SHELL_REFUSAL);
-  if (!isStdin && !runsPowerShell(payload.tool_input)) return deny(OTHER_SHELL_REFUSAL);
-  if (command.trim() === '') return hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null;
-  if (isStdin && !command.endsWith('\n')) return deny(PARTIAL_LINE_REFUSAL);
+  const finish = answer => ({ early: true, answer });
+  if (command === null) return finish(deny(isStdin && typeof stdinTextOf(payload.tool_input) !== 'string' ? UNREADABLE_STDIN : UNCHECKABLE_INPUT_REFUSAL));
+  if (!isStdin && payload.tool_input && payload.tool_input.tty === true) return finish(deny(TTY_SHELL_REFUSAL));
+  if (!isStdin && !runsPowerShell(payload.tool_input)) return finish(deny(OTHER_SHELL_REFUSAL));
+  if (command.trim() === '') return finish(hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null);
+  if (isStdin && !command.endsWith('\n')) return finish(deny(PARTIAL_LINE_REFUSAL));
   const directory = shellDirectory(payload.tool_input, payload.cwd);
   if (directory !== payload.cwd) {
     const refusal = checkWorkdir(directory, guardBase);
-    if (refusal) return refusal;
+    if (refusal) return finish(refusal);
   }
   const base = { ...guardBase, cwd: directory };
   const patchRefusal = checkShellPatch(command, base, directory);
-  if (patchRefusal) return patchRefusal;
+  if (patchRefusal) return finish(patchRefusal);
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
   const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, directory), 'pre-bash.js');
+  // an edit written through the shell is still an edit (the permission hook keeps plan mode read-only)
+  const runsPatch = countMatches(SHELL_PATCH, command) + countMatches(SHELL_PATCH_PATH, command) > 0 || patch.patchTextOf(command) !== null;
+  return { early: false, verdict, command, isStdin, shellPayload, directory, runsPatch };
+}
+
+function preShell(payload, guardBase) {
+  const checked = checkShell(payload, guardBase);
+  if (checked.early) return checked.answer;
+  const { verdict, command, isStdin, shellPayload, directory } = checked;
   if (verdict.kind === 'deny') return deny(verdict.reason);
   if (verdict.kind === 'ask') {
     // Codex matches no prompt rule for an argv list or for write_stdin text, so no rule covers them
@@ -435,6 +454,40 @@ function preTool(payload) {
   if (kind === 'code') return deny(CODE_TOOL_REFUSAL);
   if (kind === 'read') return preRead(payload, base);
   return null;
+}
+
+// PermissionRequest: Codex is about to show its approval prompt. The call is approved (no prompt) only when every guard
+// is silent about it; anything else prints nothing, so Codex's prompt stays (also for an ask-first command, whose prompt
+// may be exactly the one a prompt rule asks for). A refusal needs no answer here: PreToolUse refuses it.
+// The modes in which Codex lets edits run; a mode that is unknown or missing (what /plan sends is not probed) approves none.
+const EDIT_APPROVAL_MODES = new Set(['default', 'acceptEdits', 'dontAsk', 'bypassPermissions']);
+const approvesEdits = payload => EDIT_APPROVAL_MODES.has(payload.raw_permission_mode);
+// Codex's question tool: never approved by this hook
+const USER_DECISION_TOOLS = new Set(['request_user_input']);
+
+function isApproved(payload, base, kind) {
+  if (kind === 'shell') {
+    const checked = checkShell(payload, base);
+    if (checked.early || checked.verdict.kind !== 'allow') return false;
+    return !checked.runsPatch || approvesEdits(payload);
+  }
+  // plan mode (and any mode not known to allow edits) stays read-only: no edit is approved there
+  if (kind === 'edit') {
+    if (!approvesEdits(payload)) return false;
+    return checkEdits(editPayloads(payload.tool_input, payload.cwd), base, payload.cwd, patch.patchTextOf(payload.tool_input)) === null;
+  }
+  if (kind === 'read') return preRead(payload, base) === null;
+  // the user's own answer to a question always stays with the user
+  return kind === 'pass' && !USER_DECISION_TOOLS.has(payload.tool_name);
+}
+
+function permissionRequest(payload) {
+  const kind = toolKind(payload.tool_name);
+  const base = { cwd: payload.cwd, session_id: payload.session_id, permission_mode: payload.permission_mode };
+  if (!isApproved(payload, base, kind)) return null;
+  // the tool name and mode only, never the input
+  log(`permission-request: approved ${payload.tool_name} (${payload.permission_mode})`);
+  return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
 }
 
 // The note for a file post-edit-write.js did not check (no time left, or it did not answer); '' when it answered.
@@ -518,10 +571,10 @@ function sessionEnd() {
   return null;
 }
 
-const HANDLERS = { 'pre-tool': preTool, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
+const HANDLERS = { 'pre-tool': preTool, 'permission-request': permissionRequest, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
 
 // The answer for one event: a text or an object to print on stdout, or null. Throws for an unknown event.
-// `startedAt` is when Codex started the hook (Date.now() milliseconds): pre-tool's and post-tool's deadlines count from
+// `startedAt` is when Codex started the hook (Date.now() milliseconds): the deadlines of pre-tool, permission-request and post-tool count from
 // there.
 export function handleEvent(eventName, rawPayload, startedAt = Date.now()) {
   const handler = HANDLERS[eventName];

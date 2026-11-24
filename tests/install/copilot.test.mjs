@@ -52,7 +52,7 @@ test('install copilot installs the tree, the merged settings.json and mcp-config
   for (const [eventName, entries] of Object.entries(hooks.hooks)) {
     assert.deepEqual([entries[0].exec, entries[0].args[0]], [nodePath, adapterPath], eventName);
   }
-  assert.deepEqual(Object.keys(hooks.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'preCompact', 'Stop', 'sessionEnd']);
+  assert.deepEqual(Object.keys(hooks.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'permissionRequest', 'PostToolUse', 'preCompact', 'Stop', 'sessionEnd']);
   const settings = readJson(copilotFile(layout, 'settings.json'));
   assert.equal(settings.includeCoAuthoredBy, false);
   assert.deepEqual(settings.ignoredSkillsLocations, ['~/.agents/skills']);
