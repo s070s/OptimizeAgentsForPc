@@ -30,6 +30,9 @@ const GUARD_FILE_ENTRY = /^(?!\/)(?![A-Za-z]:)(?!.*(^|\/)\.\.?(\/|$))[^\\]+$/;
 // guardSwitches (optional): settings keys that switch every hook off when true (Claude Code's disableAllHooks); a
 // project's settings file wins over the user's, so pre-edit-write and pre-bash refuse turning one on there
 const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// readOnlyModes (optional): permission modes (the hook input's permission_mode) in which pre-edit-write refuses every
+// edit outside the client's own config dir and temp folder (Claude Code's plan mode, whose dialogs are all approved)
+const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
 
 const isText = value => typeof value === 'string' && value !== '';
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -120,6 +123,12 @@ function invalidInnerFields(client) {
   if (Array.isArray(client.guardSwitches)) {
     client.guardSwitches.forEach((item, index) => {
       if (!isText(item) || !GUARD_SWITCH_ENTRY.test(item)) invalid.push(`guardSwitches[${index}]`);
+    });
+  }
+  if (client.readOnlyModes !== undefined && !Array.isArray(client.readOnlyModes)) invalid.push('readOnlyModes');
+  if (Array.isArray(client.readOnlyModes)) {
+    client.readOnlyModes.forEach((item, index) => {
+      if (!isText(item) || !READ_ONLY_MODE_ENTRY.test(item)) invalid.push(`readOnlyModes[${index}]`);
     });
   }
   return invalid;

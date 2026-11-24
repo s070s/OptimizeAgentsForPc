@@ -231,6 +231,34 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   }
 
+  // client.json readOnlyModes (Claude Code's plan mode, where every dialog is approved): an edit outside the client's
+  // own config dir and temp folder is refused there; a client without the key keeps its edits in every mode.
+  const READ_ONLY_MODE = (CLIENT.readOnlyModes || [])[0];
+  const MODE_UNDER_TEST = READ_ONLY_MODE || 'plan';
+  const READ_ONLY_REFUSAL = /mode is read-only: .* is changed after the plan is approved\. Use: write only the plan file until then/;
+  const PROJECT_FILE = path.join(REPO_DIR, 'tests', 'never-created.example.md');
+  // [name, permission mode, file, expected exit code]
+  const MODE_CASES = [
+    ['a project file in the read-only mode', MODE_UNDER_TEST, PROJECT_FILE, READ_ONLY_MODE === undefined ? 0 : 2],
+    ['a project file by a relative path in the read-only mode', MODE_UNDER_TEST, 'tests/never-created.example.md', READ_ONLY_MODE === undefined ? 0 : 2],
+    ['the plan file in the config dir', MODE_UNDER_TEST, path.join(CONFIG_ROOT, 'plans', 'a-plan.md'), 0],
+    ['a memory file of the config dir', MODE_UNDER_TEST, path.join(CONFIG_ROOT, 'projects', 'p', 'memory', 'wip.md'), 0],
+    ['a scratch file in the temp folder', MODE_UNDER_TEST, path.join(HOOK_TEMP, CLIENT.tempName, 'scratch', 'notes.md'), 0],
+    ['a file in the temp folder of no client', MODE_UNDER_TEST, path.join(HOOK_TEMP, 'elsewhere', 'notes.md'), READ_ONLY_MODE === undefined ? 0 : 2],
+    ['a project file in default mode', 'default', PROJECT_FILE, 0],
+    ['a project file in Bypass mode', 'bypassPermissions', PROJECT_FILE, 0],
+    ['a project file with no mode', undefined, PROJECT_FILE, 0],
+  ];
+  for (const [name, mode, filePath, expect] of MODE_CASES) {
+    test(`mode: ${name} -> ${expect}`, () => {
+      const input = { tool_name: 'Write', permission_mode: mode, tool_input: { file_path: filePath, content: 'x\n' }, cwd: REPO_DIR };
+      const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+        env: hookEnvironment(HOOK_TEMP, { [CLIENT.configDirEnv]: CONFIG_ROOT }) });
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+      if (expect === 2) assert.match(result.stderr, READ_ONLY_REFUSAL);
+    });
+  }
+
   // client.json guardSwitches (Claude Code's disableAllHooks): a project's settings file wins over the user's, so no
   // edit turns a switch on there; a client without switches has no such rule.
   const SWITCH = (CLIENT.guardSwitches || [])[0];

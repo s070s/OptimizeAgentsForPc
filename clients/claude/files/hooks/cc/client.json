@@ -57,5 +57,6 @@
     "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "guardFiles": ["settings.json"],
-  "guardSwitches": ["disableAllHooks"]
+  "guardSwitches": ["disableAllHooks"],
+  "readOnlyModes": ["plan"]
 }

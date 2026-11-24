@@ -1,5 +1,5 @@
 // Checks the Claude Code native config of a scratch render of the claude tree against the shared hooks and skills:
-// settings.json hook timeouts equal lib.js's time budgets, it has no ask rules, its deny rules leave the read-only git stash forms to
+// settings.json hook timeouts equal lib.js's time budgets, it has no ask rules, it allows every Bash and PowerShell command and still denies the destructive git forms, its deny rules leave the read-only git stash forms to
 // pre-bash and refuse reads of the usual .env files, every hook command runs an installed script, the matchers run pre-bash,
 // pre-edit-write and pre-read (MCP tools included) for the tools they guard, and the Claude-only Workflow script
 // of worktree-item-pipeline (item-pipeline.js) sets model and effort on every agent call.
@@ -54,6 +54,16 @@ function ruleMatches(rule, tool, command) {
 
 test('settings.json has no permissions.ask (pre-bash.js asks instead)', () => {
   assert.equal(Object.prototype.hasOwnProperty.call(SETTINGS.permissions || {}, 'ask'), false);
+});
+
+test('settings.json allows every shell command (pre-bash.js asks and refuses instead), and still denies the destructive git forms', () => {
+  // a rule that is only the tool name covers every command of that tool (Bash rules cover Monitor commands too); the
+  // narrow rules stay for auto mode, which drops broad shell rules
+  for (const tool of ['Bash', 'PowerShell']) {
+    assert.ok(SETTINGS.permissions.allow.includes(tool), `allow has ${tool}`);
+    assert.ok(SETTINGS.permissions.deny.some(rule => ruleMatches(rule, tool, 'git reset --hard HEAD')), `${tool} git reset --hard stays denied`);
+  }
+  assert.ok(SETTINGS.permissions.allow.includes('Bash(rg *)'), 'the narrow rules stay');
 });
 
 test('settings.json deny rules leave the read-only git stash list and show to the hook', () => {

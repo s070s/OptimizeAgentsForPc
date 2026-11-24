@@ -354,6 +354,10 @@ describeEachClient(ALL_CLIENTS, target => {
     ['guardSwitches', client => { client.guardSwitches = 'disableAllHooks'; }],
     ['guardSwitches[0]', client => { client.guardSwitches = ['disable.all']; }],
     ['guardSwitches[1]', client => { client.guardSwitches = ['disableAllHooks', '']; }],
+    // readOnlyModes is optional; when present, plain permission mode names
+    ['readOnlyModes', client => { client.readOnlyModes = 'plan'; }],
+    ['readOnlyModes[0]', client => { client.readOnlyModes = ['plan mode']; }],
+    ['readOnlyModes[1]', client => { client.readOnlyModes = ['plan', '']; }],
   ];
 
   test('client.js refuses a client.json with any one field missing or of the wrong type, and names it', () => {

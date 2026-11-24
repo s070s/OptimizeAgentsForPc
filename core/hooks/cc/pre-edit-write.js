@@ -143,10 +143,29 @@ function canonical(filePath) {
   return lib.normalizeSlashes(resolved).toLowerCase();
 }
 
+function tempFolders() {
+  return [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean);
+}
+
+// The canonical form of each folder, ending in a slash, so a path under it starts with it.
+function prefixesOf(folders) {
+  return folders.map(folder => canonical(path.join(folder, 'x')).replace(/x$/, ''));
+}
+
 function exemptPrefixes() {
-  const temps = [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean);
-  const roots = [lib.configDir(), ...temps.map(temp => path.join(temp, lib.client.tempName, 'new'))];
-  return roots.map(root => canonical(path.join(root, 'x')).replace(/x$/, ''));
+  return prefixesOf([lib.configDir(), ...tempFolders().map(temp => path.join(temp, lib.client.tempName, 'new'))]);
+}
+
+// client.json readOnlyModes (optional; Claude Code's plan mode): the permission modes in which no dialog guards an
+// edit any more (permission-request.js approves them all), so this hook refuses every edit there except in the
+// client's own config dir (the plan file, memory files) and temp folder (scratch). A plans folder moved elsewhere
+// (Claude Code's plansDirectory setting) is not known here.
+function isReadOnlyMode(mode) {
+  return (lib.client.readOnlyModes || []).includes(mode);
+}
+
+function readOnlyModeWritablePrefixes() {
+  return prefixesOf([lib.configDir(), ...tempFolders().map(temp => path.join(temp, lib.client.tempName))]);
 }
 
 // The installed guards (<config dir>/hooks/ and client.json guardFiles, foreign.guardRootOfPath) are built by
@@ -254,6 +273,10 @@ lib.main(HOOK, input => {
     stop(`${givenPath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
   }
   const target = canonical(filePath);
+  const mode = lib.field(input, 'permission_mode');
+  if (isReadOnlyMode(mode) && !readOnlyModeWritablePrefixes().some(prefix => target.startsWith(prefix))) {
+    stop(`${mode} mode is read-only: ${givenPath} is changed after the plan is approved`, 'write only the plan file until then');
+  }
   if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
 
   const name = path.basename(lib.normalizeSlashes(filePath));

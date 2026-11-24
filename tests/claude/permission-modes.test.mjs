@@ -1,4 +1,4 @@
-// Checks hooks/cc/permission-request.js (which dialogs Bypass and plan mode approve: plan mode only the read tools) and the Bypass line of
+// Checks hooks/cc/permission-request.js (Bypass and plan mode approve every dialog but the user's own decisions) and the Bypass line of
 // user-prompt-submit.js in a scratch render of the claude tree. TEMP/TMP point to a scratch folder, so hooks.log and
 // session files stay there.
 import { test, before, after } from 'node:test';
@@ -54,13 +54,15 @@ const APPROVED = [
   ['bypassPermissions', 'Bash'], ['bypassPermissions', 'PowerShell'], ['bypassPermissions', 'Edit'],
   ['bypassPermissions', 'Write'], ['bypassPermissions', 'WebFetch'], ['bypassPermissions', 'mcp__docs__update'],
   ['plan', 'Read'], ['plan', 'Glob'], ['plan', 'Grep'], ['plan', 'WebFetch'], ['plan', 'WebSearch'], ['plan', 'Agent'],
-];
-// plan mode is read-only: a shell command or an MCP tool may change things (pre-bash refuses only the ask-first
-// commands), so its dialog stays
-const SHOWN = [
-  ['plan', 'Bash'], ['plan', 'PowerShell'], ['plan', 'mcp__docs__read'], ['plan', 'mcp__docs__update'],
+  // plan mode runs without asking (owner, 2026-11-24): shell commands, MCP tools, tools this hook has never heard of
+  // and the edit tools too (plan mode's limits are the model's instruction and the refusals of pre-edit-write and
+  // pre-bash, not dialogs)
+  ['plan', 'Bash'], ['plan', 'PowerShell'], ['plan', 'Monitor'], ['plan', 'mcp__docs__read'], ['plan', 'mcp__docs__update'],
   ['plan', 'SomeNewTool'],
   ['plan', 'Edit'], ['plan', 'MultiEdit'], ['plan', 'Write'], ['plan', 'NotebookEdit'],
+];
+// the user's own decisions show in every mode; the other modes approve nothing
+const SHOWN = [
   ['plan', 'AskUserQuestion'], ['bypassPermissions', 'AskUserQuestion'],
   ['plan', 'ExitPlanMode'], ['bypassPermissions', 'ExitPlanMode'],
   // every client.json questionTools entry is the user's own decision too
@@ -89,8 +91,10 @@ test('permission-request: bad or empty input leaves the dialog', () => {
 
 test('permission-request: logs the mode and tool, never the tool input', () => {
   permissionRequest('bypassPermissions', 'Bash');
+  permissionRequest('plan', 'PowerShell');
   const log = fs.readFileSync(path.join(testDir, 'claude', 'hooks.log'), 'utf8');
   assert.match(log, /permission-request: approved Bash in bypassPermissions mode/);
+  assert.match(log, /permission-request: approved PowerShell in plan mode/);
   assert.ok(!log.includes('node --version'), 'the command stays out of the log');
 });
 

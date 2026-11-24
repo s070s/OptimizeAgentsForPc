@@ -1,22 +1,21 @@
 'use strict';
-// PermissionRequest: runs only when Claude Code is about to show a permission dialog. Bypass permissions mode approves
-// every such dialog; plan mode approves only the tools that read (files, the web) and agents: a shell command or an
-// MCP tool may change things (pre-bash.js refuses only the ask-first commands there), so its dialog shows, as an
-// edit's does. Questions and the plan approval are not permissions, so they always show.
+// PermissionRequest: runs only when Claude Code is about to show a permission dialog. Bypass permissions mode and plan
+// mode approve every such dialog (owner, 2026-11-24: plan mode runs without asking, for a subagent's calls too). What
+// keeps plan mode from changing things is not a dialog: Claude Code tells the model to change no file but the plan
+// file, pre-edit-write.js refuses an edit outside the config dir and the temp folder there (client.json
+// readOnlyModes), and pre-bash.js refuses the ask-first commands until the plan is approved. Questions and the plan
+// approval are not permissions, so they always show.
 
 const HOOK = 'permission-request';
 const lib = require('./boot').loadLib(HOOK, 'note');
-const BYPASS_MODE = 'bypassPermissions';
-const PLAN_MODE = 'plan';
+// the modes that approve every permission dialog
+const APPROVING_MODES = new Set(['bypassPermissions', 'plan']);
 // the user's own decisions, never approved by a mode: every question tool of client.json and the plan approval
 const ALWAYS_SHOWN_TOOLS = new Set([...(lib.client.questionTools || []).map(tool => tool.name), 'ExitPlanMode']);
-// the tools plan mode approves: they change nothing (an agent's own tool calls run in plan mode too)
-const PLAN_APPROVED_TOOLS = new Set(['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Agent']);
 
 function approves(mode, toolName) {
   if (typeof toolName !== 'string' || toolName === '' || ALWAYS_SHOWN_TOOLS.has(toolName)) return false;
-  if (mode === BYPASS_MODE) return true;
-  return mode === PLAN_MODE && PLAN_APPROVED_TOOLS.has(toolName);
+  return APPROVING_MODES.has(mode);
 }
 
 lib.main(HOOK, input => {

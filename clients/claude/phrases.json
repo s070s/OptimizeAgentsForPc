@@ -199,7 +199,7 @@
   ],
   "global-1": [
     "- Bypass mode (the UserPromptSubmit hook prints `mode bypassPermissions`): every ask-first item counts as approved: do it, name it under Changes. No mode approves paid services or the built-in safety rules (passwords, payments, account creation, CAPTCHAs). Questions about what I want (Clarify) are not ask-first items.",
-    "- Plan mode: file and web reads and agents run without dialogs (PermissionRequest hook), shell commands and MCP tools show theirs; the {{agents:pre-bash-hook}} refuses its confirmation items until the plan is approved."
+    "- Plan mode: no permission dialog shows, for subagents too (the PermissionRequest hook approves them all; questions and the plan approval still show); change no file but the plan file there: the edit hook refuses an edit outside `{{agents:config-dir}}` and `<temp>`, and the {{agents:pre-bash-hook}} refuses its confirmation items, until the plan is approved."
   ],
   "global-2": [
     "1. Orient (code task inside a git repo only; once per project per session; other tasks skip) → {{agents:instruction-file}} and the memory index are loaded already: read `wip.md` and the memory files the task needs; navigate code with `rg` and ast-grep (skill find-and-search). The SessionStart hook already printed `git status -sb`, `git log --oneline -n 10` and the session's task list (not the todo tool): do not repeat them to orient (`git status -sb` again only where Git requires it).",

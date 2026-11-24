@@ -19,6 +19,8 @@
   },
   "permissions": {
     "allow": [
+      "Bash",
+      "PowerShell",
       "Bash(fd *)",
       "Bash(fd:*)",
       "Bash(gh auth status)",
