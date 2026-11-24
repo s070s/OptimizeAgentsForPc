@@ -1,9 +1,10 @@
 # OpenCode part of sync.ps1 (dot-sourced by it): opencode.json, env.json and opencode.meta.json rebuilt from the live
 # config. Left out: the per-PC keys (model, small_model, provider, providers, enabled_providers, disabled_providers,
 # username, shell and each agent's model and variant) and secret-looking values. Uses sync.ps1's helpers and state:
-# $ConfigDir, ConvertTo-PortableNode, Clear-TokenValue, Get-SecretName, Read-RepoLayout, Format-LayoutJson,
-# $SlotSentinelPrefix, Read-SyncInventory, ConvertTo-ExportRecord. opencode.json keeps the repo copy's layout and its
-# {{agents:opencode-shell-asks}} line, so a sync that changes nothing leaves the repo file byte for byte as it was.
+# $ConfigDir, ConvertTo-PortableNode, Clear-TokenValue, Clear-IncompleteListItem, Get-SecretName, Read-RepoLayout,
+# Format-LayoutJson, Read-RepoJson, Get-PreviousMetaList, $SlotSentinelPrefix, Read-SyncInventory,
+# ConvertTo-ExportRecord. opencode.json keeps the repo copy's layout and its {{agents:opencode-shell-asks}} line, so a
+# sync that changes nothing leaves the repo file byte for byte as it was.
 
 # Per-PC keys of opencode.json: providers and models differ on every PC (credentials are in OpenCode's data folder),
 # username is the person, and shell is this PC's Git Bash path (install.ps1 writes it). OpenCode 2 names agents
@@ -129,6 +130,8 @@ function Get-PortableConfig {
         }
     }
     Clear-TokenValue -Node $config -Path '' -Removed $secretPaths
+    # a permission rule without its resource would match every call: the rule goes whole
+    Clear-IncompleteListItem $config @($secretPaths)
     Restore-DefaultConfigDirGlob -Config $config
     $portable = ConvertTo-PortableNode $config
     $repoLayout = Read-RepoLayout 'opencode.json'
@@ -150,11 +153,11 @@ function Get-GeneratedSlotRule([string]$Slot, [string]$PolicyPath) {
     return @(ConvertFrom-Json -InputObject "[$slotText]" -AsHashtable)
 }
 
-# The rule texts the marker stands for: the repo policy's asks, plus those of the policy installed on this PC (an ask
-# a later policy dropped is still a generated rule there, not a rule of this PC's own).
-function Get-GeneratedRuleTextSet {
+# The rule texts the marker stands for: the repo policy's asks ($RepoAsks, built once by the caller), plus those of the
+# policy installed on this PC (an ask a later policy dropped is still a generated rule there, not a rule of this PC's own).
+function Get-GeneratedRuleTextSet($RepoAsks) {
     $texts = [System.Collections.Generic.HashSet[string]]::new()
-    foreach ($rule in @(Get-GeneratedSlotRule -Slot $ShellAskSlot)) { [void]$texts.Add((Get-RuleText $rule)) }
+    foreach ($rule in @($RepoAsks)) { [void]$texts.Add((Get-RuleText $rule)) }
     if (Test-Path -LiteralPath $LivePolicyPath) {
         foreach ($rule in @(Get-GeneratedSlotRule -Slot $ShellAskSlot -PolicyPath $LivePolicyPath)) { [void]$texts.Add((Get-RuleText $rule)) }
     }
@@ -176,7 +179,9 @@ function Restore-ShellAskSlot($Portable, $Repo) {
     $liveRules = @()
     if ($Portable.Contains('permissions')) { $liveRules = $Portable['permissions'] }
     if ($liveRules -isnot [System.Collections.IList]) { return }
-    $generated = Get-GeneratedRuleTextSet
+    # one generator run for the repo policy's asks (each run starts node)
+    $repoAsks = @(Get-GeneratedSlotRule -Slot $ShellAskSlot)
+    $generated = Get-GeneratedRuleTextSet $repoAsks
     $kept = [System.Collections.Generic.List[object]]::new()
     $slotIndex = -1
     $liveTexts = [System.Collections.Generic.HashSet[string]]::new()
@@ -198,7 +203,7 @@ function Restore-ShellAskSlot($Portable, $Repo) {
     if ($movedRules.Count -gt 0) {
         Write-Warning "$($movedRules.Count) rule(s) of this PC stand between generated shell asks and will follow all of them after the next install: $($movedRules -join ', ')"
     }
-    $missingCount = @(Get-GeneratedSlotRule -Slot $ShellAskSlot | Where-Object { -not $liveTexts.Contains((Get-RuleText $_)) }).Count
+    $missingCount = @($repoAsks | Where-Object { -not $liveTexts.Contains((Get-RuleText $_)) }).Count
     if ($missingCount -gt 0) {
         Write-Warning "$missingCount generated shell ask(s) are missing on this PC; they come from core/policy/shell-policy.json and return on the next install"
     }
@@ -226,9 +231,12 @@ function Get-ClientExport {
     $environment = Get-PortableEnv
     if ($environment) { ConvertTo-ExportRecord 'env.json' $environment.text @($LiveEnvPath) $true "env.json exported ($($environment.secretNames.Count) secret env key(s) left out)" }
     else { ConvertTo-ExportRecord 'env.json' $null @() $false 'absent: env.json' }
+    # the meta file only with an export; the names of a file not exported this time stay as the repo copy has them
+    if (-not $config -and -not $environment) { return }
+    $previous = Read-RepoJson 'opencode.meta.json'
     $meta = [ordered]@{
-        secretEnvKeys    = @(if ($environment) { $environment.secretNames })
-        secretConfigKeys = @(if ($config) { $config.secretPaths })
+        secretEnvKeys    = @(if ($environment) { $environment.secretNames } else { Get-PreviousMetaList $previous 'secretEnvKeys' })
+        secretConfigKeys = @(if ($config) { $config.secretPaths } else { Get-PreviousMetaList $previous 'secretConfigKeys' })
         tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' }
     }
     ConvertTo-ExportRecord 'opencode.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''

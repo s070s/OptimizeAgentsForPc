@@ -92,7 +92,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Dr
 
 ## Pulling config back: `sync.ps1`
 
-`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
+`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`, and the value after a secret-named argument such as `--api-key`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. A repo file that changed since this PC last installed or synced it (a pull not installed yet) stops the sync until you run `install.ps1` or pass `-Force`; what this PC last installed or synced is recorded in `%LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json`. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
 
 ## What you get
 

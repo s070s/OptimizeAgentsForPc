@@ -91,7 +91,7 @@ function Clear-CodexConfig {
     $template = Read-TreeText $ConfigTemplateName
     if ($null -ne $template) {
         $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
-        Write-Utf8LfFile $blockPath $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
+        Write-Utf8LfFile $blockPath (Expand-CodexPathToken $template)
         $arguments += $blockPath
     }
     if ($RemoveChangedValues) { $arguments += '--remove-changed' }
@@ -305,6 +305,12 @@ function Save-CodexText([string]$Path, [string]$Text, [string]$State, [string]$L
     Write-Change $State $Label
 }
 
+# The config.toml template with sync.ps1's path tokens filled with this PC's / paths: <TEMP> (the client temp folder),
+# <CFG> (the config dir) and <HOME> (the home dir).
+function Expand-CodexPathToken([string]$Template) {
+    return $Template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir)).Replace($HomeForwardToken, (Get-ForwardPath $HOME))
+}
+
 # The inventory MCP servers this PC did not choose, as config.toml table keys the merge leaves out.
 function Get-OmittedServerKey {
     $omitted = foreach ($server in @($(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) | Where-Object { $_ })) {
@@ -320,9 +326,8 @@ function Install-CodexConfig {
     $template = Read-TreeText $ConfigTemplateName
     if ($null -eq $template) { Write-Output "absent in repo: $ConfigTemplateName"; return }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $Issues.Add('config.toml: node is not on PATH, so it was not merged'); return }
-    $block = $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
     $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
-    Write-Utf8LfFile $blockPath $block
+    Write-Utf8LfFile $blockPath (Expand-CodexPathToken $template)
     $targetPath = Join-Path $ConfigDir $ConfigTemplateName
     $arguments = @((Join-Path $RepoDir 'tools\toml-merge.mjs'), 'merge', $targetPath, $blockPath)
     foreach ($key in Get-OmittedServerKey) { $arguments += @('--omit', $key) }

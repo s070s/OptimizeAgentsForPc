@@ -73,6 +73,49 @@ test('sync copilot: leaves out the per-PC keys and secret values, keeps the rest
   assert.deepEqual(meta.secretConfigKeys, ['mcpServers.local.env.API_KEY', 'mcpServers.remote.headers.Authorization']);
 });
 
+test('sync copilot: leaves out a secret flag with its value, name=value arguments and incomplete list items; keeps counts and author names', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const key = `ctx7sk-${'1a2b'.repeat(8)}`;
+  const sha = '0123456789abcdef'.repeat(2) + '01234567';
+  writeJson(path.join(scratch.configDir, 'settings.json'), {
+    // a string item that goes before them: the item after it is found at its place in the shorter list
+    statusChecks: [`curl -H "Authorization: Bearer ${FAKE_TOKEN}" y`, { name: 'api', command: `curl -H "Authorization: Bearer ${FAKE_TOKEN}" x` }, { name: 'disk', command: 'df' }],
+  });
+  writeJson(path.join(scratch.configDir, 'mcp-config.json'), {
+    mcpServers: {
+      ctx: {
+        type: 'local', command: 'npx', tools: ['*'],
+        args: ['-y', '@upstash/context7-mcp', '--api-key', key, `--token=${'f0'.repeat(20)}`, '--from', `git+https://example.test/x@${sha}`, '--headless'],
+        env: { MAX_MCP_OUTPUT_TOKENS: '32000', GIT_AUTHOR_NAME: 'Someone', Authorization: 'plain-by-name' },
+      },
+    },
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const mcpText = fs.readFileSync(path.join(scratch.repoFiles, 'mcp-config.json'), 'utf8');
+  assert.ok(!mcpText.includes(key) && !mcpText.includes('f0f0') && !mcpText.includes('plain-by-name'), 'a secret reached the repo');
+  const server = JSON.parse(mcpText).mcpServers.ctx;
+  assert.deepEqual(server.args, ['-y', '@upstash/context7-mcp', '--from', `git+https://example.test/x@${sha}`, '--headless']);
+  assert.deepEqual(server.env, { MAX_MCP_OUTPUT_TOKENS: '32000', GIT_AUTHOR_NAME: 'Someone' });
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.json')).statusChecks, [{ name: 'disk', command: 'df' }], 'the item without its command goes whole');
+  const meta = readJson(path.join(scratch.repoFiles, 'copilot.meta.json'));
+  assert.deepEqual(meta.secretConfigKeys, ['mcpServers.ctx.args.2', 'mcpServers.ctx.args.3', 'mcpServers.ctx.args.4', 'mcpServers.ctx.env.Authorization']);
+  assert.deepEqual(meta.secretSettingKeys, ['statusChecks.0', 'statusChecks.0.command']);
+});
+
+test('sync copilot keeps the repo\'s secret names of a file it did not export, and writes no meta file without any export', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const metaPath = path.join(scratch.repoFiles, 'copilot.meta.json');
+  writeJson(metaPath, { secretSettingKeys: [], secretConfigKeys: ['mcpServers.remote.headers.Authorization'], tokens: {} });
+  const nothing = runSync(scratch);
+  assert.equal(nothing.status, 0, nothing.output);
+  assert.deepEqual(readJson(metaPath).tokens, {}, 'no export: the meta file stays as it was');
+  writeJson(path.join(scratch.configDir, 'settings.json'), { includeCoAuthoredBy: false });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(metaPath).secretConfigKeys, ['mcpServers.remote.headers.Authorization']);
+});
+
 // ConvertFrom-Json would read a date-like text as a DateTime and write it back in this PC's time zone
 test('sync copilot keeps a date-like text of the PC\'s settings.json and mcp-config.json byte for byte', { skip: noPwsh }, () => {
   const scratch = newCase();

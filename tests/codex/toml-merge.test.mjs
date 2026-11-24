@@ -10,6 +10,20 @@ import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TOOL = path.join(REPO_DIR, 'tools', 'toml-merge.mjs');
+// The secret patterns sync.ps1 hands to export, read from sync.ps1 itself so these tests check the real ones.
+const SYNC_TEXT = fs.readFileSync(path.join(REPO_DIR, 'sync.ps1'), 'utf8');
+// a PowerShell single-quoted pattern as toml-merge.mjs takes it (clients/codex/sync.ps1 ConvertTo-ScriptPattern)
+const toScriptPattern = quoted => {
+  const source = quoted.replace(/''/g, "'");
+  return source.startsWith('(?i)') ? { source: source.slice(4), flags: 'i' } : source;
+};
+const syncPattern = name => toScriptPattern(new RegExp(`^\\$${name} = '((?:[^']|'')*)'`, 'm').exec(SYNC_TEXT)[1]);
+const valuePatternBlock = /^\$SecretValuePatterns = @\(\n([\s\S]*?)\n\)/m.exec(SYNC_TEXT.replace(/\r\n/g, '\n'))[1];
+const REAL_SECRETS = {
+  namePattern: syncPattern('SecretNamePattern'),
+  valuePatterns: [...valuePatternBlock.matchAll(/^\s+'((?:[^']|'')*)'$/gm)].map(match => toScriptPattern(match[1])),
+  longWordPattern: syncPattern('LongWordPattern'),
+};
 
 const BLOCK = [
   '[agents.searcher]', 'description = "Read-only search"', 'config_file = "agents/searcher.toml"', '',
@@ -44,8 +58,12 @@ test('parseToml refuses invalid TOML with its line and column', () => {
   const invalid = [
     'a = 1\na = 2', '[t]\n[t]', 'a = { b = 1 }\n[a]', 'a.b = 1\n[a.b]', 'a = "open', 'a = 1 b = 2', 'a = [1 2]', 'a =', '= 1',
     'a = "\\q"', 'a = 01', 'a = 1979-13-01', '[a]\nb = 1\n[[a]]', 'a = [1]\n[[a]]', 'a = """x', "a = '''x", 'a = 1\r', 'a = tru',
+    // a dotted key does not extend an inline table written whole; a day the month does not have
+    't = { a = { x = 1 }, a.y = 2 }', 'd = 2026-02-30', 'd = 2023-02-29', 'd = 2026-04-31T00:00:00Z', 'd = 1900-02-29',
   ];
   for (const text of invalid) assert.throws(() => parseToml(text), TomlError, JSON.stringify(text));
+  assert.deepEqual(plain(parseToml('leap = 2024-02-29\ncentury = 2000-02-29\nt = { a.x = 1, a.y = 2 }').data),
+    { leap: '2024-02-29', century: '2000-02-29', t: { a: { x: 1, y: 2 } } });
   const error = (() => { try { parseToml('ok = 1\nbad = [1 2]'); } catch (caught) { return caught; } })();
   assert.equal(error.line, 2);
 });
@@ -263,6 +281,64 @@ test('exportManagedBlock leaves out a long random word in an inline table or an 
   assert.ok(result.text.includes('PLAIN = "C:/tools/bin"'));
 });
 
+test('exportManagedBlock with sync.ps1\'s patterns keeps keys that name variables, counts and text that looks like a key', () => {
+  const template = '[mcp_servers.svc]\nurl = "https://x"\n\n[agents.implementer]\ndescription = "old"\n';
+  const liveBlock = '[mcp_servers.svc]\nurl = "https://x"\nbearer_token_env_var = "MS_TOKEN"\nenv_http_headers = { Authorization = "MS_AUTH_HEADER" }\nenv_vars = ["API_KEY"]\n\n'
+    + '[agents.implementer]\ndescription = "Writes code; set max_tokens = 5 to keep answers short"\nmodel_auto_compact_token_limit = 200000\n';
+  const live = mergeManagedBlock('', liveBlock).text;
+  const result = exportManagedBlock(live, template, { paths: [], secrets: REAL_SECRETS });
+  assert.deepEqual(result.secretPaths, []);
+  for (const line of ['bearer_token_env_var = "MS_TOKEN"', 'env_http_headers = { Authorization = "MS_AUTH_HEADER" }', 'env_vars = ["API_KEY"]',
+    'description = "Writes code; set max_tokens = 5 to keep answers short"', 'model_auto_compact_token_limit = 200000']) {
+    assert.ok(result.text.includes(line), line);
+  }
+  const pasted = mergeManagedBlock('', `[mcp_servers.svc]\nbearer_token_env_var = "${`gh${'p_'}${'a'.repeat(36)}`}"\nenv = { API_TOKEN = "x" }\n`).text;
+  assert.deepEqual(exportManagedBlock(pasted, template, { paths: [], secrets: REAL_SECRETS }).secretPaths.sort(),
+    ['mcp_servers.svc.bearer_token_env_var', 'mcp_servers.svc.env'], 'a token pasted into a variable-name key is still caught by its value');
+});
+
+test('exportManagedBlock leaves out an argument list that passes a secret after a flag or as name=value', () => {
+  const template = '[mcp_servers.ctx]\ncommand = "npx"\n';
+  const key = `ctx7sk-${'1a2b'.repeat(8)}`;
+  const liveBlock = `[mcp_servers.ctx]\ncommand = "npx"\nargs = ["-y", "@upstash/context7-mcp", "--api-key", "${key}"]\n\n`
+    + `[mcp_servers.other]\ncommand = "x"\nargs = ["--token=${'f0'.repeat(20)}"]\n\n`
+    + '[mcp_servers.ghidra]\ncommand = "uvx"\nargs = ["--from", "git+https://example.test/x@0123456789abcdef0123456789abcdef01234567", "--ghidra-server", "--headless", "--session"]\n';
+  const live = mergeManagedBlock('', liveBlock).text;
+  const result = exportManagedBlock(live, template, { paths: [], secrets: REAL_SECRETS });
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.ctx.args', 'mcp_servers.other.args']);
+  assert.ok(!result.text.includes(key));
+  assert.ok(result.text.includes('"--from", "git+https://example.test/x@0123456789abcdef0123456789abcdef01234567"'), 'a flag without a secret name keeps its value');
+});
+
+test('exportManagedBlock writes an MCP server\'s enabled switch as the repo template has it, not as this PC set it', () => {
+  const live = mergeManagedBlock('', BLOCK).text.replace('enabled = false', 'enabled = true');
+  const result = exportManagedBlock(live, BLOCK, { paths: [], secrets: REAL_SECRETS });
+  assert.match(result.text, /^enabled = false$/m);
+  assert.doesNotMatch(result.text, /enabled = true/);
+  const newServer = mergeManagedBlock('', '[mcp_servers.mine]\ncommand = "x"\nenabled = true\n').text;
+  assert.match(exportManagedBlock(newServer, BLOCK, { paths: [], secrets: REAL_SECRETS }).text, /\[mcp_servers\.mine\]\ncommand = "x"\nenabled = true\n/, 'a server the template lacks keeps its line');
+});
+
+test('merge then remove gives back a file without a blank line above its first table byte for byte, in every layout', () => {
+  const own = 'model = "x"\n[projects.a]\ntrust_level = "trusted"\n';
+  for (const live of [own, own.replace(/\n/g, '\r\n'), `\uFEFF${own.replace(/\n/g, '\r\n')}`, 'model = "x"\r\n[projects.a]\ntrust_level = "trusted"\r\n']) {
+    const merged = mergeManagedBlock(live, BLOCK);
+    assert.equal(merged.state, 'merged', JSON.stringify(live));
+    assert.equal(mergeManagedBlock(merged.text, BLOCK).state, 'unchanged', 'a re-install keeps the record of the added blank line');
+    assert.equal(removeManagedBlock(merged.text).text, live, JSON.stringify(live));
+    assert.equal(removeManagedBlock(merged.text, { blockTemplate: BLOCK }).text, live, JSON.stringify(live));
+  }
+});
+
+test('merge and remove of a large config with a single line ending stay fast and exact', () => {
+  const tables = Array.from({ length: 3000 }, (_, index) => `[projects."C:/work/p${index}"]\ntrust_level = "trusted"\n`).join('\n');
+  const own = `model = "x"\n\n${tables}`;
+  const merged = mergeManagedBlock(own.replace(/\n/g, '\r\n'), BLOCK);
+  assert.equal(merged.state, 'merged');
+  assert.ok(!/[^\r]\n/.test(merged.text), 'every line keeps CRLF');
+  assert.equal(removeManagedBlock(merged.text).text, own.replace(/\n/g, '\r\n'));
+});
+
 test('removeManagedBlock gives back the PC\'s own text, in its line endings, as it was before the merge', () => {
   const own = 'model = "x"\n\n[tui]\nnotifications = true\n';
   const merged = mergeManagedBlock(own, BLOCK).text;
@@ -344,6 +420,16 @@ test('the command line prints merge and check results as JSON', () => {
     const removed = JSON.parse(spawnSync(process.execPath, [TOOL, 'remove', live, block, '--remove-changed'], { encoding: 'utf8' }).stdout);
     assert.deepEqual([removed.state, removed.text, removed.kept], ['removed', '', []]);
     assert.equal(spawnSync(process.execPath, [TOOL, 'remove', live, '--remove-changed', block], { encoding: 'utf8' }).status, 2, 'the flag goes last');
+    // export of a file with a broken marker pair: one { error } line and exit 1, no stack trace
+    const spec = path.join(dir, 'spec.json');
+    fs.writeFileSync(spec, JSON.stringify({ paths: [], secrets: { namePattern: 'x^', valuePatterns: [] } }));
+    fs.writeFileSync(live, `${START_MARKER}\n[agents.x]\n`);
+    const exported = spawnSync(process.execPath, [TOOL, 'export', live, block, spec], { encoding: 'utf8' });
+    assert.equal(exported.status, 1);
+    assert.equal(exported.stderr, '');
+    assert.match(JSON.parse(exported.stdout).error, /^config\.toml: its "# >>> optimize-agents" and "# <<< optimize-agents" lines are not one pair/);
+    fs.writeFileSync(live, 'a = [1 2]\n');
+    assert.match(JSON.parse(spawnSync(process.execPath, [TOOL, 'export', live, block, spec], { encoding: 'utf8' }).stdout).error, /^config\.toml: line 1, column/);
     assert.equal(spawnSync(process.execPath, [TOOL, 'nope'], { encoding: 'utf8' }).status, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -46,6 +46,8 @@ $RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.a
 $SelectionFolderName = 'OptimizeAgentsForPc'
 # Next to selection.json: every installed client's folders, which the guards of the others read (core/hooks/cc/foreign.js).
 $ClientsFileName = 'clients.json'
+# Next to selection.json: the SHA-256 of each repo client file as this PC last installed or synced it (sync.ps1).
+$SyncStateFileName = 'sync-state.json'
 
 if (-not ('OptimizeAgents.NativeMethod' -as [type])) {
     Add-Type -Namespace OptimizeAgents -Name NativeMethod -MemberDefinition @'
@@ -278,6 +280,39 @@ function Get-ClientTempDir($Manifest) {
 # %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, which only the installer writes.
 function Get-ClientsFilePath {
     return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$ClientsFileName"
+}
+
+# %LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json, which install.ps1 and sync.ps1 write: for each repo file under
+# clients/<client>/files, the SHA-256 of its text as this PC last installed or synced it, so sync.ps1 can tell a repo
+# file changed since (a pull install.ps1 has not applied) from one this PC's own sync wrote. Kept on the PC, never in
+# the repo: a record committed with the files would always match them after a pull.
+function Get-SyncStatePath {
+    return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$SyncStateFileName"
+}
+
+# The record's key of a repo file: its full path in lower case (Windows paths ignore case).
+function Get-SyncStateKey([string]$Path) {
+    return [IO.Path]::GetFullPath($Path).ToLowerInvariant()
+}
+
+# The SHA-256 of a text with LF line endings (a checkout may have turned them into CRLF).
+function Get-TextHash([string]$Text) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Text -replace "`r`n", "`n"))
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+}
+
+# The recorded hashes by key; empty when there is no record or it cannot be read (sync then falls back to file times).
+function Read-SyncState {
+    $document = try { Read-JsonFile (Get-SyncStatePath) } catch { $null }
+    if ($document -isnot [System.Collections.IDictionary]) { return [ordered]@{} }
+    return $document
+}
+
+# Records repo files as this PC now has them ($Texts: path -> text); other files' records stay.
+function Save-SyncState([System.Collections.IDictionary]$Texts) {
+    $state = Read-SyncState
+    foreach ($path in @($Texts.Keys)) { $state[(Get-SyncStateKey $path)] = Get-TextHash $Texts[$path] }
+    Write-Utf8LfFile (Get-SyncStatePath) (($state | ConvertTo-Json -Depth 3) + "`n")
 }
 
 # A client.json ownedPaths entry (~/<path>, <temp>/<path>, $NAME[/<path>]) as an absolute path; '' for an unset variable.

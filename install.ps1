@@ -15,7 +15,9 @@ an earlier run installed that the repo has since removed is moved to such a back
 (repo-files.json in each client's config dir records what was installed for that client only).
 The toolkit selection (-Set/-Optional, or a menu in an interactive console; else this PC's last choice; else the
 essentials only) is stored once in %LOCALAPPDATA%\OptimizeAgentsForPc\selection.json and copied into each client's
-pc-profile.json. -DryRun lists what would be written or merged and which live files differ, and writes nothing.
+pc-profile.json. A client installed without issues has its repo config files recorded next to it in sync-state.json,
+so sync.ps1 can tell a later pull from this PC's own changes. -DryRun lists what would be written or merged and which
+live files differ, and writes nothing.
 .EXAMPLE
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Clients claude,opencode -DryRun
 .EXAMPLE
@@ -104,6 +106,16 @@ function Save-ClientFolder([string[]]$Clients) {
     Install-GeneratedFile -Path $ClientsFilePath -Text (([ordered]@{ clients = $sorted } | ConvertTo-Json -Depth 5) + "`n") -Label $ClientsFilePath
 }
 
+# Records the repo's client files (the top level of clients/<client>/files, which holds the files sync.ps1 rebuilds) as
+# this PC now has them installed, so a later sync.ps1 tells a pull from this PC's own changes (sync-state.json).
+function Save-InstalledRepoState([string]$Client) {
+    $texts = [ordered]@{}
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $RepoDir "clients\$Client\files") -File)) {
+        $texts[$file.FullName] = [IO.File]::ReadAllText($file.FullName)
+    }
+    Save-SyncState $texts
+}
+
 # Prints each issue collected since the last call once, as an "issue:" line.
 function Write-NewIssue {
     for ($index = $script:PrintedIssueCount; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
@@ -114,6 +126,7 @@ function Install-Client([string]$Client) {
     Write-Output "=== $Client -> $ConfigDir$(if ($DryRun) { ' (dry run)' })"
     foreach ($key in @($Counts.Keys)) { $Counts[$key] = 0 }
     $ManualSteps.Clear()
+    $issueCountBefore = $Issues.Count
     # The steps print even when a later step throws: an earlier one may have added a step the person still needs.
     try {
         $script:ClientTree = Get-ClientTree $Client
@@ -125,6 +138,8 @@ function Install-Client([string]$Client) {
             $profilesDir = Join-Path (Get-ClientTempDir $ClientManifest) 'browser-profiles'
             if (-not $DryRun) { New-Item -ItemType Directory -Force $profilesDir | Out-Null }
             Invoke-ClientStep $Client 'Complete-ClientInstall'
+            # only a real run from this repo that applied everything (a test tree is no repo copy)
+            if (-not $DryRun -and -not $TreeDir -and $Issues.Count -eq $issueCountBefore) { Save-InstalledRepoState $Client }
             Write-Output "--- summary ($Client): $($Counts.created) created, $($Counts.replaced) replaced (backed up as *.bak-$Timestamp), $($Counts.merged) merged, $($Counts.unchanged) unchanged"
         }
     }
@@ -143,7 +158,7 @@ try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $requestedClients = @(Get-RequestedClient $Clients)
     if ($TreeDir -and $requestedClients.Count -ne 1) { throw '-TreeDir goes with exactly one client' }
-    $writeRoots = @($SelectionPath, $ClientsFilePath)
+    $writeRoots = @($SelectionPath, $ClientsFilePath, (Get-SyncStatePath))
     foreach ($client in $requestedClients) {
         Select-Client $client
         $writeRoots += @(Get-ClientRoot $ClientManifest $ConfigDir | ForEach-Object { $_.dir })
