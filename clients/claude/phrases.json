@@ -103,7 +103,7 @@
     ""
   ],
   "owner-started-server": "through `.claude/launch.json` and the preview tools (`preview_start`",
-  "gated-ship-1": "in the background and wait for the notification; don't poll",
+  "gated-ship-1": "in the background through `heavy.mjs` and wait for the notification; don't poll",
   "gated-ship-2": "in the background; no",
   "gated-ship-push": "",
   "gated-ship-worktree": "",

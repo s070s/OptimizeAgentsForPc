@@ -21,7 +21,7 @@ The commands in this skill (`timeout`, `sed`, `${PIPESTATUS[0]}`, `verdict.sh`) 
 4. Never judge by one pass string: runners print several formats (four different pass formats coexisted in one project).
 5. Debug/strict modes (adapter, e.g. Godot `-d`, `NODE_OPTIONS=--trace-warnings`, `-Werror`) belong in the local gate, under timeout; they turn errors into hangs, so CI stays on the plain mode.
 
-`scripts/verdict.sh` implements 1-3: `verdict.sh -t 300 -e '^SCRIPT ERROR|debug>' -- <cmd...>` prints `VERDICT PASS|FAIL (<reason>) log=<path>` and exits 0/1. A run that reports 0 tests fails, even with exit 0, unless `-z` allows it.
+`scripts/verdict.sh` implements 1-3: `bash "{{agents:skills-dir}}/gate-and-ci-verdict/scripts/verdict.sh" -t 300 -e '^SCRIPT ERROR|debug>' -- <cmd...>` prints `VERDICT PASS|FAIL (<reason>) log=<path>` and exits 0/1 (the log defaults to `<temp>/logs`; `-l <file>` names it). A run that reports 0 tests fails, even with exit 0, unless `-z` allows it or another line reports a positive pass count (a package without tests next to packages that ran). Through the PC's job gate the order is `node <config dir>/scripts/heavy.mjs --cache -- bash "<skills dir>/gate-and-ci-verdict/scripts/verdict.sh" -t <seconds> -- <cmd...>`: `-t` must exceed the measured duration of `<cmd>`; exit 124 means read the log for an error first, then check whether the limit was too short.
 
 ### Shell traps that fake an exit code
 
@@ -35,41 +35,6 @@ The commands in this skill (`timeout`, `sed`, `${PIPESTATUS[0]}`, `verdict.sh`) 
 
 Relation to `gated-ship`: gated-ship executes "check, then push, then look at CI"; this skill defines what counts as passing at each step and how to read a CI run. When both apply, follow gated-ship's flow with this verdict rule.
 
-## Gate ladder
+## Gate ladder, reading CI, writing runners and CI, common mistakes
 
-| Level | Runs | When |
-|---|---|---|
-| Item | new tests (both modes) + every test that references a changed file or class | before review and before merge |
-| After each merge | union of the tests touched by every item merged since the last gate | parallel branches pass alone and still break together |
-| Phase gate | full suite, both modes, in a **detached gate worktree** (`git worktree add --detach <dir> main`, rebuild caches there) | phase end, before a release, before a stable stop |
-| CI | the pushed SHA, watched to completion | after every push that changes code, only with `ci=github-actions` (Settings in {{agents:instruction-file}}); `ci=off` → no CI level, report "CI: off by setting" |
-
-Rerun any red alone 3 times before calling it a flake, then treat it with `flake-triage`. Never run gates in the main checkout when its caches go stale between merges (adapter), and never run two sweeps over the same tests at once if they share state on disk.
-
-## Reading CI
-
-1. Find the run **for the pushed SHA**, not "the latest run": `gh run list` and `workflow_runs[0]` right after a push can still show the previous run. `scripts/ci_watch.sh <owner/repo> <sha> [poll=60] [appear_timeout=600] [overall_timeout=1800]` (exit 3 = CI UNCHECKED: timed out while a run was queued or running; exit 2 = gh missing or not signed in, no run appeared, or GH_API_FAILED (the API call failed 3 times: CI unchecked)) filters by `head_sha`, waits for every run to complete, and prints per-job conclusions, durations and the summary line (`CI_SUMMARY_RE`).
-2. Judge by the log's summary line (e.g. `N suite(s): N passed, 0 failed`), the FAIL list and the job duration, not the badge. A red job far shorter than usual stopped early; a green job far shorter than usual ran less than you think.
-3. Never write "CI green" or "verified" into a report or doc without a run id you read. If `gh` is missing or its token expired, say "CI unchecked" (a doc once said "verified" while the package job had been red for 12 days, 2026-09-09..21).
-4. Report elapsed and expected time while waiting.
-5. Red with no code cause: artifact storage quota full (an 80 MB artifact per push fills a private repo's quota), expired caches, a renamed release asset, a tool version pin that moved locally but not in CI.
-
-## Writing runners and CI
-
-- One runner script shared by local and CI, so parity is structural. Version pins in CI move with the local toolchain.
-- Assert the real artifact (exists, size above a floor) instead of trusting an exporter's or bundler's exit code.
-- `timeout-minutes` on every job; upload logs on `failure() || cancelled()` (a timeout is a cancel).
-- A partial run (selected tests) must not produce a release artifact.
-- Put a "VERIFICATION BOUNDARY" comment at the top of the workflow: what has and has not been confirmed on a real runner.
-- After editing any text that states the verdict rule, grep for the inverted phrasing ("judged by exit code"): it was reintroduced four times in one merge (2026-09-28).
-
-## Common mistakes
-
-| Mistake | Fix |
-|---|---|
-| "exit 0, so it passed" | verdict rule, all four conditions |
-| Hang treated as slow machine | read the log for an error before rerunning |
-| CI judged by the newest row | filter by the pushed SHA |
-| Badge read, log not | summary line + FAIL list + duration |
-| Gate run in the main checkout | detached gate worktree |
-| Pushing "to check CI" when only a verdict was asked | verdict first; push only when the user or a standing rule authorizes it |
+Item, merge, phase and CI levels, how to read a CI run, runner and workflow rules and the mistakes table: `reference.md`. The CI level runs only with `ci=github-actions` (Settings in {{agents:instruction-file}}); with `ci=off` report "CI: off by setting". Find the CI run for the pushed SHA, never the newest row: `node "{{agents:skills-dir}}/gated-ship/scripts/ci-check.mjs" --repo <owner/name> --sha <sha> --timeout <minutes above the longest job>`. Judge by the log's summary line, the FAIL list and the job duration, not the badge. Never write "CI green" without a run id you read; no `gh` or token → "CI unchecked".

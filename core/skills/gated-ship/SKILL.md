@@ -42,21 +42,10 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    helper's report or your own commands); list every other one and ask — it may be the user's unsaved work, which
    exists nowhere else. Land branches with
    `git merge --no-ff` (busy main checkout: a detached temp worktree, parallel-helpers step 4.2). Don't run a build in
-   a checkout whose dev server is running. A reviewed worktree branch lands in one call with
-   `node "{{agents:config-dir-home}}/scripts/land.mjs" --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"] [--message <text>] [--push-helper gh:<user>] [--no-push] [--timeout <minutes>]`:
-   it merges main in (append-only conflicts via merge-keep-both.mjs, anything else aborts), runs the gate in the
-   worktree, merges exactly the commit the gate ran on `--no-ff` under a lock (exit 12 = main moved: rerun; a commit added to the branch during the gate stops it with "moved during the gate": land again), pushes without force, runs `--post`, removes
-   the worktree and deletes the branch locally and on origin (only when origin's tip is already merged). `--gate` and
-   `--post` run through bash (Git Bash on Windows), so `$HOME`, `~` and single quotes work there. `--timeout` (default 30 minutes) kills the gate's or post's whole process tree; `gateExit`/`postExit` is then 124. Run it from a folder
-   outside the worktree: a parent shell whose cwd is inside it keeps Windows from deleting it, and the script then
-   reports `failedStep: "cleanup"` with the exact command to run. After a failed push or post a rerun stops at "not
-   ahead": `state` lists the commands to finish by hand. It prints one JSON line (`ok`, `failedStep`, `state`,
-   `detail`, `mergeSha`, `gateExit`, `pushOk`, `postExit`, `cleanupOk`); report from it.{{agents:gated-ship-push}} It does not
-   replace this skill's gate for a project with a profile: pass that gate's chain as `--gate`. Write the gate as
-   `node {{agents:config-dir}}/scripts/heavy.mjs --gate --cache -- <suite>` (`--gate` goes ahead of waiting scoped runs and
-   waits up to 30 minutes for a slot, not 5): when main has not moved, the merge leaves the reviewed tree
-   as it was and the gate reprints the pass the implementer or reviewer already got on it instead of running again.
-   That wait counts against land's `--timeout` (default 30 minutes): pass `--timeout` above 30 plus the suite's minutes.
+   a checkout whose dev server is running. Which route: a reviewed worktree branch with a gate command lands with `land.mjs` (options, result fields and
+   failure states: `reference.md`, section land.mjs); a profile with an e2e command or a server uses `gated-push.mjs`
+   (step 4). Both: pass the profile's chain as land's `--gate`. Write the gate as
+   `node {{agents:config-dir}}/scripts/heavy.mjs --gate --cache -- <suite>` and `--timeout` above 30 plus the suite's minutes.
 3. **Prepare the e2e environment** the profile describes (server on a free port, temp data folders, temp secrets file
    that does not exist). The e2e server never runs in `--repo`: the chain's build (e.g. `npm run build`) would break a
    server running in the same checkout or give false e2e failures. Start it from a second, detached checkout of the
@@ -69,17 +58,22 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    ```
    node "{{agents:skills-dir}}/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" --e2e "<profile e2e command>" --runs <N> --remote origin --branch <branch> --log <scratch>/gate.log
    ```
+   - Through `heavy.mjs`: start the whole call as `node {{agents:config-dir}}/scripts/heavy.mjs -- node "<…>/gated-push.mjs" …`
+     (no `--cache` on this call: a cached reprint would skip the push). The chain runs in cmd.exe, where `~` and `$HOME` do not
+     expand: write each suite step as `node <absolute config folder, forward slashes>/scripts/heavy.mjs --gate --cache -- <suite>`;
+     nested, it runs in the outer job's slot, and the second run of an unchanged commit reprints the pass.
    - Environment variables (BASE_URL, E2E_SITES_DIR, TEMP/TMP, the temp secrets path): set them in the shell that
      launches the script; commands run in cmd.exe on Windows, so no `VAR=x cmd` inside `--chain` (`reference.md`).
    - An e2e command that repeats itself (e.g. its own `--runs 2`) gets `--runs 1`, or it runs N×N times.
    - `--dry-run` runs every check without pushing (no go yet, or the user wants to look first). It merges nothing
      and skips step 6, because CI runs only after a push; the report says both ("no merge, no push, CI not watched:
      nothing was pushed"). After the go, with HEAD still on the dry run's `testedSha`, push with
-     `--from-log <that log>` instead of rerunning the checks.{{agents:gated-ship-push}}
+     `--from-log <that log>` plus the same `--chain`/`--e2e`/`--runs`/`--remote` instead of rerunning the checks.{{agents:gated-ship-push}}
    - The last line is `SUMMARY {…}` (`stepsPassed/stepsTotal`, `e2ePassed/e2eTotal`, `pushed`, `reason`); report
      counts from it after the run, never from the profile and never written before the run. Refusals, other options
      and how to report an e2e command with its own runs: `reference.md`.
-5. **On failure:** read the failing command's output (the log), fix the cause, commit, rerun the whole gate. Don't
+5. **On failure:** read the failing step's last lines, which the gate prints before its FAIL line (and writes to `--log`;
+   the full output is in the background task output or heavy.mjs's log), fix the cause, commit, rerun the whole gate. Don't
    push by hand around the gate. A go means "push when the gate passes": "push it anyway" on a failed result is not a
    go for that result; after the fix only a fully passed rerun pushes. A step that rewrites tracked files (generated code) makes the gate stop with
    "tracked files changed" — commit the regenerated files and rerun. A local `--no-ff` merge stays unpushed meanwhile:
@@ -92,11 +86,11 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    ```
    (`--repo` here is the GitHub `owner/name`, not the local path.) It watches every workflow of the commit once and
    reruns a known-flake failure once (never a run already on attempt 2+). Run it {{agents:gated-ship-2}} polling loop,
-   cron or wake-up around it. Judge the result by gate-and-ci-verdict's rule (summary line, duration vs usual).
+   cron or wake-up around it. It prints each job's conclusion and seconds, and with `--summary-re "<regex>"` the last matching log lines of every run. Judge the result by gate-and-ci-verdict's rule (summary line, duration vs usual).
    `--timeout` is the overall deadline in minutes (default 30); on timeout it prints `CI unchecked: timed out` and
    exits 3, which is not a pass.
    `CI unchecked: <reason>` (gh missing, bad answer, no run) is reported as unchecked, never as green.
-   **CI failed outside a gate run** ("CI failed after my push with <error>"): open the failed log
+   **CI failed outside a gate run** (the user reports "CI failed after my push with <error>"; this runs even with `ci=off`, because the user asked): open the failed log
    (`gh run view <id> --log-failed`) and confirm the profile's flaky pattern is really in it, check the run's attempt
    number, then run ci-check.mjs as above — it retries at most once.
 7. **Stop the e2e server** by its PID (never kill by name), then remove its worktree

@@ -150,9 +150,67 @@ describeEachClient(ALL_CLIENTS, target => {
     git(fixture.work, 'checkout', '-q', '--detach');
     const dryRun = gatedPush(fixture, ['--chain', PASSING_STEP, '--branch', 'main', '--dry-run', '--log', fixture.logFile]);
     assert.equal(dryRun.status, 0, dryRun.stdout + dryRun.stderr);
-    const run = gatedPush(fixture, ['--from-log', fixture.logFile, '--branch', 'main']);
+    const run = gatedPush(fixture, ['--from-log', fixture.logFile, '--branch', 'main', '--chain', PASSING_STEP]);
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.equal(git(fixture.origin, 'rev-parse', 'main'), git(fixture.work, 'rev-parse', 'HEAD'));
+  });
+
+  // R5-17
+  test('--from-log refuses a dry-run log made for other checks or another remote, and pushes nothing', () => {
+    const fixture = makeFixture();
+    const originBefore = git(fixture.origin, 'rev-parse', 'main');
+    const dryRun = gatedPush(fixture, ['--chain', PASSING_STEP, '--dry-run', '--log', fixture.logFile]);
+    assert.equal(dryRun.status, 0, dryRun.stdout + dryRun.stderr);
+    for (const otherArguments of [['--chain', `${PASSING_STEP} && ${PASSING_STEP}`], ['--chain', PASSING_STEP, '--e2e', PASSING_STEP], ['--chain', PASSING_STEP, '--remote', 'elsewhere'], []]) {
+      const run = gatedPush(fixture, ['--from-log', fixture.logFile, ...otherArguments]);
+      assert.equal(run.status, STEP_FAILED_EXIT_CODE, run.stdout + run.stderr);
+      assert.match(run.summary.reason, /--from-log refused: .*other checks/);
+    }
+    assert.equal(git(fixture.origin, 'rev-parse', 'main'), originBefore);
+  });
+
+  // R5-01
+  test('a failing e2e run ends the gate at once: one FAIL line, e2ePassed 0, a reason naming run 1', () => {
+    const fixture = makeFixture();
+    const originBefore = git(fixture.origin, 'rev-parse', 'main');
+    const run = gatedPush(fixture, ['--chain', PASSING_STEP, '--e2e', FAILING_STEP, '--runs', '3']);
+    assert.equal(run.status, STEP_FAILED_EXIT_CODE, run.stdout + run.stderr);
+    assert.equal(run.stdout.split(/\r?\n/).filter(line => /^FAIL .*exit=3/.test(line)).length, 1, run.stdout);
+    assert.equal(run.summary.e2ePassed, 0);
+    assert.equal(run.summary.e2eTotal, 3);
+    assert.match(run.summary.reason, /^e2e run 1\/3 failed/);
+    assert.equal(git(fixture.origin, 'rev-parse', 'main'), originBefore);
+  });
+
+  // R5-02
+  test('a failed step shows the end of its own output next to the FAIL line and in --log; a passing step adds nothing', () => {
+    const fixture = makeFixture();
+    const noisy = 'node -e "console.log(\'quiet line\'); console.error(\'BOOM happened\'); process.exit(3)"';
+    const run = gatedPush(fixture, ['--chain', noisy, '--log', fixture.logFile]);
+    assert.equal(run.status, STEP_FAILED_EXIT_CODE, run.stdout + run.stderr);
+    assert.match(run.stdout, /last \d+ lines of the failed step[\s\S]*BOOM happened[\s\S]*FAIL {2}exit=3/);
+    assert.match(fs.readFileSync(fixture.logFile, 'utf8'), /BOOM happened/);
+    const passing = gatedPush(fixture, ['--chain', PASSING_STEP, '--dry-run']);
+    assert.doesNotMatch(passing.stdout, /last \d+ lines/);
+  });
+
+  // R5-18
+  test('a flag value that starts with -- is accepted unless it is exactly another flag', () => {
+    const fixture = makeFixture();
+    const accepted = gatedPush(fixture, ['--step', '--not-a-command']);
+    assert.equal(accepted.status, STEP_FAILED_EXIT_CODE, 'the value was taken as a step, which then failed: not exit 2');
+    assert.match(accepted.summary.reason, /^step failed: --not-a-command/);
+    const refused = gatedPush(fixture, ['--chain', '--dry-run']);
+    assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  });
+
+  // R5-03
+  test('step 4 of SKILL.md names heavy.mjs for the gate call and gives the chain form with --cache', () => {
+    const skill = fs.readFileSync(path.join(target.treeDir, 'skills', 'gated-ship', 'SKILL.md'), 'utf8');
+    const step4 = skill.slice(skill.indexOf('4. **Run the gate**'), skill.indexOf('5. **On failure'));
+    assert.match(step4, /through `heavy\.mjs`/);
+    assert.match(step4, /heavy\.mjs --gate --cache -- <suite>/);
+    assert.match(step4, /no `--cache` on this call/);
   });
 
   test('--from-log refuses a dry-run log made for another branch', () => {
