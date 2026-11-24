@@ -115,7 +115,8 @@ function quoteForCmd(argument) {
 // main thread, the only clock, waits for the result and ends the tree at the timeout. The worker costs less than the
 // node start-up the supervisor did (the PID arrives about 110 ms after the call on a fully loaded PC here).
 // Accepted: a grandchild that cmd.exe starts after taskkill took its snapshot of the tree survives, and so does the tree
-// of a shell whose spawn call has not returned TREE_END_MS after the timeout.
+// of a shell whose spawn call has not returned TREE_END_MS after the timeout, and a program the shell left running in
+// the background after the shell itself exited (`start /b`: its parent is gone, so taskkill /T cannot find it).
 // The runner's state (set by the worker; CANCELLED by run() when its timeout comes before the worker spawned anything)
 // and the shell's PID, in the shared memory cells RUNNER_CELLS.
 const RUNNER_STATES = { WAITING: 0, SPAWNING: 1, RUNNING: 2, OVERFLOW: 3, DONE: 4, CANCELLED: 5 };
@@ -152,6 +153,9 @@ function shellRunner() {
     return;
   }
   Atomics.store(cells, CELLS.PID, child.pid || 0);
+  // a program the shell started in the background can hold the output open after the shell exits: the shell's PID can
+  // then be reused by another program, which taskkill /T /F must never hit
+  child.on('exit', () => Atomics.store(cells, CELLS.PID, 0));
   setState(STATES.RUNNING);
   const chunks = { stdout: [], stderr: [] };
   const sizes = { stdout: 0, stderr: 0 };

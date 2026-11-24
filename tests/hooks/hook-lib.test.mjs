@@ -240,6 +240,41 @@ describeEachClient(ALL_CLIENTS, target => {
     await checkTreeEndedAtTimeout({ pidAfterDeadlineMs: 300 });
   });
 
+  // cmd.exe exits at once but its background program keeps the output open: at the timeout the shell's PID may already
+  // belong to another program, so run() must not send taskkill to it.
+  test('run() sends no taskkill to a shell that has exited while its background program holds the output', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-bg-'));
+    const pidFile = path.join(folder, 'background.pid');
+    const backgroundScript = path.join(folder, 'background.js');
+    const tool = path.join(folder, 'background-tool.cmd');
+    fs.writeFileSync(backgroundScript, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 8000);`);
+    fs.writeFileSync(tool, `@start /b "" "${process.execPath}" "${backgroundScript}"\r\n`);
+    try {
+      const result = runLibScript([
+        'const childProcess = require(\'child_process\');',
+        'const originalSpawn = childProcess.spawn;',
+        'let taskkillRan = false;',
+        'childProcess.spawn = (program, ...rest) => { if (program === \'taskkill\') taskkillRan = true; return originalSpawn(program, ...rest); };',
+        'process.env.RUN_DEADLINE_AT = String(Date.now() + 3000);',
+        `const outcome = lib.run(${JSON.stringify(tool)}, [], { timeout: 3000 });`,
+        'console.log(JSON.stringify({ errorCode: outcome.errorCode, taskkillRan }));',
+      ].join('\n'));
+      assert.equal(result.status, 0, result.stderr);
+      const { errorCode, taskkillRan } = JSON.parse(result.stdout);
+      assert.equal(errorCode, 'ETIMEDOUT');
+      assert.equal(taskkillRan, false, 'taskkill was sent to the PID of a shell that had exited');
+    } finally {
+      if (fs.existsSync(pidFile)) {
+        try {
+          process.kill(Number(fs.readFileSync(pidFile, 'utf8')));
+        } catch {
+          // it has ended already
+        }
+      }
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
+  });
+
   test('run() starts no shell when its worker thread starts only after the whole timeout', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
     const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-late-'));
     try {
