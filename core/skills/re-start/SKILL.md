@@ -14,6 +14,7 @@ The goal is understanding a target well enough to write requirements and tasks f
 
 ## 2. Workspace
 - Project notes in `.agents/project/re/` (create with the `project-init` skill if `.agents/project/` does not exist): `STATE.md` (target, hashes, phase, tool paths, open questions, dead ends, next step) and `FINDINGS.md` (one entry per finding with its evidence).
+- Create it with `uv run --no-project python -I "{{agents:skills-dir}}/re-start/scripts/re_workspace.py" init <target-path> --repo <repo-folder>` (a git repo; templates for STATE, FINDINGS, CONTRACT, PARITY; target hash into `targets.json`; scratch folder `<temp>/re/<basename of the target>/`; ignore patterns). The target must already exist (unpack a zip first, into its own folder under `<temp>/re/`), and both paths must be Windows paths (`C:/...`): a Git Bash `/tmp/...` path is not found. Put later copies and dumps in the scratch folder it prints; a different folder under `<temp>/re/` works too, say which in `STATE.md`. Requirements go to `.agents/project/REQUIREMENTS.md` (skill `re-spec`).
 - Target copies, dumps, decompiled code and raw tool output go to `<temp>/re/<target>/`, never into the repo. Add the target's file patterns to the project's ignore list.
 - Resume: read `STATE.md` first. Three failed attempts at the same step: write it under dead ends, change approach or ask.
 

@@ -24,6 +24,12 @@ Add `--parity <id>` (with `--item "<text>"`, `--status green|yellow|red`, `--evi
 ```
 Each case runs in a fresh temporary folder per program: the `files` are created there first, the `outputs` are compared afterwards. A timeout counts as exit code 124 and a difference unless both programs time out.
 
+Practical notes (measured: 287 cases, a .NET console as original and a Python script as rebuild):
+- `parity.py` is a native Windows Python: every path inside `cases.json`, and the path of `cases.json` itself, must be a Windows path (`C:/Users/...`), not a Git Bash `/tmp/...` one (that fails with "No such file"). `python` and `python3` are not on the Git Bash PATH here (the Store shims fail): name the full `python.exe` path or `uv` in `rebuilt`.
+- It starts both programs once per case, one after the other: 287 cases took about 4 minutes, and the summary prints only at the end. Run it in the background, keep a run under about 100 cases, or let the programs take several inputs per call (one case = one batch of inputs, printed one per line).
+- One `--parity <id> --repo <repo>` row per requirement: split the cases by requirement into one cases file each.
+- Negative control before trusting a green run: run the same cases against a copy of the rebuild with one rule deliberately removed; it must go red.
+
 ## Loop
 1. Reverser (see `re-native`) writes or fixes the rebuilt code from findings; the behaviour contract is `CONTRACT.md`.
 2. Checker (another agent or a fresh context) writes the parity cases from the requirements, runs `parity.py` and records each row in `PARITY.md` with the command as evidence.

@@ -10,6 +10,7 @@ Input: `.agents/project/re/FINDINGS.md` (skills `re-start` to `re-dynamic`). Out
 ## 1. Requirements
 Write each requirement from findings, never from memory of similar software, in the `project-requirements` format:
 - `FR-###` behaviour the new software must have; `NFR-###` quality (category, measurable target from a `measured` finding where one exists, verification method); `BR-###` rules the data or domain must keep; `EC-###` edge cases, each linked to the FR it guards (limits, empty and corrupt inputs, version differences seen in findings).
+- For one small piece (a parser, formatter or pure class): one FR per rule seen in the code (constants, order of steps, what is protected from a later step), one EC per boundary (empty, zero, reserved or invalid input), and an `Acceptance:` line naming the case-name prefix in `cases.json` that checks it (`render-*`, `safe-*`), so one parity row per requirement can be recorded (`re-verify`).
 - Every requirement has an `evidence:` line: the finding ids it rests on and their labels. A requirement resting only on `inferred` or `unknown` findings is marked `unconfirmed` and listed under open questions.
 - Formats and protocols become requirements on the data (field tables, encodings, limits), not on the original's code.
 

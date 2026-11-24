@@ -18,6 +18,7 @@ Scripts (in `{{agents:skills-dir}}/re-triage/scripts/`):
 Steps:
 1. Record the target's hash and size in `STATE.md` (from `triage.py`).
 2. Run `check_tools.py` once per PC; install a missing tool from `re-start/tools.md` only after asking.
-3. Run `triage.py`, then `app_inspect.py` for apps and game folders. Write each result as a finding with label `read`.
+3. Run `triage.py`, then `app_inspect.py` for apps and game folders. Write each result as a finding with label `read`. For a folder, also run `triage.py` on its largest executable: the folder scan only says `native-pe`, and the `.NET single-file bundle` fingerprint appears only in the per-file run. For a .NET single-file bundle, `app_inspect.py` prints `dotnet: False` and the version info of the bundled runtime (for example `mscordaccore.dll`), not of the app: trust the `triage.py` fingerprint and take the app's name and version from the file name, the changelog or the managed entries (`re-managed`).
+   Zip archives: when `7z` is missing, extract with `pwsh -NoProfile -NonInteractive -Command 'Expand-Archive -Path <zip> -DestinationPath <out>'` into a fresh folder under `<temp>/re/`.
 4. Packed, encrypted or obfuscated content: record it as a finding and route on what can be read; do not unpack protection schemes.
 5. Route with the table in `re-start`.

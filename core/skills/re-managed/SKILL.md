@@ -19,6 +19,12 @@ Scope, guardrails and evidence rules: skill `re-start`. Decompiled output goes t
 | Web API, own app's traffic | mitmproxy, browser dev tools HAR | capture in `re-dynamic` |
 | Network protocol | Wireshark, mitmproxy | capture in `re-dynamic`; one message table with framing, fields and sequence, using the `re-game` format method |
 
+.NET notes (measured on a self-contained single-file WPF app, ilspycmd 11.2.0.10050):
+- `dotnet tool install -g ilspycmd` installs `ilspycmd.cmd` in `~/.dotnet/tools`; Git Bash does not find a `.cmd`: run it as `pwsh -NoProfile -NonInteractive -Command 'ilspycmd ...'` with Windows paths in the arguments.
+- A single-file bundle needs `--bundle-entry <name>`: run `ilspycmd -l c <exe>` once without it, it exits 1 and prints the managed entries (the app's own assemblies are the ones that are not `System.*`, `Microsoft.*` or a known library). Then `ilspycmd --bundle-entry <Name.dll> -p -o <out> <exe>`, one call per own assembly (a 27k-line library took seconds).
+- Decompiled code has no comments or doc text: the reason behind a rule is `inferred` unless a string or caller confirms it.
+- To get the original's behaviour for `re-verify`, write a small console project that references the original assembly (a standalone `.dll` or a build output) and prints the result of one method per command line; build it into `<temp>/re/<target>/oracle/`. An assembly that exists only inside a bundle cannot be extracted by `ilspycmd`: no step is verified for that case (building the decompiled project is untested).
+
 Steps:
 1. Decompile, then run `extract_endpoints.py <out>` (skill `re-triage`) for URLs, API paths and crypto use.
 2. Map the feature surface: entry points, UI screens or routes, data models (classes, JSON shapes, database schema), settings and file formats. One finding each, with label and source file.
