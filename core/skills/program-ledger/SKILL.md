@@ -7,7 +7,7 @@ description: Use when work spans sessions, compactions or days (multi-batch prog
 
 Run long programs from two files outside the repo: a **plan** (the spec, stable) and a **ledger** (the only live state, newest entry first, every entry ending in a `RESUME:` line). Every fact in either file is a snapshot that goes stale: verify against git before acting on it.
 
-**Adapter:** read `adapters/<project>.md` in this skill's folder (`<project>` = the main checkout's folder name, lowercased; `git worktree list | head -1`). If none exists, discover the fields in "Adapter fields" below at run time and offer to write one. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** read `adapters/<project>.md` in this skill's folder (`<project>` = the main checkout's folder name, lowercased; the first line of `git worktree list`). If none exists, discover the fields in "Adapter fields" below at run time and offer to write one. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## Files
 
@@ -31,7 +31,7 @@ Shape (copy it):
 ```
 
 Rules:
-- Take the timestamp from the machine (`date '+%Y-%m-%d %H:%M %Z'`), never from your sense of time: guessed ledger times drifted 3.5-4 h from the real clock (2026-10-07), which breaks every deadline computed from them.
+- Take the timestamp from the machine (the time line of the session-start note or the prompt, else the shell's clock: `Get-Date -Format 'yyyy-MM-dd HH:mm zzz'` in PowerShell, `date '+%Y-%m-%d %H:%M %Z'` in Git Bash), never from your sense of time: guessed ledger times drifted 3.5-4 h from the real clock (2026-10-07), which breaks every deadline computed from them.
 - Write an entry after every state change (item started, in review, merged, stale/wrong/blocked), every gate, every usage reading and every owner instruction. Statuses: `todo, in-progress, in-review, done (SHAs), merged->OWNER_ID, dropped (D-row), stale, wrong (evidence), blocked (owner)`.
 - Owner instructions go in **verbatim with time and your interpretation**. Rules change mid-program (a hard stop replaced the plan's self-resume rule on 2026-10-07 18:40); the quote is what the next session obeys.
 - The `RESUME:` line must be executable by a stranger: item IDs, order, gate, and what is parked where (branch + tip SHA + "complete-looking / in progress, 5 commits + 1 WIP").

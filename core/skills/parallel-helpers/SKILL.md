@@ -15,7 +15,7 @@ set order. Also related: audit-swarm-to-fix-batches (audit → batches), usage-p
 launching), gated-ship (every push).
 
 Script paths are in this skill's folder: `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" …` —
-the quoted `$HOME` form works in PowerShell and Git Bash; `~` does not reach node from PowerShell.
+the quoted `$HOME` form works in PowerShell and Git Bash; a quoted `~` is not expanded.
 
 ## 0. Read the project profile first
 Read {{agents:project-profile}} at the project root (walk up from the working directory). You need: repos,
@@ -51,10 +51,8 @@ A part that must change such a repo is not merged or pushed here; finish the res
    Why: a producer started on a guessed default bakes it in, and the consumer codes against a different one.
    Helpers code against it and must not change it. With a fixed contract, dependent helpers start **in parallel**
    (mock the other side); only the merge order waits. Template: `reference.md` → "Contract".
-5. Pick model **and effort** per part, and set both on every Agent call: **Opus + high** for design, refactors and
-   unclear work; **Sonnet + medium** for clearly specified fixes, sweeps and tests. A reviewer or verifier agent, and
-   any agent that merges into main, never runs below Opus + high. At most the profile's helper limit (default 6) at
-   once.
+5. {{agents:parallel-helpers-5}} At most the profile's helper limit (default 6) at once, and never more helpers that
+   build or test than this PC's heavy-job slots (its machine profile): the lower number wins.
 
 ## 2. Write the rules file
 One file all helpers read (`plans/<n>/HELPER-RULES.md`), from `reference.md` → "Rules file" (or the profile's

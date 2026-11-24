@@ -16,7 +16,7 @@ localization; data integrity (invalid or orphaned resources, wrong ids); build/e
 drift; design inconsistencies; licensing.
 Verify every finding against the CURRENT code. Return ONLY compact findings, no file dumps:
 {id, kind, severity (C/H/M/L), title, evidence: ["file:line", ...], repro_or_failing_test, verified_live: true|false}
-Use Bash grep inside gitignored folders (search tools skip them).
+Search gitignored folders with `rg -uu` (the {{agents:tool-grep}} tool and plain `rg` skip them; recursive `grep` is blocked).
 ```
 
 ## Verifier brief

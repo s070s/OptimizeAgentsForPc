@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# usage: MAIN=<main checkout> [BASE=main] [LOCAL_FILES="project.godot"] [MERGE_STYLE=ff|no-ff] merge_item.sh <branch>
+# usage: MAIN=<main checkout> [BASE=main] [LOCAL_FILES="project.godot"] [MERGE_STYLE=ff|no-ff] [MERGE_LOCK_WAIT=900] merge_item.sh <branch>
+#   From PowerShell run it through Git Bash: $env:MAIN='<main checkout>'; & "$env:ProgramFiles\Git\bin\bash.exe" merge_item.sh <branch>
 # Moves the main checkout's BASE branch to <branch> under a short global lock (seconds: never run tests inside it).
 # Optimistic protocol: the caller rebases and tests OUTSIDE the lock; here we only check that <branch> already
 # contains BASE and move the pointer. If someone merged meanwhile -> exit 12 (rebase, retest, retry).
@@ -8,23 +9,23 @@
 # and the diff re-applied and unstaged.
 # Exit: 0 "MERGED <tip>" | 10 merge failed, not a git checkout, or MERGE_RACE (no-ff merge landed on a moved BASE: check it by hand) | 11 MISSING_REF (branch or base does not exist) or MERGE_BASE_FAILED |
 # 12 MAIN_MOVED | 13 merged, but a local hunk did not re-apply (file reset to the committed version, patch path
-# printed) | 2 usage
+# printed) | 14 LOCK_TIMEOUT (the merge lock stayed held for MERGE_LOCK_WAIT seconds; it names the holder) | 2 usage
+# The lock records its holder (pid, start time) and is taken over when that pid is gone or after 600 s; a waiter says
+# who holds it every 30 s. Scratch files (patches) go to $TMPDIR, default the client's temp folder.
 set -uo pipefail
 br=${1:?usage: merge_item.sh <branch>}
 M=${MAIN:?set MAIN to the main checkout path}
 base=${BASE:-main}
 style=${MERGE_STYLE:-ff}
-tmp=${TMPDIR:-/tmp}
+tmp=${TMPDIR:-/tmp/{{agents:temp-name}}}
+mkdir -p "$tmp"
+. "$(dirname "${BASH_SOURCE[0]}")/lock.sh"
 key=$(printf '%s' "$M" | cksum | cut -d' ' -f1)
 # The lock lives inside the repo's common git dir: every spelling of the path and every worktree reach the same folder.
 common=$(git -C "$M" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "$M is not a git checkout"; exit 10; }
 lock=$common/merge_item.lock
-while ! mkdir "$lock" 2>/dev/null; do
-  age=$(( $(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s) ))
-  [ "$age" -gt 600 ] && rmdir "$lock" 2>/dev/null
-  sleep 2
-done
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+acquire_lock "$lock" 600 "${MERGE_LOCK_WAIT:-900}" 2 merge_item || { echo "LOCK_TIMEOUT: merge lock $lock not free"; exit 14; }
+trap 'release_lock "$lock"' EXIT
 cd "$M" || exit 10
 # A missing branch or base is no reason to rebase and retry: report it as its own error, never as MAIN_MOVED.
 for ref in "$base" "$br"; do

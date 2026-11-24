@@ -40,8 +40,11 @@ function needText(options, ...keys) {
   for (const key of keys) if (typeof options[key] !== "string" || !options[key]) fail(`${options.command} needs --${key} <value>`, 2);
 }
 
+// GIT_OPTIONAL_LOCKS=0: `git status` here must not refresh the index and take index.lock from a commit running in a worktree.
+const gitEnvironment = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+
 function git(repo, args, allowFailure = false) {
-  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env: gitEnvironment });
   if (result.status !== 0 && !allowFailure) throw new Error(`git ${args.join(" ")} failed: ${(result.stderr || result.error?.message || "").trim()}`);
   return { ok: result.status === 0, output: (result.stdout || "").trim(), error: (result.stderr || "").trim() };
 }

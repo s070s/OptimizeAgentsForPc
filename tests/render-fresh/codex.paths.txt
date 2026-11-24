@@ -231,5 +231,6 @@ skills/worktree-item-pipeline/adapters/restoria.md
 skills/worktree-item-pipeline/evals/evals.json
 skills/worktree-item-pipeline/references/integrator-protocol.md
 skills/worktree-item-pipeline/references/recovery.md
+skills/worktree-item-pipeline/scripts/lock.sh
 skills/worktree-item-pipeline/scripts/merge_item.sh
 skills/worktree-item-pipeline/scripts/par_run.sh
