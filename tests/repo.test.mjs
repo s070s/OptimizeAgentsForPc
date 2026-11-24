@@ -107,13 +107,24 @@ describeEachClient(ALL_CLIENTS, target => {
   });
 
   // A bullet may continue on indented lines; its source link can sit on the last one.
-  test('tech-guides: every rule bullet in the rule sections has a markdown link', () => {
+  // The source is an https link, inline or reference-style (`[text][label]` with a `[label]: https://...` line in the same guide).
+  test('tech-guides: every rule bullet in the rule sections has an https source link and every reference label is defined', () => {
     const problems = [];
     for (const filePath of guideFiles()) {
+      const definedLabels = new Set([...fs.readFileSync(filePath, 'utf8').matchAll(/^\[([^\]]+)\]:\s*https?:\/\/\S+\s*$/gm)].map(match => match[1].toLowerCase()));
+      const usedLabels = text => [...text.replace(/`[^`]*`/g, '').matchAll(/\[[^\]]+\]\[([^\]]+)\]/g)].map(match => match[1].toLowerCase());
+      const hasSource = text => /\]\(https?:\/\/[^)\s]+\)/.test(text) || usedLabels(text).some(labelName => definedLabels.has(labelName));
+      // A pointer bullet only links to another guide (relative .md links), as guide-format.md asks for rules a cross-cutting guide holds.
+      const isPointer = text => /\]\((?!https?:)[^)\s]+\.md[^)\s]*\)/.test(text) && !/\]\(https?:/.test(text);
+      readLines(filePath).forEach((line, index) => {
+        for (const labelName of usedLabels(line)) {
+          if (!definedLabels.has(labelName)) problems.push(`${label(filePath)}:${index + 1} uses the undefined link label [${labelName}]`);
+        }
+      });
       let inRuleSection = false;
       let bullet = null;
       const closeBullet = () => {
-        if (bullet && !/\]\([^)\s]+\)/.test(bullet.text)) problems.push(`${label(filePath)}:${bullet.lineNumber} has no link`);
+        if (bullet && !hasSource(bullet.text) && !isPointer(bullet.text)) problems.push(`${label(filePath)}:${bullet.lineNumber} has no https source link`);
         bullet = null;
       };
       readLines(filePath).forEach((line, index) => {
