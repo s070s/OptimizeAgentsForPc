@@ -3,7 +3,7 @@
 // for each hook event, and this file hands the payload to the guard scripts in hooks/cc/ (the decision code every
 // client shares, unchanged), then turns their answer into what Copilot understands (docs/CLIENT-FACTS.md, Copilot):
 //   pre-tool     PreToolUse (Claude-shaped payload: tool_name Bash/Read/Edit/Grep/Glob, tool_input). Shell commands go
-//                to pre-bash.js (then sweep.js --quick); the keys write_powershell (or any tool whose input names a
+//                to pre-bash.js (then sweep.js --quick, started detached); the keys write_powershell (or any tool whose input names a
 //                shell id) types are turned into text first, and keys that edit the line, a line left without Enter
 //                and a call that starts an interpreter bare (python, node, pwsh) are refused, since what is
 //                later typed into it cannot be checked as PowerShell. Edits go to pre-edit-write.js (one payload per
@@ -23,7 +23,7 @@
 //   post-tool    PostToolUse of an edit (the hooks file's matcher names the edit tools only): post-edit-write.js; its
 //                report goes back as additionalContext, and a file it could not check as a note to check it yourself.
 //   session-start  SessionStart: session-start.js, the workflow line and this PC's rules/machine.md as
-//                {"additionalContext":...}; a startup also starts sweep.js --report in a process of its own.
+//                {"additionalContext":...}; a startup also starts sweep.js in a process of its own.
 //   prompt       UserPromptSubmit: user-prompt-submit.js's note as {"additionalContext":...}, after a compaction with
 //                client.json's compactNote first.
 //   pre-compact  preCompact: leaves a marker for the session's next prompt (no preCompact answer is known to
@@ -516,7 +516,8 @@ function preShell(payload, base, runSweep) {
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
   const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
   if (refusal) return deny(refusal);
-  if (runSweep) runGuard('sweep.js', ['--quick'], shellPayload, payload.cwd);
+  // the quick sweep only claims a throttle and starts its own run: no shell call waits for it
+  if (runSweep) startDetachedSweep(['--quick']);
   return null;
 }
 
@@ -694,7 +695,8 @@ function globalRulesNote() {
 function sessionStart(payload) {
   const source = SOURCE_NAMES[payload.source] || payload.source || 'startup';
   const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source }, payload.cwd).stdout.trim();
-  if (source === 'startup') startDetachedSweep(['--report']);
+  // a plain run, not --report: only a plain run queues what it finds for the next prompt (--report prints it where nobody reads)
+  if (source === 'startup') startDetachedSweep([]);
   // session-start.js prints the workflow line among its lines
   const parts = [startText, globalRulesNote(), machineRules()].filter(Boolean);
   return parts.length > 0 ? { additionalContext: parts.join('\n') } : null;

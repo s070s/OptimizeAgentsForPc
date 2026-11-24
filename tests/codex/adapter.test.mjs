@@ -684,6 +684,58 @@ test('stop logs one hooks.log line each time it falls back to the question stand
   assert.match(appended[0], /no last assistant message/);
 });
 
+
+// ADAPT-02, ADAPT-03: a render whose sweep.js is a stub that answers after STUB_SWEEP_DELAY_MS, so the tests see what
+// each hook starts and whether the hook waits for it. The stub logs its arguments (one line) to STUB_SWEEP_LOG.
+const STUB_SWEEP_DELAY_MS = 4000;
+
+function renderStubSweepTree(name) {
+  const tree = path.join(SCRATCH_DIR, name);
+  renderTo('codex', tree);
+  fs.writeFileSync(path.join(tree, 'hooks', 'cc', 'sweep.js'),
+    `setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\n'), ${STUB_SWEEP_DELAY_MS});\n`);
+  return tree;
+}
+
+// The adapter of the stub tree, run once: how long it took and what the stub has logged by the time it returned.
+function runStubAdapter(tree, eventName, payload) {
+  const logFile = path.join(SCRATCH_DIR, `stub-sweep-${crypto.randomBytes(4).toString('hex')}.log`);
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [path.join(tree, 'hooks', 'codex-adapter.mjs'), eventName], {
+    input: JSON.stringify(payload), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+    env: { ...process.env, STUB_SWEEP_LOG: logFile },
+  });
+  return { result, logFile, loggedAtReturn: fs.existsSync(logFile), elapsedMs: Date.now() - started };
+}
+
+// Waits for the stub's log line, so the stub has ended before the test (and the scratch folder's removal) goes on.
+function waitForStubLine(logFile, expected) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(logFile)) return fs.readFileSync(logFile, 'utf8').replace(/\n$/, '').split('\n');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  assert.fail(`the stub sweep logged nothing (expected "${expected}")`);
+}
+
+test('pre-tool answers a shell call without waiting for the quick sweep (ADAPT-02)', () => {
+  const tree = renderStubSweepTree('stub-sweep-pre-tool');
+  const run = runStubAdapter(tree, 'pre-tool', { hook_event_name: 'PreToolUse', session_id: 'test', turn_id: 't', cwd: PROJECT_DIR,
+    permission_mode: 'default', tool_name: 'Bash', tool_input: { command: 'git status' } });
+  assert.equal(run.result.status, 0, run.result.stderr);
+  assert.equal(run.result.stdout, '');
+  assert.equal(run.loggedAtReturn, false, `the adapter waited for the sweep (${run.elapsedMs} ms)`);
+  assert.deepEqual(waitForStubLine(run.logFile, '--quick'), ['--quick']);
+});
+
+test('a startup starts a plain sweep, which queues what it finds for the next prompt (ADAPT-03, not --report)', () => {
+  const tree = renderStubSweepTree('stub-sweep-startup');
+  const run = runStubAdapter(tree, 'session-start', { hook_event_name: 'SessionStart', session_id: 'startup-test', cwd: PROJECT_DIR, source: 'startup' });
+  assert.equal(run.result.status, 0, run.result.stderr);
+  assert.equal(run.loggedAtReturn, false, 'the adapter waited for the sweep');
+  assert.deepEqual(waitForStubLine(run.logFile, ''), ['']);
+});
+
 test('session-end starts the sweep in its own process and answers nothing at once', () => {
   // Codex's 3 s limit counts from a node start that a slow, busy PC stretches: allow the time a bare node start takes here.
   const bareStart = Date.now();

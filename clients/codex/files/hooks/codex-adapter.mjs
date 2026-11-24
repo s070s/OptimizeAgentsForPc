@@ -3,7 +3,7 @@
 // (the decision code every client shares, unchanged), then turns their answer into what Codex understands
 // (docs/CLIENT-FACTS.md, Codex):
 //   pre-tool       PreToolUse. The shell tool (tool_name "Bash", tool_input.command = the PowerShell script) goes to
-//                  pre-bash.js as a PowerShell command (then sweep.js --quick), run from its workdir when the input
+//                  pre-bash.js as a PowerShell command (then sweep.js --quick, started detached), run from its workdir when the input
 //                  names one (after pre-read.js checked another folder than the session's); a shell other than
 //                  PowerShell, an apply_patch through the shell whose patch is not in the command or sits in an expanding
 //                  string with $ or a backtick (apply_patch as a word of rg, grep or git log/show/commit is no call),
@@ -32,7 +32,7 @@
 //   post-tool      PostToolUse of apply_patch: post-edit-write.js per file, all within the hook's timeout minus a
 //                  margin; its report goes back as additionalContext, with a line for each file it had no time for.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
-//                  workflow line; a startup also starts sweep.js --report in a process of its own.
+//                  workflow line; a startup also starts sweep.js in a process of its own.
 //   prompt         UserPromptSubmit: user-prompt-submit.js's note as additionalContext, after a compaction with
 //                  client.json's compactNote first.
 //   pre-compact    PreCompact: leaves a marker for the session's next prompt (no PreCompact answer is known to reach
@@ -486,7 +486,8 @@ function preShell(payload, guardBase) {
     const answer = askAnswer(command, verdict.reason, prefixes);
     if (answer) return answer;
   }
-  runGuard('sweep.js', ['--quick'], shellPayload, directory);
+  // the quick sweep only claims a throttle and starts its own run: no shell call waits for it
+  startDetached('sweep.js', ['--quick']);
   return null;
 }
 
@@ -590,7 +591,8 @@ function startDetached(scriptName, args) {
 // Plain text: Codex adds a SessionStart hook's stdout to the context.
 function sessionStart(payload) {
   const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source: payload.source }, payload.cwd).stdout.trim();
-  if (payload.source === 'startup') startDetached('sweep.js', ['--report']);
+  // a plain run, not --report: only a plain run queues what it finds for the next prompt (--report prints it where nobody reads)
+  if (payload.source === 'startup') startDetached('sweep.js', []);
   // session-start.js prints the workflow line among its lines
   return [ACTIVE_LINE, startText].filter(Boolean).join('\n');
 }
