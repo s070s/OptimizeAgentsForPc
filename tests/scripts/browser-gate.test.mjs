@@ -203,6 +203,43 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(noPlaywright.json.error.includes(nowhere));
   });
 
+  // Z7-05
+  fullTest('PLAYWRIGHT_CORE (the name the Playwright skills use) is used alone, like PLAYWRIGHT_CORE_DIR', () => {
+    const nowhere = path.join(testDir, 'no-such-core');
+    const run = gate(['--url', 'about:blank', '--ready', 'true', '--run', '[]'], { PLAYWRIGHT_CORE_DIR: '', PLAYWRIGHT_CORE: nowhere });
+    assert.equal(run.status, FAILED_EXIT_CODE);
+    assert.equal(run.json.stage, 'playwright');
+    assert.ok(run.json.error.includes(`PLAYWRIGHT_CORE ${nowhere}`), run.json.error);
+  });
+
+  // R234-11
+  fullTest('a usable playwright-core in the current folder is taken without asking npm for the global root', () => {
+    const projectDir = path.join(testDir, 'project');
+    const coreDir = path.join(projectDir, 'node_modules', 'playwright-core');
+    fs.mkdirSync(coreDir, { recursive: true });
+    fs.writeFileSync(path.join(coreDir, 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.0.0', main: 'index.js' }));
+    fs.writeFileSync(path.join(coreDir, 'index.js'), 'exports.chromium = { launch: async () => { throw new Error("fake launch"); } };\n');
+    fs.writeFileSync(path.join(coreDir, 'browsers.json'), JSON.stringify({ browsers: [{ name: 'chromium-headless-shell', revision: '1' }] }));
+    const browsers = path.join(testDir, 'project-browsers');
+    fs.mkdirSync(path.join(browsers, 'chromium_headless_shell-1'), { recursive: true });
+    // a fake npm first on PATH leaves a marker when it is run
+    const fakeBin = path.join(testDir, 'fake-npm-bin');
+    const marker = path.join(testDir, 'npm-was-run.txt');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(path.join(fakeBin, 'npm.cmd'), `@echo off\r\necho x> "${marker}"\r\necho ${path.join(testDir, 'no-global-root')}\r\n`);
+    fs.writeFileSync(path.join(fakeBin, 'npm'), `#!/bin/sh\necho x > "${marker}"\necho "${path.join(testDir, 'no-global-root')}"\n`);
+    fs.chmodSync(path.join(fakeBin, 'npm'), 0o755);
+    const run = spawnSync(process.execPath, [SCRIPT, '--url', 'about:blank', '--ready', 'true', '--run', '[]'], {
+      cwd: projectDir,
+      encoding: 'utf8',
+      timeout: RUN_TIMEOUT_MS,
+      env: { ...process.env, TEMP: scriptTemp, TMP: scriptTemp, PLAYWRIGHT_CORE_DIR: '', PLAYWRIGHT_CORE: '', PLAYWRIGHT_BROWSERS_PATH: browsers, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` },
+    });
+    const json = JSON.parse(run.stdout.trim().split(/\r?\n/).filter(Boolean).pop());
+    assert.notEqual(json.stage, 'playwright', run.stdout + run.stderr);
+    assert.equal(fs.existsSync(marker), false, 'npm root -g ran although the current folder had a usable copy');
+  });
+
   fullTest('a Playwright copy whose Chromium revision is installed only as full chromium (no headless shell) is not usable', () => {
     const fakeCore = path.join(testDir, 'fake-core');
     fs.mkdirSync(fakeCore, { recursive: true });

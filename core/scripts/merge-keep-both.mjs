@@ -1,18 +1,23 @@
 // Resolves diff3 merge conflicts in append-only files (test lists, appendices, logs) by keeping both sides. Usage:
-//   node {{agents:config-dir}}/scripts/merge-keep-both.mjs <file>...
+//   node {{agents:config-dir}}/scripts/merge-keep-both.mjs [--theirs-first] <file>...
 // Each block (<<<<<<< ours, ||||||| base, =======, >>>>>>> theirs) becomes ours followed by what theirs added, with one
-// blank line between them when ours does not end with one. That holds only when the base is empty or a prefix of both
+// blank line between them when ours does not end with one, except between two table rows, list items or JSON lines
+// (a blank line would split the table or list, or add an empty line to a log). --theirs-first puts what theirs added
+// before what ours added after the base (land.mjs uses it: there theirs is main, whose lines landed earlier). That holds only when the base is empty or a prefix of both
 // sides (both sides only appended); the base is then kept once. Any other block, two-way markers (no ||||||| section:
 // set merge.conflictStyle=diff3 and redo the merge), unfinished blocks, a marker line outside a block and a file with
-// no block (e.g. a non-default conflict-marker-size) are refused: no file is written, and the refusal names the file
-// and line. Files are written next to the target first and renamed over it only when every write worked. Line
+// no block (e.g. a non-default conflict-marker-size) are refused: no file is written, and the refusal names every
+// refused file and its line (one line each). Files are written next to the target first and renamed over it only when every write worked. Line
 // endings (CRLF or LF) and a BOM are kept. Exit code: 0 all resolved (the blocks per file are printed), 1 refused,
 // unreadable or unwritable file, 2 usage error.
 import fs from 'node:fs';
 
 const REFUSED_EXIT_CODE = 1;
 const USAGE_EXIT_CODE = 2;
-const USAGE_TEXT = 'usage: node merge-keep-both.mjs <file>...';
+const USAGE_TEXT = 'usage: node merge-keep-both.mjs [--theirs-first] <file>...';
+const THEIRS_FIRST_FLAG = '--theirs-first';
+// A table row, a list item or a JSON line: a blank line between two of them would break the table or list.
+const STRUCTURED_LINE = /^\s*(\||[-*+] |\d+[.)] |[{[])/;
 const BOM = '﻿';
 const START_MARKER = /^<{7}( |$)/;
 const BASE_MARKER = /^\|{7}( |$)/;
@@ -49,20 +54,30 @@ function startsWith(lines, prefix) {
   return prefix.length <= lines.length && prefix.every((line, index) => line.text === lines[index].text);
 }
 
-// ours, then what theirs added after the base, one blank line between them; throws Refusal when not append-only.
-function resolveBlock(block, fileEol) {
+// first, then second, with one blank line between them unless first already ends with one or both neighbours are
+// structured rows.
+function joinParts(first, second, fileEol) {
+  if (first.length === 0 || second.length === 0) return [...first, ...second];
+  const last = first[first.length - 1];
+  const bothStructured = STRUCTURED_LINE.test(last.text) && STRUCTURED_LINE.test(second[0].text);
+  if (isBlank(last) || bothStructured) return [...first, ...second];
+  return [...first, { text: '', eol: last.eol || fileEol }, ...second];
+}
+
+// ours, then what theirs added after the base (with theirsFirst: the base, what theirs added, then what ours added);
+// throws Refusal when not append-only.
+function resolveBlock(block, fileEol, theirsFirst) {
   const { ours, base, theirs } = block;
   if (!startsWith(ours, base) || !startsWith(theirs, base)) {
     throw new Refusal('the base is not the start of both sides, so this is not an append-only conflict', block.line);
   }
   const added = theirs.slice(base.length);
-  const needsBlank = ours.length > 0 && added.length > 0 && !isBlank(ours[ours.length - 1]);
-  const separator = needsBlank ? [{ text: '', eol: ours[ours.length - 1].eol || fileEol }] : [];
-  return [...ours, ...separator, ...added];
+  if (theirsFirst) return [...base, ...joinParts(added, ours.slice(base.length), fileEol)];
+  return joinParts(ours, added, fileEol);
 }
 
 // Reads the blocks and returns the lines of the resolved file and the number of blocks resolved.
-function resolveLines(lines, fileEol) {
+function resolveLines(lines, fileEol, theirsFirst) {
   const output = [];
   let block = null;
   let resolved = 0;
@@ -84,7 +99,7 @@ function resolveLines(lines, fileEol) {
     } else if (MIDDLE_MARKER.test(line.text) && block.part === 'base') {
       block.part = 'theirs';
     } else if (END_MARKER.test(line.text) && block.part === 'theirs') {
-      output.push(...resolveBlock(block, fileEol));
+      output.push(...resolveBlock(block, fileEol, theirsFirst));
       block = null;
       resolved++;
     } else if (END_MARKER.test(line.text)) {
@@ -98,7 +113,7 @@ function resolveLines(lines, fileEol) {
 }
 
 // The resolved text of one file and how many blocks were resolved; throws Refusal.
-function resolveFile(file) {
+function resolveFile(file, theirsFirst) {
   let buffer;
   try {
     buffer = fs.readFileSync(file);
@@ -111,28 +126,34 @@ function resolveFile(file) {
   const hasBom = text.startsWith(BOM);
   const body = hasBom ? text.slice(BOM.length) : text;
   const fileEol = body.includes('\r\n') ? '\r\n' : '\n';
-  const { lines, resolved } = resolveLines(splitLines(body), fileEol);
+  const { lines, resolved } = resolveLines(splitLines(body), fileEol, theirsFirst);
   // markers of another size (conflict-marker-size) or a file git did not mark: nothing was resolved
   if (resolved === 0) throw new Refusal('no conflict block with 7-character markers found');
   const resolvedText = (hasBom ? BOM : '') + lines.map(line => line.text + line.eol).join('');
   return { resolvedText, resolved };
 }
 
-function main(files) {
+function main(args) {
+  const theirsFirst = args.includes(THEIRS_FIRST_FLAG);
+  const files = args.filter(argument => argument !== THEIRS_FIRST_FLAG);
   if (files.length === 0) {
     console.error(USAGE_TEXT);
     return USAGE_EXIT_CODE;
   }
   const results = [];
+  const refusals = [];
   for (const file of files) {
     try {
-      results.push({ file, ...resolveFile(file) });
+      results.push({ file, ...resolveFile(file, theirsFirst) });
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       const where = error.line > 0 ? `${file}:${error.line}` : file;
-      console.error(`merge-keep-both: refused, no file was changed. ${where}: ${error.message}`);
-      return REFUSED_EXIT_CODE;
+      refusals.push(`${where}: ${error.message}`);
     }
+  }
+  if (refusals.length > 0) {
+    console.error(['merge-keep-both: refused, no file was changed.', ...refusals].join('\n'));
+    return REFUSED_EXIT_CODE;
   }
   const failure = writeAll(results);
   if (failure) {

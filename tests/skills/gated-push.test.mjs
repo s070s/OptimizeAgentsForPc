@@ -179,4 +179,11 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(run.summary.reason, /--from-log refused/);
     assert.equal(git(fixture.origin, 'rev-parse', 'main'), originBefore);
   });
+
+  // R234-03
+  test('the landing gate example in SKILL.md is written with heavy.mjs --gate (30 minutes of waiting, first in line)', () => {
+    const skill = fs.readFileSync(path.join(target.treeDir, 'skills', 'gated-ship', 'SKILL.md'), 'utf8');
+    assert.match(skill, /heavy\.mjs --gate --cache -- <suite>/);
+    assert.doesNotMatch(skill, /heavy\.mjs --cache -- <suite>/);
+  });
 });

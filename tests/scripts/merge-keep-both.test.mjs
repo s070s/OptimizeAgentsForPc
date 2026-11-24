@@ -189,4 +189,42 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, REFUSED_EXIT_CODE);
     assert.ok(result.stderr.includes(missing), result.stderr);
   });
+
+  // R234-08
+  test('two table rows, two list items or two JSON lines stay contiguous; a paragraph after a list item keeps its blank line', () => {
+    const table = writeFile('table.md', block({ ours: ['| A-02 | branch row |'], theirs: ['| A-01 | main row |'] }));
+    const list = writeFile('list.md', block({ ours: ['- branch item'], theirs: ['- main item'] }));
+    const jsonLines = writeFile('log.jsonl', block({ ours: ['{"id":2}'], theirs: ['{"id":1}'] }));
+    const paragraph = writeFile('para.md', block({ ours: ['- branch item'], theirs: ['A paragraph from main.'] }));
+    for (const file of [table, list, jsonLines, paragraph]) assert.equal(run([file]).status, 0);
+    assert.equal(fs.readFileSync(table, 'utf8'), '| A-02 | branch row |\n| A-01 | main row |\n');
+    assert.equal(fs.readFileSync(list, 'utf8'), '- branch item\n- main item\n');
+    assert.equal(fs.readFileSync(jsonLines, 'utf8'), '{"id":2}\n{"id":1}\n');
+    assert.equal(fs.readFileSync(paragraph, 'utf8'), '- branch item\n\nA paragraph from main.\n');
+  });
+
+  // R234-09
+  test('--theirs-first puts what theirs added before what ours added after the base', () => {
+    const file = writeFile('order.md', block({ base: ['x'], ours: ['x', 'A-02'], theirs: ['x', 'A-01'] }));
+    const result = run(['--theirs-first', file]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'x\nA-01\n\nA-02\n');
+    const tableFile = writeFile('order-table.md', block({ ours: ['| A-02 |'], theirs: ['| A-01 |'] }));
+    assert.equal(run(['--theirs-first', tableFile]).status, 0);
+    assert.equal(fs.readFileSync(tableFile, 'utf8'), '| A-01 |\n| A-02 |\n');
+  });
+
+  // R234-10
+  test('every refused file is named, one line each, and no file is written', () => {
+    const bad = block({ base: ['old'], ours: ['new'], theirs: ['other'] });
+    const good = block({ ours: ['o'], theirs: ['t'] });
+    const firstBad = writeFile('bad-1.txt', bad);
+    const goodFile = writeFile('good-2.txt', good);
+    const secondBad = writeFile('bad-3.txt', bad);
+    const result = run([firstBad, goodFile, secondBad]);
+    assert.equal(result.status, REFUSED_EXIT_CODE);
+    assert.ok(result.stderr.includes(firstBad) && result.stderr.includes(secondBad), result.stderr);
+    assert.equal(result.stderr.includes(goodFile), false, result.stderr);
+    assert.equal(fs.readFileSync(goodFile, 'utf8'), good);
+  });
 });

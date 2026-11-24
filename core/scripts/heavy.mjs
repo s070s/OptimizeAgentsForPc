@@ -664,9 +664,10 @@ function lowerOwnPriority() {
 // Ends the job and its children by its exact PID: Windows by taskkill /T, elsewhere by the job's process group (the
 // shell leads its own, see runJob).
 function stopJob(child) {
-  if (!child || child.exitCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    // a taskkill that hangs must not hold the cleanup path for ever
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', timeout: GIT_TIMEOUT_MS });
     return;
   }
   try {
