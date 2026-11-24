@@ -47,8 +47,8 @@ preview would start from the wrong page. When the site has a dark theme, run the
 then with `--color-scheme dark` (shots `before-dark.png` / `after-dark.png` in the same folder). Send the shots
 (owner-report skill) with the measured effect written as `<old> → <new>:1`, numbers copied from this run's output
 only, never typed in before the run.
-**Sending files:** use the session's file-sending tool (e.g. SendUserFile); with none, list each file's full absolute
-path (no `…`) and never write "attached", "sent" or "see the pictures" for a file that was not sent.
+**Sending files:** as the owner-report skill says (no sending tool: list each full absolute path; never write
+"attached" or "sent" for a file that was not sent).
 
 ## Safe testing and personal data
 - Read public pages freely (site, directory profiles, map listings). Never press call, book, message, WhatsApp/Viber,

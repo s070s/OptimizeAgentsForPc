@@ -25,19 +25,24 @@ export function colourTools() {
   const luminance = (c) => 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
   const ratio = (one, two) => { const [high, low] = [luminance(one), luminance(two)].sort((x, y) => y - x); return (high + 0.05) / (low + 0.05); };
   const hex = (c) => "#" + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-  // Background = the stack of ancestor background colours blended over white. A photo or gradient anywhere in the
-  // stack makes it unknowable: returns null (the caller counts it as "not judged").
+  // Opacity below 1 (the element's and every ancestor's) fades what is painted: text at opacity .7 is measured faded.
+  const opacityOf = (element) => { let product = 1; for (let node = element; node; node = node.parentElement) product *= Number(getComputedStyle(node).opacity); return product; };
+  // The text colour with the element's and its ancestors' opacity folded into its alpha (null = not a colour).
+  const textColourOf = (element) => { const colour = toRgb(getComputedStyle(element).color); return colour && { ...colour, a: colour.a * opacityOf(element) }; };
+  // Background = the stack of ancestor background colours blended over white, each faded by its own and its
+  // ancestors' opacity. A photo or gradient anywhere in the stack makes it unknowable: returns null (the caller
+  // counts it as "not judged").
   const backgroundOf = (element) => {
     const stack = [];
     for (let node = element; node; node = node.parentElement) {
       const style = getComputedStyle(node);
       if (style.backgroundImage !== "none") return null;
       const colour = toRgb(style.backgroundColor);
-      if (colour && colour.a > 0) stack.push(colour);
+      if (colour && colour.a > 0) stack.push({ ...colour, a: colour.a * opacityOf(node) });
     }
     let result = { r: 255, g: 255, b: 255, a: 1 };
     for (const colour of stack.reverse()) result = blend(colour, result);
     return result;
   };
-  window.__colour = { toRgb, blend, luminance, ratio, hex, backgroundOf };
+  window.__colour = { toRgb, blend, luminance, ratio, hex, backgroundOf, opacityOf, textColourOf };
 }

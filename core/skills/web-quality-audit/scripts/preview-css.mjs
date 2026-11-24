@@ -28,12 +28,12 @@ const suffix = colorScheme === "dark" ? "-dark" : "";
 mkdirSync(String(options.out), { recursive: true });
 
 function sample({ focus }) {
-  const { toRgb, blend, ratio, hex, backgroundOf } = window.__colour;
+  const { toRgb, blend, ratio, hex, backgroundOf, textColourOf } = window.__colour;
   const element = [...document.querySelectorAll(focus)].find((candidate) => candidate.getBoundingClientRect().height > 0 && candidate.textContent.trim().length > 40) ?? document.querySelector(focus);
   if (!element || !element.getBoundingClientRect().height) return null;
   const style = getComputedStyle(element);
-  const background = backgroundOf(element); const raw = toRgb(style.color);
-  const foreground = background && raw ? blend(raw, background) : null;
+  const background = backgroundOf(element); const raw = toRgb(style.color); const faded = textColourOf(element);
+  const foreground = background && faded ? blend(faded, background) : null;
   const family = style.fontFamily.split(",")[0].replace(/["']/g, "").trim();
   const webFont = [...document.fonts].some((face) => face.family.replace(/["']/g, "") === family && face.status === "loaded");
   const same = (one, two) => one && two && ["r", "g", "b", "a"].every((channel) => Math.abs(one[channel] - two[channel]) < 1.5);

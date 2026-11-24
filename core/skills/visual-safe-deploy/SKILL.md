@@ -31,7 +31,7 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
      --out <scratch>/compare --shots <plan folder>/shots [--prefixes /el,/en] [--refresh-live]
    ```
    Pages come from the build's `sitemap.xml`; only the path of each `<loc>` is used, so locs naming the live host
-   still compare the local build. Use `--refresh-live` on the first run of a job (the live cache may be from an older
+   still compare the local build; a sitemap index is followed to its child sitemaps. Use `--refresh-live` on the first run of a job (the live cache may be from an older
    version). Run it a second time with `--color-scheme dark` when the profile's colour guard covers dark, the site has
    a dark theme, or the change touches colours. In Git Bash prefix the command with `MSYS_NO_PATHCONV=1`. The script sets its own `TEMP`/`TMP` for the browser.
 4. **Read the result.** Exit 0 and `N/N identical` = every page loaded on both sides and its texts, attributes, image
@@ -47,8 +47,8 @@ OK. If the profile's deploy-method script (e.g. the read-tree upgrade) is missin
 5. **Screenshots for the Owner.** For every page that changed, `--shots` saved `<page>-<width>-before.png` (a fresh
    live grab) and `-after.png`. Make a side-by-side sheet when it helps (web-quality-audit `compare-sheet.mjs`) and
    send them (owner-report skill). Never shoot admin, inbox or form-submission screens (personal data).
-   **Sending files:** use the session's file-sending tool (e.g. SendUserFile); with none, list each file's full
-   absolute path (no `…`) and never write "attached", "sent" or "see the pictures" for a file that was not sent.
+   **Sending files:** as the owner-report skill says (no sending tool: list each full absolute path; never write
+   "attached" or "sent" for a file that was not sent).
 6. **Approval gate.** If any content or look differs (texts, photos, layout, colours, fonts), stop and ask for an
    explicit OK, naming each change. Unapproved = don't deploy. A brand-colour request that does not name the exact
    existing colour ("make it brand-coloured") goes to client-content-guard: offer the site's existing colours as
