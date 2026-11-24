@@ -194,7 +194,8 @@ function Get-RemainingClient($Plans) {
 }
 
 # The guard hooks send these commands to the tool (inventory ids), so a set-up that stays loses a command when it goes.
-$GuardRedirects = [ordered]@{ ripgrep = 'grep, find and wc to rg'; fd = 'find and dir /s to fd'; eza = 'tree and ls -R to eza'; tokei = 'wc and cloc to tokei' }
+# Only ripgrep: pre-bash.js gives an install hint and a fallback when fd, eza or tokei are missing.
+$GuardRedirects = [ordered]@{ ripgrep = 'grep, find and wc to rg' }
 
 # What PC-own tools (not inventory items) depend on a runtime: mise tools of its backends, and for Node the npm globals.
 function Get-OwnToolDependent([string]$Runtime, $Remaining, $StayingTools, $GoingTools) {
@@ -332,13 +333,18 @@ function Test-ChangedRemoval([string]$Client, [int]$Count) {
     return Read-YesNo "$Client`: remove these $Count changed file(s) and value(s) too?"
 }
 
+# The step for files that stay because the PC's own config names them.
+function Add-OwnNamedStep([string]$Client, [int]$Count) {
+    $ManualSteps.Add("$Client`: $Count file(s) stayed because your own config names them (-RemoveChanged cannot take them); remove that reference from the config, then run uninstall.ps1 again")
+}
+
 # The set-up of the selected client: config first (so nothing names a file that is gone), then the files; the client
 # joins $RemovedSetups when its set-up went.
 function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
     Write-Output '--- set-up'
-    $script:ClientTree = Get-ClientTree $Client
+    $script:ClientTree = Get-ClientTree $Client 'uninstall.ps1'
     if (-not $ClientTree) {
-        $Issues.Add("$Client`: its set-up stayed: without the repo's rendered copy its config cannot be told apart from yours; once the cause above is fixed (Node installed), run uninstall.ps1 -Clients $Client -Parts setup again")
+        $Issues.Add("$Client`: its set-up stayed: without the repo's rendered copy its config cannot be told apart from yours; once the cause above is fixed, run uninstall.ps1 -Clients $Client -Parts setup again")
         return
     }
     $ChangedItems.Clear()
@@ -361,7 +367,9 @@ function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
     $namedOnly = @($named | Where-Object { $_ -notin @($states | ForEach-Object { $_.files.changed }) })
     foreach ($path in $namedOnly) { Write-Output "kept (a kept config value names it): $path" }
     $keptCount = $changedFiles.Count + $ChangedItems.Count + $namedOnly.Count
-    if (Test-ChangedRemoval $Client $keptCount) {
+    # -RemoveChanged takes only the changed files and values; a file only the PC's own config names stays whatever is passed
+    $removableCount = $changedFiles.Count + $ChangedItems.Count
+    if (Test-ChangedRemoval $Client $removableCount) {
         $script:RemoveChangedValues = $true
         if ($ChangedItems.Count -gt 0) {
             $ChangedItems.Clear()
@@ -371,11 +379,10 @@ function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
         foreach ($state in $states) { Move-PathToBin @(@($state.files.same) + @($state.files.changed) | Where-Object { $_ -notin $named }) $state.root.dir 'set-up' }
         $script:RemoveChangedValues = [bool]$RemoveChanged
         $keptCount = $ChangedItems.Count + $named.Count
-        if ($named.Count -gt 0) {
-            # -RemoveChanged took the repo values the PC changed; what stays is named by the PC's own config
-            $ManualSteps.Add("$Client`: $($named.Count) file(s) stayed because your own config names them (-RemoveChanged cannot take them); remove that reference from the config, then run uninstall.ps1 again")
-        }
+        # -RemoveChanged took the repo values the PC changed; what stays is named by the PC's own config
+        if ($named.Count -gt 0) { Add-OwnNamedStep $Client $named.Count }
     }
+    elseif ($removableCount -eq 0 -and $namedOnly.Count -gt 0) { Add-OwnNamedStep $Client $namedOnly.Count }
     $machineRule = $ClientManifest['install']['machineRule']
     if ($machineRule) { Clear-GeneratedFile $machineRule }
     Clear-GeneratedFile 'pc-profile.json'
@@ -456,7 +463,7 @@ function Test-PluginRemovalAllowed($Plans) {
     $running = @(Get-RunningApp $claudePlan.apps)
     if ($running.Count -eq 0) { return $true }
     if ($env:CLAUDECODE -eq '1') {
-        $ManualSteps.Add("claude: its plugins were removed while it runs ($($running -join ', ')); restart it so it stops loading them")
+        if (-not $DryRun) { $ManualSteps.Add("claude: its plugins were removed while it runs ($($running -join ', ')); restart it so it stops loading them") }
         return $true
     }
     $Issues.Add("claude: it is running ($($running -join ', ')), so its plugins stayed: close every window and terminal of it, then run uninstall.ps1 again")

@@ -29,8 +29,12 @@ $BackupNamePattern = '\.bak-\d{8}-\d{6}(-\d{3}-\d+)?$'
 # How long a client's `<command> --version` may take in the health check.
 $CommandStartTimeoutMs = 60000
 
-if (-not ('OptimizeAgents.RecycleBin' -as [type])) {
-    Add-Type -Namespace OptimizeAgents -Name RecycleBin -MemberDefinition @'
+# Add-Type cannot redefine a type: a pwsh session that loaded an older remove.ps1 (without GetVolumeName) gets the new
+# type under another name.
+$RecycleBinTypeName = 'RecycleBin'
+if (('OptimizeAgents.RecycleBin' -as [type]) -and -not [OptimizeAgents.RecycleBin].GetMethod('GetVolumeName')) { $RecycleBinTypeName = 'RecycleBin2' }
+if (-not (('OptimizeAgents.' + $RecycleBinTypeName) -as [type])) {
+    Add-Type -Namespace OptimizeAgents -Name $RecycleBinTypeName -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct FileOperation {
     public IntPtr Window;
@@ -58,19 +62,25 @@ public static string GetVolumeName(string path) {
 }
 '@
 }
+$RecycleBinType = ('OptimizeAgents.' + $RecycleBinTypeName) -as [type]
 
 # --- Recycle Bin
 
-# The Recycle Bin size limit in MB of the volume a path lies on; $null when it is not known (the shell decides then).
+# The Recycle Bin size limit in MB of the volume a path lies on; 0 when that drive has no bin (a network or removable
+# drive, or a bin turned off for it: the shell would delete for good); $null when it is not known (the shell decides then).
 function Get-RecycleCapacityMb([string]$Path) {
     if ($env:AGENTS_INSTALL_TEST -eq '1') {
         $standIn = [Environment]::GetEnvironmentVariable($TestRecycleCapacityVariable)
         if ($standIn) { return [long]$standIn }
         return $null
     }
-    $volumeName = [OptimizeAgents.RecycleBin]::GetVolumeName($Path)
+    $root = [IO.Path]::GetPathRoot($Path)
+    if ($root.StartsWith('\')) { return 0 }
+    if ([IO.DriveInfo]::new($root).DriveType -in @([IO.DriveType]::Network, [IO.DriveType]::Removable)) { return 0 }
+    $volumeName = $RecycleBinType::GetVolumeName($Path)
     if (-not $volumeName -or $volumeName -notmatch 'Volume(\{[0-9a-fA-F-]+\})') { return $null }
     $keyPath = "HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$($Matches[1])"
+    if ([Microsoft.Win32.Registry]::GetValue($keyPath, 'NukeOnDelete', 0) -eq 1) { return 0 }
     $limit = [Microsoft.Win32.Registry]::GetValue($keyPath, 'MaxCapacity', $null)
     if ($null -eq $limit) { return $null }
     return [long]$limit
@@ -93,9 +103,13 @@ function Get-PathSize([string]$Path) {
 function Test-ExceedsRecycleBin([string]$Path) {
     $capacityMb = Get-RecycleCapacityMb $Path
     if ($null -eq $capacityMb) { return $false }
+    if ($capacityMb -eq 0) {
+        $script:RecycleRefusal[$Path] = "$Path cannot go to the Recycle Bin (it is turned off for that drive, or the drive has none): delete it by hand"
+        return $true
+    }
     $sizeMb = [Math]::Ceiling((Get-PathSize $Path) / 1MB)
     if ($sizeMb -le $capacityMb) { return $false }
-    $script:RecycleRefusal[$Path] = "$Path is larger than the Recycle Bin ($sizeMb MB > $capacityMb MB): empty the Recycle Bin or raise its size, or delete it by hand, then run uninstall.ps1 again"
+    $script:RecycleRefusal[$Path] = "$Path is larger than the Recycle Bin ($sizeMb MB > $capacityMb MB): raise the Recycle Bin size of that drive, or delete it by hand, then run uninstall.ps1 again"
     return $true
 }
 
@@ -119,15 +133,16 @@ function Move-ToRecycleBin([string[]]$Paths) {
     }
     if ($env:AGENTS_INSTALL_TEST -eq '1') { return @(@(Move-ToTestTrash $fitting) + $tooBig + $tooLong) }
     if ($fitting.Count -gt 0) {
-        $operation = [OptimizeAgents.RecycleBin+FileOperation]::new()
+        $operation = [Activator]::CreateInstance($RecycleBinType.GetNestedType('FileOperation'))
         $operation.Function = $RecycleDeleteFunction
         # a list of paths, each ending in a NUL, and one more NUL at the end (the marshaller adds that one)
         $operation.From = ($fitting -join "`0") + "`0"
         $operation.Flags = $RecycleFlags
-        $code = [OptimizeAgents.RecycleBin]::SHFileOperation([ref]$operation)
+        $code = $RecycleBinType::SHFileOperation([ref]$operation)
         foreach ($path in @($fitting | Where-Object { Test-Path -LiteralPath $_ })) {
             $script:RecycleRefusal[$path] = if ($operation.AnyOperationsAborted) { "$path stayed: the delete was declined (a No to Windows' question about deleting for good) or stopped; run uninstall.ps1 again and answer Yes, or delete it by hand" }
             elseif ($code -ne 0) { "$path could not go to the Recycle Bin (Windows error code 0x$($code.ToString('X')): in use, or locked); close the program using it and run uninstall.ps1 again" }
+            else { "$path could not go to the Recycle Bin (in use?); close the program using it and run uninstall.ps1 again" }
         }
     }
     return @(@($fitting | Where-Object { Test-Path -LiteralPath $_ }) + $tooBig + $tooLong)

@@ -325,8 +325,10 @@ test('toolkit: a runtime the PC\'s own tools need is refused with the tool named
   const guard = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'ripgrep,fd,tokei', '-DryRun'],
     { AGENTS_TEST_INSTALLED_PACKAGES: 'BurntSushi.ripgrep.MSVC,sharkdp.fd,XAMPPRocky.Tokei' });
   assert.match(guard.output, /stays: ripgrep, needed by the set-up of claude \(the guard hooks send grep, find and wc to rg\); remove that set-up first: uninstall\.ps1 -Clients claude -Parts setup/);
-  assert.match(guard.output, /stays: fd, needed by the set-up of claude/);
-  assert.match(guard.output, /stays: tokei, needed by the set-up of claude/);
+  // pre-bash.js gives an install hint and a fallback when fd, eza or tokei are missing, so they may go
+  assert.doesNotMatch(guard.output, /stays: (fd|tokei)/);
+  assert.match(guard.output, /dry-run: winget uninstall -e --id sharkdp\.fd /);
+  assert.match(guard.output, /dry-run: winget uninstall -e --id XAMPPRocky\.Tokei /);
   const free = newLayout('toolkit-no-setup');
   const gone = uninstall(free, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'ripgrep', '-DryRun'], { AGENTS_TEST_INSTALLED_PACKAGES: 'BurntSushi.ripgrep.MSVC' });
   assert.match(gone.output, /dry-run: winget uninstall -e --id BurntSushi\.ripgrep\.MSVC /);
@@ -343,7 +345,7 @@ test('toolkit: a running Claude Code leaves its plugins alone from a terminal; f
   const agent = uninstall(layout, args, { ...env, CLAUDECODE: '1' });
   assert.equal(agent.status, 0, agent.output);
   assert.match(agent.output, /dry-run: claude plugin uninstall feature-dev@claude-plugins-official/);
-  assert.match(agent.output, /- claude: its plugins were removed while it runs/);
+  assert.doesNotMatch(agent.output, /its plugins were removed while it runs/, 'a dry run removed nothing');
   const idle = uninstall(layout, args, { AGENTS_TEST_INSTALLED_PACKAGES: env.AGENTS_TEST_INSTALLED_PACKAGES, CLAUDECODE: '' });
   assert.equal(idle.status, 0, idle.output);
   assert.match(idle.output, /dry-run: claude plugin uninstall/);
@@ -372,6 +374,28 @@ test('a file only the PC\'s own config names stays, and -RemoveChanged says it c
   assert.equal(result.status, 0, result.output);
   assert.ok(fs.existsSync(namedFile));
   assert.match(result.output, /- claude: 1 file\(s\) stayed because your own config names them \(-RemoveChanged cannot take them\)/);
+});
+
+test('a file only the PC\'s own config names is a step on the first run too, without -RemoveChanged', { skip: noPwsh }, () => {
+  const layout = newLayout('own-named-first');
+  install(layout, 'claude');
+  const settingsPath = path.join(layout.claude, 'settings.json');
+  writeJson(settingsPath, { ...readJson(settingsPath), env: { ...readJson(settingsPath).env, MY_HEAVY: path.join(layout.claude, 'scripts', 'heavy.mjs') } });
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /- claude: 1 file\(s\) stayed because your own config names them \(-RemoveChanged cannot take them\)/);
+  assert.doesNotMatch(result.output, /run uninstall\.ps1 again with -RemoveChanged/);
+});
+
+test('without Node on PATH the set-up issue names uninstall.ps1, not install.ps1', { skip: noPwsh }, () => {
+  const layout = newLayout('no-node');
+  install(layout, 'claude');
+  const nodeFree = (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(folder => folder && !fs.existsSync(path.join(folder, 'node.exe')) && !fs.existsSync(path.join(folder, 'node.cmd')));
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup'], { PATH: [layout.bin, ...nodeFree].join(path.delimiter) });
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /issue: claude: node is not on PATH, so the tree could not be rendered; install Node, then run uninstall\.ps1 again/);
+  assert.doesNotMatch(result.output, /\binstall\.ps1 again/);
+  assert.match(result.output, /once the cause above is fixed, run uninstall\.ps1 -Clients claude -Parts setup again/);
 });
 
 test('a client program that does not start after the uninstall is an issue and exit 1; one that starts is ok', { skip: noPwsh }, () => {
@@ -419,6 +443,12 @@ test('a folder larger than the Recycle Bin is not handed to the shell: an issue 
   assert.equal(refused.status, 1, refused.output);
   assert.match(refused.output, /issue: temp folder: .* is larger than the Recycle Bin \(2 MB > 1 MB\)/);
   assert.ok(fs.existsSync(tempFile), 'nothing was deleted for good');
+  assert.match(refused.output, /raise the Recycle Bin size of that drive, or delete it by hand/);
+  assert.doesNotMatch(refused.output, /empty the Recycle Bin/);
+  const off = uninstall(layout, ['-Clients', 'claude', '-Parts', 'temp'], { AGENTS_TEST_RECYCLE_CAPACITY_MB: '0' });
+  assert.equal(off.status, 1, off.output);
+  assert.match(off.output, /issue: temp folder: .* cannot go to the Recycle Bin \(it is turned off for that drive/);
+  assert.ok(fs.existsSync(tempFile), 'a drive without a bin: nothing was deleted for good');
   const fits = uninstall(layout, ['-Clients', 'claude', '-Parts', 'temp'], { AGENTS_TEST_RECYCLE_CAPACITY_MB: '100' });
   assert.equal(fits.status, 0, fits.output);
   assert.ok(!fs.existsSync(tempFile));

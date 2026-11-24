@@ -369,10 +369,11 @@ function Select-Client([string]$Client) {
 }
 
 # The client's full tree: the given -TreeDir, else a render into the staging folder; $null when it cannot be built.
-function Get-ClientTree([string]$Client) {
+# $RunnerScript (install.ps1 or uninstall.ps1) is the script a message tells the user to run again.
+function Get-ClientTree([string]$Client, [string]$RunnerScript) {
     if ($TreeDir) { return Get-FullPath $TreeDir }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-        $Issues.Add("$Client`: node is not on PATH, so the tree could not be rendered; run the toolkit step (or install Node) and run install.ps1 again")
+        $Issues.Add("$Client`: node is not on PATH, so the tree could not be rendered; install Node, then run $RunnerScript again")
         return $null
     }
     $outputDir = Join-Path $StagingDir "tree-$Client"
