@@ -20,7 +20,9 @@ an extracted firmware root filesystem, or any source tree, and pulls out:
   - secret-shaped strings (masked by default; --show-secrets to reveal)
 
 Each hit carries file:line so you can jump straight to it. Files are read as
-text and never executed. Treat results as leads to confirm, not conclusions.
+text and never executed. A file with a NUL byte in its first 8 KiB (a firmware binary)
+is scanned only for runs of 6 or more printable characters; its hits carry file@0xOFFSET.
+Treat results as leads to confirm, not conclusions.
 
 Usage:
     uv run --no-project python -I extract_endpoints.py <dir-or-file> [--json] [--show-secrets]
@@ -87,6 +89,11 @@ DEFAULT_EXT = CODE_EXT | {".json", ".xml", ".plist", ".html", ".htm", ".cfg", ".
                           ".properties", ".txt", ".yaml", ".yml", ".env", ".sh", ".wat", ".proto",
                           ".graphql", ".gql", ""}  # "" = extensionless config/binaries in firmware roots
 SKIP_DIRS = {".git", "node_modules", ".gradle", "build", "__pycache__", ".idea", ".svn"}
+# build/ and .gradle/ are skipped only beside a Gradle project file: elsewhere "build" can be app code.
+GRADLE_ONLY_DIRS = {"build", ".gradle"}
+GRADLE_PROJECT_FILES = {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+BINARY_PEEK_BYTES = 8192
+PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e]{6,}")
 
 # Reverse-DNS package names (com.example.app, android.app, java.net) look like hosts.
 # A real hostname essentially never starts with one of these labels.
@@ -178,10 +185,11 @@ class Results:
             locs.append(loc)
 
 
-def scan_text(text: str, rel: str, is_code: bool, res: Results, keep_noise: bool) -> None:
+def scan_text(text: str, rel: str, is_code: bool, res: Results, keep_noise: bool, offsets: list | None = None) -> None:
+    """offsets: for a binary's printable runs (one per line), the file offset of each run, used instead of the line number."""
     pending_smali = None
     for lineno, line in enumerate(text.splitlines(), 1):
-        loc = "%s:%d" % (rel, lineno)
+        loc = "%s:%d" % (rel, lineno) if offsets is None else "%s@%#x" % (rel, offsets[lineno - 1])
         # smali Retrofit annotations span lines: the annotation type, then `value = "..."`
         m = SMALI_ANNOT_RE.search(line)
         if m:
@@ -246,7 +254,14 @@ def iter_files(root: str, exts, max_bytes: int, skipped: dict):
         return
     root_real = os.path.realpath(root)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        is_gradle_project = bool(GRADLE_PROJECT_FILES & set(filenames))
+        kept = []
+        for d in dirnames:
+            if d in SKIP_DIRS and (d not in GRADLE_ONLY_DIRS or is_gradle_project):
+                skipped["dirs"][d] = skipped["dirs"].get(d, 0) + 1
+            else:
+                kept.append(d)
+        dirnames[:] = kept
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower()
             if exts is not None and ext not in exts:
@@ -302,17 +317,24 @@ def main(argv=None) -> int:
 
     base = args.path if os.path.isdir(args.path) else (os.path.dirname(args.path) or ".")
     res, n = Results(), 0
-    skipped_all = {"large": [], "special": [], "symlink_out_of_tree": []}
+    skipped_all = {"large": [], "special": [], "symlink_out_of_tree": [], "dirs": {}}
     skipped = skipped_all["large"]
+    binary_files = 0
     for path in iter_files(args.path, exts, args.max_bytes, skipped_all):
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
+            with open(path, "rb") as f:
+                data = f.read()
         except OSError:
             continue
         n += 1
         rel = os.path.relpath(path, base).replace("\\", "/")
-        scan_text(text, rel, os.path.splitext(path)[1].lower() in CODE_EXT, res, args.keep_noise)
+        if b"\0" in data[:BINARY_PEEK_BYTES]:
+            binary_files += 1
+            runs = list(PRINTABLE_RUN_RE.finditer(data))
+            scan_text("\n".join(run.group().decode("ascii") for run in runs), rel, False, res, args.keep_noise,
+                      [run.start() for run in runs])
+            continue
+        scan_text(data.decode("utf-8", errors="replace"), rel, os.path.splitext(path)[1].lower() in CODE_EXT, res, args.keep_noise)
 
     findings = res.data
     if not args.show_secrets:
@@ -322,6 +344,7 @@ def main(argv=None) -> int:
         print(json.dumps({"files_scanned": n, "skipped_large": len(skipped),
                           "skipped_special": len(skipped_all["special"]),
                           "skipped_symlink_out_of_tree": len(skipped_all["symlink_out_of_tree"]),
+                          "skipped_dirs": skipped_all["dirs"], "binary_files_scanned_as_strings": binary_files,
                           "findings": findings}, indent=2))
         return 0
 
@@ -356,6 +379,10 @@ def main(argv=None) -> int:
               "first (skill re-native or re-managed), then re-run on the output directory.")
     if skipped:
         print("\nnote: skipped %d file(s) over --max-bytes, e.g. %s" % (len(skipped), skipped[0]))
+    if skipped_all["dirs"]:
+        print("note: skipped folders: " + ", ".join("%s x%d" % item for item in sorted(skipped_all["dirs"].items())))
+    if binary_files:
+        print("note: %d binary file(s) scanned as printable strings only; hits show file@0xOFFSET" % binary_files)
     if skipped_all["special"]:
         print("note: skipped %d non-regular file(s) (FIFO/socket/device), e.g. %s"
               % (len(skipped_all["special"]), skipped_all["special"][0]))

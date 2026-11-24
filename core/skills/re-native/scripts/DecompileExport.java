@@ -1,7 +1,8 @@
 // Copyright 2026 reverse-engineering skill contributors
 // (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
 // License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
-// Modified for OptimizeAgentsForPc, 2026-11-16: licence header added; the code is unchanged.
+// Modified for OptimizeAgentsForPc, 2026-11-16: licence header added. 2026-11-24: optional time budget
+// (max_seconds), progress lines, periodic flush, and the orientation pass covers only the filtered functions.
 //
 // Ghidra headless post-script: export decompiled C plus a program map to a text file.
 //
@@ -17,14 +18,16 @@
 // PyGhidra variant.
 //
 //   analyzeHeadless <proj_dir> <proj_name> -import <target> \
-//       -scriptPath <this_dir> -postScript DecompileExport.java <out_file> [name_filter] [max_funcs] \
+//       -scriptPath <this_dir> -postScript DecompileExport.java <out_file> [name_filter] [max_funcs] [max_seconds] \
 //       -deleteProject
 //
 // Args: out_file (required); name_filter (optional, case-insensitive substring;
-// pass "" to skip); max_funcs (optional, default 4000).
+// pass "" to skip); max_funcs (optional, default 4000); max_seconds (optional,
+// default 1200: after that no new function is started and the footer says why).
 //
 // analyzeHeadless exits 0 even when a post-script fails, so check that out_file
-// exists and ends with the "exported N functions" footer.
+// exists and ends with the "exported N functions" footer. Progress lines
+// ("DecompileExport: done N of M") go to the analyzeHeadless output.
 //
 // @category Analysis
 
@@ -56,6 +59,13 @@ import ghidra.program.model.symbol.SymbolTable;
 
 public class DecompileExport extends GhidraScript {
 
+    private static final int DEFAULT_MAX_FUNCS = 4000;
+    private static final int DEFAULT_MAX_SECONDS = 1200;
+    private static final int PROGRESS_EVERY = 100;
+    private static final int FLUSH_EVERY = 50;
+    private static final int MAX_IMPORTS_SHOWN = 600;
+    private static final int MAX_STRINGS_SHOWN = 400;
+
     private static final String BAR = "========================================================================";
 
     // API families worth knowing about before reading code. Matched against the
@@ -77,7 +87,7 @@ public class DecompileExport extends GhidraScript {
         Pattern.CASE_INSENSITIVE);
 
     /** A map before the code: most-called functions, and who calls notable API families. */
-    private void writeOrientation(PrintWriter out, FunctionManager fm) throws Exception {
+    private void writeOrientation(PrintWriter out, FunctionManager fm, String filter, long deadlineMillis) throws Exception {
         List<Pattern> patterns = new ArrayList<>();
         for (String[] g : API_GROUPS) {
             patterns.add(Pattern.compile(g[1], Pattern.CASE_INSENSITIVE));
@@ -90,7 +100,11 @@ public class DecompileExport extends GhidraScript {
         FunctionIterator it = fm.getFunctions(true);
         while (it.hasNext() && !monitor.isCancelled()) {
             Function f = it.next();
-            if (f.isThunk()) {
+            if (System.currentTimeMillis() > deadlineMillis) {
+                out.println("  (orientation stopped: time budget reached)");
+                break;
+            }
+            if (f.isThunk() || (filter != null && !f.getName().toLowerCase().contains(filter))) {
                 continue;
             }
             String label = f.getName() + " @ " + f.getEntryPoint();
@@ -151,15 +165,25 @@ public class DecompileExport extends GhidraScript {
         }
         String outPath = args[0];
         String filter = (args.length > 1 && !args[1].isEmpty()) ? args[1].toLowerCase() : null;
-        int maxFuncs = 4000;
+        int maxFuncs = DEFAULT_MAX_FUNCS;
         if (args.length > 2) {
             try {
                 maxFuncs = Integer.parseInt(args[2]);
             }
             catch (NumberFormatException e) {
-                printerr("DecompileExport: max_funcs '" + args[2] + "' is not a number; using 4000");
+                printerr("DecompileExport: max_funcs '" + args[2] + "' is not a number; using " + DEFAULT_MAX_FUNCS);
             }
         }
+        int maxSeconds = DEFAULT_MAX_SECONDS;
+        if (args.length > 3) {
+            try {
+                maxSeconds = Integer.parseInt(args[3]);
+            }
+            catch (NumberFormatException e) {
+                printerr("DecompileExport: max_seconds '" + args[3] + "' is not a number; using " + DEFAULT_MAX_SECONDS);
+            }
+        }
+        long deadlineMillis = System.currentTimeMillis() + maxSeconds * 1000L;
 
         Program program = currentProgram;
         try (PrintWriter out = new PrintWriter(
@@ -203,7 +227,7 @@ public class DecompileExport extends GhidraScript {
             out.println("-- IMPORTS (" + imports.size() + ") --");
             int shown = 0;
             for (String imp : imports) {
-                if (shown++ >= 600) {
+                if (shown++ >= MAX_IMPORTS_SHOWN) {
                     out.println("  ... (truncated)");
                     break;
                 }
@@ -212,10 +236,10 @@ public class DecompileExport extends GhidraScript {
             out.println();
 
             // defined strings: cheap, high-value context
-            out.println("-- DEFINED STRINGS (first 400) --");
+            out.println("-- DEFINED STRINGS (first " + MAX_STRINGS_SHOWN + ") --");
             DataIterator di = program.getListing().getDefinedData(true);
             int sc = 0;
-            while (di.hasNext() && sc < 400) {
+            while (di.hasNext() && sc < MAX_STRINGS_SHOWN) {
                 Data d = di.next();
                 if (!d.hasStringValue()) {
                     continue;
@@ -232,7 +256,8 @@ public class DecompileExport extends GhidraScript {
             }
             out.println();
 
-            writeOrientation(out, fm);
+            writeOrientation(out, fm, filter, deadlineMillis);
+            out.flush();
 
             // decompiled functions
             out.println(BAR);
@@ -242,9 +267,15 @@ public class DecompileExport extends GhidraScript {
             ifc.openProgram(program);
             int done = 0;
             int thunks = 0;
+            int total = fm.getFunctionCount();
+            String stopReason = null;
             FunctionIterator it = fm.getFunctions(true);
             while (it.hasNext()) {
                 if (monitor.isCancelled()) {
+                    break;
+                }
+                if (System.currentTimeMillis() > deadlineMillis) {
+                    stopReason = "time budget of " + maxSeconds + " s reached";
                     break;
                 }
                 Function f = it.next();
@@ -271,9 +302,18 @@ public class DecompileExport extends GhidraScript {
                         (res != null ? res.getErrorMessage() : "no result") + " */");
                 }
                 done++;
+                if (done % FLUSH_EVERY == 0) {
+                    out.flush();
+                }
+                if (done % PROGRESS_EVERY == 0) {
+                    println("DecompileExport: done " + done + " of at most " + total);
+                }
             }
             ifc.dispose();
             out.println();
+            if (stopReason != null) {
+                out.println("/* stopped: " + stopReason + ", " + done + " done */");
+            }
             out.println("/* exported " + done + " functions (" + thunks + " thunks skipped) */");
         }
         println("DecompileExport: wrote " + outPath);

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Create the reverse-engineering workspace of a target (skill re-start).
 
-    uv run --no-project python -I re_workspace.py init <target-path> [--repo DIR] [--pattern GLOB ...] [--json]
+    uv run --no-project python -I re_workspace.py init <target-path> [--repo DIR] [--pattern GLOB ...] [--temp-name NAME] [--json]
 
 What `init` does (safe to run again):
   - .agents/project/re/ in the repo (default: the current folder) gets STATE.md, FINDINGS.md, CONTRACT.md
     and PARITY.md from ../templates; a file that exists is never overwritten.
   - <temp>/re/<target-name>/ is created for copies, dumps and decompiled code
-    (<temp> = %TEMP%\\claude on Windows, $TMPDIR/claude elsewhere).
+    (<temp> = %TEMP%\\<NAME> on Windows, $TMPDIR/<NAME> elsewhere; NAME = --temp-name, default claude: pass the
+    client's temp folder name, the skill text does).
   - The SHA-256 of the target (a file; for a folder, a hash over its relative paths and file hashes) is
     recorded in .agents/project/re/targets.json: {"targets": [{"name", "sha256", "patterns": [...]}]}.
+    A symlink counts by its link text; pipes, devices and sockets are skipped and counted. When the target changed
+    since the last init, the old and new hash are printed and the "- SHA-256:" line of STATE.md is updated.
   - The target's ignore patterns are added to the repo's .gitignore (each line only once): `/<repo-relative path>`
     (escaped) for a target inside the repo, nothing for one outside it unless --pattern is given.
 
@@ -21,6 +24,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import stat
 import sys
 import tempfile
 
@@ -28,14 +33,16 @@ TEMPLATE_NAMES = ("STATE.md", "FINDINGS.md", "CONTRACT.md", "PARITY.md")
 WORKSPACE_RELATIVE = os.path.join(".agents", "project", "re")
 CHUNK_BYTES = 1 << 20
 GITIGNORE_HEADING = "# reverse-engineering targets (re_workspace.py)"
+DEFAULT_TEMP_NAME = "claude"
+STATE_HASH_LINE_RE = re.compile(r"^(- SHA-256: )(.*?)(\r?)$", re.MULTILINE)
 
 
-def temp_root() -> str:
+def temp_root(temp_name: str = DEFAULT_TEMP_NAME) -> str:
     if os.name == "nt":
         base = os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir()
     else:
         base = os.environ.get("TMPDIR") or "/tmp"
-    return os.path.join(base, "claude")
+    return os.path.join(base, temp_name)
 
 
 def sha256_of_file(path: str) -> str:
@@ -46,16 +53,24 @@ def sha256_of_file(path: str) -> str:
     return digest.hexdigest()
 
 
-def sha256_of_folder(path: str) -> str:
+def sha256_of_folder(path: str) -> tuple[str, int]:
+    """(hash, number of skipped entries): a regular file counts by content, a symlink by its link text (a dangling
+    one is fine); pipes, devices and sockets are skipped."""
     digest = hashlib.sha256()
     entries = []
+    skipped = 0
     for current, _dirs, names in os.walk(path):
         for name in names:
             full = os.path.join(current, name)
-            entries.append((os.path.relpath(full, path).replace(os.sep, "/"), full))
-    for relative, full in sorted(entries):
-        digest.update(f"{relative}\0{sha256_of_file(full)}\n".encode("utf-8"))
-    return digest.hexdigest()
+            mode = os.lstat(full).st_mode
+            if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                entries.append((os.path.relpath(full, path).replace(os.sep, "/"), full, stat.S_ISLNK(mode)))
+            else:
+                skipped += 1
+    for relative, full, is_link in sorted(entries):
+        content_hash = "link:" + os.readlink(full) if is_link else sha256_of_file(full)
+        digest.update(f"{relative}\0{content_hash}\n".encode("utf-8"))
+    return digest.hexdigest(), skipped
 
 
 GITIGNORE_SPECIAL = "\\[]*?!# "
@@ -95,7 +110,8 @@ def copy_templates(templates_dir: str, workspace_dir: str, substitutions: dict[s
     return created
 
 
-def update_targets(targets_path: str, name: str, sha256: str, patterns: list[str]) -> None:
+def update_targets(targets_path: str, name: str, sha256: str, patterns: list[str]) -> str | None:
+    """Write the target's entry; returns the hash the entry held before when it differs from the new one."""
     data = {"targets": []}
     if os.path.isfile(targets_path):
         with open(targets_path, encoding="utf-8") as handle:
@@ -106,11 +122,28 @@ def update_targets(targets_path: str, name: str, sha256: str, patterns: list[str
     if entry is None:
         entry = {"name": name, "sha256": sha256, "patterns": []}
         data["targets"].append(entry)
+    old_sha256 = entry.get("sha256")
     entry["sha256"] = sha256
     entry["patterns"] = list(dict.fromkeys(list(entry.get("patterns", [])) + patterns))
     with open(targets_path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(data, handle, indent=2)
         handle.write("\n")
+    return old_sha256 if old_sha256 and old_sha256 != sha256 else None
+
+
+def refresh_state_hash(state_path: str, old_sha256: str, new_sha256: str) -> bool:
+    """Replace the "- SHA-256:" line of STATE.md only when it still holds the old hash."""
+    if not os.path.isfile(state_path):
+        return False
+    with open(state_path, encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    match = STATE_HASH_LINE_RE.search(text)
+    if not match or match.group(2) != old_sha256:
+        return False
+    text = text[:match.start(2)] + new_sha256 + text[match.end(2):]
+    with open(state_path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+    return True
 
 
 def append_gitignore(gitignore_path: str, patterns: list[str]) -> list[str]:
@@ -130,24 +163,30 @@ def append_gitignore(gitignore_path: str, patterns: list[str]) -> list[str]:
     return added
 
 
-def init(target: str, repo: str, extra_patterns: list[str]) -> dict:
+def init(target: str, repo: str, extra_patterns: list[str], temp_name: str = DEFAULT_TEMP_NAME) -> dict:
     if not os.path.exists(target):
         raise FileNotFoundError(f"target not found: {target}")
     if not os.path.isdir(repo):
         raise FileNotFoundError(f"repo folder not found: {repo}")
     name = os.path.basename(os.path.normpath(os.path.abspath(target)))
-    sha256 = sha256_of_folder(target) if os.path.isdir(target) else sha256_of_file(target)
+    skipped_special = 0
+    if os.path.isdir(target):
+        sha256, skipped_special = sha256_of_folder(target)
+    else:
+        sha256 = sha256_of_file(target)
     patterns = list(dict.fromkeys(default_patterns(os.path.abspath(target), repo) + extra_patterns))
 
     templates_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "templates")
     workspace_dir = os.path.join(repo, WORKSPACE_RELATIVE)
     created = copy_templates(templates_dir, workspace_dir, {"<target-name>": name, "<sha256>": sha256})
-    scratch_dir = os.path.join(temp_root(), "re", name)
+    scratch_dir = os.path.join(temp_root(temp_name), "re", name)
     os.makedirs(scratch_dir, exist_ok=True)
-    update_targets(os.path.join(workspace_dir, "targets.json"), name, sha256, patterns)
+    old_sha256 = update_targets(os.path.join(workspace_dir, "targets.json"), name, sha256, patterns)
+    state_updated = bool(old_sha256) and refresh_state_hash(os.path.join(workspace_dir, "STATE.md"), old_sha256, sha256)
     ignored = append_gitignore(os.path.join(repo, ".gitignore"), patterns)
     return {"name": name, "sha256": sha256, "patterns": patterns, "workspace": workspace_dir,
-            "scratch": scratch_dir, "created": created, "gitignore_added": ignored}
+            "scratch": scratch_dir, "created": created, "gitignore_added": ignored,
+            "changed_from": old_sha256, "state_hash_updated": state_updated, "skipped_special": skipped_special}
 
 
 def main() -> int:
@@ -157,10 +196,12 @@ def main() -> int:
     init_parser.add_argument("target")
     init_parser.add_argument("--repo", default=".", help="repo root (default: current folder)")
     init_parser.add_argument("--pattern", action="append", default=[], help="extra ignore pattern (repeatable)")
+    init_parser.add_argument("--temp-name", default=DEFAULT_TEMP_NAME,
+                             help="the client's temp folder name under <temp> (default: claude)")
     init_parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        result = init(args.target, os.path.abspath(args.repo), args.pattern)
+        result = init(args.target, os.path.abspath(args.repo), args.pattern, args.temp_name)
     except (OSError, ValueError) as error:
         print(f"cannot init: {error}", file=sys.stderr)
         return 2
@@ -169,6 +210,11 @@ def main() -> int:
     else:
         print(f"target {result['name']} sha256 {result['sha256']}")
         print(f"workspace {result['workspace']} (new: {', '.join(result['created']) or 'none'})")
+        if result["changed_from"]:
+            print(f"target changed: {result['changed_from']} -> {result['sha256']}"
+                  + ("; STATE.md SHA-256 line updated" if result["state_hash_updated"] else "; STATE.md not touched, update its SHA-256 line"))
+        if result["skipped_special"]:
+            print(f"skipped {result['skipped_special']} special files (pipes, devices, sockets) in the hash")
         print(f"scratch {result['scratch']}")
         print(f"gitignore added: {', '.join(result['gitignore_added']) or 'nothing'}")
     return 0
