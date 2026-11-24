@@ -19,7 +19,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const WORKTREE = path.join(SKILLS_DIR, 'parallel-helpers', 'scripts', 'worktree.mjs');
   const MERGE_ITEM = path.join(SKILLS_DIR, 'worktree-item-pipeline', 'scripts', 'merge_item.sh');
   const PAR_RUN = path.join(SKILLS_DIR, 'worktree-item-pipeline', 'scripts', 'par_run.sh');
-  const RUN_TIMEOUT_MS = 60000;
+  const RUN_TIMEOUT_MS = 180000; // git and Git Bash starts take tens of seconds on a PC loaded by other jobs
   const SHORT_RUN_TIMEOUT_SECONDS = 15;
   const DEAD_PID = '2000000'; // above the pid range of Git Bash and of Windows in practice
 
