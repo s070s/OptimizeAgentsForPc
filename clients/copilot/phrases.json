@@ -6,6 +6,7 @@
   "skills-dir": "$HOME/.copilot/skills",
   "config-dir-home": "$HOME/.copilot",
   "config-dir": "~/.copilot",
+  "config-dir-env": "COPILOT_HOME",
   "instruction-file": "AGENTS.md",
   "skill-invoke": "/",
   "rule-tests-background": "in the background (`mode: \"async\"`) while you continue",

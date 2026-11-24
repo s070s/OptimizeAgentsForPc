@@ -7,8 +7,7 @@ Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}
 `<temp>/test-coverage/`, never into the repo.
 
 1. Plan: `node "{{agents:test-coverage-1}}/../optimize-performance/scripts/plan.mjs" <project folder> --roles tests,coverage,mutation`.
-   "install now" → run it (skill fresh-pc-setup, `-DryRun` first). "only after the user agrees" (including project
-   dependencies such as a coverage package) → ask-first ({{agents:instruction-file}}), one batched question. "by hand" → tell the user.
+   The plan ends with what its "install now", "only after the user agrees" (project dependencies such as a coverage package too) and "by hand" lines mean (skill fresh-pc-setup, `-DryRun` first).
 2. Read the tech guides the plan prints before writing code. Tests must pass first.
 3. Baseline: run the coverage command; record total and per-file coverage in `<temp>/test-coverage/before.md`.
 4. Pick the uncovered code that matters: business rules, branches, error paths, parsing, security checks, edge cases.

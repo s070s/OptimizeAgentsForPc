@@ -6,6 +6,7 @@
   "skills-dir": "$HOME/.config/opencode/skills",
   "config-dir-home": "$HOME/.config/opencode",
   "config-dir": "~/.config/opencode",
+  "config-dir-env": "OPENCODE_GUARDS_CONFIG_DIR",
   "instruction-file": "AGENTS.md",
   "skill-invoke": "/",
   "rule-tests-background": "in one foreground call whose timeout covers it (no background mode here)",

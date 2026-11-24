@@ -109,6 +109,7 @@ skills/parallel-helpers/evals/evals.json
 skills/parallel-helpers/reference.md
 skills/parallel-helpers/scripts/worktree.mjs
 skills/playwright-e2e/SKILL.md
+skills/playwright-e2e/adapters/cyberjank.md
 skills/program-ledger/SKILL.md
 skills/program-ledger/adapters/cyberjank.md
 skills/program-ledger/adapters/mixcraft10mcp.md

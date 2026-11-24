@@ -348,6 +348,43 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(isProgram(path.join(binDir, 'missing.exe')), false);
   });
 
+  test('plan: runs from a skills folder with no hooks beside it, reads the profile from the config dir, creates the perf folder', () => {
+    const splitSkills = path.join(testDir, 'split', 'skills');
+    fs.cpSync(SKILLS_DIR, splitSkills, { recursive: true });
+    assert.equal(fs.existsSync(path.join(testDir, 'split', 'hooks')), false);
+    const scratchTemp = path.join(testDir, 'perf-temp');
+    fs.mkdirSync(scratchTemp, { recursive: true });
+    const env = testEnvironment({ Path: binDir, PATHEXT: '.EXE;.CMD', [target.configDirEnv]: configDir, TEMP: scratchTemp, TMP: scratchTemp });
+    const splitPlan = path.join(splitSkills, 'optimize-performance', 'scripts', 'plan.mjs');
+    const result = spawnSync(process.execPath, [splitPlan, project('split-project', { 'Api.csproj': '<Project />' })], { encoding: 'utf8', env, timeout: RUN_TIMEOUT_MS });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /install now \(essential or chosen; -DryRun first\): [^\n]*-Only [^\n]*\boha\b/);
+    assert.ok(fs.statSync(path.join(scratchTemp, target.tempName, 'perf')).isDirectory());
+  });
+
+  test('stacks.json: the secret and code scanners write to a file, so heavy.mjs never shows their findings', () => {
+    const stacks = JSON.parse(fs.readFileSync(path.join(SKILL_DIR, 'stacks.json'), 'utf8')).stacks;
+    const runs = stacks.flatMap(stack => Object.values(stack.options).flat()).map(option => option.run);
+    assert.ok(runs.some(run => run.startsWith('trufflehog ') && run.endsWith(' --json > <temp>/trufflehog.jsonl 2>/dev/null')));
+    assert.ok(runs.some(run => run.startsWith('semgrep scan ') && run.endsWith(' --json -o <temp>/semgrep.json')));
+    assert.ok(!runs.some(run => run.startsWith('dotnet package list')), 'dotnet package list is not on SDK 8');
+  });
+
+  test('the Lighthouse skill pins the version the inventory names', () => {
+    const inventory = JSON.parse(fs.readFileSync(path.join(SKILLS_DIR, 'fresh-pc-setup', 'inventory.json'), 'utf8'));
+    const inventoryVersion = /lighthouse@(\d+\.\d+\.\d+)/.exec(inventory.tools.find(item => item.id === 'lighthouse').reason)[1];
+    const skillText = fs.readFileSync(path.join(SKILLS_DIR, 'lighthouse', 'SKILL.md'), 'utf8');
+    assert.ok(skillText.includes(`lighthouse@${inventoryVersion}`), `SKILL.md does not pin lighthouse@${inventoryVersion}`);
+  });
+
+  test('the e2e and Lighthouse skills put the TEMP override inside the heavy job', () => {
+    for (const skill of ['playwright-e2e', 'lighthouse']) {
+      const text = fs.readFileSync(path.join(SKILLS_DIR, skill, 'SKILL.md'), 'utf8');
+      assert.match(text, /heavy\.mjs -- env TEMP="<temp>\/browser-profiles" TMP="<temp>\/browser-profiles" npx/, skill);
+      assert.doesNotMatch(text, /TEMP="<temp>\/browser-profiles" TMP="\$TEMP" node/, skill);
+    }
+  });
+
   // A real Store alias cannot be faked: stat fails on it, so isProgram falls back to the link target.
   test('isProgram reads a Microsoft Store alias by its target', { skip: !hasStoreAlias('python.exe') }, async () => {
     const { isProgram } = await import(pathToFileURL(PLAN).href);

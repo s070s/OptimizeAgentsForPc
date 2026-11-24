@@ -22,10 +22,10 @@
           { "tool": "roslynator", "bin": "roslynator", "run": "roslynator analyze" }
         ],
         "security": [
-          { "tool": "dotnet-list-vulnerable", "bin": "dotnet", "run": "dotnet package list --vulnerable --include-transitive" }
+          { "tool": "dotnet-list-vulnerable", "bin": "dotnet", "run": "dotnet list package --vulnerable --include-transitive" }
         ],
         "outdated": [
-          { "tool": "dotnet-sdk", "bin": "dotnet", "run": "dotnet package list --outdated --include-transitive" }
+          { "tool": "dotnet-sdk", "bin": "dotnet", "run": "dotnet list package --outdated --include-transitive" }
         ],
         "mutation": [
           { "tool": "dotnet-stryker", "bin": "dotnet-stryker", "run": "dotnet stryker --output <temp>/stryker", "note": "run it in the test project's folder" }
@@ -166,10 +166,10 @@
         ],
         "secrets": [
           { "tool": "gitleaks", "bin": "gitleaks", "run": "gitleaks git --redact --no-banner --report-format json --report-path <temp>/gitleaks.json .", "note": "scans the git history; uncommitted files: gitleaks dir; before 8.19 both were gitleaks detect (check gitleaks --help)" },
-          { "tool": "trufflehog", "bin": "trufflehog", "run": "trufflehog filesystem . --no-update --fail", "note": "its output holds the raw secret: never read or print it, report file and line only" }
+          { "tool": "trufflehog", "bin": "trufflehog", "run": "trufflehog filesystem . --no-update --fail --json > <temp>/trufflehog.jsonl 2>/dev/null", "note": "the output holds the raw secret and goes to the file: never read or print it, count with jq -s length and report file and line only; run it as one quoted word, heavy.mjs -- \"<this command>\"" }
         ],
         "sast": [
-          { "tool": "semgrep", "bin": "semgrep", "run": "semgrep scan --config p/default --metrics off --error --quiet" }
+          { "tool": "semgrep", "bin": "semgrep", "run": "semgrep scan --config p/default --metrics off --error --quiet --json -o <temp>/semgrep.json", "note": "count with jq \".results|length\" <temp>/semgrep.json" }
         ]
       }
     },
