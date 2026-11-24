@@ -25,12 +25,20 @@ const ADAPTER = {
   MODES: 'plain only',                      // or: 'plain AND <strict/debug flag>'
   TESTS_NEW: 'git diff --name-only --diff-filter=A main...HEAD -- <test dirs>',
   TESTS_TOUCHED: 'tests under <test dirs> that mention a basename or module/class name from: git diff --name-only main...HEAD -- <src dirs>',
-  PAR: 'MAIN=<main> bash <SKILL_SCRIPTS>/par_run.sh <worktree> 3 /tmp/<item>_results.txt "<TEST_ONE with {}>" <tests...>',
+  PAR: 'MAIN=<main> node {{agents:config-dir}}/scripts/heavy.mjs -- bash <SKILL_SCRIPTS>/par_run.sh <worktree> 3 /tmp/<item>_results.txt "<TEST_ONE with {}>" <tests...>',
   MERGE_ENV: 'MAIN=<main> LOCAL_FILES="" MERGE_STYLE=ff',
   NEVER: 'Never push, never merge any other way, never touch the main checkout, never stage machine-local files.',
   EXTRA_RULES: '<project traps the agents must know, short>',
 }
 const A = ADAPTER
+
+// A copied template with a field left as its '<...>' placeholder would send every agent off with a nonsense path:
+// stop before the first agent starts.
+const WHOLLY_PLACEHOLDER = /^<[\s\S]*>$/
+const unfilled = ['PROJECT', 'MAIN', 'SKILL_SCRIPTS', 'BOOTSTRAP', 'CACHE_REBUILD', 'TEST_ONE']
+  .filter(key => WHOLLY_PLACEHOLDER.test(String(A[key]).trim()))
+  .concat(['PAR', 'MERGE_ENV'].filter(key => String(A[key]).includes('<main>')))
+if (unfilled.length) throw new Error(`fill ADAPTER: ${unfilled.join(', ')}`)
 
 // Every agent() call sets model and effort (CLAUDE.md Agents rule): the cheapest pair that reliably does the stage.
 // The reviewer and the integrator, which merges into main, never run below Opus + high.
@@ -94,12 +102,15 @@ const reviewScope = (impl, previous) => previous
   ? `This is a RE-REVIEW. Judge only (a) whether each earlier problem below is fixed and (b) whether the fix diff adds a defect: 'git -C ${impl.worktree_path} diff <R>..HEAD', where <R> is the newest of the already reviewed commits ${previous.reviewedShas.join(' ') || 'main'} (find it with 'git log --format=%H main..HEAD'). A problem in code the fix did not touch is a late problem: list it, but it blocks approval only as a blocker. Earlier problems:\n${JSON.stringify(previous.review.problems, null, 1)}\n`
   : `Read 'git -C ${impl.worktree_path} diff main...HEAD' and the spec in full before reporting, and report every problem at once: a problem held back to a later round costs a whole round. `
 
-const reviewPrompt = (it, impl, round, previous) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}. ${reviewScope(impl, previous)}Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). Run only the tests the implementer did not pass on this commit, through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' (a pass of the same commit is reprinted, not rerun). Approve unless a blocker or major problem remains; minor problems alone are an approval with the minors listed (the integrator fixes them).\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
+const reviewPrompt = (it, impl, round, previous) => `${RULES}\n\nYou are an ADVERSARIAL REVIEWER (round ${round}) for item ${it.id} (${it.title}). Branch ${impl.branch} in ${impl.worktree_path}. ${reviewScope(impl, previous)}Do NOT edit or commit. Hunt for: masked symptoms and sibling sites of the same defect left unfixed; unmet spec lines; one-ended wiring (producer without a real consumer or the reverse); caller regressions; lifecycle/order bugs; tests that would pass without the fix or lack red evidence; new warnings; duplication; staged machine-local or unrelated files; missing docs. First check the implementer evidence table: every spec line has a row and each cited test, command or file:line really shows its claim (a missing or false row is a problem). Run only the tests the implementer did not pass on this commit, through 'node {{agents:config-dir}}/scripts/heavy.mjs --cache -- <cmd>' (a pass of the same commit is reprinted, not rerun). Approve unless a blocker or major problem remains; minor problems alone are an approval with the minors listed (the integrator fixes them).\nImplementer report:\n${JSON.stringify(impl, null, 1)}`
 
-const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every problem of every severity in this one round, at the root, red-then-green for missed defects, add NEW commits (no history rewrite), then rerun the item's tests in every mode on the committed tree through 'node ~/.claude/scripts/heavy.mjs --cache -- <cmd>' so the reviewer reuses that pass. Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
+const fixPrompt = (it, impl, review) => `${RULES}\n\n${PARTEXT}\n\nWORKTREE ${impl.worktree_path} (branch ${impl.branch}); work only there. The reviewer rejected item ${it.id} (${it.title}). Fix every problem of every severity in this one round, at the root, red-then-green for missed defects, add NEW commits (no history rewrite), then rerun the item's tests in every mode on the committed tree through 'node {{agents:config-dir}}/scripts/heavy.mjs --cache -- <cmd>' so the reviewer reuses that pass. Return the full report (all commits since main).\nREVIEW:\n${JSON.stringify(review, null, 1)}\nPREVIOUS REPORT:\n${JSON.stringify(impl, null, 1)}`
 
 function integratePrompt(it, impl, review) {
   const wt = impl.worktree_path, br = impl.branch
+  // the last commit of the implementer's report is the tip the reviewer judged; a pre-approved item has no commits, so it never skips
+  const commits = impl.commits || []
+  const reviewedTip = commits.length ? commits[commits.length - 1].sha : ''
   const listed = (impl.tests_to_rerun || []).join(' ')
   // an approval may list problems (minors, and late ones from code a fix did not touch, any severity): the integrator
   // fixes every one before it rebases
@@ -108,7 +119,7 @@ function integratePrompt(it, impl, review) {
   return `${RULES}\n\n${PARTEXT}\n\nYOU ARE THE INTEGRATOR for ${it.id} (${it.title}): approved branch ${br} in ${wt}. Other integrators merge concurrently; main moves under you. In order:${minorText}
 1. cd ${wt}; 'git status --short' must be clean (else status failed). 'git rebase main'. Conflicts: read both sides ('git diff --diff-filter=U', 'git log main -5 -- <file>'), keep BOTH intents; same behaviour twice -> keep one; docs: keep both, renumber, counts fixed once at the end; generated/binary files: regenerate, do not hand-merge. A design collision you cannot judge: 'git rebase --abort', status needs_owner, question in summary.
 2. Rebuild caches before any test: ${A.CACHE_REBUILD}.
-3. NEW tests (${A.TESTS_NEW}) in every mode; TOUCHED tests (${A.TESTS_TOUCHED}) plus the implementer's list (${listed}). Run them with the parallel runner; judge every line.
+3. ${reviewedTip ? `If 'git rev-parse HEAD' now equals the reviewed tip ${reviewedTip} (main had not moved and the rebase changed nothing), skip this step: the reviewed tree is the merged tree and the implementer and reviewer already ran its tests. Otherwise: ` : ''}NEW tests (${A.TESTS_NEW}) in every mode; TOUCHED tests (${A.TESTS_TOUCHED}) plus the implementer's list (${listed}). Run them with the parallel runner; judge every line.
 4. Red test: rerun ALONE once; green = load flake (record). Red again: 'git worktree add --detach /tmp/base-${it.id} main', bootstrap it, run the test there, remove it. Red on main = pre-existing (record, do not fix). Green on main = regression: fix at the root in a new commit, rerun. Never weaken an assertion.
 5. Merge ONLY with: ${A.MERGE_ENV} bash ${A.SKILL_SCRIPTS}/merge_item.sh ${br} . Exit 0 = merged. Exit 12 MAIN_MOVED: rebase again, rebuild caches, rerun NEW tests plus tests touched by the new main commits, retry until merged. Exit 11 MISSING_REF/MERGE_BASE_FAILED: the branch or base does not exist; do not retry, status failed with the printed line. Exit 10/13: report the printed error.
 6. Verify 'git -C ${A.MAIN} log --oneline -1' shows your tip, THEN (separate commands, never chained to the merge): git -C ${A.MAIN} worktree remove ${wt} (no --force: if it refuses, report the leftover files) ; git -C ${A.MAIN} worktree prune ; git -C ${A.MAIN} branch -d ${br}
@@ -123,6 +134,9 @@ function compact(r, it, integ) {
     commits: (impl.commits || []).map(c => c.sha),
     integration: integ ? { conflicts: integ.conflicts_resolved, flakes: integ.flakes, preexisting: integ.preexisting_failures, fixed: integ.regressions_fixed, note: (integ.summary || '').slice(0, 600) } : undefined,
     concerns: String(impl.open_concerns || '').slice(0, 500),
+    // what the coordinator needs to relaunch a not-approved item with args[].resume, or to judge a stale, wrong or blocked one
+    resume: r && r.status === 'not_approved' ? { impl: r.impl, review: r.review } : undefined,
+    evidence: r && ['stale', 'wrong', 'blocked'].includes(r.status) ? { evidence: impl.evidence, deviations: impl.deviations, not_verified: impl.not_verified } : undefined,
   }
 }
 
@@ -140,7 +154,7 @@ const results = await pipeline(
     if (impl.preapproved) return { item: it, status: 'approved', impl, rounds: 0 }
     let cur = impl, rev = null, previous = null
     for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
-      rev = await agent(reviewPrompt(it, cur, round, previous),{ phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, ...MODELS.review })
+      rev = await agent(reviewPrompt(it, cur, round, previous), { phase: 'Review', label: `review:${it.id}:r${round}`, schema: REVIEW, agentType: 'reviewer', ...MODELS.review })
       if (!rev) break
       if (rev.approve) return { item: it, status: 'approved', impl: cur, review: rev, rounds: round }
       if (round === MAX_REVIEW_ROUNDS) break

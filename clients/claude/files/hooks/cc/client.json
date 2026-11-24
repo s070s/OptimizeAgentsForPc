@@ -19,9 +19,14 @@
     "launched": [
       "Command running in background with ID: ([A-Za-z0-9_-]+)",
       "Command was moved to the background \\(ID: ([A-Za-z0-9_-]+)\\)",
-      "Async agent launched successfully[\\s\\S]{0,400}?agentId: ([A-Za-z0-9_-]+)"
+      "Async agent launched successfully[\\s\\S]{0,400}?agentId: ([A-Za-z0-9_-]+)",
+      "Workflow launched in background\\. Task ID: ([A-Za-z0-9_-]+)",
+      "Monitor started \\(task ([A-Za-z0-9_-]+)"
     ],
-    "finished": ["<task-notification>\\s*<task-id>([A-Za-z0-9_-]+)</task-id>", "Successfully stopped task: ([A-Za-z0-9_-]+)"]
+    "finished": [
+      "<task-notification>\\s*<task-id>([A-Za-z0-9_-]+)</task-id>(?:(?!</task-notification>)[\\s\\S])*?<status>[a-z_]+</status>",
+      "Successfully stopped task: ([A-Za-z0-9_-]+)"
+    ]
   },
   "gitBashEnv": ["AGENT_GIT_BASH_PATH", "CLAUDE_CODE_GIT_BASH_PATH"],
   "hookBudgetsMs": {
@@ -56,7 +61,7 @@
     "~/.claude.json", "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
     "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
-  "guardFiles": ["settings.json"],
+  "guardFiles": ["settings.json", "agents/implementer.md", "agents/reviewer.md", "agents/searcher.md"],
   "guardSwitches": ["disableAllHooks"],
   "readOnlyModes": ["plan"]
 }

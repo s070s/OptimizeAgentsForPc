@@ -153,3 +153,85 @@ test('every agent() call in item-pipeline.js sets model and effort, review and i
   const reference = fs.readFileSync(path.join(SKILLS_DIR, 'parallel-helpers', 'reference.md'), 'utf8');
   assert.match(reference, /Agent call:[^\n]*both `model` and `effort`/);
 });
+
+// CLCFG-13: the legacy `:*` spelling of a prefix rule is not used any more; `x *` is the one spelling.
+test('settings.json spells every prefix rule with ` *`, never with the legacy `:*`', () => {
+  const rules = [...SETTINGS.permissions.allow, ...SETTINGS.permissions.deny];
+  assert.deepEqual(rules.filter(rule => /:\*\)$/.test(rule)), []);
+});
+
+// CLCFG-08: the deny backstop refuses the forcing forms of git clean only; the read-only dry run stays with pre-bash.
+test('settings.json deny rules refuse git clean -f forms and leave the dry run alone', () => {
+  const denyRules = SETTINGS.permissions.deny;
+  for (const tool of ['Bash', 'PowerShell']) {
+    for (const command of ['git clean -fd', 'git clean -xdf', 'git clean --force -d', 'git clean -d -f']) {
+      assert.ok(denyRules.some(rule => ruleMatches(rule, tool, command)), `${tool} ${command}`);
+    }
+    for (const command of ['git clean -n', 'git clean --dry-run -d', 'git clean -nd']) {
+      assert.deepEqual(denyRules.filter(rule => ruleMatches(rule, tool, command)), [], `${tool} ${command}`);
+    }
+  }
+});
+
+// CLCFG-09: the Read deny backstop (hook down) names the other .env.<name> files secrets.js refuses, but no template.
+test('settings.json deny rules refuse a Read of the other .env.<name> files secrets.js refuses', () => {
+  const denies = name => SETTINGS.permissions.deny.some(rule => ruleMatches(rule.replace('**/', '*/'), 'Read', `C:/p/${name}`));
+  for (const name of ['.env.dev', '.env.prod', '.env.qa', '.env.ci', '.env.stage', '.env.preview']) {
+    assert.ok(denies(name), name);
+  }
+  for (const name of ['.env.example', '.env.sample', '.env.template']) assert.ok(!denies(name), name);
+});
+
+// CLCFG-02..06: the Workflow template.
+test('item-pipeline.js names the config dir by its slot, reviews as the reviewer agent and runs tests in a heavy slot', () => {
+  // the source, not the render: the render fills the slot with the config dir
+  const source = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'clients', 'claude', 'files', 'skills', 'worktree-item-pipeline', 'scripts', 'item-pipeline.js'), 'utf8');
+  assert.doesNotMatch(source, /~\/\.claude/, 'a literal config dir');
+  assert.match(source, /\{\{agents:config-dir\}\}\/scripts\/heavy\.mjs --cache/);
+  const text = fs.readFileSync(ITEM_PIPELINE, 'utf8');
+  const reviewCall = text.split('\n').find(line => /agent\(reviewPrompt/.test(line));
+  assert.match(reviewCall, /agentType: 'reviewer'/);
+  assert.match(text, /PAR: '[^']*heavy\.mjs -- bash <SKILL_SCRIPTS>\/par_run\.sh/);
+  assert.match(text, /skip this step: the reviewed tree is the merged tree/);
+});
+
+// Runs the template body with stand-ins for the Workflow tool's args, agent() and pipeline().
+function runTemplate({ args, agent, filledAdapter }) {
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  let body = fs.readFileSync(ITEM_PIPELINE, 'utf8').replace(/^export const meta = /m, 'const meta = ');
+  if (filledAdapter) body = body.replace(/^const ADAPTER = \{[\s\S]*?\n\}/m, "const ADAPTER = new Proxy({}, { get: () => 'filled' })");
+  // pipeline(): each item through its three stages in order
+  const pipeline = async (items, implementStage, reviewStage, integrateStage) => {
+    const results = [];
+    for (const item of items) results.push(await integrateStage(await reviewStage(await implementStage(item), item), item));
+    return results;
+  };
+  return new AsyncFunction('args', 'agent', 'pipeline', body)(args, agent, pipeline);
+}
+
+test('item-pipeline.js stops with the unfilled ADAPTER fields before any agent starts', async () => {
+  let agentCalls = 0;
+  await assert.rejects(runTemplate({ args: [{ id: 'X' }], agent: async () => { agentCalls += 1; } }),
+    /fill ADAPTER: PROJECT, MAIN, SKILL_SCRIPTS, BOOTSTRAP, CACHE_REBUILD, TEST_ONE, PAR, MERGE_ENV/);
+  assert.equal(agentCalls, 0);
+});
+
+test('item-pipeline.js hands the coordinator what a not-approved item needs to be resumed', async () => {
+  const impl = { worktree_path: '/w', branch: 'b', status: 'done', commits: [{ sha: 'abc', subject: 's' }], open_concerns: '' };
+  const review = { approve: false, problems: [{ severity: 'major', where: 'x', description: 'd', required_fix: 'f' }], tests_rerun: [], summary: 'no' };
+  const agent = async (prompt, options) => (options.phase === 'Review' ? review : impl);
+  const [result] = await runTemplate({ args: [{ id: 'A', title: 't' }], agent, filledAdapter: true });
+  assert.equal(result.status, 'not_approved');
+  assert.deepEqual(result.resume.review, review);
+  assert.equal(result.resume.impl.branch, 'b');
+  assert.equal(result.evidence, undefined);
+});
+
+test('item-pipeline.js keeps the evidence and deviations of a stale item', async () => {
+  const impl = { worktree_path: '/w', branch: 'b', status: 'stale', commits: [], open_concerns: '', evidence: [{ claim: 'c', evidence: 'e', measured: true }], deviations: 'already fixed', not_verified: [] };
+  const [result] = await runTemplate({ args: [{ id: 'B', title: 't' }], agent: async () => impl, filledAdapter: true });
+  assert.equal(result.status, 'stale');
+  assert.deepEqual(result.evidence.evidence, impl.evidence);
+  assert.equal(result.evidence.deviations, 'already fixed');
+  assert.equal(result.resume, undefined);
+});
