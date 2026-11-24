@@ -410,8 +410,10 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('sweep: the 7-day cleanup keeps the files of a session that is still in use', () => {
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
-    // the live session's per-repo snapshot is kept by session-start.js and stop.js (tests/hooks/session-start.test.mjs), not by a prompt
-    const names = ['session-live.start', 'session-gone.start', 'session-gone-0123456789ab.snapshot'];
+    // the live session's per-repo snapshot is kept by a prompt too (L123-05); another session whose id starts with
+    // 'live-' is not this session's
+    const names = ['session-live.start', 'session-gone.start', 'session-live-0123456789ab.snapshot', 'session-gone-0123456789ab.snapshot',
+      'session-live-other-0123456789ab.snapshot'];
     for (const name of names) {
       fs.writeFileSync(clientTempFile(name), name.endsWith('.start') ? '1700000000' : '{}');
       fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
@@ -421,8 +423,19 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(prompt.status, 0, prompt.stderr);
     const end = runHook(SWEEP, []);
     assert.equal(end.status, 0, end.stderr);
-    assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, false, false]);
+    assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, false, true, false, false]);
     assert.equal(fs.readFileSync(clientTempFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
+  });
+
+  test('sweep: the 7-day cleanup deletes the hooks.log.<pid>.rotating a killed rotation left, not the log', () => {
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+    for (const name of ['hooks.log.123.rotating', 'hooks.log.456.rotating']) fs.writeFileSync(clientTempFile(name), 'x');
+    fs.utimesSync(clientTempFile('hooks.log.123.rotating'), eightDaysAgo, eightDaysAgo);
+    writeState([]);
+    const end = runHook(SWEEP, []);
+    assert.equal(end.status, 0, end.stderr);
+    assert.equal(fs.existsSync(clientTempFile('hooks.log.123.rotating')), false, 'the old one is deleted');
+    assert.equal(fs.existsSync(clientTempFile('hooks.log.456.rotating')), true, 'a fresh one (a rotation in progress) stays');
   });
 
   test('sweep: the 7-day cleanup deletes the temp files a killed save of the busy-orphan files left, not those files', () => {

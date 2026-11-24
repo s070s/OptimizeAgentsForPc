@@ -5,8 +5,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const lib = require('./boot').loadLib('session-start', 'context');
-// loaded by lib.js already (boot.js reports a missing one); lib.js does not re-export the per-repo snapshot path
+// lib.js does not re-export the per-repo snapshot path
 const git = require('./git');
+const wip = require('./wip');
 
 // Lines per section (its `$ command` header included), so a long git status or task list cannot push out the git log:
 // the four context lines above the sections plus these stay within 60 lines.
@@ -20,7 +21,7 @@ const GIT_LINE_MAX_CHARS = 120;
 const NATIVE_LOG_COMMITS = 5;
 const LOG_COMMITS = 10;
 const RESUME_INDEX_MAX_BYTES = 1024 * 1024;
-// workflow.mjs runs before the git commands; a stall must not use up the time they need
+// workflow.mjs, when it has to run as a command, runs before the git commands; a stall must not use up the time they need
 const WORKFLOW_TIMEOUT_MS = 5000;
 const COMPACT_NOTE = lib.client.compactNote;
 const JUSTFILE_NAMES = ['justfile', 'Justfile', '.justfile'];
@@ -57,19 +58,31 @@ function envIsOn(name) {
   return value !== '' && value !== '0' && value !== 'false';
 }
 
+// The value of a settings key in a JSON settings file; undefined when the file or the key is missing or unreadable.
+function settingValue(file, key) {
+  try {
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return settings && typeof settings === 'object' ? settings[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // True when the client's own context already carries the git status and the 5 newest commits (Claude Code's gitStatus
 // block): client.json nativeGitStatus lists the environment variables that switch that block off, and the settings key
-// (includeGitInstructions) that does the same when false in the config dir's settings.json.
-function nativeGitStatusShown() {
+// (includeGitInstructions) that does the same when false. The client merges its settings files (docs/CLIENT-FACTS.md),
+// so the key is read in the config dir's settings.json and then in the project's files (root = the repo top), and the
+// last file that sets it wins.
+function nativeGitStatusShown(root) {
   const native = lib.client.nativeGitStatus;
   if (!native) return false;
   if ((native.offWhenEnv || []).some(envIsOn)) return false;
-  try {
-    const settings = JSON.parse(fs.readFileSync(path.join(lib.configDir(), 'settings.json'), 'utf8'));
-    return !(settings && settings[native.offWhenSetting] === false);
-  } catch {
-    return true;
-  }
+  const settingsFiles = [
+    path.join(lib.configDir(), 'settings.json'),
+    ...(native.projectSettingsFiles || []).map(relativeFile => path.join(root, relativeFile)),
+  ];
+  const values = settingsFiles.map(file => settingValue(file, native.offWhenSetting)).filter(value => typeof value === 'boolean');
+  return values.length === 0 || values[values.length - 1] !== false;
 }
 
 // The branch line of `git status -sb` and the later commits: what the native block lacks (its ahead/behind and older log).
@@ -101,12 +114,24 @@ function hardwareNotice() {
     + `run install.ps1 -Clients ${lib.client.id} -SkipToolkit -SkipPlugins`;
 }
 
-// The active workflow settings as one line (scripts/workflow.mjs line, which reads the project file from cwd); null when
-// the script is missing or fails, so a broken settings file never breaks the session start.
-function workflowLine(cwd) {
+// The active workflow settings as one line (scripts/workflow.mjs, which reads the project file from cwd; root is the repo
+// top, or null outside a repo); null when the script is missing or fails, so a broken settings file never breaks the
+// session start. Read in this process (a node start costs about 125 ms); a Node that cannot load the script as a module
+// gets the `line` command instead.
+function workflowLine(cwd, root) {
   const configDir = lib.configDir();
   const script = path.join(configDir, 'scripts', 'workflow.mjs');
   if (!fs.existsSync(script) || !fs.existsSync(cwd)) return null;
+  const workflow = lib.requireOrNull(script);
+  if (!workflow || typeof workflow.workflowLine !== 'function') return workflowLineFromCommand(script, configDir, cwd);
+  try {
+    return workflow.workflowLine({ cwd, configDir, root }) || null;
+  } catch {
+    return null;
+  }
+}
+
+function workflowLineFromCommand(script, configDir, cwd) {
   const result = lib.run(process.execPath, [script, 'line', '--config-dir', configDir], { cwd, timeout: WORKFLOW_TIMEOUT_MS });
   const line = result.status === 0 ? result.stdout.trim() : '';
   return line === '' ? null : line;
@@ -135,18 +160,6 @@ function resumeTaskLine(cwd) {
   }
 }
 
-// A session's per-repo snapshot is written only here and by the stop check; a long session must keep it from the sweep
-// (7 days untouched). Nothing to do when this repo has none (the compact source writes none).
-function keepFromSweep(snapshotFile) {
-  if (!snapshotFile) return;
-  try {
-    const now = new Date();
-    fs.utimesSync(snapshotFile, now, now);
-  } catch {
-    // not written yet
-  }
-}
-
 // The section's lines, cut to maxLines with a marker saying how many were left out.
 function cappedSection(lines, maxLines) {
   if (lines.length <= maxLines) return lines;
@@ -163,34 +176,37 @@ lib.main('session-start', input => {
   // kept when it exists, so a resumed session keeps its original start; touched, so the sweep keeps it
   const sessionId = lib.field(input, 'session_id');
   const startFile = lib.startFilePath(sessionId);
-  lib.touchSessionFiles(sessionId);
+  lib.touchSessionFiles(sessionId); // the start, attributed and per-repo snapshot files
   if (startFile && !fs.existsSync(startFile)) lib.writeFileAtomic(startFile, String(Math.floor(now.getTime() / 1000)));
-  if (source === 'compact') lines.push(COMPACT_NOTE);
+  const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
+  const top = topLevel.status === 0 ? topLevel.stdout.trim() : null;
+  if (source === 'compact') {
+    // only when there is a wip memory to read, and with its path
+    const wipFile = wip.findWipFile(lib.field(input, 'transcript_path'), top ? [cwd, top] : [cwd], sessionId);
+    if (wipFile) lines.push(`${COMPACT_NOTE} The file: ${wipFile}`);
+  }
   const notice = hardwareNotice();
   if (notice) lines.push(notice);
-  const workflow = workflowLine(cwd);
+  const workflow = workflowLine(cwd, top);
   if (workflow) lines.push(workflow);
-  const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   // the task index sits under the repo top (scripts/tasks.mjs), whatever folder the session was launched in
-  const resumeLine = resumeTaskLine(topLevel.status === 0 ? topLevel.stdout.trim() : cwd);
+  const resumeLine = resumeTaskLine(top || cwd);
   if (resumeLine) lines.push(resumeLine);
 
-  if (topLevel.status === 0) {
+  if (top) {
     // what is already uncommitted in this repo now, so the Stop hook only blocks for changes made later; one file per
     // repo (a stop in another repo finds none and goes by the session start time instead)
-    const root = topLevel.stdout.trim();
-    const snapshotFile = git.repoSnapshotFilePath(sessionId, root);
+    const snapshotFile = git.repoSnapshotFilePath(sessionId, top);
     if (source !== 'compact' && snapshotFile && !fs.existsSync(snapshotFile)) {
-      lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, root)));
+      lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, top)));
     }
-    keepFromSweep(snapshotFile);
-    lines.push(...gitSections(cwd, nativeGitStatusShown()));
+    lines.push(...gitSections(cwd, nativeGitStatusShown(top)));
     // the cheap file check first: the PATH walk of resolveCommand costs tens of ms
-    if (hasFileUpToRoot(cwd, root, JUSTFILE_NAMES)) {
+    if (hasFileUpToRoot(cwd, top, JUSTFILE_NAMES)) {
       const just = lib.resolveCommand('just');
       if (just) lines.push(...cappedSection(['$ just --list', ...outputLines(lib.run(just, ['--list'], { cwd }))], TASK_LIST_MAX_LINES));
     }
-    if (hasFileUpToRoot(cwd, root, MISE_FILE_NAMES)) {
+    if (hasFileUpToRoot(cwd, top, MISE_FILE_NAMES)) {
       const mise = lib.resolveCommand('mise');
       if (mise) lines.push(...cappedSection(['$ mise tasks', ...outputLines(lib.run(mise, ['tasks'], { cwd }))], TASK_LIST_MAX_LINES));
     }

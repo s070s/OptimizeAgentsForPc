@@ -54,6 +54,9 @@ $SecretValuePatterns = @(
 # One long random-looking word: letters and digits mixed, no dot (dotted model or host ids are not secrets). Used for
 # values of a name -> value map (env values, mcp headers and environment), where such a word is a token.
 $LongWordPattern = '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$'
+# A value that starts with a slash is a path (the hooks' rule too, sweep.js maskLongWord): it is a secret only when a
+# piece between its slashes is a long word of its own.
+$LongPathPiecePattern = '[A-Za-z0-9+=_-]{32,}'
 # {env:NAME} and {file:path} only name where a value comes from; they hold no secret themselves.
 $ReferencePattern = '\{(env|file):[^}]*\}'
 
@@ -106,10 +109,19 @@ function ConvertTo-PortableNode($Node) {
     return $Node
 }
 
+function Test-LongWord([string]$Value) {
+    if ($Value -cnotmatch $LongWordPattern) { return $false }
+    if (-not $Value.StartsWith('/')) { return $true }
+    foreach ($piece in [regex]::Matches($Value, $LongPathPiecePattern)) {
+        if ($piece.Value -cmatch '[0-9]' -and $piece.Value -cmatch '[A-Za-z]') { return $true }
+    }
+    return $false
+}
+
 function Test-SecretValue([string]$Value, [bool]$IncludeLongWord) {
     $trimmed = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
     if (@($SecretValuePatterns | Where-Object { $trimmed -cmatch $_ }).Count -gt 0) { return $true }
-    return $IncludeLongWord -and $trimmed -cmatch $LongWordPattern
+    return $IncludeLongWord -and (Test-LongWord $trimmed)
 }
 
 # Names of the entries of a name -> string map that the repo copy leaves out, sorted. A value that is only a

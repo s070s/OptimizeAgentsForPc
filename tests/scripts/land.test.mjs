@@ -175,6 +175,28 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(branchExists(fixture.main, BRANCH), true);
   });
 
+  // L5-03: a bare "bash" on Windows can be WSL's System32\bash.exe, so a missing Git Bash stops the landing at once
+  fullTest('no Git Bash (Windows): stops at checks before anything changes, never runs the gate with a bare bash', { skip: process.platform !== 'win32' && 'Windows only' }, () => {
+    const fixture = makeFixture();
+    const emptyProgramFiles = path.join(fixture.root, 'no-program-files');
+    fs.mkdirSync(emptyProgramFiles, { recursive: true });
+    const environment = Object.fromEntries(Object.entries(process.env)
+      .filter(([name]) => !/^(programfiles|programw6432|\w+_GIT_BASH_PATH)$/i.test(name)));
+    // git still runs; its exec path (where Git Bash is looked for beside) points nowhere, and the config dir holds no PC profile
+    Object.assign(environment, { ProgramFiles: emptyProgramFiles, ProgramW6432: emptyProgramFiles, [target.configDirEnv]: path.join(fixture.root, 'no-config-dir'),
+      GIT_EXEC_PATH: path.join(fixture.root, 'no-git', 'mingw64', 'libexec', 'git-core') });
+    const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+    const result = spawnSync(process.execPath, [SCRIPT, '--repo', fixture.main, '--branch', BRANCH, '--gate', gatePass],
+      { cwd: fixture.main, env: environment, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    const json = JSON.parse(result.stdout.trim().split(/\r?\n/).pop());
+    assert.equal(result.status, FAILED_EXIT_CODE, result.stdout + result.stderr);
+    assert.equal(json.failedStep, 'checks');
+    assert.match(json.detail, /Git Bash not found/);
+    assert.equal(json.gateExit, undefined);
+    assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+    assert.equal(fs.existsSync(fixture.worktree), true);
+  });
+
   fullTest('push failure: main holds the finished merge locally, nothing is deleted, no force push', () => {
     const fixture = makeFixture();
     git(fixture.main, 'push', '-q', 'origin', BRANCH);

@@ -313,7 +313,7 @@ function toRunResult(result) {
   };
 }
 
-// Git for Windows puts a small git.exe in <git>\cmd that starts the real one from <git>\<mingw64|ucrt64|clangarm64>\bin
+// Git for Windows puts a small git.exe in <git>\cmd (and <git>\bin) that starts the real one from <git>\<mingw64|ucrt64|clangarm64>\bin
 // as its child; spawnSync's timeout ends only the wrapper, and the real git (with whatever it started) keeps running.
 const GIT_TOOL_FOLDERS = ['mingw64', 'ucrt64', 'clangarm64'];
 let realGitLookup = null; // { pathText, command } for the PATH it was found with
@@ -326,9 +326,17 @@ function realGitCommand() {
   return realGitLookup.command;
 }
 
+// <git>\cmd\git.exe and <git>\bin\git.exe are the same wrapper; <git>\bin is told from the real <git>\mingw64\bin by the
+// <git>\usr\bin folder next to it.
+function isGitWrapper(gitExe) {
+  const folderName = path.basename(path.dirname(gitExe)).toLowerCase();
+  if (folderName === 'cmd') return true;
+  return folderName === 'bin' && fs.existsSync(path.join(path.dirname(path.dirname(gitExe)), 'usr', 'bin'));
+}
+
 function findRealGit() {
   const found = resolveCommand('git');
-  if (!found || path.basename(path.dirname(found)).toLowerCase() !== 'cmd') return 'git';
+  if (!found || !isGitWrapper(found)) return 'git';
   const gitRoot = path.dirname(path.dirname(found));
   const candidates = GIT_TOOL_FOLDERS.map(folder => path.join(gitRoot, folder, 'bin', 'git.exe'));
   return candidates.find(candidate => fs.existsSync(candidate)) || 'git';

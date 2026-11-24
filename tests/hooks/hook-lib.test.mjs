@@ -328,6 +328,45 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
+  // Z1-10: the guards (pre-bash, pre-read, pre-edit-write) load lib.js on every call and need nothing of git.js
+  test('loading lib.js leaves git.js unloaded until lib.dirtySignatures is used', () => {
+    const result = runLibScript([
+      "const isLoaded = () => Object.keys(require.cache).some(name => /[\\\\/]git\\.js$/.test(name));",
+      'const before = isLoaded();',
+      "const type = typeof lib.dirtySignatures;",
+      'console.log(JSON.stringify({ before, type, after: isLoaded() }));',
+    ].join('\n'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { before: false, type: 'function', after: true });
+  });
+
+  // L123-05 and the DRY touch: one helper touches a file, and the session's per-repo snapshots with the start file
+  test('touchSessionFiles touches the start, attributed and per-repo snapshot files of the session, no other session\'s', () => {
+    const tempRoot = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-touch-'));
+    const folder = path.join(tempRoot, target.tempName);
+    try {
+      fs.mkdirSync(folder);
+      const old = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000);
+      const names = ['session-abc.start', 'session-abc.attributed', 'session-abc-0123456789ab.snapshot', 'session-abc-def-0123456789ab.snapshot'];
+      for (const name of names) {
+        fs.writeFileSync(path.join(folder, name), '1');
+        fs.utimesSync(path.join(folder, name), old, old);
+      }
+      const result = runLibScript([
+        "lib.touchSessionFiles('abc');",
+        "lib.touchFile(require('path').join(paths.TEMP_DIR, 'missing-file'));", // a missing file is no error
+      ].join('\n'), { TEMP: tempRoot, TMP: tempRoot });
+      assert.equal(result.status, 0, result.stderr);
+      const isTouched = name => Date.now() - fs.statSync(path.join(folder, name)).mtimeMs < 60000;
+      assert.deepEqual(Object.fromEntries(names.map(name => [name, isTouched(name)])), {
+        'session-abc.start': true, 'session-abc.attributed': true, 'session-abc-0123456789ab.snapshot': true,
+        'session-abc-def-0123456789ab.snapshot': false,
+      });
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   // L5-08: the worker_threads module is loaded only by a .cmd run
   test('run() of a plain program loads no worker_threads module', () => {
     const result = runLibScript([
@@ -403,6 +442,32 @@ describeEachClient(ALL_CLIENTS, target => {
       ].join('\n'), { PATH: path.join(folder, 'cmd') });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout.trim(), path.join(folder, 'mingw64', 'bin', 'git.exe'));
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  // L5-01: <git>\bin\git.exe is the same wrapper as <git>\cmd\git.exe; mingw64\bin\git.exe is the real one
+  test('run(\'git\') starts the real git.exe behind Git for Windows\' bin\\git.exe wrapper, and leaves mingw64\\bin\\git.exe alone (Windows)', { skip: process.platform !== 'win32' && 'Windows only' }, () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-git-bin-'));
+    try {
+      fs.mkdirSync(path.join(folder, 'bin'));
+      fs.mkdirSync(path.join(folder, 'usr', 'bin'), { recursive: true });
+      fs.mkdirSync(path.join(folder, 'mingw64', 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(folder, 'bin', 'git.exe'), '');
+      fs.writeFileSync(path.join(folder, 'mingw64', 'bin', 'git.exe'), '');
+      const body = [
+        "const childProcess = require('child_process');",
+        'let started = null;',
+        "childProcess.spawnSync = command => { started = command; return { status: 0, stdout: '', stderr: '' }; };",
+        "lib.run('git', ['--version']);",
+        'console.log(started);',
+      ].join('\n');
+      const wrapper = runLibScript(body, { PATH: path.join(folder, 'bin') });
+      assert.equal(wrapper.status, 0, wrapper.stderr);
+      assert.equal(wrapper.stdout.trim(), path.join(folder, 'mingw64', 'bin', 'git.exe'));
+      const real = runLibScript(body, { PATH: path.join(folder, 'mingw64', 'bin') });
+      assert.equal(real.stdout.trim(), 'git', 'the real git.exe is started by its name, not unwrapped again');
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
@@ -612,6 +677,14 @@ describeEachClient(ALL_CLIENTS, target => {
     ['readOnlyModes', client => { client.readOnlyModes = 'plan'; }],
     ['readOnlyModes[0]', client => { client.readOnlyModes = ['plan mode']; }],
     ['readOnlyModes[1]', client => { client.readOnlyModes = ['plan', '']; }],
+    // nativeGitStatus is optional; when present, an object of environment names, a settings key and relative files
+    ['nativeGitStatus', client => { client.nativeGitStatus = 'CLAUDE_CODE_REMOTE'; }],
+    ['nativeGitStatus.offWhenEnv', client => { client.nativeGitStatus = { offWhenEnv: 'CLAUDE_CODE_REMOTE' }; }],
+    ['nativeGitStatus.offWhenEnv[1]', client => { client.nativeGitStatus = { offWhenEnv: ['CLAUDE_CODE_REMOTE', ''] }; }],
+    ['nativeGitStatus.offWhenEnv[0]', client => { client.nativeGitStatus = { offWhenEnv: ['NOT A NAME'] }; }],
+    ['nativeGitStatus.offWhenSetting', client => { client.nativeGitStatus = { offWhenSetting: 'include.git' }; }],
+    ['nativeGitStatus.projectSettingsFiles', client => { client.nativeGitStatus = { projectSettingsFiles: '.claude/settings.json' }; }],
+    ['nativeGitStatus.projectSettingsFiles[0]', client => { client.nativeGitStatus = { projectSettingsFiles: ['../settings.json'] }; }],
   ];
 
   test('client.js refuses a client.json with any one field missing or of the wrong type, and names it', () => {

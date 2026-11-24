@@ -108,6 +108,8 @@ const PARENT_PID_VARIABLE = 'HEAVY_PARENT_PID';
 const OWNER_UNKNOWN = 'unknown';
 // command lines only of the programs the check reads them from, so the list stays small
 const PROCESS_LIST_SCRIPT = [
+  // the command lines hold non-ASCII letters of the user folder: read as UTF-8, not the console code page
+  '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
   HELPER_MARKER,
   "$list = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; c = $(if ($_.Name -match '^(node|pwsh|powershell)\\.exe$') { $_.CommandLine } else { '' }); t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } })",
   'ConvertTo-Json -InputObject $list -Compress',

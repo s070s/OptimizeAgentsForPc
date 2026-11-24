@@ -23,7 +23,6 @@ const path = require('path');
 const HOOK = 'sweep';
 const lib = require('./boot').loadLib(HOOK, 'note');
 const waitloop = require('./waitloop');
-const { formatBusyReports } = require('./proc');
 // install.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
@@ -92,8 +91,9 @@ const PROFILE_ROOT_NAME = 'browser-profiles';
 const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind, also next to the busy-orphan files, the
 // compaction marker of a client that crashed before its next prompt (<client>-compacted-<id>) and the transcript stand-ins
-// of a hook that was killed mid-run (<client>-transcript-<id>[-<pid>].jsonl)
-const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot|attributed)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp|[a-z]+-compacted-[\w-]+|[a-z]+-transcript-[\w-]+\.jsonl)$/;
+// of a hook that was killed mid-run (<client>-transcript-<id>[-<pid>].jsonl), and the hooks.log.<pid>.rotating of a hook
+// killed while it rotated the log
+const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot|attributed)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp|[a-z]+-compacted-[\w-]+|[a-z]+-transcript-[\w-]+\.jsonl|hooks\.log\.\d+\.rotating)$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
@@ -806,7 +806,7 @@ function loadLine(swept, profiles) {
   if (profiles.locked > 0) profileParts.push(`still locked ${profiles.locked} (restart Windows frees them)`);
   if (profiles.leftInTemp > 0) profileParts.push(`${profiles.leftInTemp} old in %TEMP% itself left alone (no known owner)`);
   if (profileParts.length > 0) parts.push(profileParts.join(', '));
-  if (swept.reports.length > 0) parts.push(formatBusyReports(swept.reports));
+  if (swept.reports.length > 0) parts.push(lib.formatBusyReports(swept.reports));
   return `load: ${parts.join(' | ')}`;
 }
 

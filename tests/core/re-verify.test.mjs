@@ -1,16 +1,19 @@
 // Tests of the parity checker (skill re-verify) and the workspace script (skill re-start): both are bundled
 // standard-library Python scripts, run the same way as in re-scripts.test.mjs, in temp folders only.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { renderTo } from '../../tools/render.mjs';
 import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
-const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SKILLS_DIR = path.join(REPO_DIR, 'core', 'skills');
+// The scripts name the client's temp folder through a {{agents:temp-name}} slot, so they run from the claude render
+// (their work folders are <temp>/claude/re), not from core/.
+const SKILLS_DIR = path.join(SCRATCH_BASE, `test-re-verify-render-${crypto.randomBytes(6).toString('hex')}`, 'skills');
+renderTo('claude', path.dirname(SKILLS_DIR));
+after(() => fs.rmSync(path.dirname(SKILLS_DIR), { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }));
 const PARITY_SCRIPT = path.join(SKILLS_DIR, 're-verify', 'scripts', 'parity.py');
 const WORKSPACE_SCRIPT = path.join(SKILLS_DIR, 're-start', 'scripts', 're_workspace.py');
 const SCRIPT_TIMEOUT_MS = 120000;

@@ -803,6 +803,12 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.doesNotMatch(missing.stdout, /never\n/);
   });
 
+  // Z6-01: command lines of a user folder with non-ASCII letters must come back as UTF-8; the query's text is pinned
+  fullTest('heavy: the process query sets UTF-8 output before it asks for the processes', () => {
+    const source = fs.readFileSync(HEAVY, 'utf8');
+    assert.match(source, /const PROCESS_LIST_SCRIPT = \[\s*(?:\/\/[^\n]*\n\s*)?'\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)',/);
+  });
+
   fullTest('heavy: a heavy.mjs inside a running heavy job runs below the free-RAM floor too, and says so', () => {
     writeProfile({ heavySlots: 1, freeRamFloorGb: UNREACHABLE_FLOOR_GB });
     const nested = writeProcessList('floor-nested', runningOuterJob(Date.now() - 2 * HOUR_MS));

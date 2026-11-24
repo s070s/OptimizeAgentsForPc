@@ -3,7 +3,6 @@
 // the time since the session started, plus the busy orphans sweep.js queued since the last prompt.
 const fs = require('fs');
 const lib = require('./boot').loadLib('user-prompt-submit', 'context');
-const { formatBusyReports } = require('./proc');
 
 // older entries may name processes that have exited (or PIDs reused) since
 const BUSY_REPORT_MAX_AGE_MS = 60 * 60 * 1000;
@@ -54,5 +53,5 @@ lib.main('user-prompt-submit', input => {
   // the global rules explain this line: ask-first items count as approved while it shows
   if (lib.field(input, 'permission_mode') === BYPASS_MODE) lib.writeOut(BYPASS_NOTE);
   const reports = takeBusyReports();
-  if (reports.length > 0) lib.writeOut(`${formatBusyReports(reports)}\n`);
+  if (reports.length > 0) lib.writeOut(`${lib.formatBusyReports(reports)}\n`);
 });

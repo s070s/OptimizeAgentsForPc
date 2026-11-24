@@ -20,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const FAILED_EXIT_CODE = 1;
 const USAGE_EXIT_CODE = 2;
@@ -154,7 +155,7 @@ class UsageError extends Error {}
 class FailedError extends Error {}
 
 function parseArguments(argv) {
-  const parsed = { positionals: [], project: false, json: false, configDir: null, root: null, base: null, range: null };
+  const parsed = { positionals: [], project: false, json: false, configDir: null, root: null, base: null, range: null, cwd: null, quiet: false };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '--project') parsed.project = true;
@@ -237,7 +238,7 @@ function findProjectRoot(parsed, gitTimeoutMs) {
     if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) throw new FailedError(`no such folder: ${parsed.root}`);
     return { root: rootPath, problem: null };
   }
-  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: gitTimeoutMs });
+  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: gitTimeoutMs, cwd: parsed.cwd ?? undefined });
   if (result.error) return { root: null, problem: gitErrorReason(result.error) };
   if (result.status !== 0) return { root: null, problem: null };
   return { root: path.resolve(result.stdout.trim()), problem: null };
@@ -353,9 +354,9 @@ function mergeLayers(user, project) {
 function effectiveSettings(parsed, gitTimeoutMs = GIT_TIMEOUT_MS) {
   const ignoredUser = [];
   const ignoredProject = [];
-  const user = readSettingsFile(userFilePath(parsed), { ignoredKeys: ignoredUser });
+  const user = readSettingsFile(userFilePath(parsed), { ignoredKeys: ignoredUser, quiet: parsed.quiet });
   const projectLookup = projectFileLookup(parsed, false, gitTimeoutMs);
-  const project = readSettingsFile(projectLookup.filePath, { ignoredKeys: ignoredProject, allowList: true });
+  const project = readSettingsFile(projectLookup.filePath, { ignoredKeys: ignoredProject, allowList: true, quiet: parsed.quiet });
   const ignored = [['user file', ignoredUser], ['project file', ignoredProject]].filter(([, keys]) => keys.length > 0);
   const reviewAlways = project[REVIEW_ALWAYS_KEY] ?? null;
   return { ...mergeLayers(user, project), reviewAlways, ignored, projectProblem: projectLookup.problem };
@@ -758,6 +759,21 @@ const COMMANDS = {
   'review-kind': reviewKindCommand,
 };
 
+// What the session-start and stop hooks need, read in their own process (a node start costs about 125 ms each time):
+// the text the `line` command prints and the effective `commit` value, for the project at cwd (`root`, the repo top
+// the hook already knows, spares the git call). They throw where the command would exit non-zero; no warning is printed.
+function hookArguments({ cwd, configDir, root }) {
+  return { positionals: ['line'], project: false, json: false, configDir, root: root ?? null, base: null, range: null, cwd, quiet: true };
+}
+
+export function workflowLine(hookOptions) {
+  return lineCommand(hookArguments(hookOptions)).trim();
+}
+
+export function workflowCommitValue(hookOptions) {
+  return effectiveSettings(hookArguments(hookOptions)).values.commit;
+}
+
 function main() {
   try {
     const parsed = parseArguments(process.argv.slice(2));
@@ -777,4 +793,16 @@ function main() {
   }
 }
 
-main();
+// True when node was started with this file (not when a hook required it): the real paths are compared, so a link or
+// an 8.3 short name in the command line still counts.
+function isEntryPoint() {
+  const thisFile = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync.native(thisFile).toLowerCase() === fs.realpathSync.native(process.argv[1] || '').toLowerCase();
+  } catch {
+    return path.resolve(thisFile).toLowerCase() === path.resolve(process.argv[1] || '').toLowerCase();
+  }
+}
+
+// Required by a hook, the file only offers its functions.
+if (isEntryPoint()) main();

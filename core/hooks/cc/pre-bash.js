@@ -526,11 +526,12 @@ const ANYWHERE_RULES = [
 // A for/foreach/ForEach-Object/% { } over a list (group 1 or 2) ends by itself: only a foreground one is refused (it
 // polls all the same).
 const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?|\b(for(?:each(?:-object)?)?)\b|(?<![\w$%])(%)(?=\s*\{)/gi;
+// a quick check before the real one: a wait word anywhere in the command
 const WAIT_WORD = /\b(?:start-)?sleep\b|\bping(?:\.exe)?\s+-n\b|\bwait-event\b|\btimeout(?:\.exe)?\s+\/t\b/i;
-// Where a statement starts: a wait word there is a wait (rg -c sleep "$f" in a loop only names the word).
-// Also a loop condition (while sleep 5), a negation, a backtick, and a path before the command (/usr/bin/sleep).
-const STATEMENT_START = String.raw`(?:^|[;&|\n({!` + '`' + String.raw`]|\b(?:do|then|else|while|until|time))\s*(?:(?:command|builtin|env|exec)\s+)?(?:[\w.~:/\\-]*[/\\])?`;
-const WAIT_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\b|ping(?:\\.exe)?\\s+-n\\b|wait-event\\b|timeout(?:\\.exe)?\\s+\\/t\\b)`, 'i');
+// The statement start and the wait words are the sweep's too (waitloop.js): a wait word at the start of a statement is a
+// wait (rg -c sleep "$f" in a loop only names the word).
+const { STATEMENT_START, THREAD_SLEEP_CALL_START, WAIT_COMMANDS } = require('./waitloop');
+const WAIT_STATEMENT = new RegExp(`${STATEMENT_START}(?:${WAIT_COMMANDS}|${THREAD_SLEEP_CALL_START})`, 'i');
 // do and done as keywords start a statement (a path such as /tmp/x/done is no loop end)
 const POSIX_LOOP_KEYWORD = /(?:^|[;&|\n])\s*(do|done)\b/gi;
 const POWERSHELL_CONDITION_OPENER = /^\s*\(/;

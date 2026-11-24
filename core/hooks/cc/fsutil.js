@@ -1,6 +1,7 @@
 'use strict';
 // File writes the hooks share: atomic replacement and keeping a live session's files from the sweep.
 const fs = require('fs');
+const path = require('path');
 const paths = require('./paths');
 
 // For files other hooks may read or write at the same moment: the new content goes to a file of its own first and
@@ -32,22 +33,48 @@ function writeFileAtomic(file, text) {
   }
 }
 
-// Marks a live session's start and attributed files as in use: the sweep deletes them only after 7 days untouched.
-// (The per-repo snapshot files, session-<id>-<hash>.snapshot, are touched by session-start.js and stop.js.)
+// Sets a file's times to now, so the sweep keeps it; nothing happens when it does not exist (yet).
+function touchFile(file) {
+  try {
+    const now = new Date();
+    fs.utimesSync(file, now, now);
+  } catch {
+    // not written yet, or gone meanwhile
+  }
+}
+
+// Marks a live session's start, attributed and per-repo snapshot files as in use: the sweep deletes them only after
+// 7 days untouched. The snapshots are session-<id>-<hash of the repo top>.snapshot, beside the start file.
 function touchSessionFiles(sessionId) {
-  const now = new Date();
   const startFile = paths.startFilePath(sessionId);
-  const attributedFile = startFile ? startFile.replace(/\.start$/, '.attributed') : null;
-  for (const file of [startFile, attributedFile]) {
-    try {
-      if (file) fs.utimesSync(file, now, now);
-    } catch {
-      // not written yet
-    }
+  if (!startFile) return;
+  touchFile(startFile);
+  touchFile(startFile.replace(/\.start$/, '.attributed'));
+  const snapshotPrefix = `${path.basename(startFile, '.start')}-`;
+  let names = [];
+  try {
+    names = fs.readdirSync(paths.TEMP_DIR);
+  } catch {
+    // no temp folder yet
+  }
+  for (const name of names) {
+    // the hash is hex, so another session whose id starts with this one's id plus a dash is not matched
+    if (name.startsWith(snapshotPrefix) && /^[0-9a-f]+\.snapshot$/.test(name.slice(snapshotPrefix.length))) touchFile(path.join(paths.TEMP_DIR, name));
+  }
+}
+
+// The module at this path, or null when it cannot be loaded (a missing file, a syntax error, a Node too old to require it).
+function requireOrNull(file) {
+  try {
+    return require(file);
+  } catch {
+    return null;
   }
 }
 
 module.exports = {
+  requireOrNull,
+  touchFile,
   touchSessionFiles,
   writeFileAtomic,
 };

@@ -7,8 +7,9 @@ const path = require('path');
 
 const HOOK = 'stop';
 const lib = require('./boot').loadLib(HOOK, 'note');
-// loaded by lib.js already (boot.js reports a missing one); lib.js does not re-export the per-repo snapshot path
+// lib.js does not re-export the per-repo snapshot path
 const git = require('./git');
+const wip = require('./wip');
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MS_PER_SECOND = 1000;
 // workflow.mjs is a quick local read, but a node start on a busy PC took over 3 s (a missed read falls back to
@@ -38,8 +39,6 @@ const MAX_SESSION_COMMITS = 200;
 // The HEAD reflog entries read to tell this worktree's commits from other worktrees' (twice the commit cap: amends,
 // resets and checkouts add entries too).
 const MAX_REFLOG_ENTRIES = 400;
-// enough of a wip memory to hold its frontmatter
-const WIP_HEAD_BYTES = 2048;
 // Fields of one commit record; records end with NUL (git log -z), which a commit message cannot contain.
 const FIELD_SEPARATOR = '\x1f';
 // ASCII, Greek (U+037E) and fullwidth (U+FF1F) question marks, as code points so the file stays plain ASCII.
@@ -53,59 +52,6 @@ const QUESTION_TOOLS = lib.client.questionTools;
 const toPatterns = texts => texts.map(text => new RegExp(text, 'g'));
 const BACKGROUND_LAUNCHED = toPatterns(lib.client.backgroundTasks.launched);
 const BACKGROUND_FINISHED = toPatterns(lib.client.backgroundTasks.finished);
-
-// The project memory folder name: the Windows path with every non-alphanumeric character as '-'
-// (<config dir>/projects/<slug>/memory/wip.md: the client's memory folder, which its rules name).
-function projectSlug(directory) {
-  return directory.replace(/\//g, '\\').replace(/[^A-Za-z0-9]/g, '-');
-}
-
-function samePath(first, second) {
-  const normalize = value => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
-  return normalize(first) === normalize(second);
-}
-
-// The session's project folder when the transcript is the client's own, <config dir>/projects/<project>/<id>.jsonl
-// (Claude Code keeps the project's memory folder beside it, named after the folder the session was launched in);
-// null for a transcript elsewhere, such as an adapter's stand-in written to the temp folder at each stop.
-function nativeProjectDir(transcriptPath) {
-  if (typeof transcriptPath !== 'string' || transcriptPath === '') return null;
-  const projectDir = path.dirname(path.resolve(transcriptPath));
-  return samePath(path.dirname(projectDir), path.join(lib.configDir(), 'projects')) ? projectDir : null;
-}
-
-// True when the wip memory's frontmatter names another session as the one that wrote it (originSessionId, where the
-// client records one): a session that moved into another project's folder finds that project's own sessions' wip there.
-function isOtherSessionsWip(wipFile, sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return false;
-  let head = '';
-  try {
-    const descriptor = fs.openSync(wipFile, 'r');
-    try {
-      const buffer = Buffer.alloc(WIP_HEAD_BYTES);
-      head = buffer.toString('utf8', 0, fs.readSync(descriptor, buffer, 0, WIP_HEAD_BYTES, 0));
-    } finally {
-      fs.closeSync(descriptor);
-    }
-  } catch {
-    return false;
-  }
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head.replace(/^﻿/, ''));
-  const origin = frontmatter && /^\s*originSessionId:\s*["']?([^\s"'#]+)/m.exec(frontmatter[1]);
-  return Boolean(origin) && origin[1] !== sessionId;
-}
-
-// The transcript's own project folder first (it holds the launch folder's memory even when cwd is a repo below it or
-// no repo at all), then the folders derived from the given directories, unless another session wrote their wip.
-// Returns the wip memory's path, or null when there is none.
-function findWipFile(transcriptPath, directories, sessionId) {
-  const projectDir = nativeProjectDir(transcriptPath);
-  const nativeWipFile = projectDir ? path.join(projectDir, 'memory', 'wip.md') : null;
-  if (nativeWipFile && fs.existsSync(nativeWipFile)) return nativeWipFile;
-  const projectsDir = path.join(lib.configDir(), 'projects');
-  const wipFiles = directories.map(directory => path.join(projectsDir, projectSlug(directory), 'memory', 'wip.md'));
-  return wipFiles.find(wipFile => fs.existsSync(wipFile) && !isOtherSessionsWip(wipFile, sessionId)) || null;
-}
 
 // Shas of the user's commits made since the session started whose message carries AI attribution. Only commits this
 // worktree's HEAD has pointed at count: a parallel session's commit in another worktree is not this session's to fix.
@@ -306,7 +252,7 @@ function sessionStartMs(sessionId, transcriptPath) {
   } catch {
     // no start file
   }
-  if (!nativeProjectDir(transcriptPath)) return null;
+  if (!wip.nativeProjectDir(transcriptPath)) return null;
   try {
     return fs.statSync(transcriptPath).birthtimeMs || null;
   } catch {
@@ -341,16 +287,6 @@ function changedSince(root, filePath, state, startMs) {
   return folderMtimeMs(top, path.dirname(fullPath)) >= startMs;
 }
 
-// touchSessionFiles knows only the session-wide names; the sweep deletes a session file after 7 days untouched
-function keepFromSweep(file) {
-  try {
-    const now = new Date();
-    fs.utimesSync(file, now, now);
-  } catch {
-    // gone meanwhile: the next stop goes by the start time again
-  }
-}
-
 function readSnapshot(snapshotFile) {
   try {
     const snapshot = JSON.parse(fs.readFileSync(snapshotFile, 'utf8'));
@@ -369,7 +305,7 @@ function hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath) {
   const snapshotFile = git.repoSnapshotFilePath(sessionId, root);
   const before = snapshotFile ? readSnapshot(snapshotFile) : null;
   if (before) {
-    keepFromSweep(snapshotFile);
+    lib.touchFile(snapshotFile); // the sweep deletes a session file after 7 days untouched
     return Object.keys(current).some(changedPath => before[changedPath] !== current[changedPath]);
   }
   const startMs = sessionStartMs(sessionId, transcriptPath);
@@ -384,12 +320,24 @@ function hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath) {
   return changed;
 }
 
-// The effective workflow `commit` value (scripts/workflow.mjs show --json, project file read from cwd); null when the
-// script is missing or fails, so the hook then behaves as if commit=auto.
-function workflowCommitValue(cwd) {
+// The effective workflow `commit` value (scripts/workflow.mjs, project file read from cwd; root is the repo top); null
+// when the script is missing or fails, so the hook then behaves as if commit=auto. Read in this process (a node start
+// costs about 125 ms); a Node that cannot load the script as a module gets the `show --json` command instead.
+function workflowCommitValue(cwd, root) {
   const configDir = lib.configDir();
   const script = path.join(configDir, 'scripts', 'workflow.mjs');
   if (!fs.existsSync(script) || !fs.existsSync(cwd)) return null;
+  const workflow = lib.requireOrNull(script);
+  if (!workflow || typeof workflow.workflowCommitValue !== 'function') return commitValueFromCommand(script, configDir, cwd);
+  try {
+    const value = workflow.workflowCommitValue({ cwd, configDir, root });
+    return typeof value === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function commitValueFromCommand(script, configDir, cwd) {
   const result = lib.run(process.execPath, [script, 'show', '--json', '--config-dir', configDir], { cwd, timeout: WORKFLOW_TIMEOUT_MS });
   if (result.status !== 0) return null;
   try {
@@ -401,12 +349,13 @@ function workflowCommitValue(cwd) {
 }
 
 // What to do about the wip memory at wipFile; the stop is refused once, so the way out is named too.
-function wipAdvice(wipFile, uncommitted) {
+function wipAdvice(wipFile, uncommitted, commitSetting) {
   const advice = `${wipFile}: task finished and every finish check done → delete it; otherwise continue the work, `
     + 'or if I asked you to stop, you answered a question or you stopped at the deadline, say so in one line and stop again';
-  const uncommittedAdvice = uncommitted
-    ? '; uncommitted files: commit them as the workflow\'s commit setting says once the task\'s checks and review are done, or report them'
-    : '';
+  const commitStep = commitSetting === 'ask'
+    ? 'ask me before committing them once the task\'s checks and review are done, or report them'
+    : 'commit them as the workflow\'s commit setting says once the task\'s checks and review are done, or report them';
+  const uncommittedAdvice = uncommitted ? `; uncommitted files: ${commitStep}` : '';
   return `${advice}${uncommittedAdvice}; this check runs once`;
 }
 
@@ -444,11 +393,14 @@ lib.main(HOOK, input => {
   // not over, so the wip and uncommitted checks wait
   const waitingForAnswer = isWaitingForAnswer(entries) || runningBackgroundTasks(entries).length > 0;
   // outside git too: a session launched in a plain folder keeps its wip memory all the same
-  const wipFile = waitingForAnswer ? null : findWipFile(transcriptPath, root ? [cwd, root] : [cwd], sessionId);
+  const wipFile = waitingForAnswer ? null : wip.findWipFile(transcriptPath, root ? [cwd, root] : [cwd], sessionId);
   if (wipFile) {
     // one block for both: the block exits, so the uncommitted files would stay hidden until the wip memory is gone
-    const uncommitted = Boolean(root) && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath);
-    lib.block(HOOK, uncommitted ? 'wip memory exists; uncommitted changes' : 'wip memory exists', wipAdvice(wipFile, uncommitted));
+    // workflow commit=off: the user commits themselves, so the uncommitted files are expected and not named
+    const hasChanges = Boolean(root) && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath);
+    const commitSetting = hasChanges ? workflowCommitValue(cwd, root) : null;
+    const uncommitted = hasChanges && commitSetting !== 'off';
+    lib.block(HOOK, uncommitted ? 'wip memory exists; uncommitted changes' : 'wip memory exists', wipAdvice(wipFile, uncommitted, commitSetting));
   }
   if (!root) return;
 
@@ -456,7 +408,7 @@ lib.main(HOOK, input => {
   // workflow commit=off: the user commits themselves, so uncommitted files are expected; commit=ask: the agent asks first
   // The setting is read only when there is something to commit, so a clean stop starts no extra process.
   if (!waitingForAnswer && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath)) {
-    const commitSetting = workflowCommitValue(cwd);
+    const commitSetting = workflowCommitValue(cwd, root);
     if (commitSetting !== 'off') {
       lib.block(HOOK, 'uncommitted changes', commitSetting === 'ask' ? ASK_BEFORE_COMMIT_ADVICE : COMMIT_ADVICE);
     }

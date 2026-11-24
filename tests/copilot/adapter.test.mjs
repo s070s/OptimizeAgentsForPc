@@ -482,6 +482,31 @@ test('permission-request approves nothing when the adapter itself crashes (no pa
   assert.equal(crashingGuard.stdout, '');
 });
 
+// L5-02: the adapter names the moment it kills the guard, so a guard that runs a slow child ends that child first
+test('runGuard gives the guard its kill moment: a slow child ends before the adapter would kill the guard', () => {
+  const pidFile = path.join(SCRATCH_DIR, 'slow-child.pid');
+  fs.writeFileSync(path.join(TREE_DIR, 'hooks', 'cc', 'zz-slow-probe.js'), [
+    "const lib = require('./lib');",
+    "lib.main('zz-slow-probe', () => {",
+    "  const started = Date.now();",
+    "  const child = \"require('fs').writeFileSync(process.env.PROBE_PID_FILE, String(process.pid)); setTimeout(() => {}, 30000);\";",
+    "  lib.run(process.execPath, ['-e', child], { timeout: 60000 });",
+    "  console.log(Date.now() - started);",
+    "});",
+    '',
+  ].join('\n'));
+  process.env.PROBE_PID_FILE = pidFile;
+  // sets the event's deadline: 6 s are left of the 30 s, less the margin
+  adapter.handleEvent('permission-request', { toolName: 'powershell', toolInput: { command: 'git status' }, cwd: PROJECT_DIR }, Date.now() - 21000);
+  const started = Date.now();
+  const result = adapter.runGuard('zz-slow-probe.js', [], {}, PROJECT_DIR);
+  const elapsedMs = Date.now() - started;
+  assert.equal(result.status, 0, result.stderr + result.error);
+  assert.ok(elapsedMs < 5900, `the guard ended itself in ${elapsedMs} ms, before the adapter's kill at about 6000`);
+  const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+  assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' }, 'no child is left running');
+});
+
 test('permission-request is not approved once the event\'s deadline has run out', () => {
   const payload = { toolName: 'powershell', toolInput: { command: 'git status' }, cwd: PROJECT_DIR };
   const startedLongAgo = Date.now() - adapter.EVENT_TIMEOUT_SEC['permission-request'] * 1000;

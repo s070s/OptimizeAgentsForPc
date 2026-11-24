@@ -1056,3 +1056,19 @@ test('review_always: preset --project keeps an existing list', withSandbox(({ ru
   assert.deepEqual(readJson(projectFile).review_always, ['a/*']);
   assert.equal(readJson(projectFile).review, 'strict');
 }));
+
+// Z2-06: the hooks read the line and the commit value inside their own process; requiring the file starts no command
+test('required by a hook, workflow.mjs prints nothing and gives the same line and commit value as its commands', withSandbox(({ run, configDir, rootDir, sandboxDir }) => {
+  assert.equal(run('set', 'commit=ask', 'flow=batch', '--project').status, 0);
+  const script = [
+    `const workflow = require(${JSON.stringify(SCRIPT_PATH)});`,
+    `const hookOptions = { cwd: ${JSON.stringify(sandboxDir)}, configDir: ${JSON.stringify(configDir)}, root: ${JSON.stringify(rootDir)} };`,
+    'console.log(JSON.stringify({ line: workflow.workflowLine(hookOptions), commit: workflow.workflowCommitValue(hookOptions) }));',
+  ].join('\n');
+  const required = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', cwd: sandboxDir, env: { ...process.env, AGENTS_CONFIG_DIR: '' } });
+  assert.equal(required.status, 0, required.stderr);
+  assert.equal(required.stderr, '');
+  const result = JSON.parse(required.stdout);
+  assert.equal(result.line, run('line').stdout.trim());
+  assert.equal(result.commit, 'ask');
+}));

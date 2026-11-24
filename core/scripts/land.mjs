@@ -17,8 +17,12 @@
 // 12 main moved before the merge.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const lib = require(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'cc', 'lib.js'));
 
 const FAILED_EXIT_CODE = 1;
 const USAGE_EXIT_CODE = 2;
@@ -194,14 +198,6 @@ function mergeBaseIntoBranch(options, worktree) {
   }
 }
 
-// Git's bash on Windows (a bare "bash" there can be the WSL launcher); "bash" elsewhere.
-function findBash() {
-  if (!IS_WINDOWS) return 'bash';
-  const execPath = git(process.cwd(), ['--exec-path']).out;
-  const gitBash = execPath ? path.resolve(execPath, '..', '..', '..', 'bin', 'bash.exe') : '';
-  return gitBash && fs.existsSync(gitBash) ? gitBash : 'bash';
-}
-
 // Kills a process and everything it started: Windows has no process groups, so taskkill walks the tree; elsewhere the
 // command was started as its own group leader (detached) and the group gets the signal.
 function killProcessTree(pid) {
@@ -218,9 +214,9 @@ function killProcessTree(pid) {
 
 // Runs a bash command (gate, post) with a timeout; resolves { status, output }. On timeout the whole process tree is
 // killed, so no gate grandchild keeps running (and holding the heavy slot) after the landing stopped.
-function runShell(command, cwd, timeoutMinutes) {
+function runShell(bash, command, cwd, timeoutMinutes) {
   return new Promise(resolve => {
-    const child = spawn(findBash(), ['-c', command], { cwd, detached: !IS_WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bash, ['-c', command], { cwd, detached: !IS_WINDOWS, stdio: ['ignore', 'pipe', 'pipe'] });
     let collected = '';
     let timedOut = false;
     let finished = false;
@@ -458,13 +454,18 @@ function cleanUp(options, worktree) {
 }
 
 async function land(options) {
+  // Git's own bash on Windows: a bare "bash" there can be the WSL launcher, which runs Linux
+  const bash = IS_WINDOWS ? lib.findGitBash() : 'bash';
+  if (!bash) {
+    throw new Stop('checks', 'nothing changed', 'Git Bash not found, so the gate could not be started (install Git for Windows or set gitBash in pc-profile.json)');
+  }
   const worktree = runChecks(options);
   result.state = 'nothing changed';
   mergeBaseIntoBranch(options, worktree);
 
   result.state = `main unchanged; ${options.branch} has ${options.baseBranch} merged in; worktree kept`;
   const gatedSha = gitOrStop('gate', result.state, worktree, ['rev-parse', 'HEAD']);
-  const gate = await runShell(options.gate, worktree, options.timeoutMinutes);
+  const gate = await runShell(bash, options.gate, worktree, options.timeoutMinutes);
   result.gateExit = gate.status;
   if (gate.status !== 0) throw new Stop('gate', result.state, `gate exited ${gate.status}: ${gate.output}`);
   // a file the gate (or someone during it) left in the worktree would be deleted with it
@@ -476,7 +477,7 @@ async function land(options) {
 
   if (options.post) {
     result.state = `merged${options.noPush ? ' locally' : ' and pushed'}; the post command failed; worktree and branches kept; a rerun stops at "not ahead", so run by hand: ${remainingCommands(options, worktree, { post: true })}`;
-    const post = await runShell(options.post, options.repo, options.timeoutMinutes);
+    const post = await runShell(bash, options.post, options.repo, options.timeoutMinutes);
     result.postExit = post.status;
     if (post.status !== 0) throw new Stop('post', result.state, `post exited ${post.status}: ${post.output}`);
   }

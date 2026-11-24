@@ -29,6 +29,7 @@ hooks/cc/sweep.js
 hooks/cc/timefmt.js
 hooks/cc/user-prompt-submit.js
 hooks/cc/waitloop.js
+hooks/cc/wip.js
 hooks/codex-adapter.mjs
 hooks/codex-asks.mjs
 project/README.md

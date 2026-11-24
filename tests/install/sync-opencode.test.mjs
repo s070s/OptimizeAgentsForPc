@@ -54,6 +54,7 @@ const SECRET_ENV = {
   MODEL_GATEWAY: `sk${'-'}ant-${'b'.repeat(24)}`,
   ID_THING: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJl'].join('.'),
   BUILD_VALUE: 'f3a9'.repeat(10),
+  DATA_DIR: `/data/${'a1b2c3d4'.repeat(5)}/x`, // a long random piece inside a path
   DB_CONN: 'server=db;user=app',
 };
 // Harmless names that contain a short secret word (PAT, CONN) and a long dotted id must stay.
@@ -61,6 +62,7 @@ const PLAIN_ENV = {
   CI: 'true', PAGER: 'cat', NODE_OPTIONS: '--max-old-space-size=4096', HOME_HINT: 'C:/Users/someone/projects',
   NODE_PATH: 'C:/node/lib', PYTHONPATH: 'C:/py/lib', OPENCODE_AUTO_CONNECT: 'false',
   MODEL_ID: 'global.vendor.model-name-20251101-v1',
+  TOOLS_HOME: '/opt/tools/project-with-a-long-folder-name-2025/bin', // a long path is no random word
 };
 
 test('sync opencode: leaves out env.json values whose name or value looks secret and records their names', { skip: noPwsh }, () => {
