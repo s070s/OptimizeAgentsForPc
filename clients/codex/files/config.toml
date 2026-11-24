@@ -23,5 +23,16 @@ enabled = false
 url = "https://learn.microsoft.com/api/mcp"
 enabled = false
 
+[mcp_servers.ghidra-mcp]
+command = "uvx"
+args = ["--from", "git+https://github.com/LaurieWired/GhidraMCP@1e980252087b2479a21b9ca6d82d5829538651a7", "ghidra-mcp", "--ghidra-server", "http://127.0.0.1:8080/"]
+enabled = false
+
+[mcp_servers.rea]
+command = "npx"
+args = ["-y", "rea-agents@6.10.1", "mcp"]
+env = { NO_UPDATE_NOTIFIER = "1" }
+enabled = false
+
 [sandbox_workspace_write]
 writable_roots = ["<TEMP>"]

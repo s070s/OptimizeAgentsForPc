@@ -310,6 +310,206 @@ test('app_inspect.py names Unity IL2CPP and Godot games', { skip: SKIP_REASON },
   }
 });
 
+// Tiny synthetic images: only the header bytes the detector reads are filled in.
+function blobWith(size, fields) {
+  const blob = Buffer.alloc(size);
+  for (const [offset, value] of fields) {
+    if (typeof value === 'string') blob.write(value, offset, 'latin1');
+    else Buffer.from(value).copy(blob, offset);
+  }
+  return blob;
+}
+
+function uint16(value) {
+  const bytes = Buffer.alloc(2);
+  bytes.writeUInt16LE(value);
+  return bytes;
+}
+
+function uint32(value) {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32LE(value);
+  return bytes;
+}
+
+const GB_LOGO_BYTES = [0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d, 0x00, 0x0b];
+const GBA_LOGO_BYTES = [0x24, 0xff, 0xae, 0x51, 0x69, 0x9a, 0xa2, 0x21];
+const RAW_SYNC = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
+
+// The same N64 header in the three byte orders a dump can have.
+const N64_BIG_ENDIAN = blobWith(0x80, [[0, [0x80, 0x37, 0x12, 0x40]], [0x20, 'TEST N64']]);
+
+function swapBytePairs(bytes) {
+  return Buffer.from(bytes).swap16();
+}
+
+function reverseWords(bytes) {
+  return Buffer.from(bytes).swap32();
+}
+
+const CONSOLE_IMAGES = [
+  ['plain.iso', 'disc-iso', blobWith(0x8100, [[0x8001, 'CD001'], [0x8028, 'MY_VOLUME']])],
+  ['raw.bin', 'disc-iso', blobWith(40000, [[0, RAW_SYNC], [37649, 'CD001']])],
+  ['ps1.iso', 'disc-psx', blobWith(0x9000, [[0x8001, 'CD001'], [0xA00, 'SYSTEM.CNF;1'], [0x2000, 'BOOT = cdrom:\\SLUS_000.01;1\r\nTCB = 4\r\n']])],
+  ['ps2.iso', 'disc-psx', blobWith(0x9000, [[0x8001, 'CD001'], [0xA00, 'SYSTEM.CNF;1'], [0x2000, 'BOOT2 = cdrom0:\\SLUS_200.01;1\r\nVER = 1.00\r\n']])],
+  ['game.cue', 'disc-cue', Buffer.from('FILE "game.bin" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n')],
+  ['mario.nes', 'nes', blobWith(32, [[0, [0x4e, 0x45, 0x53, 0x1a, 2, 1, 0x10, 0x00]]])],
+  ['snes.sfc', 'snes', blobWith(0x8000, [[0x7fc0, 'TEST CART'], [0x7fd5, [0x20]], [0x7fdc, uint16(0xedcb)], [0x7fde, uint16(0x1234)]])],
+  ['snes-copier.smc', 'snes', blobWith(0x8200, [[0x7fc0 + 512, 'TEST CART'], [0x7fd5 + 512, [0x21]], [0x7fdc + 512, uint16(0xedcb)], [0x7fde + 512, uint16(0x1234)]])],
+  ['game.gb', 'gb', blobWith(0x200, [[0x104, GB_LOGO_BYTES], [0x134, 'TESTGAME'], [0x147, [0x01]]])],
+  ['game.gba', 'gba', blobWith(0x200, [[4, GBA_LOGO_BYTES], [0xa0, 'TESTGBA'], [0xac, 'ATST'], [0xb2, [0x96]]])],
+  ['big.z64', 'n64', N64_BIG_ENDIAN],
+  ['swapped.v64', 'n64', swapBytePairs(N64_BIG_ENDIAN)],
+  ['little.n64', 'n64', reverseWords(N64_BIG_ENDIAN)],
+  ['game.nds', 'nds', blobWith(0x200, [[0, 'TESTDS'], [0xc, 'ATDS'], [0x20, uint32(0x4000)], [0x28, uint32(0x2000000)], [0xc0, GBA_LOGO_BYTES], [0x15c, uint16(0xcf56)]])],
+  ['game.md', 'megadrive', blobWith(0x200, [[0x100, 'SEGA MEGA DRIVE '], [0x120, 'TEST GAME'], [0x180, 'GM 00000000-00']])],
+  ['boot.exe', 'psx-exe', blobWith(0x800, [[0, 'PS-X EXE'], [0x10, uint32(0x80010000)], [0x18, uint32(0x80010000)]])],
+  ['dos.exe', 'dos-exe', blobWith(0x100, [[0, 'MZ'], [2, uint16(0x30)], [4, uint16(1)], [8, uint16(4)], [0x18, uint16(0x1c)]])],
+  ['win16.exe', 'ne-exe', blobWith(0x200, [[0, 'MZ'], [0x18, uint16(0x40)], [0x3c, uint32(0x80)], [0x80, 'NE'], [0x80 + 0x36, [2]]])],
+  ['dos4g.exe', 'le-exe', blobWith(0x200, [[0, 'MZ'], [0x18, uint16(0x40)], [0x3c, uint32(0x80)], [0x80, 'LE'], [0x88, uint16(2)], [0x8a, uint16(3)], [0x100, 'DOS/4GW Protected Mode']])],
+  ['os2.exe', 'le-exe', blobWith(0x200, [[0, 'MZ'], [0x18, uint16(0x40)], [0x3c, uint32(0x80)], [0x80, 'LX'], [0x88, uint16(2)], [0x8a, uint16(1)]])],
+];
+
+test('triage.py routes disc images, console ROMs and DOS-era executables', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    for (const [name, expectedRoute, bytes] of CONSOLE_IMAGES) {
+      const result = runJson(triage, [writeFile(directory, name, bytes), '--no-strings']);
+      assert.equal(result.code, 0, name);
+      assert.equal(result.data.route_key, expectedRoute, `${name}: ${result.data.file_label}`);
+      assert.ok(result.data.next_steps?.[0]?.length > 20, `${name} has a route text`);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py reads the header facts of console and DOS images', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const details = name => runJson(triage, [writeFile(directory, name, CONSOLE_IMAGES.find(entry => entry[0] === name)[2]), '--no-strings']).data;
+    assert.equal(details('plain.iso').format_details.volume_id, 'MY_VOLUME');
+    assert.equal(details('ps1.iso').format_details.platform, 'PlayStation');
+    assert.equal(details('ps1.iso').format_details.boot_file, 'SLUS_000.01');
+    assert.equal(details('ps2.iso').format_details.platform, 'PlayStation 2');
+    assert.equal(details('mario.nes').format_details.mapper, 1);
+    assert.equal(details('mario.nes').format_details.prg_rom_kib, 32);
+    assert.equal(details('snes.sfc').format_details.map_mode, 'LoROM');
+    assert.equal(details('snes-copier.smc').format_details.copier_header, true);
+    assert.equal(details('game.gb').format_details.title, 'TESTGAME');
+    assert.equal(details('game.gba').format_details.game_code, 'ATST');
+    for (const name of ['big.z64', 'swapped.v64', 'little.n64']) assert.equal(details(name).format_details.title, 'TEST N64', name);
+    assert.ok(details('big.z64').notes.length === 0 && details('swapped.v64').notes.some(note => note.includes('convert')));
+    assert.equal(details('game.nds').format_details.title, 'TESTDS');
+    assert.ok(details('game.nds').format_details.arm9.includes('0x4000'));
+    assert.equal(details('game.md').format_details.title_domestic, 'TEST GAME');
+    assert.equal(details('boot.exe').format_details.load_address, '0x80010000');
+    assert.equal(details('win16.exe').format_details.target_os, 'Windows');
+    assert.equal(details('dos4g.exe').format_details.cpu, '80386');
+    assert.ok(fingerprintNames(details('dos4g.exe')).includes('DOS/4G(W) extender'));
+    assert.equal(details('os2.exe').format_details.format, 'LX');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py folder mode finds a SNES ROM with a 512-byte copier header beyond the 64 KiB read', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const copier = 512;
+    writeFile(directory, 'big.smc', blobWith(0x10000 + copier, [[0x7fc0 + copier, 'TEST CART'], [0x7fd5 + copier, [0x20]], [0x7fdc + copier, uint16(0xedcb)], [0x7fde + copier, uint16(0x1234)]]));
+    // HiROM: the header at 0xFFC0 lies past 64 KiB once the copier header is in front
+    writeFile(directory, 'hirom.smc', blobWith(0x10000 + copier, [[0xffc0 + copier, 'TEST HIROM'], [0xffd5 + copier, [0x21]], [0xffdc + copier, uint16(0xedcb)], [0xffde + copier, uint16(0x1234)]]));
+    const result = runJson(triage, [directory, '--no-strings']);
+    assert.equal(result.code, 0);
+    assert.equal(result.data.directory.by_route.snes, 2, JSON.stringify(result.data.directory.by_route));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py does not take ordinary files for ROMs or discs, and a PE stays a PE', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const badSnes = blobWith(0x8000, [[0x7fc0, 'NOT A ROM'], [0x7fdc, uint16(0x1111)], [0x7fde, uint16(0x2222)]]);
+    for (const [name, bytes] of [['text.txt', Buffer.from('FILE is mentioned here\nTRACK nothing\n')], ['bad.sfc', badSnes], ['zeros.bin', Buffer.alloc(0x9000)]]) {
+      assert.equal(runJson(triage, [writeFile(directory, name, bytes), '--no-strings']).data.route_key, 'unknown', name);
+    }
+    assert.equal(runJson(triage, [writeFile(directory, 'real.exe', makePe()), '--no-strings']).data.route_key, 'native-pe');
+    // directory mode: a ROM and a disc image inside a folder are listed as notable files
+    const folder = path.join(directory, 'dump');
+    writeFile(folder, 'game.gb', CONSOLE_IMAGES.find(entry => entry[0] === 'game.gb')[2]);
+    writeFile(folder, 'disc.iso', CONSOLE_IMAGES.find(entry => entry[0] === 'plain.iso')[2]);
+    writeFile(folder, 'old.exe', CONSOLE_IMAGES.find(entry => entry[0] === 'dos.exe')[2]);
+    const byRoute = runJson(triage, [folder]).data.directory?.by_route || {};
+    assert.equal(byRoute.gb, 1);
+    assert.equal(byRoute['disc-iso'], 1);
+    assert.equal(byRoute['dos-exe'], 1);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('app_inspect.py names GameMaker, Ren\'Py, RPG Maker, Love2D, Cocos, Defold and Flutter', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const inspect = path.join(TRIAGE_SCRIPTS, 'app_inspect.py');
+    const inFolder = (folder, files) => {
+      const root = path.join(directory, folder);
+      for (const [name, bytes] of Object.entries(files)) writeFile(root, name, bytes);
+      return runJson(inspect, [root]).data;
+    };
+    const gen8 = blobWith(24, [[0, 'FORM'], [4, uint32(16)], [8, 'GEN8'], [12, uint32(8)], [16, [0, 17]]]);
+
+    let data = inFolder('gamemaker', { 'data.win': gen8, 'Game.exe': Buffer.from('MZ') });
+    assert.equal(data.engine, 'GameMaker');
+    assert.equal(data.bytecode_version, 17);
+    assert.equal(data.platform, 'game');
+    assert.equal(inFolder('not-gamemaker', { 'data.win': Buffer.from('plain text, not a FORM file') }).engine, undefined);
+
+    data = inFolder('renpy', { 'game/archive.rpa': Buffer.from('RPA-3.0 0000000000000100 42\n'), 'renpy/__init__.pyo': Buffer.alloc(4) });
+    assert.equal(data.engine, "Ren'Py");
+    assert.equal(data.archive_format, 'RPA-3.0');
+    assert.equal(inFolder('renpy-scripts', { 'game/script.rpyc': Buffer.alloc(4) }).engine, "Ren'Py");
+
+    assert.equal(inFolder('rpg-mv', { 'www/js/rpg_core.js': Buffer.from('//'), 'www/data/System.json': Buffer.from('{}') }).engine, 'RPG Maker MV');
+    assert.equal(inFolder('rpg-mz', { 'js/rmmz_core.js': Buffer.from('//') }).engine, 'RPG Maker MZ');
+    assert.equal(inFolder('rpg-ace', { 'Game.rgss3a': Buffer.from('RGSSAD\0\x03') }).engine, 'RPG Maker VX Ace');
+    assert.equal(inFolder('rpg-xp', { 'Game.rgssad': Buffer.from('RGSSAD\0\x01') }).engine, 'RPG Maker XP');
+
+    assert.equal(inFolder('love-dll', { 'love.dll': Buffer.from('MZ'), 'game.exe': Buffer.from('MZ') }).engine, 'Love2D');
+    assert.equal(inFolder('love-file', { 'game.love': Buffer.from('PK') }).engine, 'Love2D');
+    assert.equal(inFolder('cocos', { 'libcocos2d.dll': Buffer.from('MZ'), 'game.exe': Buffer.from('MZ') }).engine, 'Cocos2d-x');
+    assert.equal(inFolder('cocos-android', { 'lib/arm64-v8a/libcocos2djs.so': Buffer.alloc(4) }).engine, 'Cocos2d-x');
+    assert.equal(inFolder('defold', { 'game.dmanifest': Buffer.alloc(4), 'game.arcd': Buffer.alloc(4) }).engine, 'Defold');
+    data = inFolder('flutter', { 'data/flutter_assets/AssetManifest.json': Buffer.from('{}'), 'data/app.so': Buffer.alloc(4), 'flutter_windows.dll': Buffer.from('MZ') });
+    assert.equal(data.engine, 'Flutter');
+    assert.equal(data.platform, 'app');
+    assert.equal(inFolder('flutter-android', { 'lib/arm64-v8a/libapp.so': Buffer.alloc(4) }).engine, 'Flutter');
+    assert.equal(inFolder('lone-app-so', { 'plugins/app.so': Buffer.alloc(4) }).engine, undefined);
+
+    // single files: data.win, an .rpa archive, an exe with a zip (main.lua) appended
+    assert.equal(runJson(inspect, [writeFile(directory, 'single/data.win', gen8)]).data.engine, 'GameMaker');
+    assert.equal(runJson(inspect, [writeFile(directory, 'single/a.rpa', Buffer.from('RPA-3.0 0000000000000100 42\n'))]).data.engine, "Ren'Py");
+    const zipPath = path.join(directory, 'single', 'zip-source.zip');
+    const zipMaker = 'import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1],"w")\nz.writestr("main.lua","print(1)")\nz.close()\n';
+    assert.equal(spawnSync('uv', ['run', '--no-project', 'python', '-I', '-c', zipMaker, zipPath], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS }).status, 0);
+    const zipBytes = fs.readFileSync(zipPath);
+    assert.equal(runJson(inspect, [writeFile(directory, 'single/game.love', zipBytes)]).data.engine, 'Love2D');
+    data = runJson(inspect, [writeFile(directory, 'single/fused.exe', Buffer.concat([makePe(), zipBytes]))]).data;
+    assert.equal(data.engine, 'Love2D');
+    assert.equal(data.platform, 'game');
+    assert.equal(runJson(inspect, [writeFile(directory, 'single/libapp.so', makeElfAarch64())]).data.engine, 'Flutter');
+    assert.ok(runJson(inspect, [writeFile(directory, 'single/other.so', makeElfAarch64())]).data.error, 'an ordinary ELF is not named an engine');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('check_tools.py reports tools as JSON and exits 0', { skip: SKIP_REASON }, () => {
   const result = runPython(path.join(TRIAGE_SCRIPTS, 'check_tools.py'), ['--json']);
   assert.equal(result.code, 0, result.output.slice(0, 300));

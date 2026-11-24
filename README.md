@@ -96,7 +96,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Dr
 
 ## What you get
 
-- `/workflow` (Codex: `$workflow`): shows or sets how much the agent asks, plans, tests, reviews, commits and pushes, including when the full test suite and the review run (for example `/workflow set tests=scoped full_suite=push`: scoped tests while working, the full suite before every push). Presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo.
+- `/workflow` (Codex: `$workflow`): shows or sets how much the agent asks, plans, tests, reviews, commits and pushes, including how big a change needs a `reviewer` pass instead of a self-review (`review=sized`, `review_small`), a review of the unpushed commits before a push (`review_push`), and when the full test suite and the review run (for example `/workflow set tests=scoped full_suite=push`: scoped tests while working, the full suite before every push). Presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo.
 - Project set-up skills, writing into the project's `.agents/project/` folder, which `project-init` makes `tracked` (committed), `ignored` (via `.gitignore`) or `local` (via `.git/info/exclude`):
   - `project-init`: `AGENTS.md`, a one-line `CLAUDE.md`, `STACK.md` and the folder.
   - `project-conventions`: the repo's conventions and architecture from its code.
@@ -113,8 +113,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Dr
   - `re-native`: native PE/ELF/Mach-O code with headless Ghidra.
   - `re-managed`: .NET, Java/Android, iOS, JS/Electron/WASM, web APIs, protocols.
   - `re-game`: game engines, assets, formats, console images.
+  - `re-firmware`: firmware images: identify, extract, file system, raw images, QEMU user mode.
   - `re-dynamic`: runtime observation, sandboxed only.
   - `re-spec`: findings into requirements and tasks.
+  - `re-verify`: parity checks of a rebuilt program against the original (`parity.py`, `PARITY.md`).
 
 ## Isolation
 

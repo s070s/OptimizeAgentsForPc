@@ -1,6 +1,6 @@
 ---
 name: code-health
-description: "Run a project's tests and every analyzer, linter and type check its stack has, and fix all findings at the root. Use when asked to clean up, lint, type-check or improve the code health of a project."
+description: "Run a project's tests and every analyzer, linter and type check its stack has; fix all findings at the root. Use to clean up, lint, type-check or improve code health."
 ---
 
 Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Output goes to

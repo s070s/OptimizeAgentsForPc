@@ -144,6 +144,42 @@ function Install-MiseTool {
     Invoke-Step "mise use -g $Tool" { mise use -g $Tool }
 }
 
+# release-zip item: a pinned release zip, its SHA-256 checked, unpacked to %LOCALAPPDATA%\Programs\<id>\<folder> (outside
+# any repo); the user variable named by the item points at that folder. A folder already there is kept (same version).
+function Install-ReleaseZip {
+    param([System.Collections.IDictionary]$Tool, [string]$VariableScope = 'User')
+    $programsRoot = Join-Path $env:LOCALAPPDATA "Programs\$($Tool['id'])"
+    $installDir = Join-Path $programsRoot $Tool['folder']
+    if (-not (Test-Path -LiteralPath $installDir)) {
+        Invoke-Step "download $($Tool['url']), check SHA-256 $($Tool['sha256']), unpack to $installDir" {
+            $ProgressPreference = 'SilentlyContinue'
+            $zipPath = Join-Path ([IO.Path]::GetTempPath()) "$($Tool['id'])-$($Tool['version']).zip"
+            $stagingDir = Join-Path $programsRoot '.staging'
+            try {
+                Invoke-WebRequest -Uri $Tool['url'] -OutFile $zipPath -UseBasicParsing
+                $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+                if ($actualHash -ne $Tool['sha256']) { throw "SHA-256 mismatch: expected $($Tool['sha256']), got $actualHash" }
+                if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
+                New-Item -ItemType Directory -Force $stagingDir | Out-Null
+                Expand-Archive -LiteralPath $zipPath -DestinationPath $stagingDir
+                Move-Item -LiteralPath (Join-Path $stagingDir $Tool['folder']) -Destination $installDir
+            }
+            finally {
+                Remove-Item -LiteralPath $zipPath, $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    # a failed download, hash check or unpack leaves no folder: the variable must not point at nothing
+    if (-not $IsDryRun -and -not (Test-Path -LiteralPath $installDir)) { return }
+    $variableName = $Tool['environmentVariable']
+    if ([Environment]::GetEnvironmentVariable($variableName, $VariableScope) -ne $installDir) {
+        Invoke-Step "set user environment variable $variableName=$installDir" {
+            [Environment]::SetEnvironmentVariable($variableName, $installDir, $VariableScope)
+            Set-Item -LiteralPath "Env:$variableName" -Value $installDir
+        }
+    }
+}
+
 function Install-PowerShellModule {
     param([string]$Name, [string]$MinimumVersion = '0.0')
     if (Get-Module -ListAvailable -Name $Name | Where-Object { $_.Version -ge [version]$MinimumVersion }) { return }
@@ -237,6 +273,8 @@ if ($miseTools.Count -gt 0) {
     foreach ($tool in $miseTools) { Install-MiseTool $tool['package'] }
     Invoke-Step 'mise reshim' { mise reshim }
 }
+
+foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'release-zip' })) { Install-ReleaseZip $tool }
 
 foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
     $minimumVersion = if ($tool.Contains('minimumVersion')) { $tool['minimumVersion'] } else { '0.0' }

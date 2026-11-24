@@ -16,7 +16,8 @@ a compact summary:
            entitlements, App Store encryption per architecture, frameworks
   Windows  product, company, version, signing-certificate names, privilege level
   Games    engine and version, scripting backend, where the game code lives
-           (Unity Mono / IL2CPP, Unreal, Godot)
+           (Unity Mono / IL2CPP, Unreal, Godot, GameMaker, Ren'Py, RPG Maker,
+           Love2D, Cocos2d-x, Defold, Flutter)
 
 Stdlib only (Python 3.8+). Reads bytes; never executes anything. Run with -I.
 
@@ -547,10 +548,125 @@ def inspect_game_dir(root, skipped=None):
             found = {"engine": "Godot", "version": "%d.%d.%d" % (major, minor, patch),
                      "code": [os.path.relpath(pck, root)],
                      "next": "unpack the .pck and recover GDScript with GDRE Tools"}
+    if not found:
+        found = inspect_other_engines(rel)
     if found:
-        found["platform"] = "game"
+        found.setdefault("platform", "game")
         found.update(skipped)
     return found
+
+
+# --------------------------------------------------------------------------
+# More engines, recognised by the files they ship: GameMaker, Ren'Py, RPG Maker, Love2D, Cocos, Defold, Flutter
+# --------------------------------------------------------------------------
+GAMEMAKER_FILES = ("data.win", "game.win", "game.droid", "game.ios", "game.unx")
+RPG_RGSS_ARCHIVES = {"rgssad": "RPG Maker XP", "rgss2a": "RPG Maker VX", "rgss3a": "RPG Maker VX Ace"}
+FLUTTER_ENGINE_FILES = ("flutter_windows.dll", "libflutter.so", "libflutter_linux_gtk.so")
+
+
+def _base(key):
+    return key.rsplit("/", 1)[-1]
+
+
+def _zip_has_member(path, member):
+    """True when the file is a zip (also one appended to an exe) that holds `member`."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return member in z.namelist()
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
+def gamemaker_info(path):
+    """GameMaker data file: an IFF 'FORM' whose first chunk GEN8 starts with the debugger flag and bytecode version."""
+    with open(path, "rb") as f:
+        head = f.read(20)
+    if head[:4] != b"FORM" or head[8:12] != b"GEN8":
+        return None
+    return {"bytecode_version": head[17]}
+
+
+def inspect_other_engines(rel):
+    names = list(rel)
+
+    def match(test):
+        return [k for k in names if test(k.lower())]
+
+    found = None
+    wins = [k for k in match(lambda k: _base(k) in GAMEMAKER_FILES) if gamemaker_info(rel[k])]
+    rpa = match(lambda k: k.endswith(".rpa"))
+    renpy_runtime = match(lambda k: "/renpy/" in "/" + k or k.endswith(".rpyc"))
+    mz_core = match(lambda k: k.endswith("js/rmmz_core.js"))
+    mv_core = match(lambda k: k.endswith("js/rpg_core.js"))
+    rgss = match(lambda k: re.search(r"\.rgss(?:ad|2a|3a)$", k) is not None or re.match(r"rgss\d+[a-z]*\.dll$", _base(k)))
+    love = match(lambda k: _base(k) == "love.dll" or k.endswith(".love"))
+    fused = [k for k in match(lambda k: k.endswith(".exe")) if _zip_has_member(rel[k], "main.lua")]
+    cocos = match(lambda k: re.match(r"(?:lib)?cocos2d[\w.\-]*\.(?:so|dll|dylib)$", _base(k)) is not None)
+    defold = match(lambda k: _base(k) == "game.dmanifest")
+    flutter_assets = match(lambda k: "flutter_assets/" in k)
+    flutter_aot = match(lambda k: _base(k) in ("libapp.so", "app.so"))
+    flutter_engine = match(lambda k: _base(k) in FLUTTER_ENGINE_FILES or "flutter.framework/" in k)
+
+    if wins:
+        found = {"engine": "GameMaker", "code": wins[:3], "bytecode_version": gamemaker_info(rel[wins[0]])["bytecode_version"],
+                 "next": "open data.win in UndertaleModTool (scripts, objects, sprites); a YYC build keeps the logic in the "
+                         "native executable instead (skill re-native)"}
+    elif rpa or renpy_runtime:
+        found = {"engine": "Ren'Py", "code": (rpa or renpy_runtime)[:5],
+                 "next": "unpack .rpa archives with unrpa, decompile .rpyc scripts with unrpyc; game logic is Python + Ren'Py script"}
+        if rpa:
+            with open(rel[rpa[0]], "rb") as f:
+                found["archive_format"] = f.read(7).decode("latin-1", "replace")
+    elif mz_core or mv_core or rgss:
+        archive = next((k for k in rgss if k.rsplit(".", 1)[-1].lower() in RPG_RGSS_ARCHIVES), None)
+        engine = "RPG Maker MZ" if mz_core else "RPG Maker MV" if mv_core else \
+            RPG_RGSS_ARCHIVES.get(archive.rsplit(".", 1)[-1].lower(), "") if archive else "RPG Maker (RGSS runtime)"
+        found = {"engine": engine, "code": (mz_core or mv_core or rgss)[:5],
+                 "next": ("game logic is plain JavaScript in js/ and data/*.json; read it directly" if mz_core or mv_core else
+                          "Ruby scripts and data sit in the RGSS archive or Data/*.rxdata|rvdata|rvdata2; unpack your own project's archive with a RGSS archive tool")}
+    elif love or fused:
+        found = {"engine": "Love2D", "code": (fused or love)[:3],
+                 "next": "a .love file or an exe with a zip appended is a zip: copy it, `7z x` it, and read the Lua (main.lua, conf.lua); LuaJIT bytecode needs a LuaJIT decompiler"}
+    elif cocos:
+        scripts = match(lambda k: k.endswith(".jsc"))
+        found = {"engine": "Cocos2d-x", "code": cocos[:3], "compiled_scripts": len(scripts),
+                 "next": "game logic is C++ in the executable or JavaScript in the scripts (.jsc is compiled or encrypted by the developer; "
+                         "for your own game the project's build settings give the key); otherwise skill re-native"}
+    elif defold:
+        found = {"engine": "Defold", "code": defold[:3],
+                 "next": "assets are in game.arcd/game.arci, scripts are Lua bytecode (game.scriptc): split the archive with the manifest, "
+                         "then a Lua bytecode decompiler (LuaJIT or Lua 5.1 by platform)"}
+    elif flutter_assets or flutter_engine or any(_base(k.lower()) == "libapp.so" for k in flutter_aot):
+        found = {"engine": "Flutter", "platform": "app", "code": flutter_aot[:3] or flutter_assets[:3],
+                 "debug_build": bool(match(lambda k: _base(k) == "kernel_blob.bin")),
+                 "next": "release code is a Dart AOT snapshot in libapp.so / app.so: run blutter on it for class and method names, then Ghidra; "
+                         "assets are readable in flutter_assets"}
+    return found
+
+
+def inspect_other_file(path):
+    """Single files of those engines: data.win, an .rpa archive, a .love zip, an exe with a zip appended, libapp.so."""
+    name = os.path.basename(path).lower()
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if head[:4] == b"FORM":
+        info = gamemaker_info(path)
+        if info:
+            return dict(engine="GameMaker", platform="game", file=name, **info,
+                        next="open it in UndertaleModTool (scripts, objects, sprites)")
+    if head[:4] == b"RPA-":
+        return {"engine": "Ren'Py", "platform": "game", "file": name, "archive_format": head.split(b" ")[0].decode("latin-1", "replace"),
+                "next": "unpack with unrpa, then decompile .rpyc scripts with unrpyc"}
+    if head[:6] == b"RGSSAD":
+        return {"engine": "RPG Maker (RGSS archive)", "platform": "game", "file": name,
+                "next": "unpack your own project's archive with a RGSS archive tool; scripts are Ruby"}
+    if head[:4] == b"\x7fELF" and name in ("libapp.so", "app.so"):
+        return {"engine": "Flutter", "platform": "app", "file": name,
+                "next": "Dart AOT snapshot: run blutter on it for class and method names, then Ghidra"}
+    if head[:2] in (b"MZ", b"PK") and _zip_has_member(path, "main.lua"):
+        return {"engine": "Love2D", "platform": "game", "file": name,
+                "next": "copy it, `7z x` it, read the Lua sources (main.lua, conf.lua)"}
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -581,7 +697,11 @@ def inspect(path):
     with open(path, "rb") as f:
         head = f.read(4)
     if head[:2] == b"MZ":
-        return inspect_pe(path)
+        r = inspect_pe(path)
+        engine = inspect_other_file(path)              # e.g. an exe with a Love2D zip appended
+        if engine:
+            r.update(engine)
+        return r
     if head[:4] == b"PK\x03\x04":
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
@@ -589,6 +709,11 @@ def inspect(path):
             return inspect_apk(path)
         if any(n.startswith("Payload/") for n in names):
             return inspect_ipa(path)
+        if "main.lua" in names:
+            return inspect_other_file(path)
+    other = inspect_other_file(path)
+    if other:
+        return other
     if head in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
         r = {"platform": "macho"}
         with open(path, "rb") as f:
@@ -601,7 +726,7 @@ def inspect(path):
                 if isinstance(data, mmap.mmap):
                     data.close()
         return r
-    return {"error": "not an APK, IPA, .app, PE, Mach-O, or game folder; run triage.py on it"}
+    return {"error": "not an APK, IPA, .app, PE, Mach-O, game file or game folder; run triage.py on it"}
 
 
 def print_report(r):

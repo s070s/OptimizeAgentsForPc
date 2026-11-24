@@ -1,6 +1,6 @@
 ---
 name: flake-triage
-description: Use when a test or CI check passes sometimes and fails other times, or hangs, or someone proposes rerun-until-green, sleep, bigger timeout or skip. Not for always-failing tests (debug-protocol).
+description: Use when a test or CI check passes sometimes and fails other times, or hangs, or someone proposes rerun-until-green, sleep, longer timeout or skip. Not for always-failing tests (debug-protocol).
 ---
 
 # Flake triage

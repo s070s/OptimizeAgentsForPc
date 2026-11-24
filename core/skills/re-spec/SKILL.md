@@ -17,7 +17,7 @@ Write each requirement from findings, never from memory of similar software, in 
 When the new code must not derive from the original's code (the owner decides): one agent or person writes a behaviour contract (`.agents/project/re/CONTRACT.md`: inputs, outputs, states, errors, timings) from findings only, with no decompiled code in it; the implementer reads only the contract and the requirements, never the workspace.
 
 ## 3. Acceptance by parity
-For each FR, add an acceptance criterion that compares the new software with the original on the same input (outputs, file bytes, protocol messages, measured timings within a stated tolerance). Record the comparison command or procedure.
+For each FR, add an acceptance criterion that compares the new software with the original on the same input (outputs, file bytes, protocol messages, measured timings within a stated tolerance). Record the comparison command or procedure. Run the checks and record one row per requirement in `PARITY.md` with skill `re-verify`.
 
 ## 4. Tasks
 Turn the requirements into task files with skill `project-tasks`: write the rows, then `node "{{agents:config-dir-home}}/scripts/tasks.mjs" import "<rows.json>"` and `node "{{agents:config-dir-home}}/scripts/tasks.mjs" check`. One task per independently testable piece; each task lists the requirement ids it covers and the parity checks it must pass.

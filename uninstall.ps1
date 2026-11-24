@@ -138,11 +138,32 @@ function Select-ClientPart($Plans, $RequestedParts) {
 
 # --- toolkit
 
+# Where setup.ps1 unpacks a release-zip item.
+function Get-ReleaseZipFolder($Tool) { return Join-Path $env:LOCALAPPDATA "Programs\$($Tool['id'])\$($Tool['folder'])" }
+
+# A release-zip item: its folder goes to the Recycle Bin, and the user variable setup.ps1 set for it is cleared when
+# it still points at that folder (tests leave the real variable alone).
+function Uninstall-ReleaseZip($Tool) {
+    $folder = Get-ReleaseZipFolder $Tool
+    Move-PathToBin @($folder) $null "toolkit $($Tool['id'])"
+    $script:RemovalSucceeded = -not (Test-Path -LiteralPath $folder) -or $DryRun
+    $variableName = $Tool['environmentVariable']
+    if (-not $variableName) { return }
+    if ($env:AGENTS_INSTALL_TEST -eq '1') { Write-Output "test: the user variable $variableName is left alone"; return }
+    if ([Environment]::GetEnvironmentVariable($variableName, 'User') -ne $folder) { return }
+    if (-not $DryRun) { [Environment]::SetEnvironmentVariable($variableName, $null, 'User') }
+    Write-Change 'removed' "the user variable $variableName"
+}
+
 # The toolkit items of the inventory that are on this PC: tools (winget, mise, PowerShell module) and Claude plugins.
 function Get-ToolkitCandidate {
     $installed = Get-InstalledPackage
     $candidates = [System.Collections.Generic.List[object]]::new()
     foreach ($tool in @($Inventory['tools'] | Where-Object { $_ -and (Test-InstallableItem $_) })) {
+        if ($tool['kind'] -eq 'release-zip') {
+            if (Test-Path -LiteralPath (Get-ReleaseZipFolder $tool)) { $candidates.Add([ordered]@{ name = $tool['id']; kind = 'release-zip'; package = $tool['id']; item = $tool }) }
+            continue
+        }
         $key = switch ($tool['kind']) {
             'winget' { $tool['package'] }
             'mise' { "mise:$(Get-MiseToolName $tool['package'])" }
@@ -363,6 +384,7 @@ function Uninstall-ToolkitItem($Candidate, $RemovedTools) {
         'plugin' { Invoke-RemovalCommand 'claude' @('plugin', 'uninstall', $package, '--scope', 'user') "claude plugin uninstall $package" }
         'mise' { Invoke-RemovalCommand 'mise' @('unuse', '-g', $package) "mise unuse -g $package" }
         'winget' { Invoke-RemovalCommand 'winget' @('uninstall', '-e', '--id', $package, '--disable-interactivity', '--accept-source-agreements') "winget uninstall $package" }
+        'release-zip' { Uninstall-ReleaseZip $Candidate['item'] }
         'psmodule' {
             if ($DryRun) { Write-Output "dry-run: Uninstall-Module $package -AllVersions"; $script:RemovalSucceeded = $true }
             else {
@@ -550,8 +572,8 @@ try {
             foreach ($name in @($recheck.refused.Keys)) { $Issues.Add("toolkit: $name stayed, needed by $($recheck.refused[$name])") }
             $remainingTools = @($recheck.going)
         }
-        # dependents first: mise tools and modules, then winget packages (mise itself among them)
-        $orderedTools = @($remainingTools | Where-Object { $_['kind'] -eq 'mise' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'psmodule' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'winget' })
+        # dependents first: mise tools, modules and release zips, then winget packages (mise itself among them)
+        $orderedTools = @($remainingTools | Where-Object { $_['kind'] -eq 'mise' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'psmodule' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'release-zip' }) + @($remainingTools | Where-Object { $_['kind'] -eq 'winget' })
         foreach ($tool in $orderedTools) { Invoke-ToolkitRemoval $tool $removedTools }
         Write-NewIssue
         $anySetupLeft = @($plans | Where-Object { $_.present.Contains('setup') -and $_.client -notin $removedSetups }).Count -gt 0

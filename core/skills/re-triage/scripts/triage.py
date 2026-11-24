@@ -13,6 +13,9 @@ One pass that answers "what is this and where do I start?":
   - header facts: PE (arch, DLL/EXE, subsystem, sections, real .NET check via the
     CLR header), ELF (class, endianness, arch, type), Mach-O (arch, fat slices),
     Java .class vs Mach-O fat disambiguation
+  - disc images (ISO 9660, raw BIN sectors, CUE sheets, PlayStation SYSTEM.CNF), console ROM headers
+    (NES, SNES, Game Boy, GBA, N64, DS, Mega Drive, PS-X EXE) and DOS/16-bit executables (MZ, NE, LE/LX),
+    each routed to the Ghidra processor and the skill that fits
   - framework / packer / installer fingerprints (Electron, Go, Rust, PyInstaller,
     Node SEA, .NET single-file, UPX, NSIS, Inno Setup, Flutter, React Native,
     Unity, Xamarin/MAUI, Qt, ...)
@@ -88,6 +91,11 @@ SIGNATURES = [
     (b"%PDF", "PDF document", "resource"),
     (b"SQLite format 3\x00", "SQLite database", "resource"),
     (b"bplist00", "binary property list (Apple)", "resource"),
+    (b"NES\x1a", "NES ROM (iNES header)", "nes"),
+    (b"\x80\x37\x12\x40", "Nintendo 64 ROM (big-endian, .z64)", "n64"),
+    (b"\x37\x80\x40\x12", "Nintendo 64 ROM (byte-swapped, .v64)", "n64"),
+    (b"\x40\x12\x37\x80", "Nintendo 64 ROM (little-endian, .n64)", "n64"),
+    (b"PS-X EXE", "PlayStation executable (PS-X EXE)", "psx-exe"),
 ]
 
 ROUTES = {
@@ -115,7 +123,37 @@ ROUTES = {
     "zip": "ZIP container — `7z l`, then route by contents (APK -> android, IPA -> ios, JAR -> java, .asar -> electron)",
     "resource": "A data/resource file, not code. Inspect with a format-specific tool (ImHex); it may be embedded in a larger target",
     "directory": "See the per-file routing above; start with the largest executable or the app's code container",
-    "unknown": "Unknown format — use entropy + strings + `binwalk` or ImHex to find embedded structure (skill re-game, formats)",
+    "unknown": "Unknown format — skill re-start, references/file-formats.md: entropy map, magic search (`binwalk`), "
+               "structure guessing with ImHex patterns, compare variants",
+    "disc-iso": "ISO 9660 disc image — `7z l` to list, `7z x` a copy into a fresh dir (never mount or run it), triage the "
+                "extracted dir; a console disc: skill re-game, references/consoles.md",
+    "disc-psx": "PlayStation disc — `7z x` into a fresh dir, triage the boot file named in SYSTEM.CNF (BOOT= is PS1, "
+                "BOOT2= is PS2), then skill re-native (PS1: Ghidra MIPS:LE:32:default + PS-X EXE loader; PS2: community "
+                "Emotion Engine module); skill re-game, references/consoles.md",
+    "disc-cue": "CUE sheet — a text file listing the track files; triage the BIN/WAV files it names (the first data "
+                "track holds the file system, see disc-iso), skill re-game references/consoles.md",
+    "nes": "NES ROM — skill re-game (references/consoles.md): Ghidra 6502 (+ community NES loader), program ROM "
+           "follows the 16-byte header, the mapper decides banking; debugger: Mesen",
+    "snes": "SNES ROM — skill re-game (references/consoles.md): Ghidra 65816 (community module + SNES loader), header "
+            "at 0x7FC0 (LoROM) or 0xFFC0 (HiROM), +0x200 with a copier header; debugger: Mesen 2 or bsnes-plus",
+    "gb": "Game Boy ROM — skill re-game (references/consoles.md): Ghidra SM83 (community GhidraBoy), bank 0 at "
+          "0x0000, entry 0x0100; debugger: SameBoy, BGB or Emulicious",
+    "gba": "Game Boy Advance ROM — skill re-game (references/consoles.md): Ghidra ARM:LE:32:v4t, raw binary at "
+           "0x08000000, ARM and Thumb code mixed; debugger: mGBA",
+    "n64": "Nintendo 64 ROM — skill re-game (references/consoles.md): convert to big-endian .z64 first, Ghidra "
+           "MIPS:BE:64:default (+ community N64 loader), boot code loads to 0x80000400; debugger: ares or Project64",
+    "nds": "Nintendo DS ROM — skill re-game (references/consoles.md): `ndstool -x` splits ARM9/ARM7 binaries and "
+           "overlays; Ghidra ARM:LE:32:v5t (ARM9) and ARM:LE:32:v4t (ARM7); debugger: DeSmuME or melonDS",
+    "megadrive": "Mega Drive / Genesis ROM — skill re-game (references/consoles.md): Ghidra 68000:BE:32:default "
+                 "(+ Z80 for sound), load at 0x000000, vectors first, code from 0x200; debugger: BlastEm or Exodus",
+    "psx-exe": "PlayStation executable — skill re-native: Ghidra MIPS:LE:32:default with the PS-X EXE loader "
+               "(community), load address and entry are in the header; debugger: DuckStation or pcsx-redux",
+    "dos-exe": "16-bit DOS executable (MZ without PE) — skill re-native: Ghidra x86:LE:16:Real Mode with the "
+               "built-in 'MS-DOS Executable (MZ)' loader; run and debug it in DOSBox-X's debugger, never on the host",
+    "ne-exe": "16-bit Windows/OS/2 executable (NE) — skill re-native: Ghidra built-in 'New Executable (NE)' loader, "
+              "x86:LE:16:Protected Mode; resources open with a resource viewer; run it only in a VM or emulator",
+    "le-exe": "32-bit DOS-extender program or VxD (LE/LX) — skill re-native: pick the Linear Executable loader if "
+              "Ghidra's import list offers one, else import each object raw as x86:LE:32:default; run it in DOSBox-X",
 }
 
 # Binary fingerprints: (label, route-or-None, hint, any-of marker tuples).
@@ -300,6 +338,220 @@ def detect_magic(head: bytes):
         line = head.split(b"\n", 1)[0].decode("latin-1", "replace")
         return "script with shebang: " + line[:60], "resource"
     return "unknown (no known magic bytes)", "unknown"
+
+
+# ---------------------------------------------------------------------------
+# signatures at fixed offsets: disc images, console ROMs, DOS-era executables
+# ---------------------------------------------------------------------------
+GB_LOGO = bytes.fromhex("ceed6666cc0d000b")             # Nintendo logo at 0x104
+GBA_LOGO = bytes.fromhex("24ffae51699aa221")            # at 0x04 in a GBA ROM, at 0xC0 in a DS header
+DS_LOGO_CRC = 0xCF56                                     # CRC16 of the logo, stored at 0x15C of a DS header
+RAW_SECTOR_SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
+# (offset of "CD001", description, needs the raw-sector sync at offset 0)
+ISO_LAYOUTS = [(0x8001, "cooked 2048-byte sectors", False),
+               (16 * 2352 + 17, "raw 2352-byte sectors, mode 1", True),
+               (16 * 2352 + 25, "raw 2352-byte sectors, mode 2", True)]
+ISO_SCAN_BYTES = 1024 * 1024                             # the root directory sits in the first sectors
+CUE_FILE_LINE = re.compile(rb"(?im)^\s*FILE\s+.+\s+(?:BINARY|WAVE|MP3|AIFF|MOTOROLA)\s*$")
+CUE_TRACK_LINE = re.compile(rb"(?im)^\s*TRACK\s+\d+\s+(?:MODE\d/\d+|AUDIO)\s*$")
+# No ^ anchor: the file's text starts right after the previous sector's padding.
+PSX_BOOT_LINE = re.compile(rb"(?i)(?<![A-Za-z0-9_])BOOT\s*=\s*cdrom:\\?([^\s;]+)")
+PS2_BOOT_LINE = re.compile(rb"(?i)(?<![A-Za-z0-9_])BOOT2\s*=\s*cdrom0?:\\?([^\s;]+)")
+DOS_EXTENDERS = [(b"DOS/4G", "DOS/4G(W) extender"), (b"PMODE", "PMODE/W extender"),
+                 (b"DOS32A", "DOS/32A extender"), (b"CWSDPMI", "CWSDPMI (DJGPP) extender")]
+NE_TARGET_OS = {0: "unknown", 1: "OS/2", 2: "Windows", 3: "MS-DOS 4.x", 4: "Windows 386", 5: "Borland OS"}
+LE_TARGET_OS = {1: "OS/2", 2: "Windows", 3: "DOS 4.x", 4: "Windows 386 (VxD driver)"}
+LE_CPUS = {1: "80286", 2: "80386", 3: "80486"}
+SNES_HEADER_BASES = (0x7FC0, 0xFFC0, 0x40FFC0)           # LoROM, HiROM, ExHiROM
+SNES_COPIER_HEADER = 512
+SNES_MAP_MODES = {0x20: "LoROM", 0x21: "HiROM", 0x22: "SA-1 / S-DD1", 0x23: "SA-1", 0x25: "ExHiROM", 0x30: "LoROM fast",
+                  0x31: "HiROM fast", 0x32: "LoROM fast", 0x35: "ExHiROM fast"}
+
+
+def _text(raw: bytes) -> str:
+    """Header text field: cut at the first NUL, anything unprintable shown as '?'."""
+    return "".join(chr(b) if 32 <= b < 127 else "?" for b in raw.split(b"\x00")[0]).strip()
+
+
+def identify_disc(data: bytes, r: TriageResult) -> bool:
+    for offset, layout, needs_sync in ISO_LAYOUTS:
+        if needs_sync and data[:12] != RAW_SECTOR_SYNC:
+            continue
+        if data[offset:offset + 5] == b"CD001":
+            break
+    else:
+        return False
+    volume_start = offset - 1
+    r.format_details.update({
+        "layout": layout,
+        "system_id": _text(data[volume_start + 8:volume_start + 40]),
+        "volume_id": _text(data[volume_start + 40:volume_start + 72]),
+    })
+    window = data[:ISO_SCAN_BYTES]
+    if b"SYSTEM.CNF" not in window:
+        r.file_label, r.route_key = "ISO 9660 disc image (%s)" % layout, "disc-iso"
+        return True
+    ps2_boot, ps1_boot = PS2_BOOT_LINE.search(window), PSX_BOOT_LINE.search(window)
+    boot = ps2_boot or ps1_boot
+    platform = "PlayStation 2" if ps2_boot else "PlayStation" if ps1_boot else "PlayStation (1 or 2)"
+    r.format_details["platform"] = platform
+    if boot:
+        r.format_details["boot_file"] = boot.group(1).decode("latin-1", "replace")
+    r.file_label, r.route_key = "%s disc image (SYSTEM.CNF, %s)" % (platform, layout), "disc-psx"
+    return True
+
+
+def identify_cue(data: bytes, r: TriageResult) -> bool:
+    head = data[:4096]
+    if b"\x00" in head[:512] or not (CUE_FILE_LINE.search(head) and CUE_TRACK_LINE.search(head)):
+        return False
+    r.file_label, r.route_key = "CUE sheet (disc track list)", "disc-cue"
+    r.format_details["files"] = [m.group(0).strip().decode("latin-1", "replace")[:120] for m in CUE_FILE_LINE.finditer(head)][:8]
+    return True
+
+
+def snes_header(data: bytes, file_size: int = 0):
+    """Offset of a SNES internal header whose checksum and complement agree, or None.
+    file_size is the real size of the file: `data` can be only its first part (a folder scan reads 64 KiB)."""
+    copier = SNES_COPIER_HEADER if (file_size or len(data)) % 1024 == SNES_COPIER_HEADER else 0
+    for base in SNES_HEADER_BASES:
+        start = base + copier
+        if len(data) < start + 0x20:
+            continue
+        complement, checksum = struct.unpack_from("<HH", data, start + 0x1C)
+        if complement ^ checksum == 0xFFFF and (data[start + 0x15] & 0x0F) <= 5:
+            return start, copier
+    return None
+
+
+def identify_rom(data: bytes, r: TriageResult) -> bool:
+    d = r.format_details
+    if data[0x104:0x10C] == GB_LOGO and len(data) >= 0x150:
+        header_sum = 0
+        for byte in data[0x134:0x14D]:
+            header_sum = (header_sum - byte - 1) & 0xFF
+        color = data[0x143] in (0x80, 0xC0)
+        d.update(title=_text(data[0x134:0x143]), cartridge_type=hex(data[0x147]),
+                 rom_size_kib=32 << min(data[0x148], 8), header_checksum_ok=header_sum == data[0x14D])
+        r.file_label, r.route_key = "Game Boy%s ROM" % (" Color" if color else ""), "gb"
+        return True
+    if data[4:12] == GBA_LOGO and len(data) >= 0xC0:
+        d.update(title=_text(data[0xA0:0xAC]), game_code=_text(data[0xAC:0xB0]), maker=_text(data[0xB0:0xB2]),
+                 fixed_byte_ok=data[0xB2] == 0x96)
+        r.file_label, r.route_key = "Game Boy Advance ROM", "gba"
+        return True
+    if data[0xC0:0xC8] == GBA_LOGO and len(data) >= 0x160 and u16(data, 0x15C) == DS_LOGO_CRC:
+        arm9 = struct.unpack_from("<IIII", data, 0x20)
+        arm7 = struct.unpack_from("<IIII", data, 0x30)
+        d.update(title=_text(data[0:12]), game_code=_text(data[0x0C:0x10]), unit_code=data[0x12],
+                 arm9="file offset 0x%x, entry 0x%x, load 0x%x, size 0x%x" % arm9,
+                 arm7="file offset 0x%x, entry 0x%x, load 0x%x, size 0x%x" % arm7)
+        r.file_label, r.route_key = "Nintendo DS ROM", "nds"
+        return True
+    if b"SEGA" in data[0x100:0x105]:                         # some carts write " SEGA" with a leading space
+        d.update(system=_text(data[0x100:0x110]), title_domestic=_text(data[0x120:0x150]),
+                 title_overseas=_text(data[0x150:0x180]), serial=_text(data[0x180:0x18E]))
+        r.file_label, r.route_key = "Mega Drive / Genesis ROM (header 'SEGA' at 0x100)", "megadrive"
+        return True
+    found = snes_header(data, r.size_bytes)
+    if found:
+        start, copier = found
+        d.update(title=_text(data[start:start + 21]), map_mode=SNES_MAP_MODES.get(data[start + 0x15], hex(data[start + 0x15])),
+                 header_offset="0x%x" % start, copier_header=bool(copier))
+        r.file_label, r.route_key = "SNES ROM (internal header checksum valid)", "snes"
+        return True
+    return False
+
+
+def identify_mz(data: bytes, r: TriageResult) -> None:
+    """MZ is also the start of DOS, NE and LE/LX programs; only a PE signature keeps the PE route."""
+    if len(data) < 0x40:
+        return
+    new_header = u32(data, 0x3C)
+    if data[new_header:new_header + 4] == b"PE\x00\x00":
+        return
+    has_new_header_field = u16(data, 0x18) >= 0x40          # relocation table at 0x40 or later: e_lfanew exists
+    if has_new_header_field and new_header + 2 > len(data):
+        return                                              # analysis window ends first; parse_pe reports it
+    kind = data[new_header:new_header + 2] if has_new_header_field else b""
+    d = r.format_details
+    if kind == b"NE":
+        flags, target = u16(data, new_header + 0x0C), data[new_header + 0x36]
+        d.update(format="NE", image="DLL" if flags & 0x8000 else "EXE", target_os=NE_TARGET_OS.get(target, str(target)))
+        r.file_label, r.route_key = "NE (16-bit Windows/OS/2 executable)", "ne-exe"
+    elif kind in (b"LE", b"LX"):
+        cpu, target = struct.unpack_from("<HH", data, new_header + 8)
+        d.update(format=kind.decode(), cpu=LE_CPUS.get(cpu, str(cpu)), target_os=LE_TARGET_OS.get(target, str(target)))
+        r.file_label, r.route_key = "%s (32-bit DOS-extender program or VxD)" % kind.decode(), "le-exe"
+    else:
+        last_page_bytes, pages, relocations, header_paragraphs = struct.unpack_from("<HHHH", data, 2)
+        image_size = (pages - 1) * 512 + last_page_bytes if last_page_bytes and pages else pages * 512
+        ip, cs = struct.unpack_from("<HH", data, 0x14)
+        d.update(format="MZ (DOS)", header_bytes=header_paragraphs * 16, relocations=relocations,
+                 entry="%04x:%04x" % (cs, ip), declared_image_bytes=image_size)
+        r.file_label, r.route_key = "MZ (16-bit DOS executable, no PE header)", "dos-exe"
+        if 0 < image_size < r.size_bytes:
+            r.notes.append("%d bytes follow the declared DOS image (overlay: packed data, extender payload or resources)"
+                           % (r.size_bytes - image_size))
+    for marker, name in DOS_EXTENDERS:
+        if marker in data[:256 * 1024]:
+            r.fingerprints.append({"name": name, "hint": "a DOS extender stub; the real program is the LE/LX or "
+                                   "appended payload, analyze that as 32-bit code (skill re-native)"})
+            break
+
+
+def identify_content(data: bytes, r: TriageResult) -> None:
+    """Refine an 'MZ' or 'unknown' first guess from headers that sit at fixed offsets."""
+    try:
+        if r.route_key == "native-pe":
+            identify_mz(data, r)
+        elif r.route_key == "unknown":
+            for check in (identify_disc, identify_rom, identify_cue):
+                if check(data, r):
+                    break
+    except (struct.error, IndexError):
+        r.notes.append("header too short for the detected format")
+
+
+def parse_nes(data: bytes, r: TriageResult) -> None:
+    if len(data) < 16:
+        r.notes.append("NES header truncated")
+        return
+    mapper = (data[6] >> 4) | (data[7] & 0xF0)
+    r.format_details.update({
+        "prg_rom_kib": data[4] * 16, "chr_rom_kib": data[5] * 8, "mapper": mapper,
+        "nes2_header": (data[7] & 0x0C) == 0x08, "trainer": bool(data[6] & 4), "battery": bool(data[6] & 2),
+    })
+
+
+def parse_n64(data: bytes, r: TriageResult) -> None:
+    """Show the title in the canonical big-endian order, whatever order the file has."""
+    head = bytearray(data[:0x40])
+    if data[:1] == b"\x37":                                  # byte-swapped (.v64): swap every byte pair
+        for i in range(0, len(head) - 1, 2):
+            head[i], head[i + 1] = head[i + 1], head[i]
+    elif data[:1] == b"\x40":                                # little-endian (.n64): reverse every 4 bytes
+        for i in range(0, len(head) - 3, 4):
+            head[i:i + 4] = head[i:i + 4][::-1]
+    if len(head) < 0x40:
+        r.notes.append("N64 header truncated")
+        return
+    r.format_details.update({"title": _text(bytes(head[0x20:0x34])), "game_code": _text(bytes(head[0x3B:0x3F])),
+                             "entry_point": "0x%08x" % struct.unpack_from(">I", head, 8)[0]})
+    if data[:1] != b"\x80":
+        r.notes.append("not in big-endian (.z64) order: convert before loading in Ghidra")
+
+
+def parse_psx_exe(data: bytes, r: TriageResult) -> None:
+    if len(data) < 0x38:
+        r.notes.append("PS-X EXE header truncated")
+        return
+    pc, gp, load, size = struct.unpack_from("<IIII", data, 0x10)
+    r.format_details.update({"entry_pc": "0x%08x" % pc, "gp": "0x%08x" % gp, "load_address": "0x%08x" % load,
+                             "text_size": size})
+
+
+CONTENT_PARSERS = {"nes": parse_nes, "n64": parse_n64, "psx-exe": parse_psx_exe}
 
 
 # ---------------------------------------------------------------------------
@@ -808,7 +1060,13 @@ DIR_APP_MARKERS = [
     ("Apple app bundle", lambda p: p.endswith("/contents/info.plist") or re.search(r"\.app/info\.plist$", p) is not None),
 ]
 NOTABLE_ROUTES = {"native-pe", "native-elf", "macho", "macho-fat", "dotnet", "android", "zip", "wasm",
-                  "java-class", "archive", "firmware", "compressed", "ole", "frameworks"}
+                  "java-class", "archive", "firmware", "compressed", "ole", "frameworks",
+                  "disc-iso", "disc-psx", "disc-cue", "nes", "snes", "gb", "gba", "n64", "nds", "megadrive",
+                  "psx-exe", "dos-exe", "ne-exe", "le-exe"}
+# Disc and SNES headers sit past the first 4 KiB, so these extensions get a longer look in directory mode.
+DEEP_HEAD_EXTENSIONS = (".iso", ".bin", ".img", ".sfc", ".smc")
+# 64 KiB reaches the HiROM header at 0xFFC0; a 512-byte copier header pushes it further
+DEEP_HEAD_BYTES = 0x10000 + SNES_COPIER_HEADER
 
 
 def _is_regular(path: str, follow: bool = False) -> bool:
@@ -850,12 +1108,17 @@ def triage_directory(root: str, r: TriageResult, max_files: int) -> None:
             try:
                 size = os.path.getsize(path)
                 with open(path, "rb") as f:
-                    head = f.read(4096)
+                    head = f.read(DEEP_HEAD_BYTES if fn.lower().endswith(DEEP_HEAD_EXTENSIONS) else 4096)
             except OSError:
                 continue
             scanned += 1
             total += size
             label, route = detect_magic(head)
+            if route in ("native-pe", "unknown"):
+                content = TriageResult(path=path)
+                content.file_label, content.route_key, content.size_bytes = label, route, size
+                identify_content(head, content)
+                label, route = content.file_label, content.route_key
             if route == "native-pe" and b"PE\x00\x00" in head:
                 tmp = TriageResult(path=path)
                 parse_pe(head, tmp)
@@ -924,6 +1187,9 @@ def triage_file(path: str, r: TriageResult, args) -> None:
     r.entropy = shannon_entropy(data)
     r.entropy_note = entropy_note(r.entropy)
     r.file_label, r.route_key = detect_magic(data[:4096])
+    identify_content(data, r)
+    if r.route_key in CONTENT_PARSERS:
+        CONTENT_PARSERS[r.route_key](data, r)
 
     if r.route_key == "native-pe":
         parse_pe(data, r)

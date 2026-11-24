@@ -79,8 +79,8 @@ TOOLS = {
     "xxd":       ("triage: hex dump", "part of vim-common / busybox"),
     "strings":   ("triage: extract strings", "binutils (apt install binutils)"),
     # native disassembly / decompilation
-    "ghidra":    ("native: decompiler+disassembler (GUI)", "manual download from github.com/NationalSecurityAgency/ghidra releases (needs JDK 21: winget Microsoft.OpenJDK.21)"),
-    "analyzeHeadless": ("native: Ghidra headless (scripting/batch)", "ships in Ghidra support/ ; run it by full path (--ghidra-dir)"),
+    "ghidra":    ("native: decompiler+disassembler (GUI)", "toolkit group reverse-engineering (install.ps1 -Optional reverse-engineering, or setup.ps1 -Only ghidra; needs JDK 21)"),
+    "analyzeHeadless": ("native: Ghidra headless (scripting/batch)", "ships in Ghidra support/ ; found via GHIDRA_INSTALL_DIR or --ghidra-dir"),
     "pyghidraRun": ("native: Ghidra with CPython 3 (PyGhidra)", "ships in Ghidra 12+ ; run once to install the Python module"),
     "rizin":     ("native: CLI disasm engine (scriptable)", "toolkit group reverse-engineering (winget Rizin.Rizin) / apt install rizin"),
     "r2":        ("native: radare2 CLI", "github.com/radareorg/radare2 (sys/install.sh)"),
@@ -100,7 +100,7 @@ TOOLS = {
     # android
     "jadx":      ("android/java: DEX/JAR -> Java (CLI)", "toolkit group reverse-engineering (winget Skylot.jadx) / github.com/skylot/jadx"),
     "jadx-gui":  ("android/java: DEX/JAR -> Java (GUI)", "toolkit group reverse-engineering (winget Skylot.jadx)"),
-    "apktool":   ("android: decode resources + smali", "brew install apktool / apktool.org"),
+    "apktool":   ("android: decode resources + smali", "apktool.org (bare jar: java -jar apktool.jar; not in the toolkit as a launcher) / brew install apktool"),
     "baksmali":  ("android: DEX -> smali", "github.com/google/smali"),
     "bundletool": ("android: AAB -> installable APKs", "github.com/google/bundletool"),
     "adb":       ("android: device bridge (dynamic)", "Android platform-tools"),
@@ -109,7 +109,7 @@ TOOLS = {
     "plutil":    ("ios: inspect Info.plist", "preinstalled on macOS"),
     "codesign":  ("ios: entitlements / signature", "preinstalled on macOS"),
     # .NET
-    "ilspycmd":  (".net: decompile to C# (CLI)", "dotnet tool install -g ilspycmd"),
+    "ilspycmd":  (".net: decompile to C# (CLI)", "toolkit group reverse-engineering (mise use -g dotnet:ilspycmd; needs the .NET SDK)"),
     "dotnet":    (".net: SDK (ildasm/monodis helpers)", "dotnet.microsoft.com"),
     "monodis":   (".net: Mono IL disassembler", "apt install mono-devel"),
     # java
@@ -119,9 +119,9 @@ TOOLS = {
     # js / wasm
     "node":      ("js: run/inspect bundles, npx tools", "nodejs.org"),
     "npx":       ("js: run @electron/asar, prettier, etc.", "ships with Node.js"),
-    "wasm2wat":  ("wasm: bytecode -> text (wabt)", "apt install wabt / brew install wabt"),
-    "wasm-objdump": ("wasm: sections/imports/exports", "apt install wabt"),
-    "wasm-decompile": ("wasm: higher-level pseudocode", "apt install wabt"),
+    "wasm2wat":  ("wasm: bytecode -> text (wabt)", "toolkit group reverse-engineering (mise use -g github:WebAssembly/wabt) / apt install wabt"),
+    "wasm-objdump": ("wasm: sections/imports/exports", "toolkit group reverse-engineering (github:WebAssembly/wabt) / apt install wabt"),
+    "wasm-decompile": ("wasm: higher-level pseudocode", "toolkit group reverse-engineering (github:WebAssembly/wabt) / apt install wabt"),
     # dynamic instrumentation
     "frida":     ("dynamic: hook native/Android/iOS (CLI)", "toolkit group reverse-engineering (mise use -g pipx:frida-tools)"),
     "frida-trace": ("dynamic: auto-hook matching functions", "toolkit group reverse-engineering (mise use -g pipx:frida-tools)"),
@@ -137,7 +137,7 @@ TOOLS = {
     "grpcurl":   ("network: call/enumerate gRPC", "github.com/fullstorydev/grpcurl"),
     "curl":      ("network: replay requests", "preinstalled nearly everywhere"),
     # firmware
-    "binwalk":   ("firmware: carve/extract (v3 = Rust)", "apt install binwalk3 / cargo install binwalk"),
+    "binwalk":   ("firmware: carve/extract (v3 = Rust)", "no Windows build (toolkit lists it by hand): WSL cargo install binwalk / apt install binwalk3"),
     "unblob":    ("firmware: robust extractor", "pip install unblob (needs extractors)"),
     "unsquashfs": ("firmware: extract SquashFS", "apt install squashfs-tools"),
     "7z":        ("firmware/archives: many formats", "toolkit group reverse-engineering (winget 7zip.7zip) / apt install p7zip-full"),
@@ -145,7 +145,10 @@ TOOLS = {
     "qemu-user": ("emulation: run foreign-arch binaries", "apt install qemu-user-static",
                   tuple("qemu-%s%s" % (a, sfx) for a in ("aarch64", "arm", "mips", "mipsel")
                         for sfx in ("-static", ""))),
-    "qemu-system-arm": ("emulation: boot ARM firmware", "apt install qemu-system-arm"),
+    "qemu-system-arm": ("emulation: boot ARM firmware", "toolkit group reverse-engineering (winget SoftwareFreedomConservancy.QEMU; add its folder to PATH) / apt install qemu-system-arm"),
+    "pcsx2":     ("emulation: PlayStation 2 emulator + debugger", "toolkit group reverse-engineering (winget PCSX2Team.PCSX2)", ("pcsx2-qt",)),
+    "dosbox-x":  ("emulation: DOS / early Windows with debugger", "toolkit group reverse-engineering (winget joncampbell123.DOSBox-X)"),
+    "Cpp2IL":    ("unity: IL2CPP binary -> .NET assemblies", "download the Windows pre-release exe from github.com/SamboyCoding/Cpp2IL/releases (the mise package is too old), put it on PATH as cpp2il", ("cpp2il",)),
     # diffing
     "rz-diff":   ("diffing: binary diff (rizin)", "ships with rizin"),
     "radiff2":   ("diffing: binary diff (radare2)", "ships with radare2"),
@@ -160,14 +163,14 @@ TASKS = {
     "debug":     ["gdb", "lldb", "x64dbg", "windbg"],
     "android":   ["jadx", "jadx-gui", "apktool", "baksmali", "bundletool", "adb"],
     "ios":       ["class-dump", "plutil", "codesign", "otool", "lipo"],
-    "dotnet":    ["ilspycmd", "dotnet", "monodis"],
+    "dotnet":    ["ilspycmd", "dotnet", "monodis", "Cpp2IL"],
     "java":      ["jadx", "cfr", "procyon", "javap"],
     "js":        ["node", "npx"],
     "wasm":      ["wasm2wat", "wasm-objdump", "wasm-decompile"],
     "dynamic":   ["frida", "frida-trace", "objection", "strace", "ltrace", "dtruss"],
     "network":   ["mitmproxy", "mitmweb", "wireshark", "tshark", "grpcurl", "curl"],
     "firmware":  ["binwalk", "unblob", "unsquashfs", "7z"],
-    "emulation": ["qemu-user", "qemu-system-arm"],
+    "emulation": ["qemu-user", "qemu-system-arm", "pcsx2", "dosbox-x"],
     "diffing":   ["rz-diff", "radiff2", "bindiff"],
 }
 
@@ -175,7 +178,9 @@ TASKS = {
 GHIDRA_GLOBS = ("C:/ghidra*", "C:/Program Files/ghidra*", "C:/tools/ghidra*", "~/ghidra*",
                 "~/tools/ghidra*", "/opt/ghidra*", "/usr/share/ghidra*", "/Applications/ghidra*",
                 # brew install --cask ghidra (Apple silicon, then Intel)
-                "/opt/homebrew/Caskroom/ghidra/*/ghidra_*", "/usr/local/Caskroom/ghidra/*/ghidra_*")
+                "/opt/homebrew/Caskroom/ghidra/*/ghidra_*", "/usr/local/Caskroom/ghidra/*/ghidra_*",
+                # the toolkit's release-zip install (setup.ps1 -Only ghidra); LOCALAPPDATA is expanded in ghidra_dir()
+                "%LOCALAPPDATA%/Programs/ghidra/ghidra_*")
 
 
 def _support_file(d, name):
@@ -194,19 +199,21 @@ def _version_key(path):
 
 
 def ghidra_dir(explicit=None, patterns=GHIDRA_GLOBS):
-    """Ghidra isn't put on PATH by its installer: use --ghidra-dir, then the folder of a
-    ghidraRun on PATH (symlinks resolved, e.g. Homebrew's), then common install folders,
-    newest version first. A folder only counts if support/analyzeHeadless[.bat] exists.
-
-    Deliberately reads no environment variables; pass --ghidra-dir for a custom location.
+    """Ghidra isn't put on PATH by its installer: use --ghidra-dir, then GHIDRA_INSTALL_DIR
+    (set by the toolkit's setup.ps1), then the folder of a ghidraRun on PATH (symlinks
+    resolved, e.g. Homebrew's), then common install folders, newest version first. A
+    folder only counts if support/analyzeHeadless[.bat] exists.
     """
     candidates = [explicit] if explicit else []
+    from_environment = os.environ.get("GHIDRA_INSTALL_DIR")
+    if from_environment:
+        candidates.append(from_environment)
     on_path = shutil.which("ghidraRun")
     if on_path:
         candidates.append(os.path.dirname(os.path.realpath(on_path)))
     found = []
     for pattern in patterns:
-        found += glob.glob(os.path.expanduser(pattern))
+        found += glob.glob(os.path.expandvars(os.path.expanduser(pattern)))
     candidates += sorted(found, key=lambda p: (_version_key(p), p), reverse=True)
     for d in candidates:
         if d and _support_file(d, "analyzeHeadless"):
@@ -216,6 +223,25 @@ def ghidra_dir(explicit=None, patterns=GHIDRA_GLOBS):
 
 GHIDRA_FOUND = None   # set from main() so present() can use the --ghidra-dir result
 JDK_OK = True         # set from main(); False when java -version gives no version
+
+
+# Windows installers that add no PATH entry (winget installs PCSX2, DOSBox-X and QEMU into these folders).
+# %VAR% parts are expanded; the DOSBox-X folders are the Inno Setup defaults for an all-users and a current-user install.
+WINDOWS_INSTALL_GLOBS = {
+    "pcsx2": ("%ProgramFiles%/PCSX2/pcsx2-qt.exe", "%ProgramFiles%/PCSX2*/pcsx2-qt.exe"),
+    "dosbox-x": ("%ProgramFiles%/DOSBox-X/dosbox-x.exe", "%LOCALAPPDATA%/Programs/DOSBox-X/dosbox-x.exe"),
+    "qemu-system-arm": ("%ProgramFiles%/qemu/qemu-system-*.exe",),
+}
+
+
+def in_known_install_folder(name):
+    """True when a Windows installer's own folder holds the tool although PATH does not name it."""
+    if os.name != "nt":
+        return False
+    for pattern in WINDOWS_INSTALL_GLOBS.get(name, ()):
+        if glob.glob(os.path.expandvars(pattern)):
+            return True
+    return False
 
 
 def present(name: str) -> bool:
@@ -237,7 +263,7 @@ def present(name: str) -> bool:
             for alt in (n + ".exe", n + ".bat", n + ".cmd"):
                 if shutil.which(alt):
                     return True
-    return False
+    return in_known_install_folder(name)
 
 
 def use_utf8_output() -> None:

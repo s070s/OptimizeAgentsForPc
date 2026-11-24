@@ -304,6 +304,76 @@ test('toolkit: inventory pins the current winget package versions and lists the 
   assert.deepEqual(byId('msvc-build-tools').groups, ['cpp', 'rust']);
 });
 
+const REVERSE_ENGINEERING_NEW_IDS = ['ghidra', 'ilspycmd', 'wabt', 'qemu', 'pcsx2', 'dosbox-x'];
+
+test('toolkit: a dry run of the reverse-engineering group lists every new tool and installs nothing', { skip: noPwsh }, () => {
+  for (const client of CLIENTS) {
+    const layout = newHome(scratchRoot, `setup-re-${client}`);
+    fs.mkdirSync(configDirOf(layout, client), { recursive: true });
+    const setup = path.join(renders[client], 'scripts', 'setup.ps1');
+    const result = runPwsh(['-File', setup, '-DryRun', '-Only', 'reverse-engineering'], scratchEnv(layout));
+    assert.equal(result.status, 0, result.output);
+    const listed = listedTools(result.output);
+    for (const id of [...REVERSE_ENGINEERING_NEW_IDS, 'openjdk21', 'dotnet-sdk']) assert.ok(listed.includes(id), `${id} in ${result.output}`);
+    assert.ok(!listed.includes('binwalk') && !listed.includes('apktool'), 'reference items are not installed');
+    assert.match(result.output, /^by hand: binwalk - /m);
+    assert.match(result.output, /^by hand: apktool - /m);
+    assert.match(result.output, /^by hand: cpp2il - /m);
+    for (const winget of ['SoftwareFreedomConservancy.QEMU', 'PCSX2Team.PCSX2', 'joncampbell123.DOSBox-X']) {
+      assert.match(result.output, new RegExp(`DRY RUN: winget install -e --no-upgrade [^\\r\\n]* ${winget.replace(/\./g, '\\.')}`), result.output);
+    }
+    for (const mise of ['dotnet:ilspycmd', 'github:WebAssembly/wabt']) {
+      assert.match(result.output, new RegExp(`DRY RUN: mise use -g ${mise.replace(/\./g, '\\.')}`), result.output);
+    }
+    assert.match(result.output, /DRY RUN: download https:\/\/github\.com\/NationalSecurityAgency\/ghidra\/releases\/download\/[^\r\n]+\.zip, check SHA-256 [0-9a-f]{64}, unpack to [^\r\n]*Programs\\ghidra\\ghidra_[\d.]+_PUBLIC/i);
+    assert.match(result.output, /DRY RUN: set user environment variable GHIDRA_INSTALL_DIR=[^\r\n]*Programs\\ghidra\\ghidra_/);
+    assert.ok(!fs.existsSync(path.join(layout.localAppData, 'Programs', 'ghidra')), 'a dry run unpacks nothing');
+  }
+});
+
+test('toolkit: the ghidra release-zip item pins a zip URL, its SHA-256 and the folder the zip unpacks to', () => {
+  const ghidra = readJson(path.join(renders.claude, 'inventory.json')).tools.find(tool => tool.id === 'ghidra');
+  assert.equal(ghidra.kind, 'release-zip');
+  assert.match(ghidra.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(ghidra.url.split('/').pop().replace(/_PUBLIC_\d+\.zip$/, ''), `ghidra_${ghidra.version}`);
+  assert.equal(ghidra.folder, `ghidra_${ghidra.version}_PUBLIC`);
+  assert.equal(ghidra.environmentVariable, 'GHIDRA_INSTALL_DIR');
+  assert.equal(ghidra.needs, 'openjdk21');
+  assert.deepEqual(ghidra.groups, ['reverse-engineering']);
+});
+
+test('toolkit: Install-ReleaseZip unpacks a verified zip once, refuses a wrong SHA-256 and sets the variable', { skip: noPwsh }, () => {
+  const variable = `OAP_TEST_RELEASE_ZIP_${process.pid}`;
+  const { status, output, layout } = runSetupHarness('claude', 'release-zip', [
+    `$variable = '${variable}'`,
+    "$work = Join-Path $env:TEMP 'release-zip-source'; New-Item -ItemType Directory -Force (Join-Path $work 'tool_1.0') | Out-Null",
+    "Set-Content -LiteralPath (Join-Path $work 'tool_1.0\\marker.txt') -Value 'x'",
+    "$zip = Join-Path $work 'tool.zip'; Compress-Archive -Path (Join-Path $work 'tool_1.0') -DestinationPath $zip",
+    '$script:Downloads = 0',
+    'function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing) $script:Downloads++; Copy-Item -LiteralPath $zip -Destination $OutFile }',
+    "$tool = @{ id = 'fake'; version = '1.0'; url = 'https://example.invalid/tool.zip'; folder = 'tool_1.0'; environmentVariable = $variable; sha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash }",
+    'try {',
+    "  $bad = $tool.Clone(); $bad['sha256'] = ('0' * 64); $bad['id'] = 'badhash'; Install-ReleaseZip $bad -VariableScope Process",
+    '  "after-bad failures=$($Failures.Count) dirs=$(Test-Path (Join-Path $env:LOCALAPPDATA \'Programs\\badhash\\tool_1.0\'))"',
+    '  $Failures',
+    '  "variable-after-bad=$([Environment]::GetEnvironmentVariable($variable, \'Process\'))"',
+    '  Install-ReleaseZip $tool -VariableScope Process; Install-ReleaseZip $tool -VariableScope Process',
+    '  "downloads=$($script:Downloads)"',
+    '  "marker=$(Test-Path (Join-Path $env:LOCALAPPDATA \'Programs\\fake\\tool_1.0\\marker.txt\'))"',
+    '  "variable=$([Environment]::GetEnvironmentVariable($variable, \'Process\'))"',
+    "  'staging=' + (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\\fake\\.staging'))",
+    '} finally { [Environment]::SetEnvironmentVariable($variable, $null, \'Process\') }',
+  ]);
+  assert.equal(status, 0, output);
+  assert.match(output, /SHA-256 mismatch/);
+  assert.match(output, /after-bad failures=1 dirs=False/);
+  assert.match(output, /^downloads=2$/m, 'one failed and one real download; the second install of the same version downloads nothing');
+  assert.match(output, /^marker=True$/m);
+  assert.match(output, new RegExp(`^variable=${layout.localAppData.replace(/\\/g, '\\\\')}\\\\Programs\\\\fake\\\\tool_1\\.0$`, 'm'));
+  assert.match(output, /^staging=False$/m);
+  assert.match(output, /^variable-after-bad=\s*$/m, 'a failed install sets no variable');
+});
+
 test('toolkit: heavy slots follow the threads, capped by one slot per 4 GB of RAM and at least 1', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'heavy-slots');
   const common = path.join(REPO_DIR, 'installer', 'common.ps1');

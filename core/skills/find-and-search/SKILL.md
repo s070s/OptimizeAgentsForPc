@@ -1,6 +1,6 @@
 ---
 name: find-and-search
-description: "Orient in a repo, find files (fd, eza), search and navigate code (rg, ast-grep); human-only fzf, bat, delta. Use at the start of a code task and before any file or content search in a shell."
+description: "Orient in a repo, find files (fd, eza), search code (rg, ast-grep); human-only fzf, bat, delta. Use at the start of a code task and before any file or content search in a shell."
 ---
 
 The {{agents:find-and-search-1}} already printed git status, git log and the task list: skip that shell call. Every search stays inside the project folder (the {{agents:pre-bash-hook}} blocks drive roots and home).

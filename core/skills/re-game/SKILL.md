@@ -16,16 +16,18 @@ Scope, guardrails and evidence rules: skill `re-start`. Work only on copies of g
 | Unity assets | AssetRipper | scenes, meshes, textures, audio |
 | Godot | GDRE Tools | project files, scripts |
 | Unreal | `re-native` on the executable; assets with the engine version's own tools | |
-| other or custom | `re-native` on the executable; formats below | |
+| GameMaker | UndertaleModTool on `data.win` | scripts, objects, sprites |
+| Ren'Py | unrpa, unrpyc | scripts and archives |
+| RPG Maker MV/MZ | read `js/` and `data/*.json` directly | plain JavaScript and data |
+| Love2D | `7z x` on the .love zip or the exe | Lua sources |
+| Cocos2d-x, Defold, Flutter | `re-native` on the engine library or snapshot (blutter for Flutter `libapp.so`) | native code, scripts |
+| other or custom | `re-native` on the executable; data files: `re-start/references/file-formats.md` | |
 
-## File formats
-1. Collect samples (several files of the same type, a small and a large one).
-2. Read headers with a hex viewer (ImHex) and `triage.py`; write the layout as a table (offset, size, type, meaning, evidence) in `FINDINGS.md`.
-3. Confirm each field by changing it in a copy and observing the effect, or by finding the code that reads it (`re-native`).
-4. Write a small parser script in `<temp>` and check it round-trips every sample byte for byte before the layout becomes a requirement.
+## Data file formats
+Any data file, game or not: method in `re-start/references/file-formats.md` (layout table, round-trip parser, unknown-format route).
 
 ## Console disc and ROM images
-Only images the owner dumped from their own media; never download images or BIOS files. Identify the platform and executable with `triage.py`, read the executable with `re-native` (Ghidra with the platform's processor module), and use an emulator with a debugger as ground truth for behaviour.
+Only images the owner dumped from their own media; never download images or BIOS files. Identify the platform and executable with `triage.py`; per platform CPU, Ghidra module, emulator debugger and where the executable sits: `references/consoles.md`. Read the executable with `re-native`, and use the emulator's debugger as ground truth for behaviour.
 
 ## Ground truth
 Measure behaviour in the running game or an emulator (frame timing, values, outputs) and record it as `measured`; a reimplementation's acceptance criteria compare against these numbers (skill `re-spec`).

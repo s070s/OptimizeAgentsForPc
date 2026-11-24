@@ -8,7 +8,9 @@ The reverse-engineering skills (`core/skills/re-*`) were written for this repo. 
 | [tanepiper/game-frame](https://github.com/tanepiper/game-frame) | CC0-1.0 (skills, docs), Apache-2.0 (code) | Read only: evidence labels, clean-room contract, emulator as ground truth. No code copied. |
 | [Jakeschincariol/console-skill](https://github.com/Jakeschincariol/console-skill) | MIT, Copyright (c) 2026 Jake Schincariol | Read only: state file with dead ends and a three-strike rule, game-data guard. No code copied. |
 | [Dryxio/reagent](https://github.com/Dryxio/reagent) | MIT, Copyright (c) 2026 Dryxio | Read only: reverser and checker roles. No code copied. |
-| [morluto/rea](https://github.com/morluto/rea) | MIT, Copyright (c) 2026 morluto | Read only: routing by target type, evidence and limitations. No code copied. |
+| [morluto/rea](https://github.com/morluto/rea) | MIT, Copyright (c) 2026 morluto | Read only: routing by target type, evidence and limitations. No code copied. Also an optional MCP server, `rea-agents@6.10.1` (commit 8bb01b514ac766c0c3ecc8f362bd38186eaec9c2), not bundled: the optional `rea` entry in the client configs is disabled by default and your client starts it with `npx` on request. |
+| [NationalSecurityAgency/ghidra](https://github.com/NationalSecurityAgency/ghidra) | Apache-2.0 | Not bundled: the optional toolkit item `ghidra` downloads release 12.1.4 (SHA-256 checked) on request; the skills call its headless analyzer. |
+| [LaurieWired/GhidraMCP](https://github.com/LaurieWired/GhidraMCP) | Apache-2.0 | Not bundled: the optional, disabled-by-default MCP entry `ghidra-mcp` runs it from the git URL pinned to commit 1e980252087b2479a21b9ca6d82d5829538651a7 (tag 2.0) through `uvx`, started by your client. Its Ghidra extension (`GhidraMCP-release-2-0.zip`) is installed by you. |
 | [LING71671/open-reverselab](https://github.com/LING71671/open-reverselab) | Apache-2.0 | Read only: note and report templates. No code copied. |
 
 ## Apache License 2.0 (applies to the copied files above)

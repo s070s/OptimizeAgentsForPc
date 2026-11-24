@@ -287,3 +287,22 @@ test('install puts the desktop app and the CLI of each client; -SkipCli leaves o
   assert.doesNotMatch(desktopOnly.output, /Claude Code CLI|Anthropic\.ClaudeCode/);
   for (const header of ['--- OpenAI Codex CLI', '--- GitHub Copilot CLI']) assert.ok(!desktopOnly.output.includes(header), header);
 });
+
+test('toolkit: a release-zip tool (Ghidra) is found by its folder; the folder goes to the trash and the real user variable is left alone in a test', { skip: noPwsh }, () => {
+  const layout = newLayout('toolkit-release-zip');
+  // the repo's inventory is a template (client slots), so the folder is read from its ghidra line
+  const inventoryText = readText(path.join(REPO_DIR, 'core', 'skills', 'fresh-pc-setup', 'inventory.json'));
+  const ghidraFolder = inventoryText.match(/"id": "ghidra"[^\r\n]*?"folder": "([^"]+)"/)[1];
+  const folder = path.join(layout.localAppData, 'Programs', 'ghidra', ghidraFolder);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, 'ghidraRun.bat'), 'x');
+  const dry = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'ghidra', '-DryRun']);
+  assert.equal(dry.status, 0, dry.output);
+  assert.match(dry.output, /toolkit: ghidra \(release-zip\)/);
+  assert.ok(fs.existsSync(folder), 'a dry run removes nothing');
+  const real = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'ghidra']);
+  assert.equal(real.status, 0, real.output);
+  assert.ok(!fs.existsSync(folder), real.output);
+  assert.equal(trashCount(layout), 1);
+  assert.match(real.output, /test: the user variable GHIDRA_INSTALL_DIR is left alone/);
+});

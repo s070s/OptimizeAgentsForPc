@@ -26,10 +26,14 @@ Secret values never go into notes, findings or requirements: mask them; never pa
 ## 4. Routing
 | Target | Skill | First step |
 |---|---|---|
-| unknown file, folder, installer, archive | `re-triage` | `triage.py <path>` |
-| Windows/Linux/macOS native executable or library | `re-native` | headless Ghidra export |
+| unknown file, folder, installer, archive, firmware image | `re-triage` | `triage.py <path>`; archives and firmware extract first, then triage the result |
+| Windows/Linux/macOS native executable or library, DOS or 16-bit Windows executable (MZ, NE, LE/LX), PS-X EXE | `re-native` | headless Ghidra export; 16-bit and extender files need the loader named by `triage.py` |
 | .NET, Java, Android APK, iOS app, JS/Electron, WASM, web API, network protocol | `re-managed` | the matching decompiler or capture |
-| game (Unity, Godot, Unreal, other engines), game data files, console disc or ROM image | `re-game` | engine detection with `app_inspect.py` |
+| Flutter app | `re-managed` for the shell, `re-native` on `libapp.so` | `app_inspect.py`, then blutter |
+| game (Unity, Godot, Unreal, GameMaker, Ren'Py, RPG Maker, Love2D, Cocos, Defold, other engines) | `re-game` | engine detection with `app_inspect.py` |
+| console ROM (NES, SNES, Game Boy, GBA, N64, DS, Mega Drive) | `re-game` (`references/consoles.md`), then `re-native` | `triage.py` header, Ghidra processor from the table |
+| disc image (ISO, BIN/CUE, PlayStation disc) | `re-triage` to list and extract, then `re-game` | `7z x` into a fresh folder, triage the boot file |
+| data file with a known or unknown format (saves, assets, archives, captures) | this skill, `references/file-formats.md` | samples, header table, then the unknown-format route (entropy, magic search, ImHex patterns, compare variants) |
 | behaviour that static reading cannot settle | `re-dynamic` | sandbox first |
 | findings ready | `re-spec` | requirements, then tasks |
 

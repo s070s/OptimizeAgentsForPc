@@ -47,6 +47,17 @@
         "url": "https://learn.microsoft.com/api/mcp",
         "disabled": true
       },
+      "ghidra-mcp": {
+        "type": "local",
+        "command": ["uvx", "--from", "git+https://github.com/LaurieWired/GhidraMCP@1e980252087b2479a21b9ca6d82d5829538651a7", "ghidra-mcp", "--ghidra-server", "http://127.0.0.1:8080/"],
+        "disabled": true
+      },
+      "rea": {
+        "type": "local",
+        "command": ["npx", "-y", "rea-agents@6.10.1", "mcp"],
+        "environment": { "NO_UPDATE_NOTIFIER": "1" },
+        "disabled": true
+      },
       "github": {
         "type": "remote",
         "url": "https://api.githubcopilot.com/mcp/",
