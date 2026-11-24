@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const childProcess = require('child_process');
+const { MessageChannel, Worker, receiveMessageOnPort } = require('worker_threads');
 const client = require('./client');
 const paths = require('./paths');
 
@@ -103,39 +104,145 @@ function quoteForCmd(argument) {
   return `"${withDoubledTrailingBackslashes.replace(/"/g, '""').replace(/%/g, '"^%"')}"`;
 }
 
-// A .cmd/.bat tool needs a shell, and the timeout of a shell: true call ends only its cmd.exe: the program it started
-// runs on, and `taskkill /T` cannot follow a parent that is gone (Windows keeps no usable parent link, and a search for
-// orphans is too slow on a loaded PC). So a small node supervisor runs the shell and, at its limit, ends the tree
-// with `taskkill /T /F` while cmd.exe still lives. It tells run() through fd 3 why it ended ('timeout', or 'error' when
-// the shell did not start or was ended by a signal).
-// The limit is an absolute time (ms since the epoch), so the supervisor's own node start-up, which can be slow on a loaded
-// PC, does not push it past run()'s timeout. Accepted: a grandchild that cmd.exe starts after taskkill took its snapshot
-// of the tree survives.
-// Every .cmd call pays this one extra node start-up (85 ms -> 304 ms per call measured here, e.g. for the formatter
-// run of post-edit-write); that is accepted, as a tree left running after a timeout costs more.
-// node -e puts the first argument at argv[1]: the deadline, then the command line.
-const SUPERVISOR_SOURCE = [
-  "const { spawn, spawnSync } = require('child_process');",
-  "const reportAndExit = (reason, text) => { if (text) process.stderr.write(text + '\\n'); require('fs').writeSync(3, reason); process.exit(1); };",
-  "const child = spawn(process.argv[2], { shell: true, stdio: 'inherit', windowsHide: true });",
-  "child.on('error', error => reportAndExit('error', String(error.message)));",
-  "child.on('exit', code => (code === null ? reportAndExit('error') : process.exit(code)));",
-  'setTimeout(() => {',
-  "  spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });",
-  "  reportAndExit('timeout');",
-  '}, Math.max(0, Number(process.argv[1]) - Date.now()));',
-].join('\n');
-// time for taskkill and the supervisor's exit before run()'s own timeout would end the supervisor
-const SUPERVISOR_EXIT_MS = 500;
-const SUPERVISOR_FAILURE_MARKS = ['timeout', 'error'];
-// Run()'s own timeout is only a backstop for a supervisor that hangs, and lies this long after its deadline: ending the
-// supervisor from outside also ends the cmd.exe it started (measured: its PID is gone by then), after which the tree can
-// no longer be followed. So a supervisor that reaches its timer late under load (up to this much past the timeout) still
-// gets to run taskkill. It comes out of the hook's BUDGET_MARGIN_MS.
-const SUPERVISOR_BACKSTOP_MS = 1000;
+// A .cmd/.bat tool needs a shell, and ending a shell at a timeout ends only its cmd.exe: the program it started runs on,
+// and `taskkill /T` cannot follow a parent that is gone (Windows keeps no usable parent link, and a search for orphans
+// is too slow on a loaded PC). So the tree must be ended with `taskkill /T /F` while cmd.exe still lives, by whoever
+// owns the timeout. A helper process cannot own it: node puts every child it spawns in a job object that ends them when
+// that node process ends, while the programs cmd.exe starts are not in it. A helper that reaches its timer late on a
+// loaded PC is ended by run()'s own timeout first, which ends its cmd.exe too and leaves the tool's child running
+// (measured 2026-11-24 with a node supervisor: 4 of 28 loaded test runs).
+// So a worker thread of the hook spawns the shell and hands its PID over through shared memory at once, and the hook's
+// main thread, the only clock, waits for the result and ends the tree at the timeout. The worker costs less than the
+// node start-up the supervisor did (the PID arrives about 110 ms after the call on a fully loaded PC here).
+// Accepted: a grandchild that cmd.exe starts after taskkill took its snapshot of the tree survives, and so does the tree
+// of a shell whose spawn call has not returned TREE_END_MS after the timeout.
+// The runner's state (set by the worker; CANCELLED by run() when its timeout comes before the worker spawned anything)
+// and the shell's PID, in the shared memory cells RUNNER_CELLS.
+const RUNNER_STATES = { WAITING: 0, SPAWNING: 1, RUNNING: 2, OVERFLOW: 3, DONE: 4, CANCELLED: 5 };
+const RUNNER_CELLS = { STATE: 0, PID: 1 };
+// After the timeout or too much output: time to get the shell's PID, start taskkill and collect what the tool wrote.
+// It comes out of the hook's BUDGET_MARGIN_MS.
+const TREE_END_MS = 1000;
 
-// Runs a program without a shell; .cmd/.bat files need one, so they get quoted arguments and a supervisor on Windows
-// (see SUPERVISOR_SOURCE), a plain shell: true elsewhere.
+// The worker thread's code, run from its source text (so it uses only what it requires itself): spawns the shell unless
+// run() gave up first, publishes its PID, collects its output up to the limit and posts a spawnSync-shaped result.
+function shellRunner() {
+  const { workerData } = require('worker_threads');
+  const { spawn } = require('child_process');
+  const { shared, port, commandLine, shellOptions, maxBytes, STATES, CELLS } = workerData;
+  const cells = new Int32Array(shared);
+  const setState = state => {
+    Atomics.store(cells, CELLS.STATE, state);
+    Atomics.notify(cells, CELLS.STATE);
+  };
+  const finish = result => {
+    port.postMessage(result);
+    port.close();
+    setState(STATES.DONE);
+  };
+  if (Atomics.compareExchange(cells, CELLS.STATE, STATES.WAITING, STATES.SPAWNING) !== STATES.WAITING) {
+    port.close();
+    return; // run()'s timeout came first
+  }
+  let child;
+  try {
+    child = spawn(commandLine, { ...shellOptions, shell: true, stdio: 'pipe' });
+  } catch (error) {
+    finish({ status: null, stdout: '', stderr: '', error: { code: error.code || 'ERR_SPAWN' } });
+    return;
+  }
+  Atomics.store(cells, CELLS.PID, child.pid || 0);
+  setState(STATES.RUNNING);
+  const chunks = { stdout: [], stderr: [] };
+  const sizes = { stdout: 0, stderr: 0 };
+  let errorCode = null;
+  for (const name of ['stdout', 'stderr']) {
+    child[name].on('data', chunk => {
+      if (errorCode === 'ENOBUFS') return;
+      chunks[name].push(chunk);
+      sizes[name] += chunk.length;
+      if (sizes[name] <= maxBytes) return;
+      errorCode = 'ENOBUFS'; // run() ends the tree, as spawnSync's maxBuffer would
+      setState(STATES.OVERFLOW);
+    });
+  }
+  child.stdin.on('error', () => {}); // a tool that exits at once closes its end first
+  child.stdin.end();
+  child.on('error', error => {
+    errorCode = errorCode || error.code;
+  });
+  child.on('close', status => finish({
+    status: errorCode ? null : status,
+    stdout: Buffer.concat(chunks.stdout).toString('utf8'),
+    stderr: Buffer.concat(chunks.stderr).toString('utf8'),
+    error: errorCode ? { code: errorCode } : null,
+  }));
+}
+
+// Blocks until the runner's state passes isWanted or the deadline passes; returns the state it saw last.
+function waitForRunner(cells, isWanted, deadlineMs) {
+  for (;;) {
+    const state = Atomics.load(cells, RUNNER_CELLS.STATE);
+    const leftMs = deadlineMs - Date.now();
+    if (isWanted(state) || leftMs <= 0) return state;
+    Atomics.wait(cells, RUNNER_CELLS.STATE, state, leftMs);
+  }
+}
+
+// taskkill runs detached, outside the hook's job object, so it finishes even when the hook exits before it does.
+function endProcessTree(pid) {
+  const killer = childProcess.spawn('taskkill', ['/T', '/F', '/PID', String(pid)], { detached: true, stdio: 'ignore', windowsHide: true });
+  killer.on('error', () => {}); // no taskkill: nothing more can be done
+  killer.unref();
+}
+
+function takeRunnerResult(port) {
+  const received = receiveMessageOnPort(port);
+  return received ? received.message : { status: null, stdout: '', stderr: '', error: { code: 'ERR_RUNNER' } };
+}
+
+// The timeout or the output limit was reached after the worker began to spawn: ends the shell's tree and returns what
+// it wrote, with errorCode as the error.
+function endShellTree(cells, port, errorCode) {
+  const endByMs = Date.now() + TREE_END_MS;
+  const started = waitForRunner(cells, state => state !== RUNNER_STATES.SPAWNING, endByMs);
+  if (started === RUNNER_STATES.DONE) return takeRunnerResult(port); // it ended on its own meanwhile
+  const pid = Atomics.load(cells, RUNNER_CELLS.PID);
+  if (started !== RUNNER_STATES.SPAWNING && pid > 0) endProcessTree(pid);
+  const ended = waitForRunner(cells, state => state === RUNNER_STATES.DONE, endByMs);
+  const partial = ended === RUNNER_STATES.DONE ? takeRunnerResult(port) : { stdout: '', stderr: '' };
+  return { status: null, stdout: partial.stdout, stderr: partial.stderr, error: { code: errorCode } };
+}
+
+// Runs a shell command line in a worker thread (see RUNNER_STATES) within spawnOptions.timeout; returns a
+// spawnSync-shaped result.
+function runShellInWorker(commandLine, spawnOptions) {
+  const deadlineMs = Date.now() + spawnOptions.timeout;
+  const shared = new SharedArrayBuffer(Object.keys(RUNNER_CELLS).length * Int32Array.BYTES_PER_ELEMENT);
+  const cells = new Int32Array(shared);
+  const { port1, port2 } = new MessageChannel();
+  const shellOptions = { cwd: spawnOptions.cwd, env: { ...spawnOptions.env }, windowsHide: true };
+  const worker = new Worker(`(${shellRunner})()`, {
+    eval: true,
+    workerData: { shared, port: port2, commandLine, shellOptions, maxBytes: spawnOptions.maxBuffer, STATES: RUNNER_STATES, CELLS: RUNNER_CELLS },
+    transferList: [port2],
+  });
+  worker.on('error', () => {}); // a crashed worker never reports DONE, so the timeout path handles it
+  worker.unref();
+  try {
+    const state = waitForRunner(cells, current => current === RUNNER_STATES.DONE || current === RUNNER_STATES.OVERFLOW, deadlineMs);
+    if (state === RUNNER_STATES.DONE) return takeRunnerResult(port1);
+    const wasWaiting = Atomics.compareExchange(cells, RUNNER_CELLS.STATE, RUNNER_STATES.WAITING, RUNNER_STATES.CANCELLED);
+    if (wasWaiting === RUNNER_STATES.WAITING) return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } };
+    return endShellTree(cells, port1, state === RUNNER_STATES.OVERFLOW ? 'ENOBUFS' : 'ETIMEDOUT');
+  } finally {
+    worker.terminate();
+    port1.close();
+  }
+}
+
+// Runs a program without a shell; .cmd/.bat files need one, so they get quoted arguments and, on Windows, a worker
+// thread that runs the shell while run() owns the timeout (see runShellInWorker); a plain shell: true elsewhere.
 // The timeout never reaches past the hook's own (see HOOK_TIME_BUDGETS_MS); without time left nothing runs.
 function run(command, args, options = {}) {
   // spawnSync takes whole milliseconds only
@@ -153,17 +260,7 @@ function run(command, args, options = {}) {
   if (!isBatchFile) return toRunResult(childProcess.spawnSync(command, args, spawnOptions));
   const commandLine = [command, ...args].map(quoteForCmd).join(' ');
   if (process.platform !== 'win32') return toRunResult(childProcess.spawnSync(commandLine, { ...spawnOptions, shell: true }));
-  const limitMs = timeout - SUPERVISOR_EXIT_MS;
-  if (limitMs < MIN_RUN_MS) return { status: -1, stdout: '', stderr: 'no time left in the hook\'s timeout' };
-  const result = childProcess.spawnSync(process.execPath, ['-e', SUPERVISOR_SOURCE, String(Date.now() + limitMs), commandLine], {
-    ...spawnOptions,
-    timeout: timeout + SUPERVISOR_BACKSTOP_MS,
-    stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-  });
-  const markOutput = result.output && result.output[3];
-  if (result.error && result.error.code === 'ETIMEDOUT') return { ...toRunResult(result), status: -1 };
-  if (markOutput && SUPERVISOR_FAILURE_MARKS.includes(String(markOutput))) return { ...toRunResult(result), status: -1 };
-  return toRunResult(result);
+  return toRunResult(runShellInWorker(commandLine, spawnOptions));
 }
 
 // errorCode: spawnSync's error code (ETIMEDOUT, ENOENT, ...) when the program did not run to its end, else undefined.

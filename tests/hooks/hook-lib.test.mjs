@@ -49,14 +49,15 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.notEqual(outcome.status, 0);
   });
 
-  // Runs `body` (lines of code that see `lib` and `paths`) in a node child with the scratch TEMP; { status, stdout, stderr }.
-  function runLibScript(body) {
+  // Runs `body` (lines of code that see `lib` and `paths`) in a node child with the scratch TEMP and the environment
+  // `changes` (see hookEnvironment); { status, stdout, stderr }.
+  function runLibScript(body, changes = {}) {
     const script = [
       `const lib = require(${JSON.stringify(LIB)});`,
       `const paths = require(${JSON.stringify(path.join(path.dirname(LIB), 'paths.js'))});`,
       body,
     ].join('\n');
-    return spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+    return spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP, changes) });
   }
 
   test('main() fails open on an error, and refuses (exit 2) with failClosed', () => {
@@ -122,17 +123,64 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  // Windows ends only cmd.exe at a timeout, so run() ends the tree with taskkill /T while cmd.exe still lives. A process
-  // that started before run() is not part of the tree and must stay. With slowStartMs, a NODE_OPTIONS preload keeps the
-  // supervisor (the only node whose first argument is a number) busy that long before it starts its timer; the .cmd clears
-  // NODE_OPTIONS so its own node child starts at once. With pastDeadlineMs, the preload also makes the supervisor's first
-  // child.on call (made right after it spawned the shell) busy-wait until that long after the supervisor's deadline (an
-  // absolute time, so the result does not depend on how slow start-up was), so it reaches its timer and taskkill only after
-  // run()'s own timeout, but within the backstop.
-  // run()'s timeout for the tool: long enough for two node start-ups (supervisor, then the tool's child) and the 800 ms
-  // slow start on a loaded PC before taskkill runs at the supervisor's deadline (this timeout less 500 ms)
+  // Windows ends only cmd.exe at a timeout, so run() ends the tree with taskkill /T while cmd.exe still lives; it runs the
+  // shell from a worker thread, which hands over the shell's PID. A process that started before run() is not part of the
+  // tree and must stay. A NODE_OPTIONS preload in the script process acts only in that worker thread (the .cmd clears
+  // NODE_OPTIONS so the tool's own node child starts at once), with the delays in `delays`:
+  // - slowStartMs: the worker starts that much later;
+  // - startAfterDeadlineMs: the worker starts only that long after run()'s timeout;
+  // - pidAfterDeadlineMs: the worker's spawn call returns (and the PID reaches run()) only that long after run()'s timeout.
+  // The last two are absolute times: the script sets RUN_DEADLINE_AT (the deadline run() computes a moment later, which the
+  // worker's copy of process.env carries), so the result does not depend on how slow start-up was.
+  // SPAWN_MARKER is written when the worker spawns the shell.
+  function writeTreeFixture(folder) {
+    const pidFile = path.join(folder, 'grandchild.pid');
+    const sleeper = path.join(folder, 'sleeper.js');
+    fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); if (process.env.TREE_PROBE) process.exit(0); setTimeout(() => {}, 60000);\n`);
+    const delay = path.join(folder, 'delay.js');
+    fs.writeFileSync(delay, [
+      "if (!require('worker_threads').isMainThread) {",
+      '  const wait = milliseconds => { const end = Date.now() + milliseconds; while (Date.now() < end); };',
+      '  const afterDeadline = milliseconds => Number(process.env.RUN_DEADLINE_AT) + milliseconds - Date.now();',
+      '  wait(Number(process.env.SLOW_START_MS));',
+      '  if (Number(process.env.START_AFTER_DEADLINE_MS) > 0) wait(afterDeadline(Number(process.env.START_AFTER_DEADLINE_MS)));',
+      "  const childProcess = require('child_process');",
+      '  const realSpawn = childProcess.spawn;',
+      '  childProcess.spawn = function (...spawnArguments) {',
+      "    require('fs').writeFileSync(process.env.SPAWN_MARKER, '');",
+      '    const child = realSpawn.apply(this, spawnArguments);',
+      '    if (Number(process.env.PID_AFTER_DEADLINE_MS) > 0) wait(afterDeadline(Number(process.env.PID_AFTER_DEADLINE_MS)));',
+      '    return child;',
+      '  };',
+      '}',
+    ].join('\n'));
+    const tool = path.join(folder, 'sleep.cmd');
+    fs.writeFileSync(tool, `@set NODE_OPTIONS=\r\n@"${process.execPath}" "${sleeper}"\r\n`);
+    return { pidFile, tool, spawnMarker: path.join(folder, 'spawned'), preload: `--require "${delay.split(path.sep).join('/')}"` };
+  }
+
+  // Runs lib.run(tool) with the timeout in a script process whose worker thread gets `delays` (see writeTreeFixture);
+  // shellEnv: the tool's environment changes. The run() result.
+  function runFixtureTool(fixture, timeoutMs, delays = {}, shellEnv = {}) {
+    const env = { ...process.env, ...shellEnv };
+    const result = runLibScript([
+      `process.env.RUN_DEADLINE_AT = String(Date.now() + ${timeoutMs});`,
+      `console.log(JSON.stringify(lib.run(${JSON.stringify(fixture.tool)}, [], { timeout: ${timeoutMs}, env: ${JSON.stringify(env)} })));`,
+    ].join('\n'), {
+      NODE_OPTIONS: fixture.preload,
+      SPAWN_MARKER: fixture.spawnMarker,
+      SLOW_START_MS: String(delays.slowStartMs || 0),
+      START_AFTER_DEADLINE_MS: String(delays.startAfterDeadlineMs || 0),
+      PID_AFTER_DEADLINE_MS: String(delays.pidAfterDeadlineMs || 0),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  }
+
+  // Lower bound of run()'s timeout for the tool (checkTreeEndedAtTimeout raises it to what the PC's measured start-up
+  // needs): long enough for the worker thread, cmd.exe and the tool's node child to start on a loaded PC.
   const TREE_TIMEOUT_MS = 4000;
-  async function checkTreeEndedAtTimeout(slowStartMs, pastDeadlineMs = 0) {
+  async function checkTreeEndedAtTimeout(delays = {}) {
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
     const isAlive = pid => {
       try {
@@ -148,39 +196,29 @@ describeEachClient(ALL_CLIENTS, target => {
       const earlier = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
       startedPids.push(earlier.pid);
       await pause(500);
-      const pidFile = path.join(folder, 'grandchild.pid');
-      const sleeper = path.join(folder, 'sleeper.js');
-      fs.writeFileSync(sleeper, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);\n`);
-      const delay = path.join(folder, 'delay.js');
-      fs.writeFileSync(delay, [
-        "if (/^[0-9]+$/.test(process.argv[1] || '')) {",
-        '  const wait = milliseconds => { const end = Date.now() + milliseconds; while (Date.now() < end); };',
-        '  wait(Number(process.env.SLOW_START_MS));',
-        "  const childProcess = require('child_process');",
-        '  const realSpawn = childProcess.spawn;',
-        '  childProcess.spawn = function (...spawnArguments) {',
-        '    const child = realSpawn.apply(this, spawnArguments);',
-        '    const realOn = child.on;',
-        '    let waited = false;',
-        '    child.on = function (...onArguments) {',
-        '      if (!waited && Number(process.env.SLOW_PAST_DEADLINE_MS) > 0) { waited = true; wait(Number(process.argv[1]) + Number(process.env.SLOW_PAST_DEADLINE_MS) - Date.now()); }',
-        '      return realOn.apply(this, onArguments);',
-        '    };',
-        '    return child;',
-        '  };',
-        '}',
-      ].join('\n'));
-      const tool = path.join(folder, 'sleep.cmd');
-      fs.writeFileSync(tool, `@set NODE_OPTIONS=\r\n@"${process.execPath}" "${sleeper}"\r\n`);
-      const env = { ...process.env, SLOW_START_MS: String(slowStartMs), SLOW_PAST_DEADLINE_MS: String(pastDeadlineMs), NODE_OPTIONS: `--require "${delay.split(path.sep).join('/')}"` };
-      const result = runLibScript(`console.log(JSON.stringify(lib.run(${JSON.stringify(tool)}, [], { timeout: ${TREE_TIMEOUT_MS}, env: ${JSON.stringify(env)} })));`);
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(JSON.parse(result.stdout).status, -1);
+      const fixture = writeTreeFixture(folder);
+      const { pidFile } = fixture;
+      // Handshake instead of a fixed timeout: first run the same chain (script process, worker thread, cmd.exe, the
+      // tool's node) with a tool that writes its marker and exits at once, and measure how long this PC takes to get
+      // there. The timeout then leaves three times that (plus the deliberate slow start) before taskkill runs, so a loaded
+      // or slow PC gets the time it needs and the tool has always started when the timeout hits.
+      const probeStart = Date.now();
+      const probe = runFixtureTool(fixture, 120000, {}, { TREE_PROBE: '1' });
+      const startChainMs = Date.now() - probeStart;
+      assert.equal(probe.status, 0, probe.stderr);
+      assert.ok(fs.existsSync(pidFile), 'the probe run never started the tool\'s child');
+      fs.rmSync(pidFile);
+      const timeoutMs = Math.max(TREE_TIMEOUT_MS, 3 * startChainMs + (delays.slowStartMs || 0) + 1000);
+      const runStart = Date.now();
+      const result = runFixtureTool(fixture, timeoutMs, delays);
+      const runEnd = Date.now();
+      assert.equal(result.status, -1);
+      assert.equal(result.errorCode, 'ETIMEDOUT');
       assert.ok(fs.existsSync(pidFile), 'the tool never started its child before the timeout');
       const grandchildPid = Number(fs.readFileSync(pidFile, 'utf8'));
       startedPids.push(grandchildPid);
       for (let attempt = 0; attempt < 20 && isAlive(grandchildPid); attempt++) await pause(250);
-      assert.equal(isAlive(grandchildPid), false, `the tool's child ${grandchildPid} survived the timeout`);
+      assert.equal(isAlive(grandchildPid), false, `the tool's child ${grandchildPid} survived the timeout (probe ${startChainMs} ms, timeout ${timeoutMs} ms, tool wrote its marker ${Math.round(fs.statSync(pidFile).mtimeMs - runStart)} ms and run() returned ${runEnd - runStart} ms after the start)`);
       assert.equal(isAlive(earlier.pid), true, `the process ${earlier.pid} started before run() was ended`);
     } finally {
       for (const pid of startedPids) {
@@ -191,15 +229,29 @@ describeEachClient(ALL_CLIENTS, target => {
   }
 
   test('run() ends the whole process tree of a .cmd tool at its timeout and spares a process started before it', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
-    await checkTreeEndedAtTimeout(0);
+    await checkTreeEndedAtTimeout();
   });
 
-  test('run() still ends the tree when the supervisor itself starts 800 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
-    await checkTreeEndedAtTimeout(800);
+  test('run() still ends the tree when its worker thread starts 800 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
+    await checkTreeEndedAtTimeout({ slowStartMs: 800 });
   });
 
-  test('run() still ends the tree when the supervisor reaches its timer only after the whole timeout, 50 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
-    await checkTreeEndedAtTimeout(0, 550);
+  test('run() still ends the tree when the shell\'s PID reaches it only after the whole timeout, 300 ms late', { skip: process.platform !== 'win32' && 'cmd only' }, async () => {
+    await checkTreeEndedAtTimeout({ pidAfterDeadlineMs: 300 });
+  });
+
+  test('run() starts no shell when its worker thread starts only after the whole timeout', { skip: process.platform !== 'win32' && 'cmd only' }, () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-late-'));
+    try {
+      const fixture = writeTreeFixture(folder);
+      const result = runFixtureTool(fixture, 1000, { startAfterDeadlineMs: 300 });
+      assert.equal(result.status, -1);
+      assert.equal(result.errorCode, 'ETIMEDOUT');
+      // the script process has exited, so its worker can no longer spawn anything
+      assert.equal(fs.existsSync(fixture.spawnMarker), false, 'the worker spawned the shell after run() had given up');
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    }
   });
 
   // fs.renameSync failing as Windows does while antivirus holds the target, `failures` times, then the real rename
