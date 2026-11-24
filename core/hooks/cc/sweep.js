@@ -3,6 +3,8 @@
 // of this tooling left by closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
 // PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
 // stale find.exe from killed commands or other agents or scripts are stopped during a long session too.
+// Orphaned node CPU burners, heavy.mjs runs and test runs of the client's own temp test folders are stopped with their
+// children (see isOwnToolProcess).
 // Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin)
 // left behind by a killed shell, only reported otherwise (the user's own program, or a job started with & or nohup
 // on purpose); the next prompt shows each reported one once.
@@ -103,6 +105,13 @@ const WAIT_LOOP_PATTERN = new RegExp(String.raw`(?:(?:^|[\s;{(&|'"])(?:until|whi
 const GIT_SHELL_SCRIPT = /\s-c\s/i;
 const POWERSHELL_NON_INTERACTIVE = /\s-noninteractive\b/i;
 const POWERSHELL_SCRIPT = /\s-(?:c|command)\s/i;
+// Processes this set-up's agents leave behind (2026-11-24: TaskStop ends only the outer shell, so timeout -> heavy.mjs ->
+// bash -> node --test chains and `node -e "for(;;){}"` load generators run on): a node CPU burner, a heavy.mjs run, and
+// any node process (a node --test run and its workers) whose command line names a test folder of this client's own
+// temp folder (<temp>/<tempName>/test-*). Stopped only when orphaned, with their children first.
+const BURNER_PATTERN = /\s(?:-e|--eval|-p|--print)\s[\s\S]*?(?:for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(?:true|1)\s*\))/i;
+const HEAVY_RUN_PATTERN = /^(?:"[^"]*"|\S+)\s+(?:-\S+\s+)*(?:"[^"]*[\\/]heavy\.mjs"|\S*[\\/]heavy\.mjs)(?:\s|$)/i;
+const TEST_FOLDER_PREFIX = 'test-';
 const TEMP_PROFILE_PATTERNS = [/^playwright_chromiumdev_profile-/i, /^lighthouse\./i, /^HeadlessChrome/i];
 const PROCESS_QUERY = [
   '$procs = Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; p = $_.ExecutablePath; c = $_.CommandLine; k = [long](($_.KernelModeTime + $_.UserModeTime) / 10000); t = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }) } }',
@@ -352,6 +361,14 @@ function isGitFind(processInfo) {
   return isFind(processInfo) && executablePath(processInfo).includes(MSYS_PATH_PATTERN);
 }
 
+function isOwnToolProcess(processInfo, scope) {
+  if (String(processInfo.n || '').toLowerCase() !== 'node.exe') return false;
+  const commandLine = String(processInfo.c || '');
+  if (BURNER_PATTERN.test(commandLine) || HEAVY_RUN_PATTERN.test(commandLine)) return true;
+  const comparableLine = lib.normalizeSlashes(commandLine).toLowerCase();
+  return scope.ownTemps.some(ownTemp => comparableLine.includes(`${ownTemp}${TEST_FOLDER_PREFIX}`));
+}
+
 // The orphans this sweep stops: Git's find, agent-started wait-loop shells (Git's bash.exe launcher, PowerShell), this client's own
 // test browsers and lighthouse runs, and Playwright MCP servers (their command line names no owner, and their client
 // has exited).
@@ -423,6 +440,7 @@ function isReportable(processInfo) {
 // lighthouse runs and test browsers that are not this client's reported.
 function verdict(processInfo, processesById, msysTable, scope) {
   if (!isOrphan(processInfo, processesById, msysTable)) return null;
+  if (isOwnToolProcess(processInfo, scope)) return 'stop';
   const busy = isBusy(processInfo);
   if (msysEntryOf(processInfo, msysTable)) {
     const leftover = leftByKilledShell(processInfo, processesById, msysTable);
@@ -517,6 +535,22 @@ function withWaitLoopChildren(targets, candidates, msysTable) {
   return [...result];
 }
 
+// What a stopped test run, heavy.mjs or burner started (its test workers, its job shells), children before parents; a
+// child that started before its parent holds a reused PID. Stopped by PID, one by one: a parent's death ends no child.
+function withToolDescendants(targets, candidates, scope) {
+  const known = new Set(targets);
+  const descendants = [];
+  let parents = targets.filter(target => isOwnToolProcess(target, scope));
+  for (let step = 0; parents.length > 0 && step < MAX_ANCESTOR_STEPS; step++) {
+    const children = candidates.filter(candidate => !known.has(candidate)
+      && parents.some(parent => parent.i === candidate.pp && !(parent.t && candidate.t && candidate.t < parent.t)));
+    for (const child of children) known.add(child);
+    descendants.push(...children);
+    parents = children;
+  }
+  return [...descendants.reverse(), ...targets];
+}
+
 function stopStaleProcesses(processes, dryRun) {
   const processesById = new Map(processes.map(processInfo => [processInfo.i, processInfo]));
   const protectedIds = ownAncestors(processesById);
@@ -524,7 +558,8 @@ function stopStaleProcesses(processes, dryRun) {
   const msysTable = readMsysTable();
   const candidates = processes.filter(processInfo => !protectedIds.has(processInfo.i));
   const verdicts = new Map(candidates.map(processInfo => [processInfo, verdict(processInfo, processesById, msysTable, scope)]));
-  const targets = withWaitLoopChildren(candidates.filter(processInfo => verdicts.get(processInfo) === 'stop'), candidates, msysTable);
+  const targets = withToolDescendants(
+    withWaitLoopChildren(candidates.filter(processInfo => verdicts.get(processInfo) === 'stop'), candidates, msysTable), candidates, scope);
   const busyOthers = candidates.filter(processInfo => verdicts.get(processInfo) === 'report');
   const reports = firstReports(busyOthers, processes, scope);
   if (dryRun) {

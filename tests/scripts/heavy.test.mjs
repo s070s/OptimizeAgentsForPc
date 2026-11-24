@@ -824,4 +824,45 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /Git Bash not found/);
     assert.ok(Date.now() - started < 15000, 'it did not wait for the busy slot');
   });
+
+  // A caller that ends (TaskStop) must take its job with it: here a node starts heavy.mjs, whose job is a node that
+  // reports its PID, and exits; heavy.mjs and the job have to go. detached: Node on Windows ends the programs it
+  // started (not their children) when it ends itself, which would kill heavy.mjs before it could end its job; a Git Bash
+  // caller (timeout, bash) does not, so the test starts heavy.mjs the way that caller does.
+  test('heavy: ends its job tree and exits when the process that started it is gone', async () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const jobScript = path.join(testDir, 'orphan-job.cjs');
+    const jobPidFile = path.join(testDir, 'orphan-job.pid');
+    fs.rmSync(jobPidFile, { force: true });
+    fs.writeFileSync(jobScript, `require('fs').writeFileSync(${JSON.stringify(jobPidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+    const parentScript = `
+      const { spawn } = require('child_process');
+      const heavy = spawn(process.execPath, [${JSON.stringify(HEAVY)}, '--', 'node ' + ${JSON.stringify(jobScript.split(path.sep).join('/'))}], { stdio: 'ignore', windowsHide: true, detached: true });
+      console.log(heavy.pid);
+      const fs = require('fs');
+      const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(jobPidFile)})) process.exit(0); }, 100);
+      setTimeout(() => process.exit(1), 30000);
+    `;
+    const isAlive = pid => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const parent = spawnSync(process.execPath, ['-e', parentScript], { env: testEnvironment({ HEAVY_PARENT_POLL_MS: '300' }), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    const heavyPid = Number(parent.stdout.trim());
+    let jobPid = null;
+    try {
+      assert.equal(parent.status, 0, parent.stdout + parent.stderr);
+      jobPid = Number(fs.readFileSync(jobPidFile, 'utf8'));
+      for (let waited = 0; (isAlive(heavyPid) || isAlive(jobPid)) && waited < 20000; waited += 200) await new Promise(resolve => setTimeout(resolve, 200));
+      assert.equal(isAlive(heavyPid), false, 'heavy.mjs exited');
+      assert.equal(isAlive(jobPid), false, 'its job ended');
+      assert.deepEqual(fs.existsSync(lockDir()) ? fs.readdirSync(lockDir()).filter(name => name.endsWith('.lock')) : [], [], 'no lock left');
+    } finally {
+      for (const pid of [heavyPid, jobPid]) if (pid && isAlive(pid)) process.kill(pid);
+    }
+  });
 });

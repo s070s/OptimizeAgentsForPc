@@ -15,6 +15,8 @@
 // job's own load would otherwise keep every further slot shut, and the slot count already limits how many heavy jobs
 // run at once. The floor exists to stop heavy jobs stacking; with none running, waiting cannot free the RAM the user's
 // own programs hold, so a lone job below the floor runs and says so.
+// When the process that started heavy.mjs has gone (TaskStop on Windows ends only the outer shell), heavy.mjs ends its
+// job's whole tree and exits; while waiting for a slot it just leaves the line. SIGINT, SIGTERM and SIGHUP do the same.
 // The slot count is PC-wide: each agent client keeps its slot locks in its own temp folder, so heavy.mjs also counts
 // the heavy.mjs jobs of every other client in the process list (by script name; its own parent chain left out, so a
 // heavy job that runs heavy.mjs again never waits for itself). Every heavy.mjs ranks all jobs by process start time,
@@ -53,6 +55,9 @@ const MAX_GATE_WAIT_MS = numberFromEnvironment('HEAVY_GATE_MAX_WAIT_MS', 30 * 60
 // spawnSync stops a child whose output passes 1 MB: the file list of a big repo needs more
 const GIT_LIST_MAX_BYTES = 512 * 1024 * 1024;
 const NO_SLOT_EXIT_CODE = 75;
+// the caller (the process that started heavy.mjs) ended: checked this often, ends with the code a hang-up gives
+const PARENT_POLL_MS = numberFromEnvironment('HEAVY_PARENT_POLL_MS', 3000);
+const PARENT_GONE_EXIT_CODE = 129;
 const USAGE_EXIT_CODE = 2;
 const INTERNAL_ERROR_EXIT_CODE = 70;
 // what shells return for a command they cannot find
@@ -594,10 +599,29 @@ function lowerOwnPriority() {
   }
 }
 
-// Ends the job and its children by its exact PID.
+// Ends the job and its children by its exact PID: Windows by taskkill /T, elsewhere by the job's process group (the
+// shell leads its own, see runJob).
 function stopJob(child) {
   if (!child || child.exitCode !== null) return;
-  spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // the group has gone already
+  }
+}
+
+// Whether the process that started this heavy.mjs has ended (signal 0 only looks; EPERM means it lives).
+function parentGone() {
+  try {
+    process.kill(process.ppid, 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
 }
 
 // Collects the last lines of one output stream; a decoder per stream keeps lines and UTF-8 characters whole.
@@ -626,7 +650,7 @@ function runJob(shell, logPath, onStart) {
     const errors = tailCollector(tail);
     let startFailed = false;
     const env = { ...process.env, [PARENT_PID_VARIABLE]: String(process.pid) };
-    const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
+    const child = spawn(shell.program, shell.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env, detached: process.platform !== 'win32' });
     onStart(child);
     child.stdout.on('data', chunk => { log.write(chunk); output.add(chunk); });
     child.stderr.on('data', chunk => { log.write(chunk); errors.add(chunk); });
@@ -819,12 +843,19 @@ async function main() {
   const limits = readLimits();
   const lockPath = path.join(LOCK_DIR, `${process.pid}${LOCK_SUFFIX}`);
   let job = null;
-  // Ctrl+C while waiting or running: stop the job by PID and free the slot before exiting
-  process.once('SIGINT', () => {
+  // Ctrl+C, a termination signal or a hang-up while waiting or running: stop the job's whole tree by PID and free the
+  // slot before exiting
+  const leave = exitCode => {
     stopJob(job);
     fs.rmSync(lockPath, { force: true });
-    process.exit(130);
-  });
+    process.exit(exitCode);
+  };
+  for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.once(signal, () => leave(exitCode));
+  // TaskStop and a killed shell end only the process they started: when the caller is gone nobody reads the result, so
+  // a waiting run leaves the line and a running job is ended with its tree
+  setInterval(() => {
+    if (parentGone()) leave(PARENT_GONE_EXIT_CODE);
+  }, PARENT_POLL_MS).unref();
   try {
     // before the wait: a PC without Git Bash would otherwise wait for a slot and then fail
     const shell = shellFor(usePwsh, command);

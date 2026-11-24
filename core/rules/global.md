@@ -20,7 +20,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 - Antivirus (named in `rules/machine.md`): slow installs/builds/temp churn = scanning; use a project's AV-excluded work folder if it names one.
 {{agents:global-5}}
 - Delete only what this session created, what a build regenerates, or what the task names; anything else is ask-first. Stop processes the session started before deleting their folders.
-- Searches and processes: every search scoped to the project folder (never a drive root, `/`, `~`, `$HOME`); every command has a timeout; before the session ends stop every process it started, by exact PID, never by name; a process this session did not start → report its PID and name, never stop it.
+- Searches and processes: every search scoped to the project folder (never a drive root, `/`, `~`, `$HOME`); every command has a timeout; before the session ends stop every process it started, by exact PID, never by name; a process this session did not start → report its PID and name, never stop it; a load generator or helper process you start is recorded by PID at start and stopped by PID before your report; TaskStop on Windows leaves the children of the stopped shell running: stop them by PID.
 {{agents:global-6}}
 - Never create files/folders Windows can't delete normally: reserved names (`nul`, `con`, `prn`, `aux`, `com1`-`9`, `lpt1`-`9`, any extension), names ending in dot/space or containing `:*?"<>|`, paths >260 chars, link loops, changed ACLs or attributes. If one appears, remove it at once (pwsh: `cmd /c rd /s /q "\\?\<full path>"`) and tell me.
 

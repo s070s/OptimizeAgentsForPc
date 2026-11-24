@@ -646,4 +646,58 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(fs.readFileSync(clientTempFile('hooks.log'), 'utf8'), /sweep: process query failed \(pwsh: error \w+; powershell\.exe: error \w+\), no process list/);
   });
+
+  // dry run: the verdicts on a fixed list
+  test('sweep: stops orphaned CPU burners, heavy.mjs runs and test runs in this client\'s test folders, children first; nothing else', () => {
+    resetReports();
+    const node = { p: 'C:/Program Files/nodejs/node.exe' };
+    const ownTestFolder = `${clientTempFile('test-abc')}/x.test.mjs`;
+    writeState([
+      processInfo(801, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: 'node -e "for(;;){}"' }),
+      processInfo(802, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: '"C:/Program Files/nodejs/node.exe" C:/Users/x/.claude/scripts/heavy.mjs --gate -- npm test' }),
+      processInfo(803, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: `node --test ${ownTestFolder}` }),
+      processInfo(804, 803, 'node.exe', MINUTE_MS, { ...node, c: `node ${ownTestFolder}` }),
+      // a burner whose parent lives, a plain orphaned node, a test run in another folder, a mention of heavy.mjs as text
+      processInfo(805, 803, 'node.exe', MINUTE_MS, { ...node, c: 'node -e "for(;;){}"' }),
+      processInfo(806, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: 'node -e "setInterval(()=>{},1000)"' }),
+      processInfo(807, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: 'node --test C:/other/a.test.mjs' }),
+      processInfo(808, MISSING_PARENT, 'node.exe', MINUTE_MS, { ...node, c: 'node -e "console.log(1)" heavy.mjs' }),
+    ]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual([...result.stdout.matchAll(/would stop (\d+)/g)].map(match => Number(match[1])), [805, 804, 801, 802, 803]);
+  });
+
+  // real processes: a parent node starts a burner and a harmless sleeper and exits; the sweep stops only the burner
+  test('sweep: ends a real orphaned CPU burner by PID and leaves a non-matching orphan running', { skip: process.platform !== 'win32' }, async () => {
+    resetReports();
+    const spawner = spawnSync(process.execPath, ['-e', `
+      const { spawn } = require('child_process');
+      const start = code => spawn(process.execPath, ['-e', code], { detached: true, stdio: 'ignore', windowsHide: true }).pid;
+      console.log(JSON.stringify([start('for(;;){}'), start('setInterval(()=>{},1000)')]));
+    `], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    const [burnerPid, sleeperPid] = JSON.parse(spawner.stdout);
+    const isAlive = pid => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      // the list holds only these two, so the sweep touches nothing else on this PC; their parent is not in it
+      const query = `Get-CimInstance Win32_Process -Filter "ProcessId=${burnerPid} or ProcessId=${sleeperPid}" | ForEach-Object { [pscustomobject]@{ i = $_.ProcessId; pp = $_.ParentProcessId; n = $_.Name; p = $_.ExecutablePath; c = $_.CommandLine; k = 0; t = ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } } | ConvertTo-Json -Compress`;
+      const listed = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(listed.status, 0, listed.stderr);
+      fs.writeFileSync(stateFile, JSON.stringify({ procs: [JSON.parse(listed.stdout)].flat(), cpu: 5, freeKB: 1 }));
+      const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), AGENT_SWEEP_DRY: '0' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(result.status, 0, result.stderr);
+      for (let waited = 0; isAlive(burnerPid) && waited < STOP_WAIT_MS; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(isAlive(burnerPid), false, 'the burner was stopped');
+      assert.equal(isAlive(sleeperPid), true, 'the other orphan was left');
+    } finally {
+      for (const pid of [burnerPid, sleeperPid]) if (isAlive(pid)) process.kill(pid);
+    }
+  });
 });
