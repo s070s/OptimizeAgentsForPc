@@ -15,11 +15,11 @@ Turns `SPEC.md` and `REQUIREMENTS.md` into the full set of task files in `.agent
 ## Build the list
 1. **Inventory** - list every requirement ID (FR, NFR, BR, EC) and every spec item that needs work: each flow, entity, interface, error path, migration.
 2. **Groups, in this order** - foundation (project set-up, tooling, test set-up, CI only if the workflow asks for it), data and migrations, core logic per flow, interfaces per surface, error handling, non-functional work (performance, security, accessibility, observability), docs, release and owner checks.
-3. **Cut** - each task is one reviewable change that a fresh agent can do from its file alone and that leaves the build and tests green. Too big for that (several components, open design choices, more than about a day) → skill task-decompose.
-4. **Order** - `depends_on` from real dependencies only; foundation first; a task never depends on a later one.
-5. **Fill every row** as skill project-tasks step 3 describes: requirement IDs in `fr`, `br`, `nfr` as `{id, description}` (plain texts get task-local IDs that cover nothing); `ac` naming those IDs (edge cases cited by `EC-###`); `files`, `commands` that exist in the repo, `guidance`, `in_scope`, `out_of_scope`, `source_ref`.
-6. **Owner steps** - every sign-in, purchase, device test or approval is its own `blocked_owner` task with `human` filled in.
-7. `T import <rows.json>`, then `T check`.
+3. **Cut** - by the cut rule in `{{agents:config-dir}}/project/README.md` (Cutting tasks); too big for it → skill task-decompose.
+4. **Order** - `depends_on` from real dependencies only; foundation first (`T check` reports a later-ordered dependency and cycles).
+5. **Fill every row** as skill project-tasks step 3 describes; the row fields are in `{{agents:config-dir}}/project/README.md` (Row fields). Requirement IDs go in `fr`, `br`, `nfr` as `{id, description}` (plain texts get task-local IDs that cover nothing); `commands` must exist in the repo.
+6. **Owner steps** - each is its own `blocked_owner` task with `human` filled in (README, Cutting tasks).
+7. `T requirements`, `T import <rows.json>`, then `T check`. A gap found later: `T add` one task or `T edit` a row.
 
 ## Prove it is complete
 - `T coverage` must print ok: every live requirement ID is named by at least one task, and no task names an ID that `REQUIREMENTS.md` lacks. Each gap gets a task or a row in an existing task, then run it again.

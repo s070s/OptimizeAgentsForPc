@@ -5,11 +5,24 @@
 //   node tasks.mjs git-mode <tracked|ignored|local>     keep .agents/project/ in git, in .gitignore, or in .git/info/exclude
 //   node tasks.mjs import <rows.json> [--force]         expand compact rows into full task files
 //   node tasks.mjs build                                write TASKS.md and tasks/index.json
+//   node tasks.mjs add <task_id> --title T --objective O [--order N] [--depends-on id,id] [--files path=purpose]
+//                                         [--criteria text] [--verify method] [--requirements "FR-001=text" | text]
+//                                         one new task from options (--files, --criteria, --requirements repeat)
+//   node tasks.mjs edit <task_id> [--title T] [--objective O] [--order N] [--depends-on id,id | --no-depends-on]
+//                                         [--files path=purpose] [--criteria text] [--verify method] [--requirements ...]
+//                                         changes content fields (a repeated option replaces that list); never the status
+//   node tasks.mjs drop <task_id> --reason text         status dropped: the task stays, covers nothing, blocks nothing
+//   node tasks.mjs split <task_id> <rows.json>          import subtasks just below the parent; the parent depends on all of them
+//   node tasks.mjs next                                 the resume task: id, title, objective, file
+//   node tasks.mjs show <task_id>                       title, objective, status, dependencies, files, criteria, commands
 //   node tasks.mjs set <task_id> <status> [--commit sha] [--base sha] [--branch name]
 //                                         [--error text] [--note text] [--date YYYY-MM-DD]
-//                                         blocked_owner also needs --reason, --action and --resume (unless the file has them)
+//                                         [--result AC-001=pass:evidence ...] [--force]
+//                                         blocked_owner also needs --reason, --action and --resume (unless the file has them);
+//                                         done needs a passing result for every criterion; doing and done need done dependencies
 //   node tasks.mjs check                                validate everything; exit 1 on any problem
 //   node tasks.mjs coverage                             every live REQUIREMENTS.md ID is named by a task; exit 1 if not
+//   node tasks.mjs requirements                         validate REQUIREMENTS.md itself (IDs, targets, guards, methods, sources)
 //   node tasks.mjs template                             write task-template.json from the commented template
 //   node tasks.mjs adopt <handoffs project folder> [--git mode] [--force]   copy a handoffs project in (source kept)
 //
@@ -26,11 +39,24 @@ const TEMPLATE_JSONC = path.join(SCRIPT_DIR, "..", "project", "task-template.jso
 
 const PROJECT_SUBDIR = path.join(".agents", "project");
 const CONFIG_SCHEMA = "2.1";
-const TASK_SCHEMA = "2.1";
+const TASK_SCHEMA = "2.2";
+const PREVIOUS_TASK_SCHEMA = "2.1";
 const LEGACY_TASK_SCHEMA = "2.0";
+// `set` moves a task between these; "dropped" is reached only through `drop`.
 const STATUSES = ["todo", "doing", "blocked", "blocked_owner", "done"];
+const DROPPED_STATUS = "dropped";
+const ALL_STATUSES = [...STATUSES, DROPPED_STATUS];
+// "not_recorded" marks a task that was done before schema 2.2: its criteria never had a result, and none is invented.
+const RESULT_STATUSES = ["pass", "fail", "not_recorded"];
+const RESULT_OPTION = /^(AC-\d+)=(pass|fail):(.+)$/s;
+const LIST_SEPARATOR = /\s*,\s*/;
+// Orders of split subtasks: the parent's order minus a small step each, so they sort just below it.
+// Subtasks are spread between the highest order below the parent and the parent; a step smaller than this is no room.
+const MIN_SPLIT_ORDER_STEP = 0.001;
+const ADD_ORDER_STEP = 10;
+const DEFAULT_VERIFICATION_METHOD = "source_inspection";
 const SOURCE_TYPES = ["user_request", "repository_issue", "specification", "technical_design", "other"];
-const STATUS_MARKS = { todo: "[ ]", doing: "[~]", blocked: "[!]", blocked_owner: "[owner]", done: "[x]" };
+const STATUS_MARKS = { todo: "[ ]", doing: "[~]", blocked: "[!]", blocked_owner: "[owner]", done: "[x]", dropped: "[-]" };
 const GIT_MODES = ["tracked", "ignored", "local"];
 // Windows-safe file names: letters, digits, dot, dash, underscore; no reserved device names.
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$/;
@@ -50,9 +76,15 @@ const ADOPT_ARCHIVE_ITEMS = ["project.json", "HANDOFF.md", "SPEC.md", "docs", "a
 const GIT_TIMEOUT_MS = 15000;
 // Content fields of a task that may hold any keys (compareShape does not compare their keys with the template).
 const FREE_FORM_KEYS = new Set(["context.runtime_versions"]);
-const VALUE_OPTIONS = new Set(["root", "title", "prefix", "git", "base", "branch", "commit", "error", "note", "date", "reason", "action", "resume"]);
-const FLAG_OPTIONS = new Set(["force"]);
-const USAGE = "usage: tasks.mjs init | git-mode | import | build | set | check | coverage | template | adopt (see the header of tasks.mjs)";
+const VALUE_OPTIONS = new Set([
+  "root", "title", "prefix", "git", "base", "branch", "commit", "error", "note", "date", "reason", "action", "resume",
+  "objective", "order", "depends-on", "verify", "files", "criteria", "requirements", "result",
+]);
+// Options that may be given more than once; their values are collected into a list.
+const REPEATABLE_OPTIONS = new Set(["files", "criteria", "requirements", "result"]);
+const FLAG_OPTIONS = new Set(["force", "no-depends-on"]);
+const USAGE =
+  "usage: tasks.mjs init | git-mode | import | build | add | edit | drop | split | next | show | set | check | coverage | requirements | template | adopt (see the header of tasks.mjs)";
 // Requirement IDs of REQUIREMENTS.md (skill project-requirements): functional, non-functional, business rule, edge case.
 const REQUIREMENTS_FILE = "REQUIREMENTS.md";
 const REQUIREMENT_ID = /^(FR|NFR|BR|EC)-\d+$/;
@@ -63,6 +95,13 @@ const REQUIREMENT_ROW = /^\|\s*\**([A-Z]+-\d+)\**\s*\|/;
 const DROPPED_CELL = /\|\s*dropped:/i;
 const DROPPED_NOTE = /^\s*dropped:/i;
 const REQUIREMENT_ID_IN_TEXT = /\b(?:FR|NFR|BR|EC)-\d+\b/g;
+// What the `requirements` command checks (skill project-requirements): the verification methods it allows, and
+// which table is which by its columns.
+const VERIFICATION_METHODS = ["unit_test", "integration_test", "e2e_test", "benchmark", "security_scan", "source_inspection", "manual_verification"];
+const WELL_FORMED_ID = /^(FR|NFR|BR|EC)-\d{3,}$/;
+const DROPPED_VERIFICATION = /^dropped:/i;
+const FUNCTIONAL_ID = /\bFR-\d+\b/g;
+const HAS_DIGIT = /\d/;
 
 // ---------- small helpers ----------
 
@@ -293,9 +332,30 @@ function migrateContext(oldContext) {
   return context;
 }
 
+// The result of a criterion that has none yet: null, or "not_recorded" for a task that was already done.
+function emptyResult(isDone) {
+  return isDone ? { status: "not_recorded", evidence: null } : null;
+}
+
+// Schema 2.2 added tracking.parent_id (set by `split`) and a result per acceptance criterion.
+function migrateTo22(task) {
+  const isDone = task.tracking?.status === "done";
+  return {
+    ...task,
+    schema_version: TASK_SCHEMA,
+    tracking: { ...task.tracking, parent_id: null },
+    acceptance_criteria: asList(task.acceptance_criteria).map((criterion) => ({ ...criterion, result: emptyResult(isDone) })),
+  };
+}
+
+// Reads 2.0 and 2.1 files as 2.2; the file changes only when a command writes the task back.
 export function migrateTask(task) {
-  if (task?.schema_version !== LEGACY_TASK_SCHEMA) return task;
-  return { ...task, schema_version: TASK_SCHEMA, context: migrateContext(task.context ?? {}) };
+  let migrated = task;
+  if (migrated?.schema_version === LEGACY_TASK_SCHEMA) {
+    migrated = { ...migrated, schema_version: PREVIOUS_TASK_SCHEMA, context: migrateContext(migrated.context ?? {}) };
+  }
+  if (migrated?.schema_version === PREVIOUS_TASK_SCHEMA) migrated = migrateTo22(migrated);
+  return migrated;
 }
 
 function loadTaskEntries(tasksDir) {
@@ -335,7 +395,7 @@ function buildRequirements(row) {
   };
 }
 
-function buildAcceptance(row, functionalIds) {
+function buildAcceptance(row, functionalIds, isDone = row.status === "done") {
   const criteria = asList(row.ac);
   if (criteria.length === 0) {
     return [
@@ -343,7 +403,8 @@ function buildAcceptance(row, functionalIds) {
         id: "AC-001",
         requirement_ids: functionalIds,
         description: row.done_when ?? row.objective,
-        verification_method: row.verify ?? "source_inspection",
+        verification_method: row.verify ?? DEFAULT_VERIFICATION_METHOD,
+        result: emptyResult(isDone),
       },
     ];
   }
@@ -353,6 +414,7 @@ function buildAcceptance(row, functionalIds) {
     requirement_ids: asList(item.requirement_ids).length > 0 ? item.requirement_ids : functionalIds,
     description: item.description,
     verification_method: item.verification_method,
+    result: emptyResult(isDone),
   }));
 }
 
@@ -399,6 +461,7 @@ export function rowToTask(row, config, template, timestamp) {
   tracking.status = row.status ?? "todo";
   tracking.owner_required = ownerRequired;
   tracking.depends_on = asList(row.depends_on);
+  tracking.parent_id = row.parent_id ?? null;
   tracking.blocked_by = asList(row.blocked_by);
   tracking.human_intervention = {
     required: ownerRequired && !isDone,
@@ -476,8 +539,9 @@ function validateRows(rows) {
     if (!isPlainObject(row)) fail(`row ${index} must be an object`);
     if (!row.id || !row.title || !row.objective) fail(`row ${index} needs id, title and objective`);
     if (!isSafeId(row.id)) fail(`row ${index}: id "${row.id}" is not a safe file name`);
-    if (seenIds.has(row.id)) fail(`row ${index}: duplicate id ${row.id}`);
-    seenIds.add(row.id);
+    // Windows file names ignore case, so ids that differ only in case are the same id.
+    if (seenIds.has(row.id.toLowerCase())) fail(`row ${index}: duplicate id ${row.id}`);
+    seenIds.add(row.id.toLowerCase());
     if (row.status !== undefined && !STATUSES.includes(row.status)) fail(`row ${index}: status must be one of ${STATUSES.join(", ")}`);
     if (row.order !== undefined && !Number.isFinite(row.order)) fail(`row ${index}: order must be a number`);
     validateRowItems(row, index);
@@ -485,10 +549,10 @@ function validateRows(rows) {
 }
 
 // Converts every row; the JSON round trip gives the exact data the file will hold, so check sees what check will see later.
-function buildImportEntries(rows, config, template) {
+function buildImportEntries(rows, config, template, firstOrder) {
   const timestamp = nowIso();
   return rows.map((row, index) => {
-    if (row.order === undefined) row.order = (index + 1) * 10;
+    if (row.order === undefined) row.order = firstOrder + index * ADD_ORDER_STEP;
     try {
       const task = rowToTask(row, config, template, timestamp);
       return { file: `${row.id}.json`, data: JSON.parse(toJsonText(task)) };
@@ -498,35 +562,106 @@ function buildImportEntries(rows, config, template) {
   });
 }
 
-function importProblems(paths, config, template, entries) {
+// Problems of the new entries and of the changed ones (a task `split` or `edit` rewrites), against the whole project.
+function importProblems(paths, config, template, entries, changedEntries = []) {
   const problems = [];
-  entries.forEach((entry) => checkTask(template, config, entry, problems));
-  const knownIds = new Set([...loadTaskEntries(paths.tasks), ...entries].map((entry) => entry.data.task_id));
-  for (const entry of entries) {
-    const unknown = asList(entry.data.tracking.depends_on).filter((id) => !knownIds.has(id));
-    unknown.forEach((id) => problems.push(`tasks/${entry.file}: depends_on unknown task ${id}`));
+  [...entries, ...changedEntries].forEach((entry) => checkTask(template, config, entry, problems));
+  const entryById = new Map();
+  for (const entry of [...loadTaskEntries(paths.tasks), ...changedEntries, ...entries]) entryById.set(entry.data.task_id, entry);
+  const allChanged = [...entries, ...changedEntries];
+  const changedIds = new Set(allChanged.map((entry) => entry.data.task_id));
+  const scopeFiles = new Set(allChanged.map((entry) => entry.file));
+  // A task that depends on a changed one is in scope too: a new order of the changed task can make it "ordered later".
+  for (const entry of entryById.values()) {
+    if (asList(entry.data.tracking?.depends_on).some((id) => changedIds.has(id))) scopeFiles.add(entry.file);
   }
+  problems.push(...dependencyProblems([...entryById.values()], scopeFiles));
   return problems;
+}
+
+function failWithProblems(problems, outcome) {
+  if (problems.length === 0) return;
+  problems.forEach((problem) => console.error(problem));
+  fail(`${problems.length} problem(s) ${outcome}`);
+}
+
+// Validates and converts every row, and checks every target, before writing anything: a bad row never leaves half an import.
+function prepareRows(paths, config, template, rows, force, changedEntries = []) {
+  validateRows(rows);
+  const targets = rows.map((row) => path.join(paths.tasks, `${row.id}.json`));
+  const existing = rows.map((row) => findTaskFile(paths, row.id)).find(Boolean);
+  if (existing && !force) fail(`${shortPath(paths.root, path.join(paths.tasks, existing))} exists (use --force to overwrite)`);
+  const entries = buildImportEntries(rows, config, template, nextOrder(loadTaskEntries(paths.tasks)));
+  failWithProblems(importProblems(paths, config, template, entries, changedEntries), "in the rows; nothing was imported");
+  return { entries, targets };
 }
 
 function commandImport(paths, rowsPath, force) {
   const config = loadConfig(paths);
   const template = loadTemplate();
   const rows = readJson(path.resolve(rowsPath));
-  // Validate and convert every row, and check every target, before writing anything: a bad row never leaves half an import.
-  validateRows(rows);
-  const targets = rows.map((row) => path.join(paths.tasks, `${row.id}.json`));
-  const existing = targets.find((target) => fs.existsSync(target));
-  if (existing && !force) fail(`${shortPath(paths.root, existing)} exists (use --force to overwrite)`);
-  const entries = buildImportEntries(rows, config, template);
-  const problems = importProblems(paths, config, template, entries);
-  if (problems.length > 0) {
-    problems.forEach((problem) => console.error(problem));
-    fail(`${problems.length} problem(s) in the rows; nothing was imported`);
-  }
+  const { entries, targets } = prepareRows(paths, config, template, rows, force);
   entries.forEach((entry, index) => writeText(targets[index], toJsonText(entry.data)));
   buildProject(paths, config);
   console.log(`imported ${rows.length} tasks`);
+}
+
+// ---------- dependencies ----------
+
+function isClosedStatus(status) {
+  return status === "done" || status === DROPPED_STATUS;
+}
+
+// Every path of depends_on that leads back to its start, each cycle once, as the ids along it.
+function findCycles(entryById) {
+  const cycles = [];
+  const visiting = [];
+  const finished = new Set();
+  const visit = (id) => {
+    visiting.push(id);
+    for (const dependencyId of asList(entryById.get(id).data.tracking?.depends_on)) {
+      if (dependencyId === id || !entryById.has(dependencyId) || finished.has(dependencyId)) continue;
+      if (visiting.includes(dependencyId)) cycles.push([...visiting.slice(visiting.indexOf(dependencyId)), dependencyId]);
+      else visit(dependencyId);
+    }
+    visiting.pop();
+    finished.add(id);
+  };
+  for (const id of [...entryById.keys()].sort(compareText)) {
+    if (!finished.has(id)) visit(id);
+  }
+  return cycles;
+}
+
+function entryDependencyProblems(entry, entryById) {
+  const problems = [];
+  const where = `tasks/${entry.file}`;
+  const tracking = entry.data.tracking ?? {};
+  for (const id of asList(tracking.depends_on)) {
+    if (id === entry.data.task_id) problems.push(`${where}: depends_on itself`);
+    else if (!entryById.has(id)) problems.push(`${where}: depends_on unknown task ${id}`);
+    else if (entryById.get(id).data.tracking?.execution_order > tracking.execution_order) problems.push(`${where}: depends_on ${id}, which is ordered later`);
+  }
+  if (tracking.parent_id && !entryById.has(tracking.parent_id)) problems.push(`${where}: parent_id unknown task ${tracking.parent_id}`);
+  return problems;
+}
+
+// Unknown, self and later-ordered dependencies and cycles. scopeFiles (a Set of file names) limits the report to those
+// tasks, so a command that changes some tasks never complains about problems that were already there.
+function dependencyProblems(entries, scopeFiles = null) {
+  const entryById = new Map(entries.map((entry) => [entry.data.task_id, entry]));
+  const inScope = (entry) => scopeFiles === null || scopeFiles.has(entry.file);
+  const problems = entries.filter(inScope).flatMap((entry) => entryDependencyProblems(entry, entryById));
+  for (const cycle of findCycles(entryById)) {
+    if (cycle.some((id) => inScope(entryById.get(id)))) problems.push(`dependency cycle: ${cycle.join(" -> ")}`);
+  }
+  return problems;
+}
+
+// Dependencies that are neither done nor dropped (an unknown id counts as open).
+function openDependencies(task, entries) {
+  const statusById = new Map(entries.map((entry) => [entry.data.task_id, entry.data.tracking?.status]));
+  return asList(task.tracking.depends_on).filter((id) => !isClosedStatus(statusById.get(id)));
 }
 
 // ---------- resume point ----------
@@ -534,8 +669,10 @@ function commandImport(paths, rowsPath, force) {
 export function findResume(tasks) {
   const ordered = [...tasks].sort(byOrder);
   const statusById = new Map(ordered.map((task) => [task.task_id, task.tracking.status]));
-  const dependenciesDone = (task) => task.tracking.depends_on.every((id) => statusById.get(id) === "done");
-  const doing = ordered.find((task) => task.tracking.status === "doing");
+  // A dropped dependency no longer blocks anything.
+  const dependenciesDone = (task) => task.tracking.depends_on.every((id) => isClosedStatus(statusById.get(id)));
+  // A doing task that still waits for an open dependency (forced, or a parent just split) is not the resume point.
+  const doing = ordered.find((task) => task.tracking.status === "doing" && dependenciesDone(task));
   if (doing) return { task: doing, label: "in progress" };
   const workable = ordered.find(
     (task) => task.tracking.status === "todo" && !task.tracking.owner_required && dependenciesDone(task),
@@ -543,7 +680,7 @@ export function findResume(tasks) {
   if (workable) return { task: workable, label: "next task" };
   const blocked = ordered.find((task) => task.tracking.status === "blocked" && !task.tracking.owner_required);
   if (blocked) return { task: blocked, label: "blocked" };
-  const owner = ordered.find((task) => task.tracking.status !== "done" && task.tracking.owner_required);
+  const owner = ordered.find((task) => !isClosedStatus(task.tracking.status) && task.tracking.owner_required);
   if (owner) return { task: owner, label: "waiting on owner" };
   return { task: null, label: "all done" };
 }
@@ -557,6 +694,8 @@ function taskLine(task) {
   if (tracking.status === "done") {
     const doneBits = [tracking.done_date, tracking.done_commit].filter(Boolean).join(", ");
     if (doneBits) parts.push(`(${doneBits})`);
+  } else if (tracking.status === DROPPED_STATUS) {
+    parts.push("(dropped)");
   } else {
     if (tracking.status !== "todo") parts.push(`\`${tracking.status}\``);
     if (tracking.depends_on.length > 0) parts.push(`after ${tracking.depends_on.join(", ")}`);
@@ -569,15 +708,19 @@ function taskLine(task) {
 export function renderTasksMarkdown(config, tasks) {
   const ordered = [...tasks].sort(byOrder);
   const resume = findResume(ordered);
-  const openCount = ordered.filter((task) => task.tracking.status !== "done").length;
-  const doneCount = ordered.length - openCount;
-  const ownerCount = ordered.filter((task) => task.tracking.status !== "done" && task.tracking.owner_required).length;
+  const openCount = ordered.filter((task) => !isClosedStatus(task.tracking.status)).length;
+  const droppedCount = ordered.filter((task) => task.tracking.status === DROPPED_STATUS).length;
+  const doneCount = ordered.length - openCount - droppedCount;
+  const ownerCount = ordered.filter((task) => !isClosedStatus(task.tracking.status) && task.tracking.owner_required).length;
+  // The dropped part appears only when a task is dropped, so TASKS.md of a project without one stays as it was.
+  const droppedPart = droppedCount > 0 ? ` · Dropped: ${droppedCount}` : "";
+  const droppedMark = droppedCount > 0 ? ", [-] dropped" : "";
   const lines = [
     `# ${config.title ?? config.project_id} - tasks`,
     "",
     GENERATED_NOTE,
     "",
-    `Open: ${openCount} · Done: ${doneCount} · Waiting on owner: ${ownerCount}`,
+    `Open: ${openCount} · Done: ${doneCount} · Waiting on owner: ${ownerCount}${droppedPart}`,
     "",
   ];
   if (resume.task) {
@@ -585,7 +728,7 @@ export function renderTasksMarkdown(config, tasks) {
   } else {
     lines.push("**Resume:** all tasks are done.");
   }
-  lines.push("", "Marks: [x] done, [ ] todo, [~] doing, [!] blocked, [owner] waiting on the owner.", "", "## Tasks in execution order", "");
+  lines.push("", `Marks: [x] done, [ ] todo, [~] doing, [!] blocked, [owner] waiting on the owner${droppedMark}.`, "", "## Tasks in execution order", "");
   for (const task of ordered) {
     if (resume.task && task.task_id === resume.task.task_id) lines.push("", "### ▶ RESUME HERE", "");
     lines.push(taskLine(task));
@@ -664,16 +807,69 @@ function applyOwnerBlock(tracking, options, taskId) {
   tracking.owner_required = true;
 }
 
+// Reads one task file; a 2.0 or 2.1 file comes back as 2.2 and is written back as 2.2 by the command that changes it.
+function loadTaskFile(paths, taskId) {
+  const filePath = path.join(paths.tasks, `${taskId}.json`);
+  if (!isSafeId(taskId) || !fs.existsSync(filePath)) fail(`no task file ${shortPath(paths.root, filePath)}`);
+  const task = migrateTask(readJson(filePath));
+  if (task.schema_version !== TASK_SCHEMA) fail(`${taskId}: schema_version ${task.schema_version} is not ${TASK_SCHEMA}`);
+  return { filePath, task };
+}
+
+function stripQuotes(text) {
+  return text.replace(/^"(.*)"$/s, "$1");
+}
+
+// --result AC-001=pass:evidence (repeatable) -> Map criterion id -> {status, evidence}. Every problem fails before any write.
+function parseResultOptions(values, task) {
+  const knownIds = new Set(asList(task.acceptance_criteria).map((criterion) => criterion.id));
+  const results = new Map();
+  for (const text of asList(values)) {
+    const match = RESULT_OPTION.exec(text);
+    const evidence = match ? stripQuotes(match[3].trim()).trim() : "";
+    if (!match || evidence === "") fail(`--result "${text}" is malformed: use AC-001=pass:<evidence> or AC-001=fail:<evidence>`);
+    const [, criterionId, status] = match;
+    if (!knownIds.has(criterionId)) fail(`${task.task_id}: ${criterionId} is not a criterion of this task`);
+    if (results.has(criterionId)) fail(`--result names ${criterionId} twice`);
+    results.set(criterionId, { status, evidence });
+  }
+  return results;
+}
+
+function applyResults(task, results) {
+  for (const criterion of asList(task.acceptance_criteria)) {
+    if (results.has(criterion.id)) criterion.result = results.get(criterion.id);
+  }
+}
+
+// A task is done only when every criterion has a result and none failed.
+function requireDoneResults(task) {
+  const criteria = asList(task.acceptance_criteria);
+  const missing = criteria.filter((criterion) => !criterion.result).map((criterion) => criterion.id);
+  if (missing.length > 0) fail(`${task.task_id}: done needs a result for ${missing.join(", ")} (--result ${missing[0]}=pass:<evidence>)`);
+  const failed = criteria.filter((criterion) => criterion.result.status === "fail").map((criterion) => criterion.id);
+  if (failed.length > 0) fail(`${task.task_id}: ${failed.join(", ")} failed, so the task is not done`);
+}
+
+function requireDependenciesClosed(paths, task, options) {
+  if (options.force === true) return;
+  const open = openDependencies(task, loadTaskEntries(paths.tasks));
+  if (open.length > 0) fail(`${task.task_id}: depends on ${open.join(", ")}, which is not done (use --force to go on anyway)`);
+}
+
 function commandSet(paths, taskId, status, options) {
   if (!STATUSES.includes(status)) fail(`status must be one of ${STATUSES.join(", ")}`);
   if (options.date !== undefined && !DATE_OR_TIMESTAMP.test(options.date)) fail("--date must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ");
   const config = loadConfig(paths);
-  const filePath = path.join(paths.tasks, `${taskId}.json`);
-  if (!isSafeId(taskId) || !fs.existsSync(filePath)) fail(`no task file ${shortPath(paths.root, filePath)}`);
-  // A 2.0 file is read as 2.1 and written back as 2.1.
-  const task = migrateTask(readJson(filePath));
-  if (task.schema_version !== TASK_SCHEMA) fail(`${taskId}: schema_version ${task.schema_version} is not ${TASK_SCHEMA}`);
+  const { filePath, task } = loadTaskFile(paths, taskId);
   const tracking = task.tracking;
+  if (tracking.status === DROPPED_STATUS) fail(`${taskId} is dropped: add a new task instead`);
+  const results = parseResultOptions(options.result, task);
+  if (status === "doing" || status === "done") requireDependenciesClosed(paths, task, options);
+  // A task that leaves done loses its results: the next done needs fresh ones.
+  if (tracking.status === "done" && status !== "done") asList(task.acceptance_criteria).forEach((criterion) => (criterion.result = null));
+  applyResults(task, results);
+  if (status === "done") requireDoneResults(task);
   const timestamp = nowIso();
   // Leaving blocked_owner always releases owner_required, including a flag set at import.
   if (tracking.status === "blocked_owner" && status !== "blocked_owner") tracking.owner_required = false;
@@ -692,6 +888,304 @@ function commandSet(paths, taskId, status, options) {
   writeText(filePath, toJsonText(task));
   buildProject(paths, config);
   console.log(`${taskId} -> ${status}`);
+}
+
+// ---------- add, edit, drop, split ----------
+
+function requireText(optionName, value) {
+  if (value.trim() === "") fail(`${optionName} must not be empty`);
+  return value.trim();
+}
+
+function parseOrderOption(value) {
+  const order = Number(value);
+  if (value.trim() === "" || !Number.isFinite(order)) fail("--order must be a number");
+  return order;
+}
+
+// --depends-on a,b -> ["a", "b"]; --no-depends-on -> []; neither -> undefined (leave as it is).
+function dependsFromOptions(options) {
+  if (options["no-depends-on"] === true && options["depends-on"] !== undefined) fail("--depends-on and --no-depends-on exclude each other");
+  if (options["no-depends-on"] === true) return [];
+  if (options["depends-on"] === undefined) return undefined;
+  const ids = [...new Set(options["depends-on"].trim().split(LIST_SEPARATOR).filter(Boolean))];
+  if (ids.length === 0) fail("--depends-on needs at least one task id (--no-depends-on clears the list)");
+  return ids;
+}
+
+// --files path=purpose: the "=" keeps a Windows drive letter's colon out of the way; backslashes become "/".
+function parseFileOptions(values) {
+  return asList(values).map((text) => {
+    const separator = text.indexOf("=");
+    const filePath = text.slice(0, Math.max(separator, 0)).trim().replace(/\\/g, "/");
+    const purpose = text.slice(separator + 1).trim();
+    if (separator === -1 || filePath === "" || purpose === "") fail(`--files "${text}" is malformed: use path=purpose`);
+    return { path: filePath, purpose };
+  });
+}
+
+const REQUIREMENT_OPTION = /^((?:FR|BR)-[A-Za-z0-9]+)=(.+)$/s;
+const OTHER_REQUIREMENT_OPTION = /^[A-Z]{2,4}-[A-Za-z0-9]+=/;
+
+// --requirements "FR-001=text" or "BR-001=text" keeps an ID of REQUIREMENTS.md; plain text becomes a task-local functional one.
+function parseRequirementOptions(values) {
+  const functional = [];
+  const businessRules = [];
+  for (const text of asList(values)) {
+    const match = REQUIREMENT_OPTION.exec(text);
+    if (match) (match[1].startsWith("BR") ? businessRules : functional).push({ id: match[1], description: match[2].trim() });
+    else if (OTHER_REQUIREMENT_OPTION.test(text)) fail(`--requirements "${text}": only FR- and BR- IDs are given here (use import for NFR rows)`);
+    else functional.push(text);
+  }
+  return { fr: functional, br: businessRules };
+}
+
+// The content options as the row fields they stand for; an option not given leaves its field out.
+function contentFromOptions(options) {
+  if (options.verify !== undefined && options.criteria === undefined) fail("--verify needs --criteria");
+  const content = {};
+  if (options.files !== undefined) content.files = parseFileOptions(options.files);
+  if (options.criteria !== undefined) {
+    const method = options.verify === undefined ? DEFAULT_VERIFICATION_METHOD : requireText("--verify", options.verify);
+    content.ac = options.criteria.map((description) => ({ description: requireText("--criteria", description), verification_method: method }));
+  }
+  if (options.requirements !== undefined) Object.assign(content, parseRequirementOptions(options.requirements));
+  return content;
+}
+
+// The task file of an id, found without regard to case (Windows file names ignore it); undefined when there is none.
+function findTaskFile(paths, id) {
+  if (!fs.existsSync(paths.tasks)) return undefined;
+  const wanted = `${id}.json`.toLowerCase();
+  return fs.readdirSync(paths.tasks).find((name) => name.toLowerCase() === wanted);
+}
+
+function requireNewIds(paths, ids) {
+  const taken = ids.find((id) => findTaskFile(paths, id));
+  if (taken) fail(`task ${taken} already exists: ids are never reused`);
+}
+
+function nextOrder(entries) {
+  const orders = entries.map((entry) => entry.data.tracking?.execution_order).filter(Number.isFinite);
+  return orders.length === 0 ? ADD_ORDER_STEP : Math.max(...orders) + ADD_ORDER_STEP;
+}
+
+function commandAdd(paths, taskId, options) {
+  if (!options.title || !options.objective) fail("add needs --title and --objective");
+  const config = loadConfig(paths);
+  const template = loadTemplate();
+  requireNewIds(paths, [taskId]);
+  const row = {
+    id: taskId,
+    title: requireText("--title", options.title),
+    objective: requireText("--objective", options.objective),
+    order: options.order === undefined ? nextOrder(loadTaskEntries(paths.tasks)) : parseOrderOption(options.order),
+    depends_on: dependsFromOptions(options) ?? [],
+    ...contentFromOptions(options),
+  };
+  const { entries, targets } = prepareRows(paths, config, template, [row], false);
+  writeText(targets[0], toJsonText(entries[0].data));
+  buildProject(paths, config);
+  console.log(`added ${taskId}`);
+}
+
+// Replaces the requirement lists the options name; the non-functional ones are never touched here.
+function applyRequirementEdits(task, content) {
+  const given = { objective: task.task.objective, fr: content.fr, br: content.br };
+  const { requirements } = buildRequirements(given);
+  const idsBefore = new Set([...task.requirements.functional, ...task.requirements.business_rules].map((item) => item.id));
+  if (asList(content.fr).length > 0) task.requirements.functional = requirements.functional;
+  if (asList(content.br).length > 0) task.requirements.business_rules = requirements.business_rules;
+  dropRemovedRequirementIds(task, idsBefore);
+}
+
+// A criterion must not name a requirement the task no longer has; one left with none covers all functional requirements.
+function dropRemovedRequirementIds(task, idsBefore) {
+  const idsAfter = new Set([...task.requirements.functional, ...task.requirements.business_rules].map((item) => item.id));
+  const removed = new Set([...idsBefore].filter((id) => !idsAfter.has(id)));
+  const functionalIds = task.requirements.functional.map((item) => item.id);
+  for (const criterion of asList(task.acceptance_criteria)) {
+    const kept = asList(criterion.requirement_ids).filter((id) => !removed.has(id));
+    criterion.requirement_ids = kept.length > 0 ? kept : functionalIds;
+  }
+}
+
+function applyContentEdits(task, content) {
+  const changed = [];
+  if (content.files) {
+    task.context.relevant_files = content.files;
+    changed.push("files");
+  }
+  if (asList(content.fr).length > 0 || asList(content.br).length > 0) {
+    applyRequirementEdits(task, content);
+    changed.push("requirements");
+  }
+  if (content.ac) {
+    if (task.tracking.status === "done") fail(`${task.task_id} is done: its criteria cannot change`);
+    const functionalIds = task.requirements.functional.map((item) => item.id);
+    task.acceptance_criteria = buildAcceptance({ ac: content.ac }, functionalIds, false);
+    changed.push("criteria");
+  }
+  return changed;
+}
+
+// Applies the options to the task in memory; returns the names of the fields it changed.
+function applyEdits(task, options) {
+  const changed = [];
+  if (options.title !== undefined) {
+    task.task.title = requireText("--title", options.title);
+    changed.push("title");
+  }
+  if (options.objective !== undefined) {
+    task.task.objective = requireText("--objective", options.objective);
+    changed.push("objective");
+  }
+  if (options.order !== undefined) {
+    task.tracking.execution_order = parseOrderOption(options.order);
+    changed.push("order");
+  }
+  const dependsOn = dependsFromOptions(options);
+  if (dependsOn !== undefined) {
+    task.tracking.depends_on = dependsOn;
+    changed.push("depends_on");
+  }
+  changed.push(...applyContentEdits(task, contentFromOptions(options)));
+  return changed;
+}
+
+function commandEdit(paths, taskId, options) {
+  const config = loadConfig(paths);
+  const template = loadTemplate();
+  const { filePath, task } = loadTaskFile(paths, taskId);
+  if (task.tracking.status === DROPPED_STATUS) fail(`${taskId} is dropped: it cannot be edited`);
+  const changed = applyEdits(task, options);
+  if (changed.length === 0) fail("edit needs --title, --objective, --order, --depends-on, --no-depends-on, --files, --criteria or --requirements");
+  task.tracking.timestamps.updated_at = nowIso();
+  // Check the edited task as `check` would, before the file is touched.
+  const entry = { file: `${taskId}.json`, data: JSON.parse(toJsonText(task)) };
+  failWithProblems(importProblems(paths, config, template, [], [entry]), "after the edit; nothing was changed");
+  writeText(filePath, toJsonText(task));
+  buildProject(paths, config);
+  console.log(`${taskId} edited: ${changed.join(", ")}`);
+}
+
+function commandDrop(paths, taskId, options) {
+  if (options.reason === undefined || options.reason.trim() === "") fail("drop needs --reason <text>");
+  const config = loadConfig(paths);
+  const { filePath, task } = loadTaskFile(paths, taskId);
+  const tracking = task.tracking;
+  if (tracking.status === DROPPED_STATUS) fail(`${taskId} is already dropped`);
+  if (tracking.status === "done") fail(`${taskId} is done: a done task cannot be dropped`);
+  tracking.status = DROPPED_STATUS;
+  // The "dropped:" note is what `coverage` reads in tasks dropped before this status existed.
+  tracking.execution_history.resume_note = `dropped: ${options.reason.trim()}`;
+  tracking.human_intervention.required = false;
+  tracking.timestamps.updated_at = nowIso();
+  writeText(filePath, toJsonText(task));
+  buildProject(paths, config);
+  console.log(`${taskId} -> ${DROPPED_STATUS}`);
+}
+
+function unique(items) {
+  return [...new Set(items)];
+}
+
+// Rows without an order are spread between the highest existing order below the parent and the parent (so a second
+// split never collides with the first one's subtasks); an order the row gives must be below the parent's.
+// Every subtask also inherits the parent's own prerequisites.
+function giveSubtaskFields(rows, parent, existingEntries) {
+  const parentOrder = parent.tracking.execution_order;
+  const lowerOrders = existingEntries
+    .map((entry) => entry.data.tracking?.execution_order)
+    .filter((order) => Number.isFinite(order) && order < parentOrder);
+  const previousOrder = lowerOrders.length > 0 ? Math.max(...lowerOrders) : parentOrder - ADD_ORDER_STEP;
+  const step = (parentOrder - previousOrder) / (rows.length + 1);
+  if (step < MIN_SPLIT_ORDER_STEP) {
+    fail(`no room for ${rows.length} subtask(s) between orders ${previousOrder} and ${parentOrder}: edit --order to make room`);
+  }
+  const inherited = asList(parent.tracking.depends_on);
+  rows.forEach((row, index) => {
+    row.parent_id = parent.task_id;
+    row.depends_on = unique([...inherited, ...asList(row.depends_on)]);
+    if (row.order === undefined) row.order = previousOrder + step * (index + 1);
+    else if (row.order >= parentOrder) fail(`row ${index}: order ${row.order} must be below ${parent.task_id}'s order ${parentOrder}`);
+  });
+}
+
+function requireOpenSubtaskRows(rows) {
+  rows.forEach((row, index) => {
+    if (row.status === "done") fail(`row ${index}: a subtask cannot start as done (done rows are only for importing history)`);
+  });
+}
+
+function commandSplit(paths, parentId, rowsPath) {
+  const config = loadConfig(paths);
+  const template = loadTemplate();
+  const { filePath, task: parent } = loadTaskFile(paths, parentId);
+  if (isClosedStatus(parent.tracking.status)) fail(`${parentId} is ${parent.tracking.status}: it cannot be split`);
+  const rows = readJson(path.resolve(rowsPath));
+  validateRows(rows);
+  if (rows.length === 0) fail("the rows file holds no rows");
+  requireOpenSubtaskRows(rows);
+  requireNewIds(paths, rows.map((row) => row.id));
+  const inherited = asList(parent.tracking.depends_on);
+  giveSubtaskFields(rows, parent, loadTaskEntries(paths.tasks));
+  // The parent becomes the integration step: it keeps its own prerequisites, also waits for every subtask, and goes
+  // back to todo so that the resume point reaches the subtasks first.
+  parent.tracking.depends_on = unique([...inherited, ...rows.map((row) => row.id)]);
+  if (parent.tracking.status === "doing" || parent.tracking.status === "blocked") parent.tracking.status = "todo";
+  parent.tracking.timestamps.updated_at = nowIso();
+  const parentEntry = { file: `${parentId}.json`, data: JSON.parse(toJsonText(parent)) };
+  const { entries, targets } = prepareRows(paths, config, template, rows, false, [parentEntry]);
+  writeText(filePath, toJsonText(parent));
+  entries.forEach((entry, index) => writeText(targets[index], toJsonText(entry.data)));
+  buildProject(paths, config);
+  console.log(`split ${parentId} into ${rows.length} tasks`);
+}
+
+// ---------- next and show ----------
+
+function commandNext(paths) {
+  loadConfig(paths);
+  const resume = findResume(loadTaskEntries(paths.tasks).map((entry) => entry.data));
+  if (!resume.task) return console.log("all tasks are done");
+  const task = resume.task;
+  console.log(`${resume.label}: ${task.task_id} ${task.task.title}`);
+  console.log(`status: ${task.tracking.status}`);
+  console.log(`objective: ${task.task.objective}`);
+  console.log(`file: tasks/${task.task_id}.json`);
+}
+
+function resultText(result) {
+  if (!result) return "no result";
+  return result.evidence ? `${result.status}: ${result.evidence}` : result.status;
+}
+
+function describeTask(task, statusById) {
+  const dependencies = asList(task.tracking.depends_on).map((id) => `${id} (${statusById.get(id) ?? "unknown"})`);
+  const lines = [
+    `${task.task_id} ${task.task.title}`,
+    `status: ${task.tracking.status} (order ${task.tracking.execution_order})`,
+    `objective: ${task.task.objective}`,
+    `depends_on: ${dependencies.length > 0 ? dependencies.join(", ") : "none"}`,
+    "files:",
+    ...asList(task.context.relevant_files).map((file) => `  - ${file.path} - ${file.purpose}`),
+    "criteria:",
+    ...asList(task.acceptance_criteria).map(
+      (item) => `  - ${item.id} [${resultText(item.result)}] ${item.description} (${item.verification_method})`,
+    ),
+    "commands:",
+    ...asList(task.validation.commands).map((item) => `  - ${item.command}${item.required ? "" : " (optional)"} - ${item.purpose}`),
+  ];
+  if (task.tracking.parent_id) lines.splice(1, 0, `parent: ${task.tracking.parent_id}`);
+  return lines;
+}
+
+function commandShow(paths, taskId) {
+  loadConfig(paths);
+  const { task } = loadTaskFile(paths, taskId);
+  const statusById = new Map(loadTaskEntries(paths.tasks).map((entry) => [entry.data.task_id, entry.data.tracking?.status]));
+  describeTask(task, statusById).forEach((line) => console.log(line));
 }
 
 // ---------- check ----------
@@ -766,11 +1260,26 @@ function checkRequirementLinks(task, where, problems) {
   }
 }
 
+// Every criterion of a done task has a result, and none of them failed.
+function checkResults(task, where, problems) {
+  const isDone = task.tracking?.status === "done";
+  for (const criterion of asList(task.acceptance_criteria)) {
+    const result = criterion.result ?? null;
+    if (result === null) {
+      if (isDone) problems.push(`${where}: ${criterion.id} has no result, but the task is done`);
+    } else if (!RESULT_STATUSES.includes(result.status)) {
+      problems.push(`${where}: ${criterion.id} result status must be one of ${RESULT_STATUSES.join(", ")}`);
+    } else if (isDone && result.status === "fail") {
+      problems.push(`${where}: ${criterion.id} failed, but the task is done`);
+    }
+  }
+}
+
 function checkTracking(tracking, where, problems) {
-  if (!STATUSES.includes(tracking.status)) problems.push(`${where}: bad status ${tracking.status}`);
+  if (!ALL_STATUSES.includes(tracking.status)) problems.push(`${where}: bad status ${tracking.status}`);
   if (typeof tracking.execution_order !== "number") problems.push(`${where}: execution_order must be a number`);
   if (tracking.status === "blocked_owner" && !tracking.owner_required) problems.push(`${where}: blocked_owner needs owner_required true`);
-  if (tracking.owner_required && tracking.status !== "done") {
+  if (tracking.owner_required && !isClosedStatus(tracking.status)) {
     const human = tracking.human_intervention ?? {};
     if (!human.required || !human.reason || !human.action_required || !human.resume_condition) {
       problems.push(`${where}: owner task needs human_intervention required, reason, action_required, resume_condition`);
@@ -804,6 +1313,7 @@ function checkTask(template, config, entry, problems) {
   checkTracking(task.tracking ?? {}, where, problems);
   checkStack(task, where, problems);
   checkRequirementLinks(task, where, problems);
+  checkResults(task, where, problems);
 }
 
 function checkConfig(paths, config, problems) {
@@ -831,13 +1341,10 @@ function commandCheck(paths) {
   const ids = new Set();
   for (const entry of entries) {
     checkTask(template, config, entry, problems);
-    if (ids.has(entry.data.task_id)) problems.push(`duplicate task_id ${entry.data.task_id}`);
-    ids.add(entry.data.task_id);
+    if (ids.has(String(entry.data.task_id).toLowerCase())) problems.push(`duplicate task_id ${entry.data.task_id}`);
+    ids.add(String(entry.data.task_id).toLowerCase());
   }
-  for (const entry of entries) {
-    const unknown = asList(entry.data.tracking?.depends_on).filter((id) => !ids.has(id));
-    unknown.forEach((id) => problems.push(`tasks/${entry.file}: depends_on unknown task ${id}`));
-  }
+  problems.push(...dependencyProblems(entries));
   // The generated files are compared only once the tasks themselves are valid: rendering needs sound tracking data.
   if (problems.length === 0) checkGeneratedFiles(paths, config, entries.map((entry) => entry.data), problems);
   if (problems.length > 0) {
@@ -888,7 +1395,8 @@ function commandCoverage(paths) {
   const covered = new Set();
   const problems = [];
   for (const entry of entries) {
-    // A dropped task (`set <id> done --note "dropped: <reason>"`) covers nothing.
+    // A dropped task (`drop`, or older ones marked `set <id> done --note "dropped: <reason>"`) covers nothing.
+    if (entry.data.tracking?.status === DROPPED_STATUS) continue;
     if (DROPPED_NOTE.test(entry.data.tracking?.execution_history?.resume_note ?? "")) continue;
     for (const id of referencedIdsOf(entry.data)) {
       covered.add(id);
@@ -903,6 +1411,94 @@ function commandCoverage(paths) {
     process.exit(1);
   }
   console.log(`ok: ${required.size} requirement(s) covered by ${entries.length} task(s)`);
+}
+
+// ---------- requirements: REQUIREMENTS.md checked on its own ----------
+
+const TABLE_SEPARATOR_ROW = /^\|[\s|:-]+\|?$/;
+
+function splitTableRow(line) {
+  return line.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+// Which requirement table a header belongs to, by its columns (skill project-requirements); null for the
+// assumption and open-question tables.
+function tableKind(columns) {
+  if (columns.includes("guards")) return "EC";
+  if (columns.includes("target")) return "NFR";
+  if (columns.includes("rule")) return "BR";
+  if (columns.includes("requirement")) return "FR";
+  return null;
+}
+
+// Every row of the requirement tables: its line number, table kind, ID and cells by column name.
+function requirementRowsOf(markdown) {
+  const rows = [];
+  let columns = null;
+  markdown.split(/\r?\n/).forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (!line.startsWith("|")) columns = null;
+    if (!line.startsWith("|") || TABLE_SEPARATOR_ROW.test(line)) return;
+    const cells = splitTableRow(line);
+    const id = cells[0].replace(/[*`]/g, "");
+    if (id.toLowerCase() === "id") {
+      columns = cells.map((cell) => cell.toLowerCase());
+      return;
+    }
+    const kind = columns ? tableKind(columns) : null;
+    if (!kind) return;
+    const byColumn = Object.fromEntries(columns.map((name, position) => [name, (cells[position] ?? "").replace(/`/g, "")]));
+    rows.push({ line: index + 1, kind, id, cells: byColumn });
+  });
+  return rows;
+}
+
+function verificationProblem(cell) {
+  const methods = cell.split(LIST_SEPARATOR).filter(Boolean);
+  if (methods.length === 0) return "has no verification method";
+  const unknown = methods.find((method) => !VERIFICATION_METHODS.includes(method));
+  return unknown ? `verification "${unknown}" is not one of ${VERIFICATION_METHODS.join(", ")}` : null;
+}
+
+function requirementRowProblems(row, functionalIds) {
+  const problems = [];
+  const label = `${REQUIREMENTS_FILE}:${row.line}: ${row.id}`;
+  if (!WELL_FORMED_ID.test(row.id) || !row.id.startsWith(`${row.kind}-`)) problems.push(`${label} is not a well-formed ${row.kind}-### ID`);
+  if ("source" in row.cells && row.cells.source === "") problems.push(`${label} has no source`);
+  // A dropped row keeps its ID and source; what it no longer promises is not checked.
+  if (DROPPED_VERIFICATION.test(row.cells.verification ?? "")) return problems;
+  const verification = verificationProblem(row.cells.verification ?? "");
+  if (verification) problems.push(`${label} ${verification}`);
+  if (row.kind === "NFR" && !HAS_DIGIT.test(row.cells.target)) problems.push(`${label} needs a measurable target (a number with its unit, or a named standard with its version)`);
+  if (row.kind === "EC") problems.push(...guardProblems(row, label, functionalIds));
+  return problems;
+}
+
+function guardProblems(row, label, functionalIds) {
+  const guarded = row.cells.guards.match(FUNCTIONAL_ID) ?? [];
+  if (guarded.length === 0) return [`${label} guards no functional requirement (name an FR-### in Guards)`];
+  return guarded.filter((id) => !functionalIds.has(id)).map((id) => `${label} guards ${id}, which is not a row of ${REQUIREMENTS_FILE}`);
+}
+
+function commandRequirements(paths) {
+  const requirementsPath = path.join(paths.dir, REQUIREMENTS_FILE);
+  if (!fs.existsSync(requirementsPath)) fail(`${REQUIREMENTS_FILE} not found in ${paths.dir} (skill project-requirements)`);
+  const rows = requirementRowsOf(fs.readFileSync(requirementsPath, "utf8"));
+  const problems = [];
+  if (rows.length === 0) problems.push(`${REQUIREMENTS_FILE}: no requirement rows found`);
+  const functionalIds = new Set(rows.filter((row) => row.kind === "FR").map((row) => row.id));
+  const firstLineOfId = new Map();
+  for (const row of rows) {
+    if (firstLineOfId.has(row.id)) problems.push(`${REQUIREMENTS_FILE}:${row.line}: ${row.id} is already used on line ${firstLineOfId.get(row.id)}`);
+    else firstLineOfId.set(row.id, row.line);
+    problems.push(...requirementRowProblems(row, functionalIds));
+  }
+  if (problems.length > 0) {
+    problems.forEach((problem) => console.error(problem));
+    console.error(`${problems.length} problem(s)`);
+    process.exit(1);
+  }
+  console.log(`ok: ${rows.length} requirement row(s) checked`);
 }
 
 // ---------- git modes ----------
@@ -1109,7 +1705,7 @@ function commandAdopt(paths, sourceFolder, options) {
   if (conflicts.length > 0 && !options.force) fail(`${shortPath(paths.root, conflicts[0])} exists (use --force to overwrite)`);
   const { config, created, changed, configExisted } = scaffold(paths, configFromHandoffs(project, paths.root, options), options);
   for (const entry of entries) {
-    // Tasks are written as 2.1 (loadTaskEntries already migrated them) and belong to this project's id and root.
+    // Tasks are written as 2.2 (loadTaskEntries already migrated them) and belong to this project's id and root.
     entry.data.tracking.project_id = config.project_id;
     entry.data.context = { ...entry.data.context, repository_root: config.repository_root };
     writeText(path.join(paths.tasks, `${entry.data.task_id}.json`), toJsonText(entry.data));
@@ -1146,7 +1742,7 @@ function parseOptions(args) {
     else if (!VALUE_OPTIONS.has(name)) fail(`unknown option ${arg}`);
     else if (args[index + 1] === undefined) fail(`${arg} needs a value`);
     else {
-      options[name] = args[index + 1];
+      options[name] = REPEATABLE_OPTIONS.has(name) ? [...(options[name] ?? []), args[index + 1]] : args[index + 1];
       index += 1;
     }
   }
@@ -1165,9 +1761,16 @@ function main() {
     "git-mode": () => requireCount(positional, 1, "git-mode <tracked|ignored|local>"),
     import: () => requireCount(positional, 1, "import <rows.json> [--force]"),
     build: () => requireCount(positional, 0, "build"),
+    add: () => requireCount(positional, 1, "add <task_id> --title T --objective O [options]"),
+    edit: () => requireCount(positional, 1, "edit <task_id> [options]"),
+    drop: () => requireCount(positional, 1, "drop <task_id> --reason text"),
+    split: () => requireCount(positional, 2, "split <task_id> <rows.json>"),
+    next: () => requireCount(positional, 0, "next"),
+    show: () => requireCount(positional, 1, "show <task_id>"),
     set: () => requireCount(positional, 2, "set <task_id> <status> [options]"),
     check: () => requireCount(positional, 0, "check"),
     coverage: () => requireCount(positional, 0, "coverage"),
+    requirements: () => requireCount(positional, 0, "requirements"),
     template: () => requireCount(positional, 0, "template"),
     adopt: () => requireCount(positional, 1, "adopt <handoffs project folder> [--git mode] [--force]"),
   };
@@ -1178,9 +1781,16 @@ function main() {
   if (command === "git-mode") return commandGitMode(paths, positional[0]);
   if (command === "import") return commandImport(paths, positional[0], options.force === true);
   if (command === "build") return commandBuild(paths);
+  if (command === "add") return commandAdd(paths, positional[0], options);
+  if (command === "edit") return commandEdit(paths, positional[0], options);
+  if (command === "drop") return commandDrop(paths, positional[0], options);
+  if (command === "split") return commandSplit(paths, positional[0], positional[1]);
+  if (command === "next") return commandNext(paths);
+  if (command === "show") return commandShow(paths, positional[0]);
   if (command === "set") return commandSet(paths, positional[0], positional[1], options);
   if (command === "check") return commandCheck(paths);
   if (command === "coverage") return commandCoverage(paths);
+  if (command === "requirements") return commandRequirements(paths);
   if (command === "template") return commandTemplate(paths);
   return commandAdopt(paths, positional[0], options);
 }

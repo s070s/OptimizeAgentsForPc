@@ -177,7 +177,7 @@ test("import, build and check pass on a valid project", () => {
     assert.ok(markdown.indexOf("**DM-002**") < markdown.indexOf("▶ RESUME HERE"));
     assert.match(markdown, /Do not edit by hand/);
     const task = readJsonFile(projectFile(root, "tasks", "DM-003.json"));
-    assert.equal(task.schema_version, "2.1");
+    assert.equal(task.schema_version, "2.2");
     assert.equal(task.validation.commands[0].command, "npm test");
     assert.equal(task.acceptance_criteria[0].verification_method, "unit_test");
     assert.deepEqual(task.context.stack, [{ name: "node", version: "24.11.0" }]);
@@ -198,7 +198,7 @@ test("set moves the resume point and keeps done fields in sync", () => {
     run(root, "import", "--root", root, writeRows(dir, SAMPLE_ROWS));
     const doing = run(root, "set", "--root", root, "DM-003", "doing", "--base", "1111111");
     assert.equal(doing.code, 0, doing.out);
-    const doneRun = run(root, "set", "--root", root, "DM-003", "done", "--commit", "2222222");
+    const doneRun = run(root, "set", "--root", root, "DM-003", "done", "--commit", "2222222", "--result", 'AC-001=pass:"unit tests pass"');
     assert.equal(doneRun.code, 0, doneRun.out);
     const task = readJsonFile(projectFile(root, "tasks", "DM-003.json"));
     assert.equal(task.tracking.execution_history.attempt_count, 1);
@@ -427,7 +427,7 @@ test("git modes work in a linked worktree and find the root from the current fol
 
 // ---------- schema 2.0 -> 2.1 ----------
 
-test("2.0 task files are read and written back as 2.1", () => {
+test("2.0 task files are read and written back as 2.2", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     run(root, "import", "--root", root, writeRows(dir, SAMPLE_ROWS));
@@ -440,7 +440,7 @@ test("2.0 task files are read and written back as 2.1", () => {
 
     assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 0);
     const migrated = readJsonFile(filePath);
-    assert.equal(migrated.schema_version, "2.1");
+    assert.equal(migrated.schema_version, "2.2");
     assert.deepEqual(migrated.context.stack, [{ name: "node", version: null }]);
     assert.deepEqual(migrated.context.runtime_versions, { sdk: "10.0.403" });
     assert.deepEqual(Object.keys(migrated.context), Object.keys(current.context));
@@ -448,20 +448,33 @@ test("2.0 task files are read and written back as 2.1", () => {
   });
 });
 
-test("migrateTask maps the 2.0 fields and leaves 2.1 tasks alone", () => {
+test("migrateTask maps the 2.0 and 2.1 fields to 2.2 and leaves 2.2 tasks alone", () => {
   const legacy = {
     schema_version: "2.0",
     task_id: "X-1",
     context: { repository_root: ".", target_projects: ["."], target_frameworks: ["net8.0"], sdk_version: null, background: "b" },
   };
   const migrated = migrateTask(legacy);
-  assert.equal(migrated.schema_version, "2.1");
+  assert.equal(migrated.schema_version, "2.2");
+  assert.equal(migrated.tracking.parent_id, null);
   assert.deepEqual(Object.keys(migrated.context), ["repository_root", "target_projects", "stack", "runtime_versions", "background"]);
   assert.deepEqual(migrated.context.stack, [{ name: "net8.0", version: null }]);
   assert.deepEqual(migrated.context.runtime_versions, {});
   assert.equal(legacy.schema_version, "2.0");
-  const current = { schema_version: "2.1", context: { stack: [] } };
+  const current = { schema_version: "2.2", context: { stack: [] } };
   assert.equal(migrateTask(current), current);
+
+  // 2.1: a parent_id and a result per criterion; a task that was done gets "not_recorded", never an invented pass.
+  const previous = {
+    schema_version: "2.1",
+    tracking: { status: "done" },
+    acceptance_criteria: [{ id: "AC-001", description: "d" }],
+  };
+  const upgraded = migrateTask(previous);
+  assert.equal(upgraded.schema_version, "2.2");
+  assert.deepEqual(upgraded.acceptance_criteria[0].result, { status: "not_recorded", evidence: null });
+  assert.equal(migrateTask({ ...previous, tracking: { status: "todo" } }).acceptance_criteria[0].result, null);
+  assert.equal(previous.schema_version, "2.1");
 });
 
 test("import maps 2.0 row fields to stack and runtime_versions", () => {
@@ -590,7 +603,7 @@ test("coverage does not count task-local IDs of plain-text requirements or dropp
     assert.deepEqual(readJsonFile(projectFile(root, "tasks", "DM-001.json")).requirements.functional.map((item) => item.id), ["FR-L001"]);
     const beforeDrop = run(root, "coverage", "--root", root);
     assert.equal(beforeDrop.code, 0, beforeDrop.out);
-    assert.equal(run(root, "set", "--root", root, "DM-003", "done", "--note", "dropped: replaced by DM-004").code, 0);
+    assert.equal(run(root, "drop", "--root", root, "DM-003", "--reason", "replaced by DM-004").code, 0);
     const afterDrop = run(root, "coverage", "--root", root);
     assert.equal(afterDrop.code, 1);
     for (const id of ["FR-001", "FR-002", "NFR-001"]) assert.match(afterDrop.out, new RegExp(`${id}: no task covers it`));
@@ -620,7 +633,7 @@ function assertAdopts(dir, originalFolder, label) {
   const sourceTasks = fs.readdirSync(path.join(source, "tasks")).filter((name) => name !== "index.json");
   for (const name of sourceTasks) {
     const task = readJsonFile(projectFile(root, "tasks", name));
-    assert.equal(task.schema_version, "2.1", name);
+    assert.equal(task.schema_version, "2.2", name);
     assert.equal("target_frameworks" in task.context, false, name);
   }
   for (const name of ["project.json", "HANDOFF.md", "SPEC.md", "docs", "archive"]) {
@@ -865,12 +878,12 @@ test("build output is stable: same input, same bytes", () => {
   });
 });
 
-test("template writes the strict JSON form of the 2.1 template", () => {
+test("template writes the strict JSON form of the 2.2 template", () => {
   withTempDir((dir) => {
     const written = run(dir, "template", "--root", dir);
     assert.equal(written.code, 0, written.out);
     const template = readJsonFile(projectFile(dir, "task-template.json"));
-    assert.equal(template.schema_version, "2.1");
+    assert.equal(template.schema_version, "2.2");
     assert.deepEqual(Object.keys(template.context), [
       "repository_root",
       "target_projects",
@@ -966,5 +979,642 @@ test("a failed rename removes its temporary file", () => {
     assert.notEqual(result.code, 0, result.out);
     const leftovers = fs.readdirSync(projectFile(root)).filter((name) => /\.tmp$/.test(name));
     assert.deepEqual(leftovers, []);
+  });
+});
+
+// ---------- schema 2.2: add, edit, drop, split, next, show, results, dependencies, requirements ----------
+
+function readTask(root, id) {
+  return readJsonFile(projectFile(root, "tasks", `${id}.json`));
+}
+
+function importSample(dir, root, rows = SAMPLE_ROWS) {
+  const imported = run(root, "import", "--root", root, writeRows(dir, rows));
+  assert.equal(imported.code, 0, imported.out);
+}
+
+// The 2.1 shape of a 2.2 task: no parent_id and no criterion results.
+function downgradeTo21(task) {
+  const tracking = { ...task.tracking };
+  delete tracking.parent_id;
+  const criteria = task.acceptance_criteria.map(({ result, ...criterion }) => criterion);
+  return { ...task, schema_version: "2.1", tracking, acceptance_criteria: criteria };
+}
+
+test("2.1 task files are read as 2.2 and written back as 2.2", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    for (const row of SAMPLE_ROWS) writeJsonFile(projectFile(root, "tasks", `${row.id}.json`), downgradeTo21(readTask(root, row.id)));
+    const checked = run(root, "check", "--root", root);
+    assert.equal(checked.code, 0, checked.out);
+    assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 0);
+    const migrated = readTask(root, "DM-003");
+    assert.equal(migrated.schema_version, "2.2");
+    assert.equal(migrated.tracking.parent_id, null);
+    assert.equal(migrated.acceptance_criteria[0].result, null);
+    // A task that was done before 2.2 has no results to show: "not_recorded", and check accepts it.
+    assert.equal(readTask(root, "DM-001").schema_version, "2.1");
+    assert.match(run(root, "show", "--root", root, "DM-001").out, /AC-001 \[not_recorded\]/);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("add creates one task from options and rebuilds the index", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const added = run(
+      root, "add", "--root", root, "DM-005", "--title", "Fifth", "--objective", "Do the fifth thing.",
+      "--depends-on", "DM-003, DM-004", "--files", "src\\fifth.mjs=the code", "--files", "tests/fifth.test.mjs=its test",
+      "--criteria", "Fifth works.", "--criteria", "Fifth is tested.", "--verify", "unit_test",
+      "--requirements", "FR-009=Fifth does the thing.", "--requirements", "BR-002=Never negative.", "--requirements", "Plain text.",
+    );
+    assert.equal(added.code, 0, added.out);
+    const task = readTask(root, "DM-005");
+    assert.equal(task.schema_version, "2.2");
+    assert.equal(task.tracking.execution_order, 50);
+    assert.equal(task.tracking.status, "todo");
+    assert.deepEqual(task.tracking.depends_on, ["DM-003", "DM-004"]);
+    assert.deepEqual(task.context.relevant_files, [
+      { path: "src/fifth.mjs", purpose: "the code" },
+      { path: "tests/fifth.test.mjs", purpose: "its test" },
+    ]);
+    assert.deepEqual(task.acceptance_criteria.map((item) => [item.id, item.verification_method]), [["AC-001", "unit_test"], ["AC-002", "unit_test"]]);
+    assert.deepEqual(task.requirements.functional.map((item) => item.id), ["FR-009", "FR-L002"]);
+    assert.deepEqual(task.acceptance_criteria[0].requirement_ids, ["FR-009", "FR-L002"]);
+    assert.deepEqual(task.requirements.business_rules.map((item) => item.id), ["BR-002"]);
+    assert.ok(readJsonFile(projectFile(root, "tasks", "index.json")).tasks.some((item) => item.task_id === "DM-005"));
+    assert.match(fs.readFileSync(projectFile(root, "TASKS.md"), "utf8"), /\*\*DM-005\*\*/);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    assert.equal(run(root, "add", "--root", root, "DM-006", "--title", "Sixth", "--objective", "x", "--order", "55.5").code, 0);
+    assert.equal(readTask(root, "DM-006").tracking.execution_order, 55.5);
+  });
+});
+
+test("add refuses a taken id, a bad dependency, a bad option and writes nothing then", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const before = snapshot(projectFile(root));
+    const base = ["add", "--root", root];
+    const cases = [
+      [[...base, "DM-003", "--title", "T", "--objective", "O"], /DM-003 already exists/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--depends-on", "DM-404"], /depends_on unknown task DM-404/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--depends-on", "DM-009"], /depends_on itself/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--order", "soon"], /--order must be a number/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--files", "no-purpose"], /use path=purpose/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--verify", "unit_test"], /--verify needs --criteria/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--requirements", "NFR-001=fast"], /only FR- and BR- IDs/],
+      [[...base, "DM:009", "--title", "T", "--objective", "O"], /not a safe file name/],
+      [[...base, "DM-009", "--title", "T"], /needs --title and --objective/],
+      [[...base, "DM-009", "--title", "T", "--objective", "O", "--depends-on", "DM-001", "--no-depends-on"], /exclude each other/],
+    ];
+    for (const [args, pattern] of cases) {
+      const result = run(root, ...args);
+      assert.equal(result.code, 1, args.join(" "));
+      assert.match(result.out, pattern, args.join(" "));
+    }
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("edit changes content fields and never the status", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 0);
+    const edited = run(
+      root, "edit", "--root", root, "DM-003", "--title", "New title", "--objective", "New objective.", "--order", "35",
+      "--depends-on", "DM-001", "--files", "src/a.mjs=code", "--criteria", "It works.", "--verify", "integration_test",
+      "--requirements", "FR-004=Does it.",
+    );
+    assert.equal(edited.code, 0, edited.out);
+    const task = readTask(root, "DM-003");
+    assert.equal(task.task.title, "New title");
+    assert.equal(task.task.objective, "New objective.");
+    assert.equal(task.tracking.execution_order, 35);
+    assert.equal(task.tracking.status, "doing");
+    assert.deepEqual(task.tracking.depends_on, ["DM-001"]);
+    assert.deepEqual(task.context.relevant_files, [{ path: "src/a.mjs", purpose: "code" }]);
+    assert.deepEqual(task.acceptance_criteria[0], {
+      id: "AC-001", requirement_ids: ["FR-004"], description: "It works.", verification_method: "integration_test", result: null,
+    });
+    assert.deepEqual(task.requirements.functional, [{ id: "FR-004", description: "Does it." }]);
+    assert.equal(readJsonFile(projectFile(root, "tasks", "index.json")).tasks.find((item) => item.task_id === "DM-003").title, "New title");
+    assert.equal(run(root, "check", "--root", root).code, 0);
+
+    const cleared = run(root, "edit", "--root", root, "DM-003", "--no-depends-on");
+    assert.equal(cleared.code, 0, cleared.out);
+    assert.deepEqual(readTask(root, "DM-003").tracking.depends_on, []);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("edit refuses unknown ids, bad dependencies, empty edits and a done task's criteria, and changes nothing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const before = snapshot(projectFile(root));
+    const cases = [
+      [["DM-404", "--title", "x"], /no task file/],
+      [["DM-003"], /edit needs/],
+      [["DM-003", "--depends-on", "DM-404"], /depends_on unknown task DM-404/],
+      [["DM-003", "--depends-on", "DM-003"], /depends_on itself/],
+      [["DM-003", "--depends-on", "DM-004"], /dependency cycle: DM-003 -> DM-004 -> DM-003/],
+      [["DM-003", "--depends-on", "DM-004", "--no-depends-on"], /exclude each other/],
+      [["DM-004", "--order", "20"], /depends_on DM-003, which is ordered later/],
+      [["DM-003", "--title", "  "], /--title must not be empty/],
+      [["DM-001", "--criteria", "Changed."], /DM-001 is done: its criteria cannot change/],
+      [["DM-003", "--requirements", "NFR-001=x"], /only FR- and BR- IDs/],
+    ];
+    for (const [args, pattern] of cases) {
+      const result = run(root, "edit", "--root", root, ...args);
+      assert.equal(result.code, 1, args.join(" "));
+      assert.match(result.out, pattern, args.join(" "));
+    }
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("drop sets the dropped status, frees its dependants and covers nothing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    assert.equal(run(root, "drop", "--root", root, "DM-003").code, 1);
+    const dropped = run(root, "drop", "--root", root, "DM-003", "--reason", "not needed");
+    assert.equal(dropped.code, 0, dropped.out);
+    const task = readTask(root, "DM-003");
+    assert.equal(task.tracking.status, "dropped");
+    assert.equal(task.tracking.execution_history.resume_note, "dropped: not needed");
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    // DM-004 waited for DM-003; a dropped task no longer holds it back.
+    assert.equal(readJsonFile(projectFile(root, "tasks", "index.json")).resume_task_id, "DM-004");
+    const markdown = fs.readFileSync(projectFile(root, "TASKS.md"), "utf8");
+    assert.match(markdown, /\[-\] \*\*DM-003\*\* Next thing \(dropped\)/);
+    assert.match(markdown, /Dropped: 1/);
+    assert.match(markdown, /Open: 2 · Done: 1/);
+    assert.equal(run(root, "set", "--root", root, "DM-004", "doing").code, 0);
+
+    assert.match(run(root, "drop", "--root", root, "DM-003", "--reason", "again").out, /already dropped/);
+    assert.match(run(root, "drop", "--root", root, "DM-001", "--reason", "late").out, /done task cannot be dropped/);
+    assert.match(run(root, "set", "--root", root, "DM-003", "todo").out, /is dropped/);
+    assert.match(run(root, "edit", "--root", root, "DM-003", "--title", "x").out, /is dropped/);
+    assert.match(run(root, "drop", "--root", root, "DM-404", "--reason", "x").out, /no task file/);
+  });
+});
+
+test("split imports subtasks below the parent and makes the parent the integration step", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const rows = [
+      { id: "DM-003-a", title: "Interface", objective: "Write the interface." },
+      { id: "DM-003-b", title: "Implementation", objective: "Implement it.", depends_on: ["DM-003-a"] },
+    ];
+    const split = run(root, "split", "--root", root, "DM-003", writeRows(dir, rows));
+    assert.equal(split.code, 0, split.out);
+    const first = readTask(root, "DM-003-a");
+    const second = readTask(root, "DM-003-b");
+    assert.equal(first.tracking.parent_id, "DM-003");
+    assert.equal(second.tracking.parent_id, "DM-003");
+    assert.ok(first.tracking.execution_order < second.tracking.execution_order);
+    assert.ok(second.tracking.execution_order < readTask(root, "DM-003").tracking.execution_order);
+    assert.ok(first.tracking.execution_order > readTask(root, "DM-002").tracking.execution_order);
+    assert.deepEqual(readTask(root, "DM-003").tracking.depends_on, ["DM-003-a", "DM-003-b"]);
+    assert.equal(readTask(root, "DM-003").tracking.status, "todo");
+    assert.equal(readJsonFile(projectFile(root, "tasks", "index.json")).resume_task_id, "DM-003-a");
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 1);
+  });
+});
+
+test("split refuses a taken id, a bad order, a dependency on the parent and a closed parent, and writes nothing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const before = snapshot(projectFile(root));
+    const cases = [
+      ["DM-003", [{ id: "DM-004", title: "T", objective: "O" }], /DM-004 already exists/],
+      ["DM-003", [{ id: "DM-003-a", title: "T", objective: "O", order: 31 }], /must be below DM-003's order 30/],
+      ["DM-003", [{ id: "DM-003-a", title: "T", objective: "O", depends_on: ["DM-003"] }], /dependency cycle: DM-003 -> DM-003-a -> DM-003/],
+      ["DM-003", [{ id: "DM-003-a", title: "T", objective: "O", depends_on: ["DM-404"] }], /depends_on unknown task DM-404/],
+      ["DM-003", [{ id: "DM-003-a", title: "T", objective: "O" }, { id: "DM-003-a", title: "T", objective: "O" }], /duplicate id DM-003-a/],
+      ["DM-003", [], /holds no rows/],
+      ["DM-003", [{ id: "DM-003-a", title: "T" }], /needs id, title and objective/],
+      ["DM-001", [{ id: "DM-001-a", title: "T", objective: "O" }], /DM-001 is done: it cannot be split/],
+      ["DM-404", [{ id: "DM-404-a", title: "T", objective: "O" }], /no task file/],
+    ];
+    for (const [parentId, rows, pattern] of cases) {
+      const result = run(root, "split", "--root", root, parentId, writeRows(dir, rows));
+      assert.equal(result.code, 1, parentId);
+      assert.match(result.out, pattern);
+    }
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("next prints the resume task and show prints one task's details", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    const rows = [
+      { id: "DM-001", title: "First", objective: "Do first.", files: [{ path: "src/a.mjs", purpose: "code" }], commands: [{ command: "npm run lint", purpose: "lint" }] },
+      { id: "DM-002", title: "Second", objective: "Do second.", depends_on: ["DM-001"] },
+    ];
+    importSample(dir, root, rows);
+    const next = run(root, "next", "--root", root);
+    assert.equal(next.code, 0, next.out);
+    assert.match(next.out, /next task: DM-001 First/);
+    assert.match(next.out, /objective: Do first\./);
+    assert.match(next.out, /file: tasks\/DM-001\.json/);
+
+    const shown = run(root, "show", "--root", root, "DM-002");
+    assert.equal(shown.code, 0, shown.out);
+    assert.match(shown.out, /^DM-002 Second/);
+    assert.match(shown.out, /status: todo \(order 20\)/);
+    assert.match(shown.out, /depends_on: DM-001 \(todo\)/);
+    assert.match(shown.out, /AC-001 \[no result\] Do second\./);
+    const shownFirst = run(root, "show", "--root", root, "DM-001").out;
+    assert.match(shownFirst, /- src\/a\.mjs - code/);
+    assert.match(shownFirst, /- npm run lint - lint/);
+    assert.match(shownFirst, /- npm test - tests/);
+    assert.match(run(root, "show", "--root", root, "DM-404").out, /no task file/);
+
+    assert.equal(run(root, "set", "--root", root, "DM-001", "done", "--result", "AC-001=pass:ok").code, 0);
+    assert.equal(run(root, "set", "--root", root, "DM-002", "done", "--result", "AC-001=pass:ok").code, 0);
+    assert.match(run(root, "next", "--root", root).out, /all tasks are done/);
+    assert.match(run(root, "show", "--root", root, "DM-001").out, /AC-001 \[pass: ok\]/);
+  });
+});
+
+test("set done stores a result per criterion and check requires them", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    const rows = [
+      {
+        id: "DM-001",
+        title: "Two criteria",
+        objective: "x",
+        ac: [
+          { description: "First.", verification_method: "unit_test" },
+          { description: "Second.", verification_method: "benchmark" },
+        ],
+      },
+    ];
+    importSample(dir, root, rows);
+    const none = run(root, "set", "--root", root, "DM-001", "done");
+    assert.equal(none.code, 1);
+    assert.match(none.out, /done needs a result for AC-001, AC-002/);
+    const partial = run(root, "set", "--root", root, "DM-001", "done", "--result", "AC-001=pass:ran it");
+    assert.equal(partial.code, 1);
+    assert.match(partial.out, /done needs a result for AC-002/);
+    const failing = run(root, "set", "--root", root, "DM-001", "done", "--result", "AC-001=pass:ran it", "--result", "AC-002=fail:too slow");
+    assert.equal(failing.code, 1);
+    assert.match(failing.out, /AC-002 failed, so the task is not done/);
+    assert.equal(readTask(root, "DM-001").tracking.status, "todo");
+
+    // A failing result can be stored on a task that is not done.
+    assert.equal(run(root, "set", "--root", root, "DM-001", "blocked", "--result", "AC-002=fail:too slow").code, 0);
+    assert.deepEqual(readTask(root, "DM-001").acceptance_criteria[1].result, { status: "fail", evidence: "too slow" });
+
+    const passed = run(root, "set", "--root", root, "DM-001", "done", "--result", "AC-001=pass:ran it", "--result", 'AC-002=pass:"0.8 s, under 1 s"');
+    assert.equal(passed.code, 0, passed.out);
+    assert.deepEqual(readTask(root, "DM-001").acceptance_criteria.map((item) => item.result), [
+      { status: "pass", evidence: "ran it" },
+      { status: "pass", evidence: "0.8 s, under 1 s" },
+    ]);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+
+    // Hand-removing a result from a done task is a check problem; leaving done clears the results.
+    const filePath = projectFile(root, "tasks", "DM-001.json");
+    const task = readJsonFile(filePath);
+    task.acceptance_criteria[0].result = null;
+    writeJsonFile(filePath, task);
+    const checked = run(root, "check", "--root", root);
+    assert.equal(checked.code, 1);
+    assert.match(checked.out, /AC-001 has no result, but the task is done/);
+    task.acceptance_criteria[0].result = { status: "fail", evidence: "x" };
+    writeJsonFile(filePath, task);
+    assert.match(run(root, "check", "--root", root).out, /AC-001 failed, but the task is done/);
+    assert.equal(run(root, "set", "--root", root, "DM-001", "todo").code, 0);
+    assert.deepEqual(readTask(root, "DM-001").acceptance_criteria.map((item) => item.result), [null, null]);
+  });
+});
+
+test("set refuses malformed results and criteria the task does not have", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "DM-001", title: "One", objective: "x" }]);
+    const before = snapshot(projectFile(root));
+    const cases = [
+      [["AC-001"], /malformed/],
+      [["AC-001=maybe:x"], /malformed/],
+      [["AC-001=pass"], /malformed/],
+      [["AC-001=pass:"], /malformed/],
+      [['AC-001=pass:""'], /malformed/],
+      [["AC-009=pass:x"], /AC-009 is not a criterion of this task/],
+      [["AC-001=pass:x", "AC-001=fail:y"], /names AC-001 twice/],
+    ];
+    for (const [resultValues, pattern] of cases) {
+      const args = ["set", "--root", root, "DM-001", "done"];
+      resultValues.forEach((value) => args.push("--result", value));
+      const result = run(root, ...args);
+      assert.equal(result.code, 1, resultValues.join(" "));
+      assert.match(result.out, pattern);
+    }
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("set doing and done refuse an open dependency unless --force", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    for (const status of ["doing", "done"]) {
+      const refused = run(root, "set", "--root", root, "DM-004", status, "--result", "AC-001=pass:ok");
+      assert.equal(refused.code, 1, status);
+      assert.match(refused.out, /depends on DM-003, which is not done \(use --force/);
+    }
+    assert.equal(readTask(root, "DM-004").tracking.status, "todo");
+    // Other statuses are not held back.
+    assert.equal(run(root, "set", "--root", root, "DM-004", "blocked", "--error", "waiting").code, 0);
+    assert.equal(run(root, "set", "--root", root, "DM-004", "doing", "--force").code, 0);
+    assert.equal(readTask(root, "DM-004").tracking.status, "doing");
+    assert.equal(run(root, "set", "--root", root, "DM-003", "done", "--result", "AC-001=pass:ok").code, 0);
+    assert.equal(run(root, "set", "--root", root, "DM-004", "done", "--result", "AC-001=pass:ok").code, 0);
+  });
+});
+
+test("check reports dependency cycles, self dependencies and a dependency on a later-ordered task", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [
+      { id: "DM-001", title: "A", objective: "x" },
+      { id: "DM-002", title: "B", objective: "x" },
+      { id: "DM-003", title: "C", objective: "x" },
+    ]);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    const change = (id, edit) => {
+      const task = readTask(root, id);
+      edit(task);
+      writeJsonFile(projectFile(root, "tasks", `${id}.json`), task);
+    };
+    change("DM-001", (task) => (task.tracking.depends_on = ["DM-002"]));
+    change("DM-002", (task) => (task.tracking.depends_on = ["DM-003"]));
+    change("DM-003", (task) => (task.tracking.depends_on = ["DM-001", "DM-003"]));
+    const checked = run(root, "check", "--root", root);
+    assert.equal(checked.code, 1);
+    assert.match(checked.out, /dependency cycle: DM-001 -> DM-002 -> DM-003 -> DM-001/);
+    assert.match(checked.out, /tasks\/DM-003\.json: depends_on itself/);
+    assert.match(checked.out, /tasks\/DM-001\.json: depends_on DM-002, which is ordered later/);
+    assert.match(checked.out, /tasks\/DM-002\.json: depends_on DM-003, which is ordered later/);
+    assert.doesNotMatch(checked.out, /tasks\/DM-003\.json: depends_on DM-001, which is ordered later/);
+  });
+});
+
+const REQUIREMENTS_TEXT = [
+  "# Requirements",
+  "| ID | Requirement | Source | Verification |",
+  "|---|---|---|---|",
+  "| FR-001 | Shows the list. | owner 2026-11-24 | unit_test |",
+  "| **FR-002** | Sorts the list. | docs/spec.md | `unit_test`, e2e_test |",
+  "| FR-003 | Exports the list. | owner | dropped: not needed |",
+  "| ID | Category | Requirement | Target | Verification |",
+  "|---|---|---|---|---|",
+  "| NFR-001 | performance | Renders fast. | <= 200 ms | benchmark |",
+  "| NFR-002 | accessibility | Usable. | WCAG 2.2 AA | manual_verification |",
+  "| ID | Rule | Source | Verification |",
+  "|---|---|---|---|",
+  "| BR-001 | Never negative. | owner | unit_test |",
+  "| ID | Case | Expected behaviour | Guards | Verification |",
+  "|---|---|---|---|---|",
+  "| EC-001 | Empty list | Shows a hint | FR-001 | unit_test |",
+  "| ID | Assumption |",
+  "|---|---|",
+  "| A-001 | anything goes here |",
+  "",
+].join("\n");
+
+let requirementsProjectCount = 0;
+
+function runRequirements(dir, text) {
+  requirementsProjectCount += 1;
+  const root = makeProject(path.join(dir, `repo-${requirementsProjectCount}`));
+  fs.writeFileSync(projectFile(root, "REQUIREMENTS.md"), text);
+  return run(root, "requirements", "--root", root);
+}
+
+test("requirements accepts the skill's table format, including dropped rows and bold IDs", () => {
+  withTempDir((dir) => {
+    const result = runRequirements(dir, REQUIREMENTS_TEXT);
+    assert.equal(result.code, 0, result.out);
+    assert.match(result.out, /ok: 7 requirement row\(s\) checked/);
+    const root = makeProject(path.join(dir, "empty"));
+    assert.match(run(root, "requirements", "--root", root).out, /REQUIREMENTS\.md not found/);
+  });
+});
+
+test("requirements reports each broken rule with its line", () => {
+  withTempDir((dir) => {
+    const broken = REQUIREMENTS_TEXT
+      .replace("| FR-001 | Shows the list. | owner 2026-11-24 | unit_test |", "| FR-001 | Shows the list. |  | unit_test |")
+      .replace("| **FR-002** |", "| FR-001 |")
+      .replace("| NFR-001 | performance | Renders fast. | <= 200 ms | benchmark |", "| NFR-001 | performance | Renders fast. | fast | benchmark |")
+      .replace("| NFR-002 | accessibility | Usable. | WCAG 2.2 AA | manual_verification |", "| NFR-02 | accessibility | Usable. | 1 s | testing |")
+      .replace("| BR-001 | Never negative. | owner | unit_test |", "| BR-001 | Never negative. | owner |  |")
+      .replace("| EC-001 | Empty list | Shows a hint | FR-001 | unit_test |", "| EC-001 | Empty list | Shows a hint | FR-099 | unit_test |\n| EC-002 | Null | Rejected | none | unit_test |");
+    const result = runRequirements(dir, broken);
+    assert.equal(result.code, 1);
+    assert.match(result.out, /REQUIREMENTS\.md:4: FR-001 has no source/);
+    assert.match(result.out, /REQUIREMENTS\.md:5: FR-001 is already used on line 4/);
+    assert.match(result.out, /REQUIREMENTS\.md:9: NFR-001 needs a measurable target/);
+    assert.match(result.out, /REQUIREMENTS\.md:10: NFR-02 is not a well-formed NFR-### ID/);
+    assert.match(result.out, /REQUIREMENTS\.md:10: NFR-02 verification "testing" is not one of unit_test/);
+    assert.match(result.out, /REQUIREMENTS\.md:13: BR-001 has no verification method/);
+    assert.match(result.out, /REQUIREMENTS\.md:16: EC-001 guards FR-099, which is not a row of REQUIREMENTS\.md/);
+    assert.match(result.out, /REQUIREMENTS\.md:17: EC-002 guards no functional requirement/);
+    assert.match(result.out, /8 problem\(s\)/);
+    const wrongTable = runRequirements(dir, "| ID | Requirement | Source | Verification |\n|---|---|---|---|\n| BR-001 | Wrong table. | owner | unit_test |\n");
+    assert.match(wrongTable.out, /BR-001 is not a well-formed FR-### ID/);
+    assert.match(runRequirements(dir, "# Nothing here\n").out, /no requirement rows found/);
+  });
+});
+
+test("requirements and coverage read the same REQUIREMENTS.md", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    fs.writeFileSync(projectFile(root, "REQUIREMENTS.md"), COVERAGE_REQUIREMENTS);
+    assert.match(run(root, "coverage", "--root", root).out, /FR-001: no task covers it/);
+    const requirements = run(root, "requirements", "--root", root);
+    assert.equal(requirements.code, 0, requirements.out);
+    assert.match(requirements.out, /ok: 5 requirement row\(s\) checked/);
+  });
+});
+
+// ---------- fix round: split, edit scope, ids, import orders ----------
+
+test("split keeps the parent's own prerequisites and gives them to every subtask", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [
+      { id: "DM-001", title: "A", objective: "x" },
+      { id: "DM-002", title: "B", objective: "x", depends_on: ["DM-001"] },
+      { id: "DM-003", title: "Parent", objective: "x", depends_on: ["DM-002"] },
+    ]);
+    const rows = [
+      { id: "DM-003-a", title: "One", objective: "x" },
+      { id: "DM-003-b", title: "Two", objective: "x", depends_on: ["DM-003-a", "DM-002"] },
+    ];
+    const split = run(root, "split", "--root", root, "DM-003", writeRows(dir, rows));
+    assert.equal(split.code, 0, split.out);
+    assert.deepEqual(readTask(root, "DM-003").tracking.depends_on, ["DM-002", "DM-003-a", "DM-003-b"]);
+    assert.deepEqual(readTask(root, "DM-003-a").tracking.depends_on, ["DM-002"]);
+    assert.deepEqual(readTask(root, "DM-003-b").tracking.depends_on, ["DM-002", "DM-003-a"]);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("split sends a doing parent back to todo, and next skips a doing task that waits for a dependency", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 0);
+    const rows = [{ id: "DM-003-a", title: "One", objective: "x" }];
+    assert.equal(run(root, "split", "--root", root, "DM-003", writeRows(dir, rows)).code, 0);
+    assert.equal(readTask(root, "DM-003").tracking.status, "todo");
+    assert.match(run(root, "next", "--root", root).out, /next task: DM-003-a/);
+
+    // A forced doing task whose dependency is still open is not the resume point.
+    assert.equal(run(root, "set", "--root", root, "DM-004", "doing", "--force").code, 0);
+    assert.match(run(root, "next", "--root", root).out, /next task: DM-003-a/);
+    assert.equal(readJsonFile(projectFile(root, "tasks", "index.json")).resume_task_id, "DM-003-a");
+  });
+});
+
+test("a second split of the same parent gets orders between the first subtasks and the parent", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const first = [{ id: "DM-003-a", title: "One", objective: "x" }, { id: "DM-003-b", title: "Two", objective: "x" }];
+    const second = [{ id: "DM-003-c", title: "Three", objective: "x" }, { id: "DM-003-d", title: "Four", objective: "x" }];
+    assert.equal(run(root, "split", "--root", root, "DM-003", writeRows(dir, first)).code, 0);
+    const secondPath = path.join(dir, "second.json");
+    fs.writeFileSync(secondPath, JSON.stringify(second));
+    assert.equal(run(root, "split", "--root", root, "DM-003", secondPath).code, 0);
+    const orders = ["DM-002", "DM-003-a", "DM-003-b", "DM-003-c", "DM-003-d", "DM-003"].map((id) => readTask(root, id).tracking.execution_order);
+    assert.deepEqual([...orders].sort((left, right) => left - right), orders);
+    assert.equal(new Set(orders).size, orders.length);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("split fails clearly when there is no room below the parent", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    assert.equal(run(root, "add", "--root", root, "DM-009", "--title", "Tight", "--objective", "x", "--order", "29.9999").code, 0);
+    const before = snapshot(projectFile(root));
+    const rows = [{ id: "DM-003-a", title: "One", objective: "x" }];
+    const result = run(root, "split", "--root", root, "DM-003", writeRows(dir, rows));
+    assert.equal(result.code, 1);
+    assert.match(result.out, /no room for 1 subtask\(s\) between orders 29\.9999 and 30/);
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("edit checks the tasks that depend on the edited one", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const before = snapshot(projectFile(root));
+    const result = run(root, "edit", "--root", root, "DM-003", "--order", "50");
+    assert.equal(result.code, 1);
+    assert.match(result.out, /tasks\/DM-004\.json: depends_on DM-003, which is ordered later/);
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("edit --requirements drops removed IDs from the criteria and keeps the results", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    const rows = [
+      {
+        id: "DM-001",
+        title: "Requirements",
+        objective: "x",
+        status: "done",
+        fr: [{ id: "FR-001", description: "One." }, { id: "FR-002", description: "Two." }],
+        ac: [
+          { description: "Both.", verification_method: "unit_test", requirement_ids: ["FR-001", "FR-002"] },
+          { description: "Only the first.", verification_method: "unit_test", requirement_ids: ["FR-001"] },
+        ],
+      },
+    ];
+    importSample(dir, root, rows);
+    const edited = run(root, "edit", "--root", root, "DM-001", "--requirements", "FR-002=Two, kept.");
+    assert.equal(edited.code, 0, edited.out);
+    const task = readTask(root, "DM-001");
+    assert.deepEqual(task.requirements.functional.map((item) => item.id), ["FR-002"]);
+    assert.deepEqual(task.acceptance_criteria.map((item) => item.requirement_ids), [["FR-002"], ["FR-002"]]);
+    assert.deepEqual(task.acceptance_criteria.map((item) => item.result.status), ["not_recorded", "not_recorded"]);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+  });
+});
+
+test("task IDs that differ only in case are the same ID", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const before = snapshot(projectFile(root));
+    const duplicate = run(root, "import", "--root", root, writeRows(dir, [{ id: "DM-009", title: "A", objective: "x" }, { id: "dm-009", title: "B", objective: "x" }]));
+    assert.equal(duplicate.code, 1);
+    assert.match(duplicate.out, /duplicate id dm-009/);
+    const exists = run(root, "import", "--root", root, writeRows(dir, [{ id: "dm-003", title: "A", objective: "x" }]));
+    assert.equal(exists.code, 1);
+    assert.match(exists.out, /DM-003\.json exists/);
+    assert.match(run(root, "add", "--root", root, "dm-003", "--title", "A", "--objective", "x").out, /already exists/);
+    const rows = [{ id: "dm-003-a", title: "A", objective: "x" }, { id: "DM-003-A", title: "B", objective: "x" }];
+    assert.match(run(root, "split", "--root", root, "DM-003", writeRows(dir, rows)).out, /duplicate id DM-003-A/);
+    assert.match(run(root, "split", "--root", root, "DM-003", writeRows(dir, [{ id: "dm-004", title: "A", objective: "x" }])).out, /already exists/);
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("a second import without orders continues after the highest existing order", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const more = [{ id: "DM-005", title: "Five", objective: "x" }, { id: "DM-006", title: "Six", objective: "x" }];
+    const morePath = path.join(dir, "more.json");
+    fs.writeFileSync(morePath, JSON.stringify(more));
+    assert.equal(run(root, "import", "--root", root, morePath).code, 0);
+    assert.equal(readTask(root, "DM-005").tracking.execution_order, 50);
+    assert.equal(readTask(root, "DM-006").tracking.execution_order, 60);
+  });
+});
+
+test("split refuses rows with status done and writes nothing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const before = snapshot(projectFile(root));
+    const rows = [{ id: "DM-003-a", title: "One", objective: "x", status: "done" }];
+    const result = run(root, "split", "--root", root, "DM-003", writeRows(dir, rows));
+    assert.equal(result.code, 1);
+    assert.match(result.out, /a subtask cannot start as done/);
+    assert.deepEqual(snapshot(projectFile(root)), before);
+  });
+});
+
+test("split writes the parent before its subtasks", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const rows = [{ id: "DM-003-a", title: "One", objective: "x" }, { id: "DM-003-b", title: "Two", objective: "x" }];
+    assert.equal(run(root, "split", "--root", root, "DM-003", writeRows(dir, rows)).code, 0);
+    const modified = (id) => fs.statSync(projectFile(root, "tasks", `${id}.json`)).mtimeMs;
+    // File times can tie, but the parent is never newer than a subtask.
+    assert.ok(modified("DM-003") <= modified("DM-003-a"));
+    assert.ok(modified("DM-003") <= modified("DM-003-b"));
   });
 });

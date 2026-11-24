@@ -25,4 +25,5 @@ Verification methods: `unit_test`, `integration_test`, `e2e_test`, `benchmark`, 
 - Source column: the owner (with date), a doc path, or `path:line` in the code.
 - Requirements are atomic and testable: no "fast" or "easy" without a target.
 - IDs are never reused or renumbered. A dropped requirement keeps its row; its Verification cell is replaced by `dropped: <reason>` (the cell must start with `dropped:`, so `tasks.mjs coverage` skips it).
+- `node "{{agents:config-dir-home}}/scripts/tasks.mjs" requirements` checks this file: unique well-formed IDs, a measurable target on every NFR, every edge case guarding an existing FR, a listed verification method, a source where the table has one.
 - Skill project-tasks turns these IDs into task files.

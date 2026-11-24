@@ -1,8 +1,9 @@
 {
   // Schema version. Increment when making incompatible schema changes.
   // 2.1 replaced the .NET-only fields of 2.0 (target_frameworks, sdk_version)
-  // with stack and runtime_versions; tasks.mjs still reads 2.0 files.
-  "schema_version": "2.1",
+  // with stack and runtime_versions. 2.2 added tracking.parent_id, the "dropped"
+  // status and a result per acceptance criterion; tasks.mjs still reads 2.0 and 2.1 files.
+  "schema_version": "2.2",
 
   // Globally unique task identifier: the project prefix, then a number or short name.
   // Example: "AUTH-001"
@@ -21,7 +22,8 @@
     "execution_order": 0,
 
     // Current lifecycle state.
-    // Allowed: todo, doing, blocked, blocked_owner, done.
+    // Allowed: todo, doing, blocked, blocked_owner, done, dropped.
+    // `set` changes the first five; `drop` sets dropped.
     "status": "todo",
 
     // True when this task requires direct human ownership
@@ -30,6 +32,9 @@
 
     // IDs of tasks that must be completed before this task starts.
     "depends_on": [],
+
+    // ID of the task this one was split from (set by `split`), or null.
+    "parent_id": null,
 
     // IDs or references identifying current blockers.
     // Empty array means no known blockers.
@@ -346,7 +351,13 @@
       // How the result must be verified.
       // Examples: unit_test, integration_test, build,
       // source_inspection, manual_verification.
-      "verification_method": "{{verification_method}}"
+      "verification_method": "{{verification_method}}",
+
+      // Set by `set <id> done --result AC-001=pass:<evidence>`:
+      // {"status": "pass" | "fail", "evidence": "<text>"}. Null until a result exists;
+      // {"status": "not_recorded", "evidence": null} on a task done before schema 2.2.
+      // A done task needs a result on every criterion.
+      "result": null
     }
   ],
 
