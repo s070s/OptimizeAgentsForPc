@@ -7,6 +7,9 @@
 # was still queued or running ("CI UNCHECKED: timed out"; a queued run would otherwise be waited for forever).
 set -uo pipefail
 repo=${1:?owner/repo}; sha=${2:?sha}; poll=${3:-60}; appear=${4:-600}; overall=${5:-1800}
+wait_s=$(( poll < 20 ? poll : 20 ))  # polls start at 20 s and back off to poll_seconds: a quick run is seen quickly
+pause() { sleep "$wait_s"; wait_s=$(( wait_s + 20 > poll ? poll : wait_s + 20 )); }
+last_progress=""
 command -v gh >/dev/null || { echo "gh not installed: CI UNCHECKED"; exit 2; }
 gh auth status >/dev/null 2>&1 || { echo "gh not authenticated (token expired?): CI UNCHECKED"; exit 2; }
 full=$(git rev-parse "$sha" 2>/dev/null || echo "$sha")
@@ -20,7 +23,7 @@ while :; do
   if [ "$api_rc" -ne 0 ]; then
     fails=$((fails+1))
     [ "$fails" -ge 3 ] && { echo "GH_API_FAILED (exit $api_rc, $fails calls in a row): $(head -c 300 "$errfile") - CI UNCHECKED"; exit 2; }
-    sleep "$poll"; continue
+    pause; continue
   fi
   fails=0
   now=$(date +%s); el=$(( (now - start) / 60 ))
@@ -29,18 +32,29 @@ while :; do
   fi
   if [ -z "$rows" ]; then
     [ $((now - start)) -gt "$appear" ] && { echo "no run for $full after ${appear}s"; exit 2; }
-    echo "[$el min] waiting for a run on ${full:0:8}..."; sleep "$poll"; continue
+    progress="waiting for a run on ${full:0:8}..."
+    [ "$progress" = "$last_progress" ] || echo "[$el min] $progress"
+    last_progress=$progress; pause; continue
   fi
   if ! printf '%s\n' "$rows" | awk -F'\t' '$3 != "completed" {found=1} END {exit !found}'; then break; fi
-  echo "[$el min] $(printf '%s\n' "$rows" | awk -F'\t' '{printf "%s=%s ", $2, $3}')"
-  sleep "$poll"
+  progress="$(printf '%s\n' "$rows" | awk -F'\t' '{printf "%s=%s ", $2, $3}')"
+  [ "$progress" = "$last_progress" ] || echo "[$el min] $progress"  # a line only when a status changed
+  last_progress=$progress
+  pause
 done
 bad=0
 while IFS=$'\t' read -r id name status concl created; do
   echo "RUN $id '$name' conclusion=$concl"
   gh api "repos/$repo/actions/runs/$id/jobs" --jq '.jobs[] | "  JOB \(.name): \(.conclusion) (\(.started_at) -> \(.completed_at))"'
   if [ -n "${CI_SUMMARY_RE:-}" ]; then
-    gh run view "$id" -R "$repo" --log 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -E -- "$CI_SUMMARY_RE" | tail -n 5 | sed 's/^/  LOG /'
+    # one finished job at a time, each bounded: a whole-run log can be huge, and a failed fetch is said, not hidden
+    for job_id in $(gh api "repos/$repo/actions/runs/$id/jobs" --jq '.jobs[] | select(.status == "completed") | .id' 2>/dev/null); do
+      if job_log=$(timeout 120 gh run view --job "$job_id" -R "$repo" --log 2>/dev/null); then
+        printf '%s\n' "$job_log" | sed 's/\x1b\[[0-9;]*m//g' | grep -E -- "$CI_SUMMARY_RE" | tail -n 5 | sed 's/^/  LOG /'
+      else
+        echo "  LOG summary log not fetched for job $job_id"
+      fi
+    done
   fi
   [ "$concl" = success ] || bad=1
 done <<< "$rows"

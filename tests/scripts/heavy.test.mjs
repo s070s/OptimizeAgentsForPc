@@ -1,4 +1,4 @@
-// Checks scripts/heavy.mjs and the hardware notice of hooks/cc/session-start.js. Everything lives in a scratch
+// Checks scripts/heavy.mjs. Everything lives in a scratch
 // folder: TEMP/TMP (locks, logs, durations) and the client's config-dir variable (pc-profile.json) point there, so
 // no real config dir or temp folder is touched. It runs against the scratch render of every client (tests/support/rendered-clients.mjs).
 import { test, before, after } from 'node:test';
@@ -6,13 +6,11 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient, fullRunTest } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
   const HEAVY = path.join(target.treeDir, 'scripts', 'heavy.mjs');
-  const SESSION_START = path.join(target.treeDir, 'hooks', 'cc', 'session-start.js');
   // every test runs against the full-run render; the others run only the tests of what differs between clients
   const fullTest = fullRunTest(target);
   const RUN_TIMEOUT_MS = 60000;
@@ -98,6 +96,38 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runHeavy(['--pwsh', '--', 'Write-Output ok-from-pwsh']);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /ok-from-pwsh/);
+  });
+
+  // R1-02: PowerShell reads a quoted first word as a string, so the words after it need the call operator
+  fullTest('heavy: --pwsh runs a first word that needs quoting (a backslash path) with more words after it', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const whereExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'where.exe');
+    const result = runHeavy(['--pwsh', '--', whereExe, 'where']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /where\.exe/i);
+  });
+
+  // R1-03: a progress meter redraws one line with \r; its tail line must not hold every redraw
+  fullTest('heavy: a carriage-return progress line and a very long line stay short in the tail, the log keeps all', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const result = runHeavy(['--', 'for i in $(seq 1 2000); do printf "%05d x\\r" $i >&2; done; head -c 5000 /dev/zero | tr "\\0" "y"; echo; echo ok']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(result.stdout.length < 2000, `stdout has ${result.stdout.length} characters`);
+    assert.match(result.stdout, /ok/);
+    const logPath = result.stdout.match(/log (.+\.log)/)[1];
+    assert.ok(fs.readFileSync(logPath, 'utf8').length > 10000, 'the log keeps the full output');
+  });
+
+  // R1-10: a pass prints the last 10 lines (the runner's summary), a failure the last 20
+  fullTest('heavy: a pass prints the last 10 tail lines, a failure the last 20', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const passed = runHeavy(['--', 'for i in $(seq 1 30); do echo line$i; done']);
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+    assert.match(passed.stdout, /line21\b/);
+    assert.doesNotMatch(passed.stdout, /line20\b/);
+    const failed = runHeavy(['--', 'for i in $(seq 1 30); do echo line$i; done; exit 1']);
+    assert.match(failed.stdout, /line11\b/);
+    assert.doesNotMatch(failed.stdout, /line10\b/);
   });
 
   fullTest('heavy: keeps quoted words as passed', () => {
@@ -442,8 +472,8 @@ describeEachClient(ALL_CLIENTS, target => {
   });
 
   // Runs heavy.mjs without waiting for it, so the test knows its PID.
-  function startHeavy(args) {
-    const child = spawn(process.execPath, [HEAVY, ...args], { env: testEnvironment(), stdio: ['ignore', 'pipe', 'pipe'] });
+  function startHeavy(args, extra, cwd) {
+    const child = spawn(process.execPath, [HEAVY, ...args], { cwd, env: testEnvironment(extra), stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { output += chunk; });
@@ -522,6 +552,13 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = spawnSync(process.execPath, [HEAVY, '--pwsh', '--', 'Write-Output never'], { env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
     assert.equal(result.status, START_FAILED_EXIT_CODE, result.stdout + result.stderr);
     assert.match(result.stdout, /could not start pwsh/);
+    // R1-08: a missing pwsh is found before the wait for a slot, not after it
+    const busy = writeProcessList('no-pwsh-busy', otherClientJob(HOUR_MS, true));
+    const started = Date.now();
+    const waiting = spawnSync(process.execPath, [HEAVY, '--pwsh', '--', 'Write-Output never'], { env: { ...env, HEAVY_PROCESS_LIST_FILE: busy, HEAVY_MAX_WAIT_MS: '20000' }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(waiting.status, START_FAILED_EXIT_CODE, waiting.stdout + waiting.stderr);
+    assert.match(waiting.stdout, /could not start pwsh: not found on PATH/);
+    assert.ok(Date.now() - started < 15000, 'it did not wait for the busy slot');
   });
 
   fullTest('heavy: durations.jsonl keeps the last lines and no command line', () => {
@@ -746,26 +783,6 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(noGit.stdout, /cache off for this run \(not inside a git checkout\)/);
   });
 
-  function runSessionStart() {
-    const input = JSON.stringify({ source: 'startup', cwd: testDir });
-    return spawnSync(process.execPath, [SESSION_START], { input, env: testEnvironment(), encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
-  }
-
-  test('session-start: says when the hardware differs from pc-profile.json', () => {
-    writeProfile({ threads: os.cpus().length + 4, ramGb: 1 });
-    assert.match(runSessionStart().stdout, /hardware changed since the last install/);
-  });
-
-  test('session-start: silent when the hardware matches', () => {
-    writeProfile({ threads: os.cpus().length, ramGb: Math.round(os.totalmem() / 1024 ** 3) });
-    assert.doesNotMatch(runSessionStart().stdout, /hardware changed|pc-profile/);
-  });
-
-  test('session-start: says when pc-profile.json is missing', () => {
-    fs.rmSync(path.join(configDir, 'pc-profile.json'), { force: true });
-    assert.match(runSessionStart().stdout, /no pc-profile\.json/);
-  });
-
   // A floor above this PC's whole RAM: the free RAM is always below it.
   const UNREACHABLE_FLOOR_GB = 1000000;
 
@@ -834,7 +851,7 @@ describeEachClient(ALL_CLIENTS, target => {
     const jobScript = path.join(testDir, 'orphan-job.cjs');
     const jobPidFile = path.join(testDir, 'orphan-job.pid');
     fs.rmSync(jobPidFile, { force: true });
-    fs.writeFileSync(jobScript, `require('fs').writeFileSync(${JSON.stringify(jobPidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+    fs.writeFileSync(jobScript, `console.log('marker-before-stop'); require('fs').writeFileSync(${JSON.stringify(jobPidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
     const parentScript = `
       const { spawn } = require('child_process');
       const heavy = spawn(process.execPath, [${JSON.stringify(HEAVY)}, '--', 'node ' + ${JSON.stringify(jobScript.split(path.sep).join('/'))}], { stdio: 'ignore', windowsHide: true, detached: true });
@@ -860,9 +877,106 @@ describeEachClient(ALL_CLIENTS, target => {
       for (let waited = 0; (isAlive(heavyPid) || isAlive(jobPid)) && waited < 20000; waited += 200) await new Promise(resolve => setTimeout(resolve, 200));
       assert.equal(isAlive(heavyPid), false, 'heavy.mjs exited');
       assert.equal(isAlive(jobPid), false, 'its job ended');
+      // R1-07: the log of the stopped job still holds its output
+      const logsDir = path.join(tempDir, target.tempName, 'logs');
+      const logText = fs.readdirSync(logsDir).filter(name => name.includes(`-${heavyPid}-`)).map(name => fs.readFileSync(path.join(logsDir, name), 'utf8')).join('');
+      assert.match(logText, /marker-before-stop/);
       assert.deepEqual(fs.existsSync(lockDir()) ? fs.readdirSync(lockDir()).filter(name => name.endsWith('.lock')) : [], [], 'no lock left');
     } finally {
       for (const pid of [heavyPid, jobPid]) if (pid && isAlive(pid)) process.kill(pid);
     }
+  });
+
+  // R1-04 and R1-06: a waiting run says each cause once, and wakes when a lock of its own client goes away
+  fullTest('heavy: a waiting run prints one waiting line per cause and starts at once when the slot is freed', async () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const releasePath = path.join(tempDir, 'release-wake');
+    const first = startHeavy(['--', holdUntilReleased(releasePath)]);
+    let second = null;
+    try {
+      await waitForRunningLock(first.pid);
+      // a poll of 30 s: only the lock folder change can start the second run within the test's time
+      second = startHeavy(['--', 'echo second-ran'], { HEAVY_POLL_MS: '30000', HEAVY_MAX_WAIT_MS: '120000' });
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    } finally {
+      fs.writeFileSync(releasePath, '');
+      assert.equal((await first.done).code, 0);
+    }
+    const releasedAt = Date.now();
+    const { code, output } = await second.done;
+    assert.equal(code, 0, output);
+    assert.match(output, /second-ran/);
+    assert.ok(Date.now() - releasedAt < 15000, 'the second run waited for its poll');
+    assert.equal(output.match(/heavy: waiting/g).length, 1);
+  });
+
+  fullTest('heavy: the same waiting cause is printed once over many polls', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const busy = writeProcessList('waiting-many-polls', otherClientJob(HOUR_MS, true));
+    const result = runHeavy(['--', 'echo never'], { HEAVY_PROCESS_LIST_FILE: busy, HEAVY_POLL_MS: '100', HEAVY_MAX_WAIT_MS: '1500' });
+    assert.equal(result.status, NO_SLOT_EXIT_CODE, result.stdout + result.stderr);
+    assert.equal(result.stdout.match(/heavy: waiting/g).length, 1);
+    assert.match(result.stdout, /not started after/);
+  });
+
+  // Z10-03: the same --cache command passed while this run waited for its slot
+  fullTest('heavy --cache: a run that waited for a slot reuses the pass another run stored meanwhile', async () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const { checkout, countFile } = makeCheckout('cache-waited');
+    const slow = `${countingCommand(countFile).replace(/; exit 0$/, '')}; sleep 2`;
+    const first = startHeavy(['--cache', '--', slow], {}, checkout);
+    await waitForRunningLock(first.pid);
+    const second = startHeavy(['--cache', '--', slow], { HEAVY_MAX_WAIT_MS: '60000' }, checkout);
+    assert.equal((await first.done).code, 0);
+    const waited = await second.done;
+    assert.equal(waited.code, 0, waited.output);
+    assert.match(waited.output, /cached: this command passed on the same clean tree/);
+    assert.equal(runCount(countFile), 1, 'the second run must not run the suite again');
+  });
+
+  // Z10-04: a file at its cap is not rewritten by every run
+  fullTest('heavy: durations.jsonl is trimmed in steps, not by every run at its cap', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const durationsPath = path.join(tempDir, target.tempName, 'durations.jsonl');
+    const line = JSON.stringify({ at: '2026-01-01T00:00:00.000Z', program: 'old', commandHash: '0123456789ab', seconds: 1, exitCode: 0 });
+    fs.writeFileSync(durationsPath, `${line}\n`.repeat(MAX_DURATION_LINES));
+    assert.equal(runHeavy(['--', 'echo', 'one']).status, 0);
+    assert.equal(fs.readFileSync(durationsPath, 'utf8').trim().split('\n').length, MAX_DURATION_LINES + 1, 'no rewrite at the cap');
+    fs.writeFileSync(durationsPath, `${line}\n`.repeat(MAX_DURATION_LINES + 600));
+    assert.equal(runHeavy(['--', 'echo', 'two']).status, 0);
+    assert.equal(fs.readFileSync(durationsPath, 'utf8').trim().split('\n').length, MAX_DURATION_LINES, 'trimmed back to the cap');
+    assert.deepEqual(fs.readdirSync(path.join(tempDir, target.tempName)).filter(name => name.endsWith('.tmp')), []);
+  });
+
+  // Z10-05: two runs storing one key together
+  fullTest('heavy --cache: two runs of one command finishing together both store without a clash and leave no temporary file', async () => {
+    writeProfile({ heavySlots: 2, freeRamFloorGb: 0 });
+    const { checkout, countFile } = makeCheckout('cache-twins');
+    const command = `${countingCommand(countFile).replace(/; exit 0$/, '')}; sleep 1`;
+    const twins = [startHeavy(['--cache', '--', command], {}, checkout), startHeavy(['--cache', '--', command], {}, checkout)];
+    for (const twin of twins) {
+      const { code, output } = await twin.done;
+      assert.equal(code, 0, output);
+      assert.doesNotMatch(output, /pass not cached/);
+    }
+    const cacheDir = path.join(tempDir, target.tempName, 'heavy-cache');
+    const names = fs.readdirSync(cacheDir);
+    assert.ok(names.some(name => name.endsWith('.json')), 'an entry is stored');
+    assert.deepEqual(names.filter(name => name.endsWith('.tmp')), []);
+    for (const name of names) assert.doesNotThrow(() => JSON.parse(fs.readFileSync(path.join(cacheDir, name), 'utf8')));
+  });
+
+  // Z6-07: another Windows user's node processes show no command line
+  fullTest('heavy: says once when node processes of other Windows sessions hide their command lines', () => {
+    writeProfile({ heavySlots: 1, freeRamFloorGb: 0 });
+    const visible = { i: OTHER_HEAVY_PID + 1, pp: 4, n: 'node.exe', c: 'node server.js', t: Date.now() - HOUR_MS, s: 1 };
+    // the run's parent is this test process: its session is the run's own
+    const ownParent = { i: process.pid, pp: 4, n: 'node.exe', c: 'node --test', t: Date.now() - HOUR_MS, s: 1 };
+    const otherUser = { i: OTHER_HEAVY_PID, pp: 4, n: 'node.exe', c: '', t: Date.now() - HOUR_MS, s: 3 };
+    const other = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: writeProcessList('other-session-hidden', [visible, ownParent, otherUser]) });
+    assert.equal(other.status, 0, other.stdout + other.stderr);
+    assert.match(other.stdout, /1 node process\(es\) of other Windows sessions hide their command lines/);
+    const same = runHeavy(['--', 'echo ran'], { HEAVY_PROCESS_LIST_FILE: writeProcessList('own-session-hidden', [visible, ownParent, { ...otherUser, s: 1 }]) });
+    assert.doesNotMatch(same.stdout, /other Windows sessions/);
   });
 });

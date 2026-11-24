@@ -1,10 +1,12 @@
 // hooks/cc/session-start.js: the workflow line it prints at session start (from scripts/workflow.mjs of the client's
-// config dir, which here is the scratch render) and that a broken settings file never breaks the session start. It runs
+// config dir, which here is the scratch render), that a broken settings file never breaks the session start and the
+// hardware notice (pc-profile.json). It runs
 // against the scratch render of every client (tests/support/rendered-clients.mjs) with TEMP in a scratch folder.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
@@ -121,5 +123,26 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /^project tasks, resume \(next {2}task\): T-1 Line one forged: line two$/m);
     const done = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: null, resume_label: 'all\ndone', tasks: [] }) });
     assert.match(done.stdout, /^project tasks: all done$/m);
+  });
+
+  // The hardware notice: pc-profile.json in a config dir of its own (the render's must stay as it is), outside any git repo.
+  function runHardwareNotice(profile) {
+    const configDir = fs.mkdtempSync(path.join(HOOK_TEMP, 'config-'));
+    if (profile) fs.writeFileSync(path.join(configDir, 'pc-profile.json'), JSON.stringify(profile));
+    const payload = JSON.stringify({ source: 'startup', cwd: configDir });
+    const environment = hookEnvironment(HOOK_TEMP, { [target.configDirEnv]: configDir });
+    return spawnSync(process.execPath, [SESSION_START], { input: payload, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: environment });
+  }
+
+  test('session-start: says when the hardware differs from pc-profile.json', () => {
+    assert.match(runHardwareNotice({ threads: os.cpus().length + 4, ramGb: 1 }).stdout, /hardware changed since the last install/);
+  });
+
+  test('session-start: silent when the hardware matches', () => {
+    assert.doesNotMatch(runHardwareNotice({ threads: os.cpus().length, ramGb: Math.round(os.totalmem() / 1024 ** 3) }).stdout, /hardware changed|pc-profile/);
+  });
+
+  test('session-start: says when pc-profile.json is missing', () => {
+    assert.match(runHardwareNotice(null).stdout, /no pc-profile.json/);
   });
 });

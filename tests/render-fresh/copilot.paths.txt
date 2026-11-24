@@ -74,6 +74,7 @@ skills/gate-and-ci-verdict/SKILL.md
 skills/gate-and-ci-verdict/adapters/cyberjank.md
 skills/gate-and-ci-verdict/adapters/restoria.md
 skills/gate-and-ci-verdict/evals/evals.json
+skills/gate-and-ci-verdict/reference.md
 skills/gate-and-ci-verdict/scripts/ci_watch.sh
 skills/gate-and-ci-verdict/scripts/verdict.sh
 skills/gated-ship/SKILL.md
