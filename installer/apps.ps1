@@ -10,15 +10,22 @@ $TestProcessesVariable = 'AGENTS_TEST_RUNNING_PROCESSES'
 $WingetNothingToDoExitCodes = @(-1978335135, -1978335189)
 # What Get-InstalledPackage found, read once per run (an install empties it).
 $InstalledPackageCache = $null
+# Whether the cache holds the PowerShell modules and Claude Code plugins too (the slow part, read only on request).
+$InstalledToolkitRead = $false
 
-# The set of this PC's winget package ids (one `winget export`), npm global packages, mise tools, PowerShell modules
-# and Claude Code plugins; tests read AGENTS_TEST_INSTALLED_PACKAGES instead (and nothing else).
-function Get-InstalledPackage {
-    if ($script:InstalledPackageCache) { return , $script:InstalledPackageCache }
+# The set of this PC's winget package ids (one `winget export`), npm global packages and mise tools; with -Toolkit also
+# the PowerShell modules PowerShellGet installed (the only ones Uninstall-Module can remove) and Claude Code plugins.
+# Tests read AGENTS_TEST_INSTALLED_PACKAGES instead (and nothing else).
+function Get-InstalledPackage([switch]$Toolkit) {
+    if ($script:InstalledPackageCache) {
+        if ($Toolkit -and -not $script:InstalledToolkitRead) { Add-ToolkitPackage $script:InstalledPackageCache }
+        return , $script:InstalledPackageCache
+    }
     $set = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if ($env:AGENTS_INSTALL_TEST -eq '1') {
         foreach ($name in @("$([Environment]::GetEnvironmentVariable($TestPackagesVariable))" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) { [void]$set.Add($name) }
         $script:InstalledPackageCache = $set
+        $script:InstalledToolkitRead = $true
         return , $set
     }
     $PSNativeCommandUseErrorActionPreference = $false
@@ -43,14 +50,24 @@ function Get-InstalledPackage {
         try { $mise = ConvertFrom-JsonText $miseText } catch { $mise = $null }
         if ($mise -is [System.Collections.IDictionary]) { foreach ($name in @($mise.Keys)) { [void]$set.Add("mise:$name") } }
     }
-    foreach ($module in @(Get-Module -ListAvailable)) { [void]$set.Add("psmodule:$($module.Name)") }
+    $script:InstalledPackageCache = $set
+    $script:InstalledToolkitRead = $false
+    if ($Toolkit) { Add-ToolkitPackage $set }
+    return , $set
+}
+
+# The PowerShell modules and Claude Code plugins, added to the set of Get-InstalledPackage. Modules come from
+# PowerShellGet's records, not Get-Module: a module that ships with Windows (Pester 3.4) cannot be uninstalled.
+function Add-ToolkitPackage($Set) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    try { foreach ($module in @(Get-InstalledModule -ErrorAction Stop)) { [void]$Set.Add("psmodule:$($module.Name)") } }
+    catch { Write-Verbose "no PowerShellGet module records: $($_.Exception.Message)" }
     if (Get-Command claude -ErrorAction SilentlyContinue) {
         foreach ($plugin in @(Invoke-ClaudeJsonSafe @('plugin', 'list', '--json'))) {
-            if ($plugin -is [System.Collections.IDictionary] -and $plugin['scope'] -eq 'user') { [void]$set.Add("plugin:$($plugin['id'])") }
+            if ($plugin -is [System.Collections.IDictionary] -and $plugin['scope'] -eq 'user') { [void]$Set.Add("plugin:$($plugin['id'])") }
         }
     }
-    $script:InstalledPackageCache = $set
-    return , $set
+    $script:InstalledToolkitRead = $true
 }
 
 # `claude <args>` as parsed JSON; @() when it fails.

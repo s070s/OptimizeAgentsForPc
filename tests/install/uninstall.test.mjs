@@ -306,3 +306,133 @@ test('toolkit: a release-zip tool (Ghidra) is found by its folder; the folder go
   assert.equal(trashCount(layout), 1);
   assert.match(real.output, /test: the user variable GHIDRA_INSTALL_DIR is left alone/);
 });
+
+test('toolkit: a runtime the PC\'s own tools need is refused with the tool named (mise npm: tools, npm globals); the guard tools stay while a set-up does', { skip: noPwsh }, () => {
+  const layout = newLayout('toolkit-own-needs');
+  const own = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'node', '-DryRun'],
+    { AGENTS_TEST_INSTALLED_PACKAGES: 'jdx.mise,mise:node,mise:npm:own-tool' });
+  assert.equal(own.status, 0, own.output);
+  assert.match(own.output, /stays: node, needed by npm:own-tool \(they need it\)/);
+  assert.doesNotMatch(own.output, /toolkit: node/);
+  const global = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'node', '-DryRun'],
+    { AGENTS_TEST_INSTALLED_PACKAGES: 'jdx.mise,mise:node,npm:left-pad,npm:npm,npm:corepack' });
+  assert.match(global.output, /stays: node, needed by left-pad \(npm global\) \(they need it\)/);
+  const plain = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'node', '-DryRun'],
+    { AGENTS_TEST_INSTALLED_PACKAGES: 'jdx.mise,mise:node,npm:npm,npm:corepack' });
+  assert.match(plain.output, /toolkit: node \(mise\)/, 'npm and corepack come with Node');
+
+  install(layout, 'claude');
+  const guard = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'ripgrep,fd,tokei', '-DryRun'],
+    { AGENTS_TEST_INSTALLED_PACKAGES: 'BurntSushi.ripgrep.MSVC,sharkdp.fd,XAMPPRocky.Tokei' });
+  assert.match(guard.output, /stays: ripgrep, needed by the set-up of claude \(the guard hooks send grep, find and wc to rg\); remove that set-up first: uninstall\.ps1 -Clients claude -Parts setup/);
+  assert.match(guard.output, /stays: fd, needed by the set-up of claude/);
+  assert.match(guard.output, /stays: tokei, needed by the set-up of claude/);
+  const free = newLayout('toolkit-no-setup');
+  const gone = uninstall(free, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'ripgrep', '-DryRun'], { AGENTS_TEST_INSTALLED_PACKAGES: 'BurntSushi.ripgrep.MSVC' });
+  assert.match(gone.output, /dry-run: winget uninstall -e --id BurntSushi\.ripgrep\.MSVC /);
+});
+
+test('toolkit: a running Claude Code leaves its plugins alone from a terminal; from an agent session (CLAUDECODE=1) they go and a step says to restart', { skip: noPwsh }, () => {
+  const layout = newLayout('plugin-running');
+  const env = { AGENTS_TEST_INSTALLED_PACKAGES: 'plugin:feature-dev@claude-plugins-official', AGENTS_TEST_RUNNING_PROCESSES: 'claude' };
+  const args = ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'feature-dev', '-DryRun'];
+  const terminal = uninstall(layout, args, { ...env, CLAUDECODE: '' });
+  assert.equal(terminal.status, 1, terminal.output);
+  assert.match(terminal.output, /issue: claude: it is running \(claude\), so its plugins stayed/);
+  assert.doesNotMatch(terminal.output, /dry-run: claude plugin uninstall/);
+  const agent = uninstall(layout, args, { ...env, CLAUDECODE: '1' });
+  assert.equal(agent.status, 0, agent.output);
+  assert.match(agent.output, /dry-run: claude plugin uninstall feature-dev@claude-plugins-official/);
+  assert.match(agent.output, /- claude: its plugins were removed while it runs/);
+  const idle = uninstall(layout, args, { AGENTS_TEST_INSTALLED_PACKAGES: env.AGENTS_TEST_INSTALLED_PACKAGES, CLAUDECODE: '' });
+  assert.equal(idle.status, 0, idle.output);
+  assert.match(idle.output, /dry-run: claude plugin uninstall/);
+});
+
+test('a changed file that the config still names is counted once in the kept count', { skip: noPwsh }, () => {
+  const layout = newLayout('changed-named');
+  install(layout, 'claude');
+  const changedFile = path.join(layout.claude, 'scripts', 'heavy.mjs');
+  fs.appendFileSync(changedFile, '// my change\n');
+  const settingsPath = path.join(layout.claude, 'settings.json');
+  writeJson(settingsPath, { ...readJson(settingsPath), model: 'my-own-model', env: { ...readJson(settingsPath).env, MY_HEAVY: changedFile } });
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /claude: 2 file\(s\) and config value\(s\) changed on this PC stayed/);
+  assert.doesNotMatch(result.output, /kept \(a kept config value names it\): .*heavy\.mjs/, 'listed once, as changed');
+});
+
+test('a file only the PC\'s own config names stays, and -RemoveChanged says it cannot take it', { skip: noPwsh }, () => {
+  const layout = newLayout('own-named');
+  install(layout, 'claude');
+  const namedFile = path.join(layout.claude, 'scripts', 'heavy.mjs');
+  const settingsPath = path.join(layout.claude, 'settings.json');
+  writeJson(settingsPath, { ...readJson(settingsPath), env: { ...readJson(settingsPath).env, MY_HEAVY: namedFile } });
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup', '-RemoveChanged']);
+  assert.equal(result.status, 0, result.output);
+  assert.ok(fs.existsSync(namedFile));
+  assert.match(result.output, /- claude: 1 file\(s\) stayed because your own config names them \(-RemoveChanged cannot take them\)/);
+});
+
+test('a client program that does not start after the uninstall is an issue and exit 1; one that starts is ok', { skip: noPwsh }, () => {
+  const layout = newLayout('start-check');
+  install(layout, 'codex');
+  const stub = path.join(layout.bin, 'codex.cmd');
+  const backup = path.join(layout.codex, 'config.toml.bak-20260101-120000-000-1234');
+  fs.writeFileSync(backup, 'x');
+  fs.writeFileSync(stub, '@echo off\r\nexit /b 1\r\n');
+  const failing = uninstall(layout, ['-Clients', 'codex', '-Parts', 'backups']);
+  assert.equal(failing.status, 1, failing.output);
+  assert.match(failing.output, /issue: codex: `codex --version` failed after the uninstall/);
+  fs.writeFileSync(backup, 'x');
+  fs.writeFileSync(stub, '@echo off\r\necho codex 1.0\r\nexit /b 0\r\n');
+  const working = uninstall(layout, ['-Clients', 'codex', '-Parts', 'backups']);
+  assert.equal(working.status, 0, working.output);
+  assert.match(working.output, /ok: every client's config reads and names no removed file, and the programs that stay start/);
+});
+
+test('a config that names a removed file is an issue, for a loose file and for a file below a removed folder', { skip: noPwsh }, () => {
+  const layout = newLayout('names-removed');
+  install(layout, 'claude');
+  const backup = path.join(layout.claude, 'settings.json.bak-20260101-120000-000-1234');
+  fs.writeFileSync(backup, '{}\n');
+  const tempFile = path.join(layout.temp, 'claude', 'logs', 'run.log');
+  fs.mkdirSync(path.dirname(tempFile), { recursive: true });
+  fs.writeFileSync(tempFile, 'x');
+  const settingsPath = path.join(layout.claude, 'settings.json');
+  writeJson(settingsPath, { ...readJson(settingsPath), env: { ...readJson(settingsPath).env, MY_BACKUP: backup } });
+  const loose = uninstall(layout, ['-Clients', 'claude', '-Parts', 'backups']);
+  assert.equal(loose.status, 1, loose.output);
+  assert.match(loose.output, /issue: claude: settings\.json still names .*settings\.json\.bak-20260101-120000-000-1234, which this run removed/);
+  writeJson(settingsPath, { ...readJson(settingsPath), env: { MY_LOG: tempFile } });
+  const inFolder = uninstall(layout, ['-Clients', 'claude', '-Parts', 'temp']);
+  assert.equal(inFolder.status, 1, inFolder.output);
+  assert.match(inFolder.output, /issue: claude: settings\.json still names .*logs.run\.log, which this run removed/);
+});
+
+test('a folder larger than the Recycle Bin is not handed to the shell: an issue names the sizes, the folder stays', { skip: noPwsh }, () => {
+  const layout = newLayout('too-big');
+  const tempFile = path.join(layout.temp, 'claude', 'big.bin');
+  fs.mkdirSync(path.dirname(tempFile), { recursive: true });
+  fs.writeFileSync(tempFile, Buffer.alloc(2 * 1024 * 1024));
+  const refused = uninstall(layout, ['-Clients', 'claude', '-Parts', 'temp'], { AGENTS_TEST_RECYCLE_CAPACITY_MB: '1' });
+  assert.equal(refused.status, 1, refused.output);
+  assert.match(refused.output, /issue: temp folder: .* is larger than the Recycle Bin \(2 MB > 1 MB\)/);
+  assert.ok(fs.existsSync(tempFile), 'nothing was deleted for good');
+  const fits = uninstall(layout, ['-Clients', 'claude', '-Parts', 'temp'], { AGENTS_TEST_RECYCLE_CAPACITY_MB: '100' });
+  assert.equal(fits.status, 0, fits.output);
+  assert.ok(!fs.existsSync(tempFile));
+});
+
+test('a temp folder with 20,000 files is checked in seconds (the config check is not quadratic in the file count)', { skip: noPwsh }, () => {
+  const layout = newLayout('many-files');
+  const folder = path.join(layout.temp, 'claude', 'cache');
+  fs.mkdirSync(folder, { recursive: true });
+  for (let index = 0; index < 20000; index++) fs.writeFileSync(path.join(folder, `file-${index}.tmp`), '');
+  const started = Date.now();
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'temp']);
+  const seconds = (Date.now() - started) / 1000;
+  assert.equal(result.status, 0, result.output);
+  assert.ok(!fs.existsSync(path.join(layout.temp, 'claude')));
+  assert.ok(seconds < 30, `took ${seconds} s`);
+});
