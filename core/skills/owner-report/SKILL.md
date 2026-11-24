@@ -57,13 +57,11 @@ stray message cannot be taken back.
 5. **Screenshots:** for anything visible, send before/after pairs (same page, width and scroll) — at most 4 files, or
    one side-by-side sheet (web-quality-audit `compare-sheet.mjs`). Shoot only public pages or the editor's content
    screens: never inboxes, form submissions, bookings or subscriber lists (patients' personal data); crop or skip
-   any page that shows such data. Save them in the profile's folder, send with SendUserFile (`status: "normal"` when
-   replying, `"proactive"` when they are away). **No file-sending tool in this session** → the message lists each
-   file's absolute path (`C:\…\plans\<n>-<name>\<page>-before.png`) or puts the pictures on the artifact page, and
+   any page that shows such data. Save them in the profile's folder, {{agents:owner-report-3}}
    never says "attached", "sent" or "see the pictures below" for a file that was not sent. The caption says which is
    before, which is after, and what to look at.
 {{agents:owner-report-2}}
-   real names beyond "the Doctor", and any personal data: artifact pages are private but still leave the machine.
+   real names beyond "the Doctor", and any personal data{{agents:owner-report-4}}
 7. **Progress updates** during long jobs: one line per milestone — done / running / next, with a realistic time
    estimate when asked. For long programs, program-ledger supplies the facts; this skill only formats them.
 8. **Before sending**, delete your own notes ("[facts to confirm…]", TODOs, guesses): the Owner reads every word as
@@ -76,7 +74,7 @@ stray message cannot be taken back.
 - [ ] Only applicable sections; every item ≤ 2 sentences, plain words, no internal notes
 - [ ] Questions numbered, recommended option first, consequence per option, whose OK it needs
 - [ ] Each human step one numbered item of at most 2 sentences (click path, then value format); why in the section line; "reply done" its own item
-- [ ] Screenshots sent, or their absolute paths given (never "attached" without a send), with no personal data; long packs as an artifact page + local copy
+- [ ] Screenshots sent, or their absolute paths given (never "attached" without a send), with no personal data; long packs as {{agents:owner-report-5}}
 - [ ] No guessed names/IDs, no placeholders, no number that this session did not measure
 
 ## Hard rules

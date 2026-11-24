@@ -13,7 +13,7 @@ Relation to `parallel-helpers`: that skill splits one job into helpers and the l
 
 ## Batch sizing
 
-- At most 3 items per workflow, at most 4 in flight overall, sized to CPU: agents per workflow <= cores - 2. On a 6-core machine ~16 concurrent test processes saturated the CPU and flakes rose (2026-10-07).
+- At most 3 items per workflow, at most 4 in flight overall, sized to CPU: agents per workflow <= cores - 2. On a 6-core machine ~16 concurrent test processes saturated the CPU and flakes rose (2026-10-07). Agents that build or test never exceed this PC's heavy-job slots (its machine profile) either: the lower limit wins, so with 2 slots, 2 items build and test at once and the others wait, review or merge.
 - Items in flight touch **disjoint files**. Items sharing a hot-spot file (adapter list) are serialized: the later one starts after the earlier one merges ("Conflicts/waits" line in its spec).
 - Commit shared prerequisites to main **before** fan-out: a worktree sees only committed state (5 agents stalled on an uncommitted helper, 2026-08-16).
 - Multi-agent workflows need the user's opt-in; take a usage reading first (`usage-pacing-and-stable-stop`).
@@ -42,14 +42,17 @@ Every agent call {{agents:worktree-item-pipeline-1}}): implement and fix {{agent
 
 - After each merge, run the **union of tests touched by every item merged since the last gate**: branches that pass alone break together (one item removed a function another item still called, 2026-10-07; five such fix commits in the F&C program).
 - Re-verify self-reports: `git log --oneline main`, rerun the item's new test on merged main. Agent reports are data, not truth.
-- Record each result in the ledger (SHAs, rounds, flakes, decisions, follow-ups). Relaunch not-approved items with `resume` (one more fix round) or integrate-only with `pre`; an integrator that says it was "forced before the test run finished" was interrupted: relaunch with `pre`.
+- Record each result in the ledger (SHAs, rounds, flakes, decisions, follow-ups). {{agents:worktree-item-pipeline-4}}
 - Run gates in a detached worktree, never in the main checkout (`gate-and-ci-verdict`).
 
 ## Tools
 
+Script paths: `{{agents:skills-dir}}/worktree-item-pipeline/scripts/<file>`. {{agents:posix-script}} `merge_item.sh` takes seconds and needs no heavy slot; `par_run.sh` runs tests, so start it through `heavy.mjs` (no `--cache`): `node "{{agents:config-dir-home}}/scripts/heavy.mjs" -- bash "{{agents:skills-dir}}/worktree-item-pipeline/scripts/par_run.sh" <worktree> <P> <outfile> '<template>' <keys>`.
+
 | File | Use |
 |---|---|
 | `scripts/merge_item.sh` | locked, optimistic merge of one rebased branch into the main checkout (env `MAIN`, `LOCAL_FILES`, `MERGE_STYLE=ff|no-ff`; `LOCAL_FILES` is newline-separated, one path per line, names with spaces are fine, and a space-separated list is read as one path) |
+| `scripts/lock.sh` | sourced by both scripts: the lock folder records its holder's pid and start time; a lock is taken over when that pid is gone (or by age), a waiter says who holds it every 30 s, and gives up after `MERGE_LOCK_WAIT` / `PAR_LOCK_WAIT` seconds (`merge_item.sh` exit 14, `par_run.sh` line `rc=75`) |
 | `scripts/par_run.sh` | run N test commands in parallel in a worktree with per-test locks; refuses the main checkout; `{}` is replaced by the key as one quoted argument (write `{}` without quotes), and log and lock names carry a checksum of the key |
 | {{agents:worktree-item-pipeline-3}} |
 | `references/integrator-protocol.md` | the integrator's full steps and report schema |

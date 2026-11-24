@@ -9,12 +9,14 @@
 // Merged, clean items of other sessions are MERGED-CLEAN (not yours: ask). Anything touched in the last
 // RECENT_HOURS is flagged "recent" — it may belong to a session that is still running.
 // "pushed" compares with origin/<base> as of the last fetch: fetch first for a fresh answer.
+// Without --base the base is origin's default branch (origin/HEAD), else main, else master.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import net from "node:net";
 
 const NEWEST_FILE_SCAN_LIMIT = 2000; // enough to date a temp folder without walking huge trees
+const SKIPPED_FOLDERS = new Set(["node_modules", ".git"]); // big and rarely the newest work: they would use up the scan limit
 const RECENT_HOURS = 6;
 const HOUR_MS = 3_600_000;
 
@@ -28,9 +30,19 @@ function readArguments(argv) {
   return options;
 }
 
-const runGit = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+// GIT_OPTIONAL_LOCKS=0: a read-only `git status` must not refresh the index and take index.lock from a running commit.
+const gitEnvironment = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+const runGit = (repo, args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env: gitEnvironment });
 const git = (repo, args) => { const result = runGit(repo, args); return result.status === 0 ? result.stdout.trim() : ""; };
-const isMerged = (repo, branch, base) => spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", branch, base]).status === 0;
+const isMerged = (repo, branch, base) => spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", branch, base], { env: gitEnvironment }).status === 0;
+
+// The branch the repo merges into: origin's default branch, else main, else master (main when none exists).
+function detectBase(repo) {
+  const remoteHead = git(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (remoteHead.startsWith("origin/")) return remoteHead.slice("origin/".length);
+  for (const name of ["main", "master"]) if (runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).status === 0) return name;
+  return "main";
+}
 // Folder names compare the way the file system does: Windows and macOS ignore case (Restoria-wt-* is restoria-wt-*),
 // Linux does not (there they are two different folders, and only one of them may be this session's).
 const IGNORE_CASE = process.platform === "win32" || process.platform === "darwin";
@@ -55,25 +67,42 @@ function matchPattern(pattern) {
 }
 
 function newestFileTime(folder) {
-  let newest = 0; let seen = 0; const stack = [folder];
-  while (stack.length && seen < NEWEST_FILE_SCAN_LIMIT) {
-    const current = stack.pop();
+  let newest = 0; let seen = 0; const queue = [folder];
+  // First in, first out: top-level folders are dated before deep ones, so a recent source file is not cut off by the limit.
+  for (let next = 0; next < queue.length && seen < NEWEST_FILE_SCAN_LIMIT; next++) {
+    const current = queue[next];
     let entries = []; try { entries = readdirSync(current, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
       seen++;
       const path = join(current, entry.name);
-      if (entry.isDirectory()) { stack.push(path); continue; }
+      if (entry.isDirectory()) { if (!SKIPPED_FOLDERS.has(entry.name)) queue.push(path); continue; }
       try { newest = Math.max(newest, statSync(path).mtimeMs); } catch { /* locked or vanished */ }
     }
   }
   return newest;
 }
 
+// One netstat and one tasklist read name the owner of every listening port (a pwsh start per port took about a second each).
+let listeningOwners = null;
+function readListeningOwners() {
+  const owners = new Map();
+  if (process.platform !== "win32") return owners;
+  const names = new Map();
+  const tasks = spawnSync("tasklist", ["/FO", "CSV", "/NH"], { encoding: "utf8" });
+  for (const line of (tasks.stdout || "").split(/\r?\n/)) {
+    const match = line.match(/^"([^"]*)","(\d+)"/);
+    if (match) names.set(match[2], match[1].replace(/\.exe$/i, ""));
+  }
+  const sockets = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" });
+  for (const line of (sockets.stdout || "").split(/\r?\n/)) {
+    const match = line.match(/^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i);
+    if (match && !owners.has(match[1])) owners.set(match[1], `${match[2]} ${names.get(match[2]) ?? ""}`.trim());
+  }
+  return owners;
+}
 function portOwner(port) {
-  if (process.platform !== "win32") return "";
-  const command = `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; "$($c.OwningProcess) $($p.ProcessName)" }`;
-  const result = spawnSync("pwsh", ["-NoProfile", "-Command", command], { encoding: "utf8" });
-  return (result.stdout || "").trim();
+  listeningOwners ??= readListeningOwners();
+  return listeningOwners.get(String(port)) ?? "";
 }
 
 function portBusy(port, host) {
@@ -88,10 +117,10 @@ function portBusy(port, host) {
 
 const options = readArguments(process.argv.slice(2));
 for (const glob of options.mine) mineRegexes.push(globRegex(glob));
-const base = options.base ?? "main";
 const worktreePaths = new Set();
 for (const repo of options.repo) {
   console.log(`== ${repo}`);
+  const base = options.base ?? detectBase(repo);
   const list = runGit(repo, ["worktree", "list", "--porcelain"]);
   if (list.status !== 0) { console.log(`unknown   not a git repo or git failed: ${(list.stderr || "").trim()}`); continue; }
   const blocks = list.stdout.trim().split(/\n\n+/).filter(Boolean);
@@ -108,7 +137,7 @@ for (const repo of options.repo) {
     const lastCommit = exists ? Number(git(path, ["log", "-1", "--format=%ct"])) * 1000 : 0;
     const activity = exists ? Math.max(lastCommit, newestFileTime(path)) : 0;
     const mergedClean = branch && isMerged(repo, branch, base) && changed === 0;
-    const verdict = !mergedClean ? "KEEP (unmerged or uncommitted work)"
+    const verdict = changed === "missing" ? "PRUNABLE (folder is missing: git worktree prune)" : !mergedClean ? "KEEP (unmerged or uncommitted work)"
       : isMine(path) ? "SAFE-TO-REMOVE (yours, merged, clean)" : "MERGED-CLEAN (not matched by --mine: ask before removing)";
     console.log(`worktree  ${path}  branch=${branch ?? "(detached)"}  ahead=${ahead}  changed-files=${changed}  last-activity=${activity ? when(activity) : "-"}  ${verdict}`);
   }

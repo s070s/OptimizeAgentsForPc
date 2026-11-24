@@ -14,7 +14,7 @@ merge/push/CI part of a wrap-up; this one does the notes, memory and cleanup. pr
 plan and resume point — update its ledger in step 4 when the project has one.
 
 Script paths are in the skills' folders: `node "{{agents:skills-dir}}/<skill>/scripts/<file>"` (the quoted `$HOME`
-form works in PowerShell and Git Bash; `~` does not reach node from PowerShell).
+form works in PowerShell and Git Bash; a quoted `~` is not expanded).
 
 ## 0. Read the project profile first
 Read {{agents:project-profile}} (walk up from the working directory) → "Workspace and repos" (which repos to check),
