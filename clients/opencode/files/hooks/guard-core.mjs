@@ -13,7 +13,8 @@
 // Scripts run as asynchronous child processes, so a slow script never blocks OpenCode's event loop.
 // A shell, edit or read guard (the read guard also checks MCP tools) that times out, crashes, throws inside the plugin
 // or cannot start refuses the call (a
-// missing node alone is let through, with a note in every model request); every other internal failure fails open
+// missing node alone is let through, with a note in every model request, and OpenCode's own asks then stay dialogs);
+// every other internal failure fails open
 // (logged to the hooks.log of the client's temp folder), as the Claude hooks do. A missing or invalid hooks/cc/client.json refuses every tool call,
 // since no guard could run at all.
 // The temp folder, the config dir variable and the script timeouts come from hooks/cc/client.json, through the
@@ -56,6 +57,9 @@ const CONFIG_FILE_NAMES = ['opencode.json', 'opencode.jsonc'];
 const PROJECT_CONFIG_FOLDER = '.opencode';
 // OPENCODE_CONFIG names a config file of its own, read after the config dir's (docs/OPENCODE-FACTS.md section 1).
 const CUSTOM_CONFIG_ENV = 'OPENCODE_CONFIG';
+// OPENCODE_CONFIG_DIR names a config folder of its own; where OpenCode 2 applies it among the other files is not
+// documented (docs/CLIENT-FACTS.md), so its shell may win or lose.
+const CUSTOM_CONFIG_DIR_ENV = 'OPENCODE_CONFIG_DIR';
 // The program of a configured shell: a quoted path, a path up to its .exe (it may hold spaces), or the first word.
 const SHELL_PROGRAM = /^"([^"]+)"|^'([^']+)'|^(.+?\.exe)(?=\s|$)|^(\S+)/i;
 // The shells pre-bash reads, by program name (no extension): Git Bash and sh as Bash, pwsh and Windows PowerShell.
@@ -85,7 +89,8 @@ const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep']
 const UNGUARDED_TOOLS = new Set(['question', 'skill', 'subagent', 'webfetch', 'websearch',
   'experimental_image_generate', 'todowrite', 'todoread', 'invalid']);
 // Tools that run code no guard reads: execute (Code Mode) runs a script whose own tool calls are not recorded to fire
-// execute.before (docs/OPENCODE-FACTS.md), so it is refused.
+// execute.before (docs/OPENCODE-FACTS.md), so it is refused. A reading of the 2.3 binary (audit A4, 2026-11) points to
+// nested calls firing execute.before, but no live Code Mode run has shown it, so the refusal stays until a probe does.
 const CODE_TOOLS = new Set(['execute']);
 export const CODE_TOOL_REFUSAL = 'hook guard: this tool runs code that no guard can check, so it was not run. Use: the shell '
   + 'tool for commands and the edit, write or patch tools for edits';
@@ -103,6 +108,16 @@ export const NOTE_METADATA_KEY = 'opencodeGuardsNote';
 const MAX_TRANSCRIPT_ENTRIES = 40;
 const GUARDS_INACTIVE_NOTE = 'guards inactive: node was not found on PATH, so none of the guard scripts (shell, edit, stop checks) ran; '
   + 'install Node.js (mise use -g node@lts) and restart OpenCode';
+// What the model can do about a guard that did not answer: after a time-out run the call again, else tell the user.
+const RETRY_HINT = 'Use: run the call again; if it repeats, split the call';
+const REINSTALL_HINT = 'Use: tell the user (a guard script is missing or broken: install.ps1 -Clients opencode reinstalls it)';
+const INTERNAL_ERROR_HINT = 'Use: run the call again; if it repeats, tell the user';
+const PLAN_HINT = 'Use: describe the change in the plan; it runs after the plan is approved';
+// pre-bash's note on Claude Code's Bypass permissions mode, which OpenCode does not have (the Copilot and Codex adapters
+// drop it too)
+const CONFIRMATION_SUFFIX = / \(skipped in Bypass permissions mode\)$/;
+// The longest wait for OpenCode's session lookup; a lookup that takes longer counts as failed (no parent).
+const SESSION_LOOKUP_TIMEOUT_MS = 2000;
 
 // Milliseconds a guard script may run: client.json hookBudgetsMs, the time budgets hooks/cc/lib.js keeps to.
 export const HOOK_TIMEOUTS_MS = client ? client.hookBudgetsMs : {};
@@ -211,7 +226,9 @@ export function refusalOf(result) {
 export function failureOf(scriptName, result) {
   if (result.status === 0 || result.status === EXIT_BLOCK || result.spawnError === 'ENOENT') return null;
   const why = result.timedOut ? 'timed out' : result.spawnError || `exit ${result.status}`;
-  return `hook ${scriptName.replace(/\.js$/, '')}: did not answer (${why}), so the call was not run`;
+  // a guard that ran out of time is no broken install: the call can be tried again
+  const hint = result.timedOut ? RETRY_HINT : REINSTALL_HINT;
+  return `hook ${scriptName.replace(/\.js$/, '')}: did not answer (${why}), so the call was not run. ${hint}`;
 }
 
 // The confirmation a script asks for ("ask" decision), or null.
@@ -242,6 +259,48 @@ export function contextOf(result) {
 function resolveFrom(directory, filePath) {
   if (!directory || typeof filePath !== 'string' || filePath === '') return filePath;
   return path.resolve(directory, filePath);
+}
+
+// A path in the form two names of one file share: its existing part with junctions and 8.3 short names resolved, in
+// lower case on Windows (where case does not tell files apart).
+function comparablePath(filePath) {
+  let existing = path.resolve(filePath);
+  const missingParts = [];
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    missingParts.unshift(path.basename(existing));
+    existing = parent;
+  }
+  let real = existing;
+  try {
+    real = fs.realpathSync.native(existing);
+  } catch {
+    // an unreadable folder keeps its resolved name
+  }
+  const full = path.join(real, ...missingParts);
+  return process.platform === 'win32' ? full.toLowerCase() : full;
+}
+
+// True when both texts name the same folder.
+function isSameFolder(first, second) {
+  if (typeof first !== 'string' || typeof second !== 'string' || first === '' || second === '') return false;
+  return comparablePath(first) === comparablePath(second);
+}
+
+// True for a file inside this client's own temp folder (scratch files, probe scripts).
+function isInTempFolder(filePath) {
+  if (!TEMP_DIR || typeof filePath !== 'string' || filePath === '') return false;
+  return comparablePath(filePath).startsWith(comparablePath(TEMP_DIR) + path.sep);
+}
+
+// The promise's value, or a rejection with `message` when it has not settled within `timeoutMs`.
+function withTimeout(promise, timeoutMs, message) {
+  let timer = null;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
 }
 
 // The file an edit or write call names: `path` in OpenCode 2 (`filePath` was OpenCode 1's name).
@@ -434,8 +493,33 @@ export function configFiles(configDir, directory) {
 // The `shell` key the config files set, the last one winning; null when none sets it. Throws when an existing file
 // cannot be read or parsed: the shell it may set is unknown, and the other files' shell must not stand in for it.
 export function configuredShell(configDir, directory) {
+  return shellOfFiles(configFiles(configDir, directory));
+}
+
+// The `shell` the config files of OPENCODE_CONFIG_DIR set, or null when it is not set, is the config dir itself or
+// its files set no shell. Throws as configuredShell does.
+export function customConfigDirShell(configDir) {
+  const customDir = process.env[CUSTOM_CONFIG_DIR_ENV];
+  if (!customDir || isSameFolder(customDir, configDir)) return null;
+  return shellOfFiles(CONFIG_FILE_NAMES.map(name => path.join(customDir, name)));
+}
+
+// The guard dialect of the shell tool as { dialect, unsupported }: dialect null means every command is checked as both;
+// unsupported means a shell no guard reads may run the commands. When OPENCODE_CONFIG_DIR sets a shell of another
+// dialect, either may win: both dialects are checked, or every call is refused when one of them is unreadable.
+export function configuredDialect(configDir, directory) {
+  const mainDialect = shellDialectOf(configuredShell(configDir, directory));
+  const customShell = customConfigDirShell(configDir);
+  const customDialect = customShell === null ? mainDialect : shellDialectOf(customShell);
+  if (customDialect === mainDialect) return { dialect: mainDialect, unsupported: mainDialect === null };
+  if (mainDialect === null || customDialect === null) return { dialect: null, unsupported: true };
+  return { dialect: null, unsupported: false };
+}
+
+// The last `shell` the files set; null when none sets it. Throws when an existing file cannot be read or parsed.
+function shellOfFiles(files) {
   let shell = null;
-  for (const file of configFiles(configDir, directory)) {
+  for (const file of files) {
     if (!fs.existsSync(file)) continue;
     let config;
     try {
@@ -483,12 +567,13 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   let nodeMissing = false;
   // OpenCode reads its config once at start, and so does the plugin. null when the dialect is unknown (a config file
   // that cannot be read or parsed): every command is then checked as both, the stricter answer winning.
-  let configuredDialect = null;
+  let shellDialect = null;
   // a configured shell pre-bash cannot read: every shell call is refused
   let unsupportedShell = false;
   try {
-    configuredDialect = shellDialectOf(configuredShell(configDir, directory));
-    unsupportedShell = configuredDialect === null;
+    const configured = configuredDialect(configDir, directory);
+    shellDialect = configured.dialect;
+    unsupportedShell = configured.unsupported;
   } catch (error) {
     log(`shell dialect unknown, every command is checked as PowerShell and as Bash: ${describeError(error)}`);
   }
@@ -499,7 +584,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     if (override === 'powershell') return ['PowerShell'];
     if (override === 'bash') return ['Bash'];
     if (unsupportedShell) return null;
-    return configuredDialect ? [configuredDialect] : BOTH_DIALECTS;
+    return shellDialect ? [shellDialect] : BOTH_DIALECTS;
   }
 
   // Keeps an ask for the call's permission evaluation; returns it as a refusal when the call has no id that
@@ -520,11 +605,16 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   }
 
   // parentID: the session that started this one (a subagent's), from its session.created event or the session lookup;
-  // lineage: that lookup, once it started. stopPromptSent: the stop guard sent its follow-up since the last user
-  // prompt; followUpText: that follow-up's text, until it comes back through the prompt hook.
+  // lineage: that lookup, once it started. startText: the session-start text, null until gathered; startFailed: one
+  // run of it failed; startSource: the source of the next run (compact after a compaction). stopPromptSent: the stop
+  // guard sent its follow-up since the last user prompt; followUpText: that follow-up's text, until it comes back
+  // through the prompt hook.
   function sessionState(sessionId) {
     if (!sessions.has(sessionId)) {
-      sessions.set(sessionId, { agent: null, parentID: null, lineage: null, startText: '', transcript: [], stopPromptSent: false, followUpText: null });
+      sessions.set(sessionId, {
+        agent: null, parentID: null, lineage: null, startText: null, startFailed: false, startSource: null, transcript: [],
+        stopPromptSent: false, followUpText: null,
+      });
     }
     return sessions.get(sessionId);
   }
@@ -539,9 +629,15 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     return !state.parentID && isUserFacingAgent(state.agent);
   }
 
+  // A session known to be a subagent's: another session started it, or its agent is no user-facing one.
+  function isKnownSubagentSession(state) {
+    return Boolean(state.parentID) || (Boolean(state.agent) && !isUserFacingAgent(state.agent));
+  }
+
   // A session whose session.created the plugin never saw (it came before the plugin started, or after this call): its
   // parent and agent come from OpenCode's session lookup (ctx.session.get, docs/OPENCODE-FACTS.md section 9), once per
-  // session, and so on up its chain of parents. A failed lookup is logged and the session counts as having no parent.
+  // session, and so on up its chain of parents. A failed lookup, or one with no answer within
+  // SESSION_LOOKUP_TIMEOUT_MS, is logged and the session counts as having no parent.
   async function learnLineage(sessionId) {
     let id = sessionId;
     for (let depth = 0; depth <= MAX_PARENT_DEPTH && id; depth++) {
@@ -557,7 +653,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   async function lookUpSession(sessionId, state) {
     if (!ctx.session || typeof ctx.session.get !== 'function') return;
     try {
-      const info = await ctx.session.get({ sessionID: sessionId });
+      // a lookup that never answers would hold up every later call, prompt and request of the session
+      const info = await withTimeout(ctx.session.get({ sessionID: sessionId }), SESSION_LOOKUP_TIMEOUT_MS,
+        `no answer in ${SESSION_LOOKUP_TIMEOUT_MS} ms`);
       if (!info || typeof info !== 'object') return;
       if (!state.parentID && typeof info.parentID === 'string' && info.parentID !== '') state.parentID = info.parentID;
       if (!state.agent) noteAgent(state, info.agent);
@@ -585,28 +683,33 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     if (state.transcript.length > MAX_TRANSCRIPT_ENTRIES) state.transcript.splice(0, state.transcript.length - MAX_TRANSCRIPT_ENTRIES);
   }
 
+  // A tool call as the transcript keeps it: its name, plus the one input field of a question tool that client.json
+  // names (stop.js reads nothing else of a call), so a write's whole content does not stay in memory.
+  function toolEntry(tool, input) {
+    const questionTool = (client.questionTools || []).find(entry => entry.name === tool);
+    if (!questionTool || !questionTool.inputField) return { role: 'assistant', tool };
+    return { role: 'assistant', tool, input: { [questionTool.inputField]: input[questionTool.inputField] } };
+  }
+
   async function run(scriptName, args, payload) {
     const result = await runGuardScript(configDir, scriptName, args, payload, { cwd: directory, nodeCommand });
     if (result.spawnError === 'ENOENT') nodeMissing = true;
     return result;
   }
 
-  // A shell call's refusal, or null: a workdir is first checked as a path by pre-read.js (another client's folder is
-  // no place to run from), then the command by pre-bash.js from that folder; background: true is pre-bash's background
-  // run. An ask waits for the call's permission evaluation.
+  // A shell call's refusal, or null: a workdir other than the project folder is checked as a path by pre-read.js
+  // (another client's folder is no place to run from), the command by pre-bash.js from that folder; background: true
+  // is pre-bash's background run. The checks and the quick sweep run at once (as Claude Code runs its hooks); the
+  // workdir's refusal comes first, and the sweep decides nothing. An ask waits for the call's permission evaluation.
   async function shellRefusal(event, input, mode) {
     const dialects = shellDialects();
     if (dialects === null) return OTHER_SHELL_REFUSAL;
     const hasWorkdir = input.workdir !== undefined && input.workdir !== null;
     if (hasWorkdir && (typeof input.workdir !== 'string' || input.workdir === '')) {
-      return 'hook guard: this shell call\'s workdir is no folder path the guard can read, so it was not run';
+      return 'hook guard: this shell call\'s workdir is no folder path the guard can read, so it was not run. Use: a folder '
+        + 'path in workdir, or leave workdir out';
     }
     const workdir = hasWorkdir ? resolveFrom(directory, input.workdir) : directory;
-    if (hasWorkdir) {
-      const result = await run('pre-read.js', [], { tool_name: 'Read', tool_input: { path: workdir }, cwd: directory, session_id: event.sessionID });
-      const refusal = failureOf('pre-read.js', result) || refusalOf(result);
-      if (refusal) return refusal;
-    }
     const toolInput = input.background === true ? { command: input.command, run_in_background: true } : { command: input.command };
     const payloads = dialects.map(dialect => ({
       tool_name: dialect,
@@ -615,27 +718,40 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       permission_mode: mode,
       session_id: event.sessionID,
     }));
-    // a refusal of any dialect wins over an ask, an ask over a pass
+    // the project folder itself needs no read check: a call without workdir runs there too
+    const checksWorkdir = hasWorkdir && !isSameFolder(workdir, directory);
+    const workdirCheck = checksWorkdir
+      ? run('pre-read.js', [], { tool_name: 'Read', tool_input: { path: workdir }, cwd: directory, session_id: event.sessionID })
+      : null;
+    const sweep = run('sweep.js', ['--quick'], payloads[0]);
     const results = await Promise.all(payloads.map(payload => run('pre-bash.js', [], payload)));
+    const workdirResult = await workdirCheck;
+    await sweep;
+    if (workdirResult) {
+      const workdirRefusal = failureOf('pre-read.js', workdirResult) || refusalOf(workdirResult);
+      if (workdirRefusal) return workdirRefusal;
+    }
+    // a refusal of any dialect wins over an ask, an ask over a pass
     const refusal = results.map(result => failureOf('pre-bash.js', result) || refusalOf(result)).find(Boolean);
     if (refusal) return refusal;
     const ask = results.map(askOf).find(Boolean);
-    const unaskable = ask ? holdAsk(event.id, SHELL_TOOL, `hook pre-bash: ${ask}`, event.sessionID) : null;
-    if (unaskable) return unaskable;
-    await run('sweep.js', ['--quick'], payloads[0]);
-    return null;
+    if (!ask) return null;
+    return holdAsk(event.id, SHELL_TOOL, `hook pre-bash: ${ask.replace(CONFIRMATION_SUFFIX, '')}`, event.sessionID);
   }
 
   // An edit call's refusal, or null: every file goes to pre-edit-write.js; an edit that names no file is refused, and a
   // patch that deletes a file waits for the call's permission evaluation (of the edit action) as an ask, or is refused
   // in plan mode.
   async function editRefusal(event, input, mode, state) {
-    // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard refuses
-    if (mode === 'plan' && modeForAgent(state.agent) !== 'plan') {
-      return `hook guard: plan mode is read-only: this session was started from a plan session, so ${event.tool} was not run`;
-    }
     const edits = editPayloads(event.tool, input, directory);
     if (edits.length === 0 || !edits.every(namesFile)) return UNREADABLE_EDIT;
+    // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard keeps it to scratch
+    // files in the client's temp folder
+    const inPlanChild = mode === 'plan' && modeForAgent(state.agent) !== 'plan';
+    if (inPlanChild && !edits.every(payload => isInTempFolder(payload.tool_input.file_path))) {
+      return `hook guard: plan mode is read-only: this session was started from a plan session, so ${event.tool} was not `
+        + `run. ${PLAN_HINT} (scratch files may go to ${TEMP_DIR})`;
+    }
     for (const payload of edits) {
       const result = await run('pre-edit-write.js', [], { ...payload, cwd: directory, session_id: event.sessionID });
       const refusal = failureOf('pre-edit-write.js', result) || refusalOf(result);
@@ -644,7 +760,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     const deletion = event.tool === 'patch' ? patchDeletionAsk(input, directory) : null;
     if (!deletion) return null;
     // plan mode shows no dialog, so a deletion there is refused instead of asked
-    if (mode === 'plan') return `hook guard: plan mode is read-only: ${event.tool} deleting a file was not run`;
+    if (mode === 'plan') return `hook guard: plan mode is read-only: ${event.tool} deleting a file was not run. ${PLAN_HINT}`;
     return holdAsk(event.id, EDIT_PERMISSION, deletion, event.sessionID);
   }
 
@@ -657,8 +773,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     try {
       const state = sessionState(event.sessionID);
       noteAgent(state, event.agent);
-      remember(state, { role: 'assistant', tool, input });
       await learnLineage(event.sessionID);
+      // only a user-facing session's transcript is read (by the stop check)
+      if (isUserFacingSession(state)) remember(state, toolEntry(tool, input));
       const mode = modeForSession(event.sessionID, event.agent);
       if (tool === SHELL_TOOL) {
         refusal = await shellRefusal(event, input, mode);
@@ -676,7 +793,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       log(`before ${tool}: ${describeError(error)}`);
       // a shell, edit or read guard that threw did not decide: the call is refused, not let through
       if (tool === SHELL_TOOL || EDIT_TOOLS.has(tool) || isCheckedByPreRead(tool)) {
-        refusal = `hook guard: internal error (${error && error.message}), so the call was not run`;
+        refusal = `hook guard: internal error (${error && error.message}), so the call was not run. ${INTERNAL_ERROR_HINT}`;
       }
     }
     if (refusal) throw new Error(refusal);
@@ -686,8 +803,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // evaluation (an external_directory check of the same call before it leaves the ask waiting). A rule that already
   // denies stays a denial; one that already asks keeps its dialog, now with the guard's reason. Every other ask, in
   // plan mode or not, is lifted to allow (the owner wants no dialogs; the guards' refusals and explicit deny rules still
-  // hold); the edit action keeps OpenCode's own rules, so plan sessions stay read-only. The log names the action only:
-  // resources and input may hold secrets.
+  // hold); the edit action keeps OpenCode's own rules, so plan sessions stay read-only. Without node no guard ran, so
+  // OpenCode's own asks (the native ask rules of opencode.json) are the only check left and stay dialogs. The log names
+  // the action only: resources and input may hold secrets.
   function evaluatePermission(event) {
     const callId = event.source && event.source.id;
     const pending = callId ? pendingAsks.get(callId) : undefined;
@@ -699,6 +817,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       return;
     }
     if (event.effect !== 'ask' || event.action === EDIT_PERMISSION) return;
+    if (nodeMissing) return;
     // an evaluation without a call id while the guard's own ask waits: that ask may be this one, so the dialog stays
     if (!callId && hasWaitingAsk(event)) return;
     event.effect = 'allow';
@@ -707,7 +826,13 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   // The lint/fix step of the project; a failure or finding is added to the tool's result, where the model reads it.
   async function afterTool(event) {
-    pendingAsks.delete(event.id);
+    const pending = pendingAsks.get(event.id);
+    if (pending) {
+      pendingAsks.delete(event.id);
+      // the call ran without the guard's dialog: OpenCode named no call id this plugin knows (the action only, as the
+      // reason names the command)
+      log(`guard ask of a ${pending.action} call never reached a permission evaluation`);
+    }
     if (!EDIT_TOOLS.has(event.tool) || event.status !== 'completed' || !event.result) return;
     try {
       for (const payload of editPayloads(event.tool, event.input, directory, { includeDeleted: false })) {
@@ -755,7 +880,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       if (!isUserFacingAgent(event.agent)) return;
       await learnLineage(event.sessionID);
       if (state.parentID) return;
-      if (!state.startText) state.startText = (await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'startup' })).stdout.trim();
+      if (state.startText === null) await gatherStartText(state, event.sessionID);
       if (state.startText) event.system.push({ type: 'text', text: state.startText });
       if (nodeMissing) event.system.push({ type: 'text', text: GUARDS_INACTIVE_NOTE });
       for (const message of event.messages || []) {
@@ -767,14 +892,32 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     }
   }
 
-  // Compaction: the wip note goes into the compaction request, so the summary keeps it; the session-start facts are
-  // gathered again for the compacted session.
+  // The session-start text, once per session (an empty answer included). A run that failed (timed out, crashed) is
+  // tried once more on the next request; then the session goes without it, so a broken script does not slow every
+  // request. After a compaction the run has source compact, whose text carries the wip note.
+  async function gatherStartText(state, sessionId) {
+    const source = state.startSource || 'startup';
+    const result = await run('session-start.js', [], { session_id: sessionId, cwd: directory, source });
+    if (result.status !== 0 && !state.startFailed) {
+      state.startFailed = true;
+      return;
+    }
+    state.startText = result.status === 0 ? result.stdout.trim() : '';
+    state.startSource = null;
+  }
+
+  // Compaction of a user-facing session: the wip note goes into the compaction request, so the summary keeps it, and
+  // the session-start text is gathered again (with source compact) for the compacted session's next request, so the
+  // working model reads the note itself. A subagent's compaction gets neither: the note names the user's wip.md.
   async function compaction(event) {
     try {
-      const result = await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'compact' });
-      const note = result.stdout.split('\n').find(line => line.startsWith('Context was compacted'));
-      if (note) event.system.push({ type: 'text', text: note });
-      sessionState(event.sessionID).startText = '';
+      const state = sessionState(event.sessionID);
+      await learnLineage(event.sessionID);
+      if (isKnownSubagentSession(state)) return;
+      if (typeof client.compactNote === 'string' && client.compactNote !== '') event.system.push({ type: 'text', text: client.compactNote });
+      state.startText = null;
+      state.startFailed = false;
+      state.startSource = 'compact';
     } catch (error) {
       log(`compaction: ${describeError(error)}`);
     }
@@ -823,7 +966,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     if (event.type === 'session.created' && typeof properties.parentID === 'string' && properties.parentID !== '') {
       sessionState(sessionId).parentID = properties.parentID;
     } else if (event.type === 'session.text.ended' && typeof properties.text === 'string') {
-      remember(sessionState(sessionId), { role: 'assistant', text: properties.text });
+      // a subagent's transcript is never read
+      const state = sessionState(sessionId);
+      if (!isKnownSubagentSession(state)) remember(state, { role: 'assistant', text: properties.text });
     } else if (event.type === 'session.execution.succeeded') {
       const check = turnFinished(sessionId).catch(error => log(`turn finished: ${describeError(error)}`));
       pendingChecks.add(check);
