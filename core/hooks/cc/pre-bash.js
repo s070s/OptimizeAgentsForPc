@@ -2301,9 +2301,35 @@ function withoutFlagValues(args, valueFlags) {
   return result;
 }
 
+// git add/stage/mv/update-index --add/commit -a of a reverse-engineering target in a repo with .agents/project/re/
+// (re-artifacts.js). Loaded when a git call needs it: a missing module ends in the hook's own fail-closed refusal.
+const GIT_RE_GUARDED = new Set(['add', 'stage', 'mv', 'update-index', 'commit']);
+function checkGitReArtifacts(globalArgs, subcommand, rest, flagWords, context, inputUnknown, prefixWords) {
+  if (!GIT_RE_GUARDED.has(subcommand)) return;
+  const commitAll = subcommand === 'commit'
+    && (hasGitFlag(flagWords, '--all', 5) || shortGroupHas(flagWords, 'a', GIT_COMMIT_VALUE_LETTERS));
+  // names from xargs, fd -x {} or a variable cannot be listed; a commit message may hold a variable
+  const computedNames = subcommand !== 'commit'
+    && [...globalArgs, ...rest].some(word => word.includes('{}') || isComputedWord(word) || EMBEDDED_EXPANSION.test(word));
+  const verdict = require('./re-artifacts').check({
+    globalArgs,
+    prefixWords,
+    flagWords,
+    subcommand,
+    rest,
+    folder: toWindowsPath(context.cwd || context.inputCwd || process.cwd()),
+    run: lib.run,
+    toPath: toWindowsPath,
+    inputUnknown: inputUnknown || computedNames,
+    commitAll,
+    commitPathspecs: subcommand === 'commit' ? flagWords.filter(word => !word.startsWith('-')) : [],
+  });
+  if (verdict) stop(verdict.rule, verdict.hint);
+}
+
 // restore and reset discard changes in the forms above; checkout with --force or with a path.
 // A path counts when it exists from the followed directory or from the directory the hook was started in.
-function checkGit(args, context) {
+function checkGit(args, context, inputUnknown = false, prefixWords = []) {
   const index = gitSubcommandIndex(args);
   if (overridesHooksPath(args, index)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
   if (definesAlias(args, index)) stop('a one-off -c alias hides the real subcommand', 'run the git command itself');
@@ -2327,6 +2353,7 @@ function checkGit(args, context) {
   if (GIT_PATCH_LOG_SUBCOMMANDS.has(subcommand) && rest.some(arg => GIT_PATCH_FLAG.test(arg)) && rest.some(secretRevArg)) {
     secretReadBlocked();
   }
+  checkGitReArtifacts(args.slice(0, index), subcommand, rest, flagWords, context, inputUnknown, prefixWords);
   if (subcommand === 'config') checkGitConfig(rest, context);
   if (subcommand !== undefined && !GIT_COMMANDS.has(subcommand) && !isComputedWord(subcommand)) {
     checkGitAliasUse(subcommand, rest, context);
@@ -2895,7 +2922,7 @@ function checkCommandWords(name, args, dialect) {
   }
 }
 
-function checkCommand(name, args, context, argTokens = []) {
+function checkCommand(name, args, context, argTokens = [], inputUnknown = false, prefixWords = []) {
   const lowerArgs = args.map(arg => arg.toLowerCase());
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
   const tmpPattern = name === 'pwsh' || name === 'powershell' ? GIT_BASH_TMP_PATH_PWSH : GIT_BASH_TMP_PATH;
@@ -2930,7 +2957,10 @@ function checkCommand(name, args, context, argTokens = []) {
   checkCommandWords(name, args, context.dialect);
   if (name === 'tsc' && args.includes('-w')) stop('watch mode never ends', 'tsc once (no -w)');
   if (!SECRET_SAFE_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
-  if (name === 'git') checkGit(args, context);
+  if (name === 'git') checkGit(args, context, inputUnknown, prefixWords);
+  // fd -x git add {}: the names come from fd's output
+  const execAt = name === 'fd' ? args.findIndex(arg => /^(-x|-X|--exec|--exec-batch)$/.test(arg)) : -1;
+  if (execAt >= 0 && commandName(args[execAt + 1] || '') === 'git') checkGit(args.slice(execAt + 2), context, true);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
   if (isDevServer(name, args)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
@@ -4473,7 +4503,8 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
       return;
     }
     const args = words.slice(start + 1);
-    checkCommand(name, args, context, command.words.slice(start + 1));
+    checkCommand(name, args, context, command.words.slice(start + 1), Boolean(command.xargsInputUnknown),
+      words.slice(0, start));
     checkSecretNamesHandedOn(command, name, args, words, start, context);
     // computed names and words hide what runs ($g push, git $c, git $('push')); an alias renames an ask command.
     // PowerShell runs a computed name only after & (checkComputedCalls reads the text for the other forms):

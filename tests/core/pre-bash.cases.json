@@ -1589,5 +1589,12 @@
   { "tool": "Bash", "command": "git log -p -- .env", "expect": 2, "reason": "never read secrets from the shell" },
   { "tool": "Bash", "command": "git log -L1,2:.env", "expect": 2, "reason": "never read secrets from the shell" },
   { "tool": "Bash", "command": "git log --oneline -- .env", "expect": 0 },
-  { "tool": "Bash", "command": "git log --stat", "expect": 0 }
+  { "tool": "Bash", "command": "git log --stat", "expect": 0 },
+  { "tool": "Bash", "command": "git add src/app.ts docs/notes.md", "expect": 0, "cwd": "@@TEMP_WIN@@" },
+  { "tool": "Bash", "command": "git add game.iso firmware.uf2 tool.exe", "expect": 0, "cwd": "@@TEMP_WIN@@" },
+  { "tool": "Bash", "command": "git stage -A", "expect": 0, "cwd": "@@TEMP_WIN@@" },
+  { "tool": "Bash", "command": "git update-index --add game.nes", "expect": 0, "cwd": "@@TEMP_WIN@@" },
+  { "tool": "Bash", "command": "git mv rom.sfc rom2.sfc", "expect": 0, "cwd": "@@TEMP_WIN@@" },
+  { "tool": "Bash", "command": "git commit -am \"update\"", "expect": 0, "cwd": "@@TEMP_WIN@@" },
+  { "tool": "PowerShell", "command": "git add game.iso", "expect": 0, "cwd": "@@TEMP_WIN@@" }
 ]

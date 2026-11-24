@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues } from '../core/pre-bash-cases.mjs';
+import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
@@ -258,6 +258,186 @@ describeEachClient(BASH_CLIENTS, target => {
     }
     checkResult(runHook(`echo x > "${os.homedir().replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
     if (process.env.APPDATA) checkResult(runHook(`echo x > "${process.env.APPDATA.replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
+  });
+
+  // Reverse-engineering targets (core/hooks/cc/re-artifacts.js): git add, stage, update-index --add, mv and commit -a
+  // refuse a target of .agents/project/re/targets.json or a built-in file type, only in a repo that has .agents/project/re/.
+  describe('reverse-engineering targets', () => {
+    const GIT_ARGUMENTS = ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false'];
+    const REFUSAL = 'would stage';
+
+    function git(folder, ...args) {
+      return spawnSync('git', [...GIT_ARGUMENTS, ...args], { cwd: folder, encoding: 'utf8', timeout: 20000 });
+    }
+
+    // A repo in a scratch folder: `files` (name -> text) written, `tracked` of them committed, `reFolder` = whether it has
+    // .agents/project/re/ (with `targets`, text of targets.json, when given), .gitignore = `ignore`.
+    function makeRepo(name, { files, tracked = [], reFolder = false, targets, ignore = '' }) {
+      const folder = path.join(makeScratchTemp(`pre-bash-re-${name}`), 'repo');
+      fs.mkdirSync(folder, { recursive: true });
+      git(folder, 'init', '-q');
+      if (reFolder) fs.mkdirSync(path.join(folder, '.agents', 'project', 're'), { recursive: true });
+      if (targets !== undefined) fs.writeFileSync(path.join(folder, '.agents', 'project', 're', 'targets.json'), targets);
+      fs.writeFileSync(path.join(folder, '.gitignore'), ignore);
+      for (const [file, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+        fs.writeFileSync(path.join(folder, file), text);
+      }
+      if (tracked.length > 0) {
+        git(folder, 'add', '-f', '.gitignore', ...tracked);
+        assert.equal(git(folder, 'commit', '-q', '-m', 'start').status, 0);
+      }
+      return folder.replace(/\\/g, '/');
+    }
+
+    const TARGETS = JSON.stringify({ targets: [{ name: 'mygame', sha256: 'ab', patterns: ['target/**', '*.dat', '/dumps/'] }] });
+    const SOURCES = { 'src/app.ts': 'a', 'notes.md': 'n' };
+    const ARTIFACTS = { 'game.ISO': 'x', 'bios.bin': 'x', 'fw/img.uf2': 'x', 'Proj.rep/x.txt': 'x', 'p.gpr': 'x', 'save.dat': 'x',
+      'target/dump.txt': 'x', 'dumps/a.txt': 'x', 're-work/x.iso': 'x', 'tool.Exe': 'x' };
+
+    test('a target or a built-in type is refused in every form; sources and ignored files pass', () => {
+      const repo = makeRepo('block', { files: { ...SOURCES, ...ARTIFACTS, 'ok/readme.txt': 'r' }, tracked: ['src/app.ts', 'tool.Exe'],
+        reFolder: true, targets: TARGETS, ignore: 're-work/\n' });
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'changed');
+      const blocked = ['git add game.ISO', 'git add -- bios.bin', 'git stage fw/img.uf2', 'git add .', 'git add -A', 'git add --all', 'git add -u',
+        'git add fw', 'git add Proj.rep', 'git add p.gpr', 'git add save.dat', 'git add target', 'git add dumps', 'git add -f re-work/x.iso',
+        'git add notes.md game.ISO', 'git update-index --add game.ISO', 'git update-index --add --cacheinfo 100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,x.iso',
+        'git mv src/app.ts app.iso', 'git commit -a -m x', 'git commit -am x', 'git commit --all -m x', 'git commit -m x --all'];
+      for (const command of blocked) checkResult(runHook(command, { cwd: repo }), 2, REFUSAL);
+      // from a sub folder, with -C, in PowerShell
+      checkResult(runHook('git add ../game.ISO', { cwd: `${repo}/src` }), 2, REFUSAL);
+      checkResult(runHook(`git -C "${repo}" add game.ISO`, { cwd: DEFAULT_CWD }), 2, REFUSAL);
+      checkResult(runHook('git add game.ISO', { cwd: repo, tool: 'PowerShell' }), 2, REFUSAL);
+      checkResult(runHook('git add game.ISO', { cwd: repo }), 2, 'keep targets in <temp>/re/<target>/');
+      checkResult(runHook('git add target', { cwd: repo }), 2, 'target "mygame"');
+      const allowed = ['git add src/app.ts', 'git add notes.md ok', 'git add ok/readme.txt', 'git add re-work', 'git status', 'git commit -m x',
+        'git update-index --refresh', 'git update-index --add notes.md', 'git log --oneline'];
+      for (const command of allowed) checkResult(runHook(command, { cwd: repo }), 0);
+    });
+
+    test('a repo whose changes are sources only, or without .agents/project/re/, takes the same files', () => {
+      const clean = makeRepo('clean', { files: SOURCES, tracked: ['src/app.ts'], reFolder: true, targets: TARGETS });
+      fs.writeFileSync(path.join(clean, 'src/app.ts'), 'changed');
+      for (const command of ['git add .', 'git add -A', 'git add --all', 'git stage src', 'git mv src/app.ts src/app2.ts',
+        'git commit -am x', 'git commit --all -m x']) checkResult(runHook(command, { cwd: clean }), 0);
+      // no targets.json: the built-in list alone
+      const builtIn = makeRepo('builtin', { files: { ...SOURCES, 'a.nes': 'x' }, reFolder: true });
+      checkResult(runHook('git add .', { cwd: builtIn }), 2, REFUSAL);
+      checkResult(runHook('git add notes.md', { cwd: builtIn }), 0);
+      const withoutRe = makeRepo('no-re', { files: { ...SOURCES, ...ARTIFACTS }, tracked: ['tool.Exe'] });
+      fs.writeFileSync(path.join(withoutRe, 'tool.Exe'), 'changed');
+      for (const command of ['git add .', 'git add -A', 'git add game.ISO bios.bin', 'git stage fw', 'git update-index --add game.ISO',
+        'git commit -am x']) checkResult(runHook(command, { cwd: withoutRe }), 0);
+    });
+
+    test('git names from a sub folder, a Git Bash -C, pathspec files, unknown names and deletions', () => {
+      const repo = makeRepo('review', { files: { ...SOURCES, ...ARTIFACTS, 'target/t.txt': 'x', 'old.iso': 'x', 'tool.list': 'tool.Exe\n',
+        'src.list': 'src/app.ts\n' }, tracked: ['src/app.ts', 'tool.Exe', 'target/t.txt', 'old.iso'], reFolder: true, targets: TARGETS });
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'changed');
+      fs.writeFileSync(path.join(repo, 'target/t.txt'), 'changed');
+      fs.rmSync(path.join(repo, 'old.iso'));
+      const inSource = { cwd: `${repo}/src` };
+      // 1: git prints names from the repo top, the pattern is from the top too
+      checkResult(runHook('git add ../target', inSource), 2, REFUSAL);
+      checkResult(runHook('git add -A', inSource), 2, REFUSAL);
+      checkResult(runHook('git commit -am x', inSource), 2, REFUSAL);
+      checkResult(runHook('cd src && git add -u', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git add app.ts', inSource), 0);
+      // 3: a Git Bash path after -C
+      checkResult(runHook(`git -C ${toGitBashPath(repo)} add game.ISO`, { cwd: DEFAULT_CWD }), 2, REFUSAL);
+      checkResult(runHook(`git -C ${toGitBashPath(repo)} status`, { cwd: DEFAULT_CWD }), 0);
+      // 4 and 11: a pathspec file, from standard input or a file
+      checkResult(runHook('git add --pathspec-from-file=-', { cwd: repo }), 2, 'could not be checked');
+      checkResult(runHook('git add --pathspec-from-file tool.list', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit -m x --pathspec-from-file=tool.list', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit -m x --pathspec-from-file=src.list', { cwd: repo }), 0);
+      // 5: names from xargs, fd -x and variables cannot be listed
+      for (const command of ['ls | xargs git add', 'fd -t f | xargs -n1 git add', 'fd -t f -x git add {}', 'git add $files', 'git mv $a $b']) {
+        checkResult(runHook(command, { cwd: repo }), 2, 'could not be checked');
+      }
+      checkResult(runHook('git commit -m "$msg"', { cwd: repo }), 0);
+      // 6: a deleted target is no new target
+      const cleanup = makeRepo('cleanup', { files: { ...SOURCES, 'old.iso': 'x' }, tracked: ['src/app.ts', 'old.iso'], reFolder: true });
+      fs.rmSync(path.join(cleanup, 'old.iso'));
+      for (const command of ['git add -A', 'git add old.iso', 'git commit -am x']) checkResult(runHook(command, { cwd: cleanup }), 0);
+      // 7 and 8: abbreviations, and --index-info adds without --add
+      checkResult(runHook('git update-index --ad game.ISO', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git update-index --index-info', { cwd: repo }), 2, 'could not be checked');
+      checkResult(runHook('git update-index --add --stdin', { cwd: repo }), 2, 'could not be checked');
+      // 10: an interactive add may stage any tracked change
+      checkResult(runHook('git add -p', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git add --patch', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git add -p src/app.ts', { cwd: repo }), 0);
+      // 2: a one-off config must not run code in the listing
+      const marker = path.join(makeScratchTemp('pre-bash-re-marker'), 'pwned.txt').replace(/\\/g, '/');
+      const quiet = makeRepo('fsmonitor', { files: SOURCES, tracked: ['src/app.ts'], reFolder: true, targets: TARGETS });
+      fs.writeFileSync(path.join(quiet, 'src/app.ts'), 'changed');
+      runHook(`git -c "core.fsmonitor=echo pwned > ${marker}" add -u`, { cwd: quiet });
+      runHook(`git --config-env=core.fsmonitor=X add -u`, { cwd: quiet, env: { X: `echo pwned > ${marker}` } });
+      assert.equal(fs.existsSync(marker), false, 'the listing run executed core.fsmonitor');
+    });
+
+    // every file below a folder, as "<relative path>:<size>"
+    function objectFiles(folder) {
+      const found = [];
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        const full = path.join(folder, entry.name);
+        if (entry.isDirectory()) found.push(...objectFiles(full));
+        else found.push(full);
+      }
+      return found;
+    }
+
+    test('commit --pathspec-from-file is read in Node (no object written, no lock); dry runs stage nothing; --git-dir and --work-tree count', () => {
+      const repo = makeRepo('round3', { files: { ...SOURCES, 'tool.Exe': 'x', 'tool.list': 'tool.Exe\n', 'quoted.list': '"tool.Exe"\r\n',
+        'src.list': 'src/app.ts\n', 'game.ISO': 'x' }, tracked: ['src/app.ts', 'tool.Exe'], reFolder: true, targets: TARGETS });
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'changed once more');
+      fs.writeFileSync(path.join(repo, 'nul.list'), 'tool.Exe\0');
+      fs.writeFileSync(path.join(repo, 'up.list'), '../tool.Exe\n');
+      const objectsBefore = objectFiles(path.join(repo, '.git', 'objects')).length;
+      checkResult(runHook('git commit -m x --pathspec-from-file=tool.list', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit -m x --pathspec-from-file=quoted.list', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit -m x --pathspec-from-file=nul.list --pathspec-file-nul', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit -m x --pathspec-from-file=src.list', { cwd: repo }), 0);
+      checkResult(runHook('git commit -m x --pathspec-from-file=missing.list', { cwd: repo }), 2, 'could not be checked');
+      checkResult(runHook('git commit -m x --pathspec-from-file=../up.list', { cwd: `${repo}/src` }), 2, REFUSAL);
+      assert.equal(objectFiles(path.join(repo, '.git', 'objects')).length, objectsBefore, 'the hook wrote a git object');
+      assert.equal(fs.existsSync(path.join(repo, '.git', 'index.lock')), false);
+      // a dry run stages nothing; a message that looks like the flag is no dry run
+      for (const command of ['git add -n game.ISO', 'git add --dry-run .', 'git add -nA', 'git stage --dry-run -A', 'git commit --dry-run -a',
+        'git mv -n src/app.ts app.iso']) checkResult(runHook(command, { cwd: repo }), 0);
+      checkResult(runHook('git commit -am "--dry-run"', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git add -- game.ISO', { cwd: repo }), 2, REFUSAL);
+      // --git-dir, --work-tree and GIT_DIR / GIT_WORK_TREE point at the repo from anywhere
+      const gitDir = `${repo}/.git`;
+      for (const command of [`git --git-dir=${gitDir} --work-tree=${repo} add game.ISO`, `git --git-dir ${gitDir} --work-tree ${repo} add game.ISO`,
+        `GIT_DIR=${gitDir} GIT_WORK_TREE=${repo} git add game.ISO`, `git --work-tree=${repo} add game.ISO`]) {
+        checkResult(runHook(command, { cwd: DEFAULT_CWD }), 2, REFUSAL);
+      }
+      checkResult(runHook('git --git-dir=.git add game.ISO', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook(`git --git-dir=${gitDir} --work-tree=${repo} add notes.md`, { cwd: DEFAULT_CWD }), 0);
+      checkResult(runHook(`GIT_DIR=${gitDir} GIT_WORK_TREE=${repo} git add notes.md`, { cwd: DEFAULT_CWD }), 0);
+    });
+
+    test('target globs: ** folders, [classes]', () => {
+      const patterns = ['**/x', 'a/**/b', 'cls[0-9].dat', 'neg[!0-9].dat', 'top/**'];
+      const repo = makeRepo('globs', { files: { barx: '1', x: '1', 'q/x': '1', 'a/b': '1', 'a/m/b': '1', 'a/mb': '1', 'cls1.dat': '1', 'clsa.dat': '1',
+        'nega.dat': '1', 'neg1.dat': '1', 'top/y': '1' }, reFolder: true, targets: JSON.stringify({ targets: [{ name: 'g', patterns }] }) });
+      for (const name of ['x', 'q/x', 'a/b', 'a/m/b', 'cls1.dat', 'nega.dat', 'top/y']) checkResult(runHook(`git add ${name}`, { cwd: repo }), 2, REFUSAL);
+      for (const name of ['barx', 'a/mb', 'clsa.dat', 'neg1.dat']) checkResult(runHook(`git add ${name}`, { cwd: repo }), 0);
+    });
+
+    test('an unreadable targets.json refuses only the staging commands', () => {
+      for (const [name, text] of [['broken', '{ nope'], ['shape', '{"targets": 3}'], ['patterns', '{"targets":[{"name":"x","patterns":[1]}]}']]) {
+        const repo = makeRepo(`bad-${name}`, { files: SOURCES, tracked: ['src/app.ts'], reFolder: true, targets: text });
+        for (const command of ['git add src/app.ts', 'git stage .', 'git commit -am x', 'git mv src/app.ts b.ts', 'git update-index --add notes.md']) {
+          checkResult(runHook(command, { cwd: repo }), 2, 'targets.json');
+        }
+        for (const command of ['git status', 'git commit -m x', 'git log --oneline', 'git diff', 'git update-index --refresh']) {
+          checkResult(runHook(command, { cwd: repo }), 0);
+        }
+      }
+    });
   });
 
   // A duplicate adds run time and no coverage, and hides which of two copies a later edit was meant for.
