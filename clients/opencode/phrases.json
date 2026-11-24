@@ -7,6 +7,7 @@
   "config-dir-home": "$HOME/.config/opencode",
   "config-dir": "~/.config/opencode",
   "config-dir-env": "OPENCODE_GUARDS_CONFIG_DIR",
+  "config-dir-defaults": "$XDG_CONFIG_HOME/opencode|~/.config/opencode",
   "instruction-file": "AGENTS.md",
   "skill-invoke": "/",
   "rule-tests-background": "in one foreground call whose timeout covers it (no background mode here)",

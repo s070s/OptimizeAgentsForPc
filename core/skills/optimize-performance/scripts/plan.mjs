@@ -14,10 +14,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.dirname(SCRIPT_DIR);
 const SKILLS_DIR = path.dirname(SKILL_DIR);
-// The client's config dir (where install.ps1 writes pc-profile.json): its own environment variable, else the default.
+// The client's config dir (where install.ps1 writes pc-profile.json): its own environment variable, else the defaults in
+// order (a leading $NAME is that environment variable, skipped when unset; ~ is the home folder).
 // Skills can live apart from the hooks (Codex: skills in ~/.agents/skills), so this file reads the profile itself.
 const CONFIG_DIR_ENV = '{{agents:config-dir-env}}';
-const CONFIG_DIR_DEFAULT = '{{agents:config-dir}}';
+const CONFIG_DIR_DEFAULTS = '{{agents:config-dir-defaults}}'.split('|');
 const STACKS_PATH = path.join(SKILL_DIR, 'stacks.json');
 const INVENTORY_PATH = path.join(SKILLS_DIR, 'fresh-pc-setup', 'inventory.json');
 const SETUP_PATH = path.join(SKILLS_DIR, 'fresh-pc-setup', 'scripts', 'setup.ps1');
@@ -37,15 +38,32 @@ const PERF_DIR = path.join(os.tmpdir(), '{{agents:temp-name}}', 'perf').split(pa
 // The Microsoft Store's python.exe and python3.exe aliases point here when no Python is installed.
 const PYTHON_STORE_STUB = 'appinstallerpythonredirector.exe';
 
-// The PC profile (hardware, chosen optional tools); an empty object when missing or unreadable.
+// One default config dir with its $NAME or ~ start filled in; null when it needs an unset variable.
+function expandConfigDir(template) {
+  if (template.startsWith('~')) return path.join(os.homedir(), template.slice(1));
+  const variable = /^\$(\w+)/.exec(template);
+  if (!variable) return template;
+  const value = process.env[variable[1]];
+  return value ? path.join(value, template.slice(variable[0].length)) : null;
+}
+
+// The config dirs to look in: the client's variable, then each default.
+function configDirCandidates() {
+  return [process.env[CONFIG_DIR_ENV], ...CONFIG_DIR_DEFAULTS.map(expandConfigDir)].filter(Boolean);
+}
+
+// The PC profile (hardware, chosen optional tools) of the first config dir that holds a readable one; an empty object
+// when none does.
 function readPcProfile() {
-  const configDir = process.env[CONFIG_DIR_ENV] || path.join(os.homedir(), CONFIG_DIR_DEFAULT.replace(/^~\/?/, ''));
-  try {
-    const profile = JSON.parse(fs.readFileSync(path.join(configDir, 'pc-profile.json'), 'utf8').replace(/^﻿/, ''));
-    return profile && typeof profile === 'object' ? profile : {};
-  } catch {
-    return {};
+  for (const configDir of configDirCandidates()) {
+    try {
+      const profile = readJson(path.join(configDir, 'pc-profile.json'));
+      if (profile && typeof profile === 'object') return profile;
+    } catch {
+      // missing or unreadable here: try the next folder
+    }
   }
+  return {};
 }
 
 function readJson(filePath) {

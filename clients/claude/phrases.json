@@ -7,6 +7,7 @@
   "config-dir-home": "$HOME/.claude",
   "config-dir": "~/.claude",
   "config-dir-env": "CLAUDE_CONFIG_DIR",
+  "config-dir-defaults": "~/.claude",
   "instruction-file": "CLAUDE.md",
   "skill-invoke": "/",
   "rule-tests-background": "in the background while you continue",

@@ -3,8 +3,8 @@ name: security-audit
 description: "Scan for vulnerable dependencies, leaked secrets and insecure code with the stack's scanners; fix the findings. Use for a security check, audit or secret scan."
 ---
 
-Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Output goes to
-`<temp>/security-audit/`, never into the repo.
+Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Notes go to
+`<temp>/security-audit/`; the scanners write their reports where the plan prints them (`<temp>/perf`). Nothing goes into the repo.
 
 1. Plan: `node "{{agents:security-audit-1}}/../optimize-performance/scripts/plan.mjs" <project folder> --roles security,secrets,sast`.
    The plan ends with what its "install now", "only after the user agrees" and "by hand" lines mean (skill fresh-pc-setup, `-DryRun` first; scanners are optional tools).
