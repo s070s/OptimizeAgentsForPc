@@ -3,6 +3,7 @@
 // files, and dev-server ports on 127.0.0.1 and ::1 (with the owning process on Windows). Nothing is deleted.
 // Usage: node leftovers.mjs --repo <path> [--repo <path2>] [--base main] [--mine "<name glob>"]...
 //        [--temp "C:/Users/me/tmp-*"]... [--logs "<folder>/*.log"]... [--ports 3000,3100,3200]
+//        [--netstat-file <saved netstat -ano output>]  (tests: read the port owners from a file instead of running netstat)
 // Patterns support "*" in the last path segment only; --mine globs match a worktree's or temp folder's folder name,
 // ignoring case on Windows and macOS (as their file systems do), case-sensitive on Linux.
 // Ownership: only items whose name matches a --mine glob (the names this session created) can be SAFE-TO-REMOVE.
@@ -11,7 +12,7 @@
 // "pushed" compares with origin/<base> as of the last fetch: fetch first for a fresh answer.
 // Without --base the base is origin's default branch (origin/HEAD), else main, else master.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import net from "node:net";
 
@@ -38,9 +39,11 @@ const isMerged = (repo, branch, base) => spawnSync("git", ["-C", repo, "merge-ba
 
 // The branch the repo merges into: origin's default branch, else main, else master (main when none exists).
 function detectBase(repo) {
+  const hasLocalBranch = (name) => runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).status === 0;
   const remoteHead = git(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (remoteHead.startsWith("origin/")) return remoteHead.slice("origin/".length);
-  for (const name of ["main", "master"]) if (runGit(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]).status === 0) return name;
+  // origin/HEAD may name a branch that has no local copy: comparing with it would fail, so fall through then.
+  if (remoteHead.startsWith("origin/") && hasLocalBranch(remoteHead.slice("origin/".length))) return remoteHead.slice("origin/".length);
+  for (const name of ["main", "master"]) if (hasLocalBranch(name)) return name;
   return "main";
 }
 // Folder names compare the way the file system does: Windows and macOS ignore case (Restoria-wt-* is restoria-wt-*),
@@ -83,19 +86,26 @@ function newestFileTime(folder) {
 }
 
 // One netstat and one tasklist read name the owner of every listening port (a pwsh start per port took about a second each).
+// No "-p TCP": that lists IPv4 only, and a server on ::1 (next dev on "localhost") is an IPv6 socket. A listening socket is
+// the one whose foreign address ends in ":0" (0.0.0.0:0, [::]:0), because Windows translates the word LISTENING.
+const LISTENING_SOCKET = /^\s*TCP\s+\S+:(\d+)\s+\S+:0\s+\S+\s+(\d+)/i;
 let listeningOwners = null;
 function readListeningOwners() {
   const owners = new Map();
-  if (process.platform !== "win32") return owners;
   const names = new Map();
-  const tasks = spawnSync("tasklist", ["/FO", "CSV", "/NH"], { encoding: "utf8" });
-  for (const line of (tasks.stdout || "").split(/\r?\n/)) {
-    const match = line.match(/^"([^"]*)","(\d+)"/);
-    if (match) names.set(match[2], match[1].replace(/\.exe$/i, ""));
+  let netstatText = "";
+  if (options["netstat-file"]) { // a saved netstat output, for tests
+    try { netstatText = readFileSync(options["netstat-file"], "utf8"); } catch { return owners; }
+  } else if (process.platform === "win32") {
+    const tasks = spawnSync("tasklist", ["/FO", "CSV", "/NH"], { encoding: "utf8" });
+    for (const line of (tasks.stdout || "").split(/\r?\n/)) {
+      const match = line.match(/^"([^"]*)","(\d+)"/);
+      if (match) names.set(match[2], match[1].replace(/\.exe$/i, ""));
+    }
+    netstatText = spawnSync("netstat", ["-ano"], { encoding: "utf8" }).stdout || "";
   }
-  const sockets = spawnSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8" });
-  for (const line of (sockets.stdout || "").split(/\r?\n/)) {
-    const match = line.match(/^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/i);
+  for (const line of netstatText.split(/\r?\n/)) {
+    const match = line.match(LISTENING_SOCKET);
     if (match && !owners.has(match[1])) owners.set(match[1], `${match[2]} ${names.get(match[2]) ?? ""}`.trim());
   }
   return owners;

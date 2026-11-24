@@ -36,6 +36,12 @@ def load_items(path):
     for it in items:
         if not it.get("id"):
             bad_input("an item has no id")
+        if not isinstance(it["id"], str):
+            bad_input(f"an item id must be a string, not {it['id']!r}")
+        for field in ("waits", "files"):
+            value = it.get(field, [])
+            if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
+                bad_input(f"{it['id']} has {field} {value!r}; use a list of strings")
         if it["id"] in seen:
             bad_input(f"duplicate id {it['id']}")
         seen.add(it["id"])

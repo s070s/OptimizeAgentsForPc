@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
 
@@ -89,6 +90,9 @@ describeEachClient(ALL_CLIENTS, target => {
     ['a duplicate id', [{ id: 'A', sev: 'H' }, { id: 'A', sev: 'M' }], /duplicate id A/],
     ['an unknown severity', [{ id: 'A', sev: 'X' }], /A has sev 'X'/],
     ['an item without an id', [{ sev: 'H' }], /no id/],
+    ['an id that is a list', [{ id: ['A'], sev: 'H' }], /id must be a string/],
+    ['waits given as a string', [{ id: 'A', sev: 'H', waits: 'B' }], /A has waits 'B'; use a list of strings/],
+    ['files that are not a list', [{ id: 'A', sev: 'H', files: { a: 1 } }], /A has files .*; use a list of strings/],
     ['a wait on an unknown item', [{ id: 'A', sev: 'H', waits: ['Z'] }], /unknown item Z/],
     ['an ordinary item that waits on a last item', [{ id: 'N', sev: 'H', waits: ['L'] }, { id: 'L', sev: 'L', last: true }], /N waits on L, which is a 'last' item/],
   ];
@@ -139,6 +143,17 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runPython(PAIR_SCAN, ['--root', root, '--preset', 'js-events']);
     assert.match(result.out, /top\s+top\.ts:1/);
     assert.match(result.out, /deep\s+a\/b\/deep\.ts:1/);
+  });
+
+  test('pair_scan.py: a glob class such as "**/*.[jt]s" matches, and "[!j]" excludes', { skip: noPython() }, () => {
+    const root = scanTree('scan-class', { 'a.js': 'bus.emit("from-js")\n', 'b.ts': 'bus.emit("from-ts")\n', 'c.py': 'bus.emit("from-py")\n' });
+    const result = runPython(PAIR_SCAN, ['--root', root, '--preset', 'js-events', '--src', '**/*.[jt]s']);
+    assert.match(result.out, /from-js/);
+    assert.match(result.out, /from-ts/);
+    assert.doesNotMatch(result.out, /from-py/);
+    const negated = runPython(PAIR_SCAN, ['--root', root, '--preset', 'js-events', '--src', '**/*.[!j]s']);
+    assert.match(negated.out, /from-ts/);
+    assert.doesNotMatch(negated.out, /from-js/);
   });
 
   test('pair_scan.py: a tests folder at any depth counts as tests, with "tests", "tests/" or by default', { skip: noPython() }, () => {
@@ -216,6 +231,39 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /branch    side  merged=true/, result.stdout);
     assert.doesNotMatch(result.stdout, /cannot compare main/);
     assert.match(result.stdout, /cannot compare master with origin\/master/);
+  });
+
+  test('leftovers.mjs ignores an origin/HEAD that names a branch with no local copy and compares with main', () => {
+    const repo = makeRepo('lo2-remote-only');
+    git(repo, 'branch', 'side');
+    git(repo, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+    const result = runLeftovers('--repo', repo);
+    assert.match(result.stdout, /branch    side  merged=true/, result.stdout);
+    assert.match(result.stdout, /cannot compare main with origin/main/);
+    assert.doesNotMatch(result.stdout, /develop/);
+  });
+
+  // A canned netstat -ano text: a server on ::1 only (an IPv6 socket), a translated "LISTENING" word, and a connected socket that must not count.
+  test('leftovers.mjs names the owner of a port listening on ::1 only, whatever language the state word is in', async () => {
+    const server = net.createServer();
+    const listening = await new Promise(resolve => { server.once('error', () => resolve(false)); server.listen(0, '::1', () => resolve(true)); });
+    if (!listening) return; // this PC has no IPv6 loopback
+    try {
+      const port = server.address().port;
+      const netstatFile = writeFile('netstat-canned.txt', [
+        '  Proto  Local Address          Foreign Address        State           PID',
+        '  TCP    0.0.0.0:135            0.0.0.0:0              ABHOEREN        1111',
+        `  TCP    [::1]:${port}          [::]:0                 ABHOEREN        4242`,
+        `  TCP    127.0.0.1:${port}      127.0.0.1:50000        ESTABLISHED     9999`,
+      ].join('
+'));
+      const repo = makeRepo('lo2-ipv6');
+      const result = runLeftovers('--repo', repo, '--ports', String(port), '--netstat-file', netstatFile);
+      assert.match(result.stdout, new RegExp(`port ${port} in use on ::1 \(pid/name 4242\)`), result.stdout);
+    } finally {
+      server.close();
+    }
   });
 
   test('leftovers.mjs dates a worktree by a source file even when node_modules is huge and sorts first', () => {
@@ -296,6 +344,29 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(result.code, 0, result.output);
     assert.match(result.output, /MERGED/);
     assert.ok(!fs.existsSync(lock), 'the lock was left behind');
+  });
+
+  // Two waiters find the same dead-pid lock stale at once: only one may take it over, so the merges run one after the other.
+  test('merge_item.sh: two runs competing for one dead-pid lock merge one after the other (one MERGED, one MAIN_MOVED, never two holders)', { skip: noBash() }, async () => {
+    const repo = makeRepo('mi2-race');
+    makeFeatureBranch(repo, 'feat/one');
+    makeFeatureBranch(repo, 'feat/two');
+    const lock = path.join(repo, '.git', 'merge_item.lock');
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, 'owner'), `${DEAD_PID} ${Math.floor(Date.now() / 1000)}\n`);
+    const runAsync = branch => new Promise(resolve => {
+      const environment = { ...gitEnvironment, MAIN: forwardSlashes(repo), TMPDIR: forwardSlashes(testDir) };
+      const child = spawn(bash, [forwardSlashes(MERGE_ITEM), branch], { env: environment, stdio: ['ignore', 'pipe', 'pipe'] });
+      let output = '';
+      child.stdout.on('data', chunk => { output += chunk; });
+      child.stderr.on('data', chunk => { output += chunk; });
+      child.on('close', code => resolve({ code, output }));
+    });
+    const results = await Promise.all([runAsync('feat/one'), runAsync('feat/two')]);
+    assert.deepEqual(results.map(result => result.code).sort(), [0, 12], JSON.stringify(results));
+    assert.ok(results.some(result => /MAIN_MOVED/.test(result.output)), JSON.stringify(results));
+    assert.ok(!fs.existsSync(lock), 'the lock was left behind');
+    assert.ok(!fs.existsSync(`${lock}.steal`), 'the steal guard was left behind');
   });
 
   test('merge_item.sh gives up with exit 14 LOCK_TIMEOUT and names the live holder', { skip: noBash() }, async () => {

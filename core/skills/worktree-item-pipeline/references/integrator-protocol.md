@@ -17,7 +17,7 @@ Inputs: branch `<br>`, worktree `<wt>`, main checkout `<MAIN>`, implementer's te
    - plus the implementer's list.
    Run them with the parallel runner pointed at `<wt>`; judge each with the verdict rule.
 5. Red test: rerun alone once. Green -> record as a load flake (suite + mode). Red again -> `git worktree add --detach <tmp>/base-<ID> main`, rebuild caches there, run it: red on main = pre-existing (record, do not fix), green on main = regression of this branch (fix at the root in a new commit, rerun the failing and NEW tests). Remove the base worktree. Never weaken an assertion, add a sleep or skip a check to get green.
-6. Run `merge_item.sh <br>` with `MAIN=<MAIN>` set. {{agents:posix-script}} Its exit code:
+6. Run `"{{agents:skills-dir}}/worktree-item-pipeline/scripts/merge_item.sh" <br>` with `MAIN=<MAIN>` set. {{agents:posix-script}} Its exit code:
    - 0 `MERGED <tip>` -> step 7;
    - 12 `MAIN_MOVED` -> `git rebase main` again (conflicts as in 2), rebuild caches, rerun NEW tests plus any test mentioning a file the new main commits changed (`git diff --name-only <old-main>..main`), retry;
    - 11 `MISSING_REF <name>` / `MERGE_BASE_FAILED` -> the branch or base does not exist (typo, deleted, wrong `BASE`): do not rebase or retry; report `failed` with the printed line;

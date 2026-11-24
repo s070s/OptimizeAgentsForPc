@@ -53,7 +53,7 @@ GLOB_CHARS = "*?["
 
 @functools.lru_cache(maxsize=None)
 def glob_regex(glob):
-    """'**/' = any folders (or none), '**' = anything, '*' and '?' stay inside one folder."""
+    """'**/' = any folders (or none), '**' = anything, '*' and '?' stay inside one folder, '[abc]' / '[!abc]' = one of a class."""
     out, i = "", 0
     while i < len(glob):
         if glob.startswith("**/", i):
@@ -68,10 +68,17 @@ def glob_regex(glob):
         elif glob[i] == "?":
             out += "[^/]"
             i += 1
+        elif glob[i] == "[" and glob.find("]", i + 2) != -1:
+            close = glob.find("]", i + 2)
+            members = glob[i + 1:close]
+            negate = members.startswith("!")
+            out += "[" + ("^" if negate else "") + members[1 if negate else 0:].replace("\\", "\\\\") + "]"
+            i = close + 1
         else:
             out += re.escape(glob[i])
             i += 1
-    return re.compile(out + r"\Z")
+    # Windows file names compare without regard to case
+    return re.compile(out + r"\Z", re.IGNORECASE if os.name == "nt" else 0)
 
 
 def glob_match(rel, glob):
