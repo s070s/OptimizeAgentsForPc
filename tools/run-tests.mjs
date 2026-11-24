@@ -73,14 +73,17 @@ function main(args) {
     return 2;
   }
   process.stderr.write(`run-tests: ${concurrency} files at once (${cores} cores, ${(freeBytes / BYTES_PER_GB).toFixed(1)} GB free)\n`);
-  const { files, unmatched } = args.length > 0
-    ? expandTestFiles(args, process.cwd())
+  // options for node --test pass through; the rest are files or globs
+  const flags = args.filter(arg => arg.startsWith('-'));
+  const patterns = args.filter(arg => !arg.startsWith('-'));
+  const { files, unmatched } = patterns.length > 0
+    ? expandTestFiles(patterns, process.cwd())
     : expandTestFiles([DEFAULT_TEST_GLOB], REPO_ROOT);
   if (unmatched.length > 0 || files.length === 0) {
     process.stderr.write(`run-tests: no test files match ${unmatched.length > 0 ? unmatched.join(', ') : DEFAULT_TEST_GLOB}\n`);
     return 2;
   }
-  const nodeArgs = ['--test', `--test-concurrency=${concurrency}`, `--test-timeout=${testTimeoutMs}`, ...files];
+  const nodeArgs = ['--test', `--test-concurrency=${concurrency}`, `--test-timeout=${testTimeoutMs}`, ...flags, ...files];
   const result = spawnSync(process.execPath, nodeArgs, { stdio: 'inherit' });
   if (result.error) process.stderr.write(`run-tests: ${result.error.message}\n`);
   return result.status ?? 1;

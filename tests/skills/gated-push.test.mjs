@@ -139,6 +139,23 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
+  // A background program that holds the step's output pipes must not make the step wait for --step-timeout.
+  test('a step that leaves a background program holding its output ends with its shell, not at --step-timeout', () => {
+    const fixture = makeFixture();
+    const holder = path.join(fixture.root, 'leave-holder.mjs');
+    fs.writeFileSync(holder, [
+      'import { spawn } from "node:child_process";',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit", detached: true });',
+      'child.unref();',
+    ].join('\n'));
+    const started = Date.now();
+    const run = gatedPush(fixture, ['--dry-run', '--chain', `node "${holder}"`, '--step-timeout', '0.3']);
+    const seconds = (Date.now() - started) / 1000;
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.doesNotMatch(run.stdout, /TIMEOUT/);
+    assert.ok(seconds < 15, `the step waited ${seconds}s for the pipes`);
+  });
+
   test('--step-timeout must be a positive number', () => {
     const fixture = makeFixture();
     const run = gatedPush(fixture, ['--chain', PASSING_STEP, '--step-timeout', '0']);
@@ -211,6 +228,16 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(step4, /through `heavy\.mjs`/);
     assert.match(step4, /heavy\.mjs --gate --cache -- <suite>/);
     assert.match(step4, /no `--cache` on this call/);
+    assert.match(step4, /heavy\.mjs --gate -- node "<…>\/gated-push\.mjs"/);
+  });
+
+  test('the full-suite rule and the e2e skill run their jobs through heavy.mjs --gate, and the e2e skill names PLAYWRIGHT_CORE', () => {
+    // rules/tests.md is not in every client's render; the shared source is the one to check
+    const rules = fs.readFileSync(new URL('../../core/rules/tests.md', import.meta.url), 'utf8');
+    assert.match(rules, /through `heavy\.mjs --cache --gate`/);
+    const e2e = fs.readFileSync(path.join(target.treeDir, 'skills', 'playwright-e2e', 'SKILL.md'), 'utf8');
+    assert.match(e2e, /heavy\.mjs --gate -- npx playwright test/);
+    assert.match(e2e, /`PLAYWRIGHT_CORE` \(or `PLAYWRIGHT_CORE_DIR`\)/);
   });
 
   test('--from-log refuses a dry-run log made for another branch', () => {

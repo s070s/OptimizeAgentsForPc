@@ -23,6 +23,7 @@ const PUSH_TIMEOUT_MS = Number(process.env.GATED_PUSH_TIMEOUT_MS ?? 180_000);
 const DEFAULT_STEP_TIMEOUT_MINUTES = 30;
 const FAILED_STEP_TAIL_LINES = 40;
 const RECENT_OUTPUT_CHARS = 20_000;
+const PIPE_DRAIN_MS = 2000; // after the step's shell exits, how long its output pipes may stay open
 const KNOWN_FLAGS = new Set(["--repo", "--chain", "--step", "--e2e", "--runs", "--remote", "--branch", "--dry-run", "--log", "--step-timeout", "--from-log"]);
 
 function readArguments(argv) {
@@ -84,6 +85,7 @@ function runCommand(options, command) {
     child.stderr.on("data", (chunk) => passOn(process.stderr, chunk));
     let timedOut = false;
     let settled = false;
+    let shellExited = false;
     const settle = (exitCode) => {
       if (settled) return;
       settled = true;
@@ -99,11 +101,22 @@ function runCommand(options, command) {
       resolve({ passed, timedOut });
     };
     const timer = setTimeout(() => {
+      // an exited shell has its status already and its pid may belong to another program by now: kill nothing then
+      if (shellExited) return;
       timedOut = true;
       killProcessTree(child.pid);
       setTimeout(() => settle(1), 5_000).unref(); // a survivor holding the handle must not hang the gate
     }, stepTimeoutMs);
     child.on("error", () => settle(1));
+    // The step ends with its shell, not with its pipes: a background program that outlives it holds them open.
+    child.on("exit", (code) => {
+      shellExited = true;
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        settle(code ?? 1);
+      }, PIPE_DRAIN_MS).unref();
+    });
     child.on("close", (code) => settle(code ?? 1));
   });
 }

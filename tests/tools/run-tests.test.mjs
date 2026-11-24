@@ -75,6 +75,13 @@ test('an argument that matches no test file exits 2 instead of a green "tests 0"
   assert.match(run.stderr, /run-tests: no test files match tests\/hook\/\*\.test\.mjs/);
 });
 
+test('a node --test option passes through instead of being read as a file', () => {
+  const named = path.join(scratch, 'named.test.mjs');
+  fs.writeFileSync(named, "import { test } from 'node:test';\ntest('wanted one', () => {});\ntest('other one', () => { throw new Error('must be filtered out'); });\n");
+  const run = runRunner(['--test-name-pattern=wanted', named]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});
+
 test('a test that never ends fails with its name after AGENTS_TEST_TIMEOUT_MS instead of hanging the run', () => {
   const hanging = path.join(scratch, 'hang.test.mjs');
   fs.writeFileSync(hanging, "import { test } from 'node:test';\ntest('hang', () => new Promise(() => {}));\n");

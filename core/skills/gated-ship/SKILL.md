@@ -58,10 +58,10 @@ whether you may push after green checks; known flaky CI errors (or none). Write 
    ```
    node "{{agents:skills-dir}}/gated-ship/scripts/gated-push.mjs" --repo <local path> --chain "<profile check chain>" --e2e "<profile e2e command>" --runs <N> --remote origin --branch <branch> --log <scratch>/gate.log
    ```
-   - Through `heavy.mjs`: start the whole call as `node {{agents:config-dir}}/scripts/heavy.mjs -- node "<…>/gated-push.mjs" …`
-     (no `--cache` on this call: a cached reprint would skip the push). The chain runs in cmd.exe, where `~` and `$HOME` do not
+   - Through `heavy.mjs`: start the whole call as `node {{agents:config-dir}}/scripts/heavy.mjs --gate -- node "<…>/gated-push.mjs" …`
+     (no `--cache` on this call: a cached reprint would skip the push; `--gate` queues the whole gate first in line for up to 30 minutes). The chain runs in cmd.exe, where `~` and `$HOME` do not
      expand: write each suite step as `node <absolute config folder, forward slashes>/scripts/heavy.mjs --gate --cache -- <suite>`;
-     nested, it runs in the outer job's slot, and the second run of an unchanged commit reprints the pass.
+     nested, it runs in the outer job's slot (the inner `--gate` only matters when a step runs outside the outer job), and the second run of an unchanged commit reprints the pass.
    - Environment variables (BASE_URL, E2E_SITES_DIR, TEMP/TMP, the temp secrets path): set them in the shell that
      launches the script; commands run in cmd.exe on Windows, so no `VAR=x cmd` inside `--chain` (`reference.md`).
    - An e2e command that repeats itself (e.g. its own `--runs 2`) gets `--runs 1`, or it runs N×N times.

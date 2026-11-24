@@ -781,7 +781,7 @@ function trimDurations() {
   // trimmed in steps of DURATION_TRIM_SLACK_LINES, so a file at its cap is not rewritten by every run
   if (lines.length <= MAX_DURATION_LINES + DURATION_TRIM_SLACK_LINES && !hasCommandLines) return;
   const kept = lines.slice(-MAX_DURATION_LINES).map(redactedDurationLine).filter(Boolean);
-  lib.writeFileAtomic(DURATIONS_FILE,kept.join('\n') + '\n');
+  lib.writeFileAtomic(DURATIONS_FILE, kept.join('\n') + '\n');
 }
 
 function pauseMs(milliseconds) {
