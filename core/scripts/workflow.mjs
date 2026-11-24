@@ -5,12 +5,16 @@
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs reset [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs line
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs values
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs review-kind [--base <ref>] [--range <a>..<b>] [--json]
 // Common options: --config-dir <dir> (else env AGENTS_CONFIG_DIR) holds the user file workflow.json; --project selects the
 // project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>, which must exist).
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
 // lists ci and flow only when a file sets them (marked "(user)" when the user file does), so a project instruction-file
 // `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
 // with its allowed values and every preset. `set` and `preset` refuse tests=tdd together with test_writing=off.
+// review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
+// an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
+// the effective settings ask for, for the working tree against HEAD (or --base <ref>), or for each commit of --range <a>..<b>.
 // Exit: 0 ok, 1 invalid key/value, unreadable state, locked or unwritable file, or no project root, 2 usage.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,6 +32,7 @@ const LOCK_RETRY_DELAY_MS = 50;
 // A lock older than this was left by a killed writer and is taken over.
 const STALE_LOCK_MS = 10000;
 const GIT_TIMEOUT_MS = 30000;
+const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 // `line` runs at every session start: a stalled git must not hold the session back.
 const LINE_GIT_TIMEOUT_MS = 3000;
 // What `line` lists under "ignored" when a whole settings file is skipped.
@@ -36,7 +41,8 @@ const WHOLE_FILE_NOT_OBJECT = 'whole file (not a JSON object)';
 const SETTINGS_FILE_NAME = 'workflow.json';
 const PROJECT_SETTINGS_SUBPATH = path.join('.agents', 'project', SETTINGS_FILE_NAME);
 const USAGE_TEXT = 'usage: node workflow.mjs show [--json] | preset <name> [--project] | set key=value ... [--project] '
-  + '| reset [--project] | line | values   (options: --config-dir <dir>, --root <dir>)';
+  + '| reset [--project] | line | values | review-kind [--base <ref> | --range <a>..<b>] [--json]   '
+  + '(options: --config-dir <dir>, --root <dir>)';
 
 const ALLOWED_VALUES = {
   clarify: ['off', 'blockers', 'normal', 'thorough'],
@@ -47,8 +53,10 @@ const ALLOWED_VALUES = {
   tests: ['off', 'scoped', 'full', 'tdd'],
   full_suite: ['auto', 'never', 'end', 'commit', 'push'],
   test_writing: ['on', 'off'],
-  review: ['off', 'self', 'agent', 'strict'],
+  review: ['off', 'self', 'sized', 'agent', 'strict'],
+  review_small: ['40', '80', '150'],
   review_at: ['auto', 'task', 'end', 'push'],
+  review_push: ['off', 'agent'],
   commit: ['off', 'ask', 'auto'],
   push: ['never', 'ask', 'auto'],
   docs: ['off', 'on'],
@@ -59,47 +67,102 @@ const ALLOWED_VALUES = {
 const KEYS = Object.keys(ALLOWED_VALUES);
 
 const PROJECT_ONLY_KEYS = ['ci', 'flow'];
+// A list of globs instead of a fixed value set: read from the project file only, so it is not in ALLOWED_VALUES.
+const REVIEW_ALWAYS_KEY = 'review_always';
+const GLOB_LIST_MAX_ENTRIES = 50;
+const GLOB_MAX_LENGTH = 200;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const DEFAULTS = {
   clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
-  full_suite: 'auto', test_writing: 'on', review: 'agent', review_at: 'auto', commit: 'auto', push: 'ask', docs: 'on',
-  report: 'brief', ci: 'off', flow: 'per-task',
+  full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
+  commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
-// Every preset names all 14 ceremony keys and never ci or flow (those describe the project, not the leniency).
+// Every preset names all 16 ceremony keys and never ci or flow (those describe the project, not the leniency).
 const BALANCED = Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => !PROJECT_ONLY_KEYS.includes(key)));
 const PRESETS = {
   strict: {
     clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
-    full_suite: 'commit', test_writing: 'on', review: 'strict', review_at: 'task', commit: 'ask', push: 'ask',
-    docs: 'on', report: 'full',
+    full_suite: 'commit', test_writing: 'on', review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent',
+    commit: 'ask', push: 'ask', docs: 'on', report: 'full',
   },
   balanced: BALANCED,
   fast: {
     clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
-    full_suite: 'push', test_writing: 'on', review: 'self', review_at: 'end', commit: 'auto', push: 'ask',
-    docs: 'off', report: 'brief',
+    full_suite: 'push', test_writing: 'on', review: 'self', review_small: '150', review_at: 'end', review_push: 'agent',
+    commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
   },
   prototype: {
     clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
-    full_suite: 'never', test_writing: 'off', review: 'off', review_at: 'auto', commit: 'auto', push: 'never',
-    docs: 'off', report: 'brief',
+    full_suite: 'never', test_writing: 'off', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
+    commit: 'auto', push: 'never', docs: 'off', report: 'brief',
   },
 };
 // Flags each command accepts besides --config-dir and --root.
-const COMMAND_FLAGS = { show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [], values: [] };
+const COMMAND_FLAGS = {
+  show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [], values: [],
+  'review-kind': ['json', 'base', 'range'],
+};
+const VALUE_OPTIONS = { '--config-dir': 'configDir', '--root': 'root', '--base': 'base', '--range': 'range' };
+
+// review-kind: each risky label with the path patterns (forward slashes, case-insensitive) that make a diff need the
+// agent review whatever its size. The project's review_always globs add the label PROJECT_LIST_LABEL.
+const PROJECT_LIST_LABEL = 'project list';
+const RISKY_PATHS = [
+  {
+    label: 'guard and hook code',
+    patterns: [
+      /(^|\/)hooks\//i,
+      /(^|\/)policy\//i,
+      /(^|\/)(auth|security|secrets?|permissions?|guards?|\.husky|\.githooks)\//i,
+      /(^|\/)[^/]*(guard|permission|auth|secret|credential|token|password|crypto|security)[^/]*$/i,
+      /(^|\/)[^/]*hooks?[^/]*\.(json|ya?ml|toml)$/i,
+    ],
+  },
+  {
+    label: 'agent and permission config',
+    patterns: [
+      /(^|\/)(settings(\.local)?\.json|opencode\.jsonc?)$/i,
+      /(^|\/)(\.claude|\.codex|\.copilot|clients\/[^/]+\/files)\/(.*\/)?config\.toml$/i,
+    ],
+  },
+  { label: 'installer', patterns: [/(^|\/)(install|uninstall|setup|bootstrap)[^/]*\.(ps1|sh|cmd|bat|mjs|js|py)$/i, /(^|\/)installer\//i] },
+  { label: 'migration', patterns: [/(^|\/)migrations?\//i, /\.sql$/i] },
+  {
+    label: 'deploy and CI',
+    patterns: [/(^|\/)\.github\/workflows\//i, /(^|\/)(deploy|release)[^/]*$/i, /(^|\/)dockerfile[^/]*$/i, /(^|\/)docker-compose[^/]*$/i, /\.tf$/i,
+      /(^|\/)(\.gitlab-ci\.yml|azure-pipelines\.yml|Jenkinsfile)$/i],
+  },
+  {
+    label: 'dependency lock',
+    patterns: [/(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|Cargo\.lock|packages\.lock\.json|Directory\.Packages\.props|go\.sum)$/i],
+  },
+  {
+    label: 'dependency manifest',
+    patterns: [
+      /(^|\/)(package\.json|requirements[^/]*\.txt|pyproject\.toml|Pipfile|go\.mod|Cargo\.toml|Directory\.Build\.props|Gemfile|composer\.json)$/i,
+      /\.(csproj|fsproj|vbproj)$/i,
+    ],
+  },
+];
+const BINARY_SNIFF_BYTES = 8000;
+const NEWLINE_BYTE = 10;
+const SHORT_SHA_LENGTH = 7;
+const READ_CHUNK_BYTES = 64 * 1024;
+const GLOB_MAX_DOUBLE_STARS = 4;
 
 class UsageError extends Error {}
 class FailedError extends Error {}
 
 function parseArguments(argv) {
-  const parsed = { positionals: [], project: false, json: false, configDir: null, root: null };
+  const parsed = { positionals: [], project: false, json: false, configDir: null, root: null, base: null, range: null };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === '--project') parsed.project = true;
     else if (argument === '--json') parsed.json = true;
-    else if (argument === '--config-dir' || argument === '--root') {
+    else if (Object.hasOwn(VALUE_OPTIONS, argument)) {
       const value = argv[index + 1];
       if (value === undefined) throw new UsageError(`${argument} needs a value`);
-      parsed[argument === '--root' ? 'root' : 'configDir'] = value;
+      parsed[VALUE_OPTIONS[argument]] = value;
       index += 1;
     } else if (argument.startsWith('--')) throw new UsageError(`unknown option ${argument}`);
     else parsed.positionals.push(argument);
@@ -113,13 +176,16 @@ function checkCommandShape(parsed, maxPositionals) {
   if (maxPositionals !== null && parsed.positionals.length > maxPositionals) {
     throw new UsageError(`${command} takes no extra arguments`);
   }
-  for (const flag of ['json', 'project']) {
-    if (parsed[flag] && !COMMAND_FLAGS[command].includes(flag)) throw new UsageError(`${command} does not take --${flag}`);
+  for (const flag of ['json', 'project', 'base', 'range']) {
+    // An empty value ("--base ''") is still given.
+    const isGiven = parsed[flag] !== null && parsed[flag] !== false;
+    if (isGiven && !COMMAND_FLAGS[command].includes(flag)) throw new UsageError(`${command} does not take --${flag}`);
   }
 }
 
 function allowedListText() {
-  return KEYS.map((key) => `${key}: ${ALLOWED_VALUES[key].join('|')}`).join('; ');
+  const fixedValues = KEYS.map((key) => `${key}: ${ALLOWED_VALUES[key].join('|')}`);
+  return [...fixedValues, `${REVIEW_ALWAYS_KEY}: comma-separated globs, only with --project`].join('; ');
 }
 
 // Returns an error text for a bad key/value pair, or null when it is allowed.
@@ -127,6 +193,27 @@ function pairProblem(key, value) {
   if (!Object.hasOwn(ALLOWED_VALUES, key)) return `unknown key "${key}"`;
   if (!ALLOWED_VALUES[key].includes(value)) return `invalid value "${value}" for ${key}`;
   return null;
+}
+
+// Returns an error text for a bad review_always list (1 to 50 globs), or null when it is valid.
+function globListProblem(value) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > GLOB_LIST_MAX_ENTRIES) {
+    return `${REVIEW_ALWAYS_KEY} must be a list of 1 to ${GLOB_LIST_MAX_ENTRIES} globs`;
+  }
+  const badGlob = value.find((glob) => {
+    if (typeof glob !== 'string' || glob === '' || glob.length > GLOB_MAX_LENGTH) return true;
+    return CONTROL_CHARACTERS.test(glob) || glob.includes('\\') || (glob.match(/\*\*/g) ?? []).length > GLOB_MAX_DOUBLE_STARS;
+  });
+  if (badGlob === undefined) return null;
+  return `invalid glob ${JSON.stringify(badGlob)} in ${REVIEW_ALWAYS_KEY} (non-empty text, at most ${GLOB_MAX_LENGTH} characters, `
+    + `forward slashes, at most ${GLOB_MAX_DOUBLE_STARS} "**")`;
+}
+
+// Problem text for one settings-file entry; the list key is valid only in the project file (allowList).
+function entryProblem(key, value, allowList) {
+  if (key !== REVIEW_ALWAYS_KEY) return pairProblem(key, value);
+  if (!allowList) return `${REVIEW_ALWAYS_KEY} is read only from the project file`;
+  return globListProblem(value);
 }
 
 function userFilePath(parsed) {
@@ -138,6 +225,10 @@ function userFilePath(parsed) {
   return path.join(expanded, SETTINGS_FILE_NAME);
 }
 
+function gitErrorReason(error) {
+  return { ENOENT: 'git not found', ETIMEDOUT: 'git timed out' }[error.code] ?? `git failed (${error.code})`;
+}
+
 // Returns { root, problem }: root is null outside a git repository (problem null) or when git itself failed (problem
 // names why). An explicit --root must be an existing folder; this script never creates the project folder.
 function findProjectRoot(parsed, gitTimeoutMs) {
@@ -147,10 +238,7 @@ function findProjectRoot(parsed, gitTimeoutMs) {
     return { root: rootPath, problem: null };
   }
   const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: gitTimeoutMs });
-  if (result.error) {
-    const problem = { ENOENT: 'git not found', ETIMEDOUT: 'git timed out' }[result.error.code] ?? `git failed (${result.error.code})`;
-    return { root: null, problem };
-  }
+  if (result.error) return { root: null, problem: gitErrorReason(result.error) };
   if (result.status !== 0) return { root: null, problem: null };
   return { root: path.resolve(result.stdout.trim()), problem: null };
 }
@@ -166,8 +254,8 @@ function projectFileLookup(parsed, required, gitTimeoutMs = GIT_TIMEOUT_MS) {
 }
 
 // Reads one settings file; keeps only valid pairs and warns on stderr about the rest (unless quiet), adding the keys it
-// ignored to ignoredKeys. Missing file = empty.
-function readSettingsFile(filePath, { ignoredKeys = [], quiet = false } = {}) {
+// ignored to ignoredKeys. Missing file = empty. allowList: the file may hold review_always (the project file).
+function readSettingsFile(filePath, { ignoredKeys = [], quiet = false, allowList = false } = {}) {
   const warn = (text) => { if (!quiet) process.stderr.write(text); };
   if (!filePath || !fs.existsSync(filePath)) return {};
   let data;
@@ -185,7 +273,7 @@ function readSettingsFile(filePath, { ignoredKeys = [], quiet = false } = {}) {
   }
   const valid = {};
   for (const [key, value] of Object.entries(data)) {
-    const problem = pairProblem(key, value);
+    const problem = entryProblem(key, value, allowList);
     if (problem) {
       warn(`workflow: ignoring ${key} in ${filePath} (${problem})\n`);
       ignoredKeys.push(key);
@@ -236,7 +324,7 @@ function setOwnProperty(target, key, value) {
 // then any other entries unchanged.
 function writeSettingsFile(filePath, settings) {
   const ordered = {};
-  for (const key of KEYS) if (Object.hasOwn(settings, key)) setOwnProperty(ordered, key, settings[key]);
+  for (const key of [...KEYS, REVIEW_ALWAYS_KEY]) if (Object.hasOwn(settings, key)) setOwnProperty(ordered, key, settings[key]);
   for (const [key, value] of Object.entries(settings)) if (!Object.hasOwn(ordered, key)) setOwnProperty(ordered, key, value);
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
   try {
@@ -260,16 +348,17 @@ function mergeLayers(user, project) {
   return { values, sources };
 }
 
-// Also returns the ignored keys per file (labelled "user file" / "project file") and why the project file was not
-// looked up (git trouble), for `line`.
+// Also returns the project's review_always list (null when unset), the ignored keys per file (labelled "user file" /
+// "project file") and why the project file was not looked up (git trouble), for `line`.
 function effectiveSettings(parsed, gitTimeoutMs = GIT_TIMEOUT_MS) {
   const ignoredUser = [];
   const ignoredProject = [];
   const user = readSettingsFile(userFilePath(parsed), { ignoredKeys: ignoredUser });
   const projectLookup = projectFileLookup(parsed, false, gitTimeoutMs);
-  const project = readSettingsFile(projectLookup.filePath, { ignoredKeys: ignoredProject });
+  const project = readSettingsFile(projectLookup.filePath, { ignoredKeys: ignoredProject, allowList: true });
   const ignored = [['user file', ignoredUser], ['project file', ignoredProject]].filter(([, keys]) => keys.length > 0);
-  return { ...mergeLayers(user, project), ignored, projectProblem: projectLookup.problem };
+  const reviewAlways = project[REVIEW_ALWAYS_KEY] ?? null;
+  return { ...mergeLayers(user, project), reviewAlways, ignored, projectProblem: projectLookup.problem };
 }
 
 // The file a write goes to: the project file with --project, else the user file.
@@ -344,6 +433,8 @@ function applyChanges(parsed, changes) {
     acquireLock(lockPath);
     try {
       const newSettings = { ...readSettingsFileStrict(realPath), ...changes };
+      // An undefined change removes the key.
+      for (const key of Object.keys(changes)) if (changes[key] === undefined) delete newSettings[key];
       checkCombination(parsed, changes, newSettings);
       writeSettingsFile(realPath, newSettings);
     } finally {
@@ -355,13 +446,16 @@ function applyChanges(parsed, changes) {
 
 function showCommand(parsed) {
   checkCommandShape(parsed, 1);
-  const { values, sources } = effectiveSettings(parsed);
+  const { values, sources, reviewAlways } = effectiveSettings(parsed);
   if (parsed.json) {
     const output = {};
     for (const key of KEYS) output[key] = { value: values[key], source: sources[key] };
+    if (reviewAlways) output[REVIEW_ALWAYS_KEY] = { value: reviewAlways, source: 'project' };
     return `${JSON.stringify(output, null, 2)}\n`;
   }
-  return `${KEYS.map((key) => `${key}=${values[key]} (${sources[key]})`).join('\n')}\n`;
+  const lines = KEYS.map((key) => `${key}=${values[key]} (${sources[key]})`);
+  if (reviewAlways) lines.push(`${REVIEW_ALWAYS_KEY} = ${reviewAlways.length} globs (project)`);
+  return `${lines.join('\n')}\n`;
 }
 
 function lineCommand(parsed) {
@@ -388,7 +482,9 @@ function valuesCommand(parsed) {
   const presetLines = Object.entries(PRESETS).map(([name, preset]) => {
     return `preset ${name}: ${Object.entries(preset).map(([key, value]) => `${key}=${value}`).join(' ')}`;
   });
-  return `${[...keyLines, ...presetLines].join('\n')}\n`;
+  const listLine = `${REVIEW_ALWAYS_KEY}: list of globs, project file only (set review_always=<glob>,<glob> --project; `
+    + '* within a path segment, ** across segments, ? one character; an empty value removes it; no default)';
+  return `${[...keyLines, listLine, ...presetLines].join('\n')}\n`;
 }
 
 function presetCommand(parsed) {
@@ -402,6 +498,19 @@ function presetCommand(parsed) {
   return `preset ${name} written to ${filePath}\n`;
 }
 
+// The list from "glob,glob"; an empty text gives undefined, which removes the key.
+function globListFromText(text) {
+  const trimmed = text.trim();
+  return trimmed === '' ? undefined : trimmed.split(',').map((glob) => glob.trim());
+}
+
+function setPairProblem(parsed, key, value, rawValue) {
+  if (key !== REVIEW_ALWAYS_KEY) return pairProblem(key, value);
+  if (!parsed.project) return `${REVIEW_ALWAYS_KEY} is a project setting: add --project`;
+  const globs = globListFromText(rawValue);
+  return globs === undefined ? null : globListProblem(globs);
+}
+
 function setCommand(parsed) {
   checkCommandShape(parsed, null);
   const pairs = parsed.positionals.slice(1);
@@ -413,10 +522,12 @@ function setCommand(parsed) {
     const pair = rawPair.toLowerCase();
     const separatorIndex = pair.indexOf('=');
     const [key, value] = separatorIndex < 0 ? [pair, ''] : [pair.slice(0, separatorIndex), pair.slice(separatorIndex + 1)];
-    const problem = separatorIndex < 0 ? `"${pair}" is not key=value` : pairProblem(key, value);
+    // Globs keep their case, so the list key reads its value from the raw pair.
+    const rawValue = rawPair.slice(separatorIndex + 1);
+    const problem = separatorIndex < 0 ? `"${pair}" is not key=value` : setPairProblem(parsed, key, value, rawValue);
     if (problem) problems.push(problem);
     else if (Object.hasOwn(changes, key)) problems.push(`key "${key}" given twice`);
-    else changes[key] = value;
+    else changes[key] = key === REVIEW_ALWAYS_KEY ? globListFromText(rawValue) : value;
   }
   if (problems.length > 0) throw new FailedError(`${problems.join('; ')}. Allowed: ${allowedListText()}`);
   const filePath = applyChanges(parsed, changes);
@@ -431,7 +542,221 @@ function resetCommand(parsed) {
   return existed ? `removed ${filePath}\n` : `nothing to reset (${filePath} does not exist)\n`;
 }
 
-const COMMANDS = { show: showCommand, preset: presetCommand, set: setCommand, reset: resetCommand, line: lineCommand, values: valuesCommand };
+function runGit(workingDir, args, input = undefined) {
+  const result = spawnSync('git', args, { cwd: workingDir, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES, input });
+  if (result.error) throw new FailedError(gitErrorReason(result.error));
+  if (result.status !== 0) throw new FailedError(`git ${args[0]} failed: ${result.stderr.trim().split('\n')[0]}`);
+  return result.stdout;
+}
+
+// * stays inside a path segment, ** crosses segments ("**/" also matches no folder), ? is one character; case-insensitive.
+function globToRegExp(rawGlob) {
+  // Repeated "**/" and longer star runs mean the same as one, and would only make the regex slower.
+  const glob = rawGlob.replace(/(\*\*\/)+/g, '**/').replace(/\*{3,}/g, '**');
+  let source = '';
+  for (let index = 0; index < glob.length; index += 1) {
+    if (glob.startsWith('**/', index)) {
+      source += '(?:.*/)?';
+      index += 2;
+    } else if (glob.startsWith('**', index)) {
+      source += '.*';
+      index += 1;
+    } else if (glob[index] === '*') source += '[^/]*';
+    else if (glob[index] === '?') source += '[^/]';
+    else source += glob[index].replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${source}$`, 'i');
+}
+
+// The label of the first risky group the path falls in, or null.
+function riskLabel(filePath, projectMatchers) {
+  const group = RISKY_PATHS.find(({ patterns }) => patterns.some((pattern) => pattern.test(filePath)));
+  if (group) return group.label;
+  return projectMatchers.some((matcher) => matcher.test(filePath)) ? PROJECT_LIST_LABEL : null;
+}
+
+// `git diff --numstat -z -M` records: "added<TAB>deleted<TAB>path<NUL>"; a binary file has "-" for both counts; a
+// rename has an empty path, then "old<NUL>new<NUL>" (a pure move counts 0 lines).
+function parseNumstat(output) {
+  const tokens = output.split('\0');
+  const changes = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index] === '') continue;
+    const [added, deleted, ...pathParts] = tokens[index].split('\t');
+    const binary = added === '-';
+    const change = { path: pathParts.join('\t'), oldPath: null, added: binary ? 0 : Number(added), deleted: binary ? 0 : Number(deleted), binary };
+    if (change.path === '') {
+      [change.oldPath, change.path] = [tokens[index + 1], tokens[index + 2]];
+      index += 2;
+    }
+    changes.push(change);
+  }
+  return changes;
+}
+
+// Counts the lines of an open file in chunks. Returns null for a binary file (a NUL in the first bytes).
+function countLinesOfFile(descriptor) {
+  const buffer = Buffer.alloc(READ_CHUNK_BYTES);
+  let newlines = 0;
+  let lastByte = null;
+  let isFirstRead = true;
+  for (;;) {
+    const bytesRead = fs.readSync(descriptor, buffer, 0, isFirstRead ? BINARY_SNIFF_BYTES : buffer.length, null);
+    if (bytesRead === 0) break;
+    const chunk = buffer.subarray(0, bytesRead);
+    if (isFirstRead && chunk.includes(0)) return null;
+    isFirstRead = false;
+    for (const byte of chunk) if (byte === NEWLINE_BYTE) newlines += 1;
+    lastByte = chunk[bytesRead - 1];
+  }
+  return newlines + (lastByte !== null && lastByte !== NEWLINE_BYTE ? 1 : 0);
+}
+
+// An untracked file counts all its lines as added. A folder (a nested repository) or a link is not read: it counts as a
+// changed file with 0 lines and is named in the reason. A file that cannot be read stops the command.
+function untrackedChange(top, name) {
+  const change = { path: name, oldPath: null, added: 0, deleted: 0, binary: false, unread: false };
+  const fullPath = path.join(top, name);
+  if (!fs.lstatSync(fullPath, { throwIfNoEntry: false })?.isFile()) return { ...change, unread: true };
+  try {
+    const descriptor = fs.openSync(fullPath, 'r');
+    try {
+      const lineCount = countLinesOfFile(descriptor);
+      return lineCount === null ? { ...change, binary: true } : { ...change, added: lineCount };
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  } catch (error) {
+    throw new FailedError(`cannot read ${name} (${error.code ?? String(error.message).split('\n')[0]})`);
+  }
+}
+
+function emptyTreeSha(top) {
+  return runGit(top, ['hash-object', '-t', 'tree', '--stdin'], '').trim();
+}
+
+function hasHead(top) {
+  return spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: top, timeout: GIT_TIMEOUT_MS, stdio: 'ignore' }).status === 0;
+}
+
+// The working tree (staged, unstaged and untracked files that are not ignored) against a ref; without a ref, against
+// HEAD, or against the empty tree in a repository with no commit yet.
+function workingTreeChanges(top, ref) {
+  const base = ref ?? (hasHead(top) ? 'HEAD' : emptyTreeSha(top));
+  const tracked = parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', base, '--']));
+  const untracked = runGit(top, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+  return [...tracked, ...untracked.map((name) => untrackedChange(top, name))];
+}
+
+// One commit against its first parent (the empty tree for a root commit).
+function commitChanges(top, sha) {
+  const parentSha = runGit(top, ['rev-list', '--parents', '-n', '1', sha]).trim().split(' ')[1];
+  const parentTree = parentSha ?? emptyTreeSha(top);
+  return parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', parentTree, sha, '--']));
+}
+
+function kindAndReason(review, facts) {
+  const { lines, files, limit, risky, binaryPaths, unreadPaths } = facts;
+  if (files === 0) return ['none', 'no changes'];
+  if (review === 'off' || review === 'self') return [review, `review=${review}`];
+  if (review !== 'sized') return ['agent', `review=${review}`];
+  const binaryNote = binaryPaths.length > 0 ? `, binary (0 lines): ${binaryPaths.join(', ')}` : '';
+  const unreadNote = unreadPaths.length > 0 ? `, not read (folder or link): ${unreadPaths.join(', ')}` : '';
+  const notes = `${binaryNote}${unreadNote}`;
+  if (risky.length > 0) {
+    const more = risky.length > 1 ? ` +${risky.length - 1} more` : '';
+    return ['agent', `risky path ${risky[0].path} (${risky[0].label})${more}${notes}`];
+  }
+  const size = `${lines} changed lines in ${files} file${files === 1 ? '' : 's'} (limit ${limit})`;
+  return lines > limit ? ['agent', `${size}${notes}`] : ['self', `${size}, no risky path${notes}`];
+}
+
+// A rename is risky when its old or its new path is; the entry names the path that matched.
+function riskyEntry(change, projectMatchers) {
+  for (const candidate of [change.path, change.oldPath]) {
+    const label = candidate === null ? null : riskLabel(candidate.replaceAll('\\', '/'), projectMatchers);
+    if (label !== null) return { path: candidate, label };
+  }
+  return null;
+}
+
+// The review one diff gets: { kind, reason, lines, files, limit, risky }.
+function decideReview(values, reviewAlways, changes) {
+  const projectMatchers = (reviewAlways ?? []).map(globToRegExp);
+  const facts = {
+    lines: changes.reduce((sum, change) => sum + change.added + change.deleted, 0),
+    files: changes.length,
+    limit: values.review === 'sized' ? Number(values.review_small) : null,
+    risky: changes.map((change) => riskyEntry(change, projectMatchers)).filter((entry) => entry !== null),
+    binaryPaths: changes.filter((change) => change.binary).map((change) => change.path),
+    unreadPaths: changes.filter((change) => change.unread).map((change) => change.path),
+  };
+  const [kind, reason] = kindAndReason(values.review, facts);
+  return { kind, reason, lines: facts.lines, files: facts.files, limit: facts.limit, risky: facts.risky };
+}
+
+function pushReviewSummary(commitCount, shortShas) {
+  if (shortShas === null) return 'off (review_push=off)';
+  if (shortShas.length === 0) return 'nothing to review';
+  return `${shortShas.length} of ${commitCount} commits had only a self-review: ${shortShas.join(' ')}`;
+}
+
+function rangeResult(values, reviewAlways, top, range) {
+  const shas = runGit(top, ['rev-list', '--reverse', range]).split('\n').filter(Boolean);
+  const commits = shas.map((sha) => ({ sha: sha.slice(0, SHORT_SHA_LENGTH), ...decideReview(values, reviewAlways, commitChanges(top, sha)) }));
+  const selfShas = commits.filter((commit) => commit.kind === 'self').map((commit) => commit.sha);
+  const pushReview = values.review_push === 'off' ? null : selfShas;
+  const summary = pushReviewSummary(commits.length, pushReview);
+  return {
+    kind: pushReview?.length > 0 ? 'agent' : 'none',
+    reason: summary,
+    lines: commits.reduce((sum, commit) => sum + commit.lines, 0),
+    files: commits.reduce((sum, commit) => sum + commit.files, 0),
+    limit: values.review === 'sized' ? Number(values.review_small) : null,
+    risky: commits.flatMap((commit) => commit.risky),
+    commits,
+    push_review: pushReview,
+  };
+}
+
+// A ref or range typed by the user must not look like a git option.
+function checkRefText(text, option) {
+  if (text === '' || text.startsWith('-') || /\s/.test(text)) throw new UsageError(`${option} needs a git ref, not "${text}"`);
+}
+
+// <a>..<b>, or one ref for every commit reachable from it (a first push with no upstream).
+function checkRange(range) {
+  checkRefText(range, '--range');
+  if (!range.includes('..')) return;
+  const parts = range.split('..');
+  if (parts.length !== 2 || parts[0] === '' || parts[1] === '' || parts[1].startsWith('.')) {
+    throw new UsageError(`--range needs <a>..<b> or one ref, not "${range}"`);
+  }
+}
+
+function reviewKindCommand(parsed) {
+  checkCommandShape(parsed, 1);
+  if (parsed.base !== null && parsed.range !== null) throw new UsageError('review-kind takes --base or --range, not both');
+  if (parsed.base !== null) checkRefText(parsed.base, '--base');
+  if (parsed.range !== null) checkRange(parsed.range);
+  const { values, reviewAlways } = effectiveSettings(parsed);
+  const { root, problem } = findProjectRoot(parsed, GIT_TIMEOUT_MS);
+  if (!root) throw new FailedError(problem ?? 'not inside a git repository (pass --root <dir>)');
+  const top = path.resolve(runGit(root, ['rev-parse', '--show-toplevel']).trim());
+  if (parsed.range === null) {
+    const result = decideReview(values, reviewAlways, workingTreeChanges(top, parsed.base));
+    return parsed.json ? `${JSON.stringify(result, null, 2)}\n` : `${result.kind}: ${result.reason}\n`;
+  }
+  const result = rangeResult(values, reviewAlways, top, parsed.range);
+  if (parsed.json) return `${JSON.stringify(result, null, 2)}\n`;
+  const commitLines = result.commits.map((commit) => `${commit.sha} ${commit.kind}: ${commit.reason}`);
+  return `${[...commitLines, `push review: ${result.reason}`].join('\n')}\n`;
+}
+
+const COMMANDS = {
+  show: showCommand, preset: presetCommand, set: setCommand, reset: resetCommand, line: lineCommand, values: valuesCommand,
+  'review-kind': reviewKindCommand,
+};
 
 function main() {
   try {
