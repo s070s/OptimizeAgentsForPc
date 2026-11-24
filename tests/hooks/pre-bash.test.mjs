@@ -502,6 +502,14 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stderr, /too large to check/);
   });
 
+  test('a large heredoc over the size cap is pointed to the edit tool', () => {
+    const command = `cat > /tmp/${TEMP_NAME}/data.txt <<'EOF'\n${'line of data\n'.repeat(6000)}EOF`;
+    assert.ok(command.length > 64 * 1024);
+    const result = runHook(command);
+    assert.equal(result.status, 2, result.stderr);
+    assert.ok(result.stderr.includes(`${target.client.toolNames.edit} tool for large text`), result.stderr);
+  });
+
   // Inputs that once hung the hook (a timed-out hook lets the command run): each must end quickly, blocked or not.
   const HANG_INPUTS = [
     ['PowerShell', "$a = @'\ntext\n'@\n$b = @'"],

@@ -729,6 +729,12 @@ const BASH_ONLY_ASKS = {
   'a=(git); "${a[@]}" reset --hard': 'PowerShell has no NAME=(words) array and no ${a[@]} word list',
   'a=(git); $a': 'PowerShell has no NAME=(words) array, and a variable without & runs nothing',
   "trap 'git push' EXIT": 'PowerShell\'s trap is a statement with a script block, not text it runs',
+  'echo "a \\$(b" ; git push --force origin main': 'in PowerShell "a \\$( opens a subexpression that never closes: a parse error runs nothing',
+  'git commit -m "$(cat <<\'EOF\'\nFix it, don\'t stop\nEOF\n)" && git push': 'PowerShell has no heredoc: its < is reserved, so the line is a parse error',
+  'start "" git push --force': 'PowerShell\'s start is Start-Process, which refuses an empty file path',
+  '$c reset --hard': 'a variable without & runs nothing in PowerShell',
+  '$(printf %s gi)t reset --hard': 'in PowerShell a $( ) at the start is an expression: the word glued to it is a parse error',
+  '$g stash': 'a variable without & runs nothing in PowerShell',
 };
 
 test('every shell-policy ask has PowerShell forms in this test', () => {
