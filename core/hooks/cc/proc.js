@@ -46,7 +46,13 @@ function readInput() {
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   if (text.trim() === '') return {};
-  const parsed = JSON.parse(text);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // a plain Error: main() takes a SyntaxError for a broken install (a hook file that does not parse)
+    throw new Error('hook input is not JSON');
+  }
   return parsed && typeof parsed === 'object' ? parsed : {};
 }
 
@@ -277,20 +283,23 @@ function toRunResult(result) {
   };
 }
 
-// Finds an executable on PATH the way a shell would; null when it does not resolve.
+// The extensions run() can start on Windows. PATHEXT also lists .VBS, .JS, .WSF and more, which it cannot start, and a
+// lookup of a program that is missing stats every PATH folder with each extension (about 100 ms with 12).
+const STARTABLE_EXTENSIONS = ['.exe', '.cmd', '.bat', '.com'];
+
+// Finds a program run() can start on PATH; null when it does not resolve.
 function resolveCommand(name) {
   const pathText = process.env.PATH || process.env.Path || '';
   const directories = pathText.split(path.delimiter).filter(Boolean);
-  const extensions = process.platform === 'win32'
-    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map(extension => extension.toLowerCase()).concat([''])
-    : [''];
+  const extensions = process.platform === 'win32' ? STARTABLE_EXTENSIONS : [''];
   for (const directory of directories) {
     for (const extension of extensions) {
       const candidate = path.join(directory, name + extension);
       try {
-        if (fs.statSync(candidate).isFile()) return candidate;
+        const stats = fs.statSync(candidate, { throwIfNoEntry: false });
+        if (stats && stats.isFile()) return candidate;
       } catch {
-        // not here
+        // not readable: not a program
       }
     }
   }

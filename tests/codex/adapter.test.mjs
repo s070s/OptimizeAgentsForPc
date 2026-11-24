@@ -366,7 +366,13 @@ test('pre-tool checks grep_files and list_dir as the file search and list tools 
   assertDenied(preTool('grep_files', { pattern: 'TOKEN', path: foreignDir }), FOREIGN_REFUSAL);
   assertDenied(preTool('list_dir', { dir_path: foreignDir }), FOREIGN_REFUSAL);
   assertDenied(preTool('list_dir', { dir_path: holdingDir }), 'holds another agent client\'s folder');
-  assertDenied(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem' }), 'is a secret file');
+  // include is Grep's file filter: it reads a secret only when one is on disk where it searches
+  assertAllowed(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem' }));
+  const keyFolder = path.join(SCRATCH_DIR, 'key-project');
+  fs.mkdirSync(keyFolder, { recursive: true });
+  fs.writeFileSync(path.join(keyFolder, 'key.pem'), 'x
+');
+  assertDenied(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem', path: keyFolder }), 'secret file this search would read');
   assertAllowed(preTool('grep_files', { pattern: '.claude', include: '*.md' }));
   assertAllowed(preTool('list_dir', { dir_path: PROJECT_DIR }));
   // a list of names is no read of a secret file's contents

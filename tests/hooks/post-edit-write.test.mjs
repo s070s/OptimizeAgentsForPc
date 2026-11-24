@@ -83,7 +83,7 @@ describeEachClient(ALL_CLIENTS, target => {
 
   const WRITE = { content: 'written' };
 
-  // toolInput: the fields besides file_path; a file the call creates carries its content (a Write) or old_string '' (a patch's Add File)
+  // toolInput: the fields besides file_path; a file the call creates carries its content (a Write, also a patch's Add File) or old_string '' (an Edit that creates the file)
   function runHook(filePath, cwd, toolInput = {}) {
     const input = JSON.stringify({ tool_input: { file_path: filePath, ...toolInput }, session_id: 'post-edit-test' });
     const result = spawnSync(process.execPath, [HOOK], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP), cwd });
@@ -137,7 +137,7 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.writeFileSync(edited, 'x\n');
     runHook(edited, repo, { old_string: 'x', new_string: 'y' });
     assert.equal(fs.readFileSync(edited, 'utf8'), 'x\n');
-    // a patch's Add File (old_string '') does
+    // an Edit with old_string '' (creates the file) does
     runHook(edited, repo, { old_string: '', new_string: 'x\n' });
     assert.equal(fs.readFileSync(edited, 'utf8'), 'x\r\n');
     // an eol attribute already decides

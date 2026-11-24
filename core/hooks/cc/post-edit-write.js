@@ -176,7 +176,8 @@ function findRepoRoot(startFolder) {
   return folder;
 }
 
-// Only a file the tool call creates can be a new, untracked file: a Write (content) or a patch's Add File (old_string '').
+// Only a file the tool call creates can be a new, untracked file: a Write (content, also a patch's Add File) or an
+// Edit with old_string "" (creates the file).
 function createsFile(toolInput) {
   return typeof toolInput.content === 'string' || toolInput.old_string === '';
 }

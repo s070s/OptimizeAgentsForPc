@@ -613,6 +613,21 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(fs.existsSync(clientTempFile('session-new.attributed')));
   });
 
+  test('sweep: deletes old session-<id>.post-edit.json files (and their temp files) and keeps new ones', () => {
+    writeState([]);
+    const old = new Date(Date.now() - 10 * 24 * 60 * MINUTE_MS);
+    const names = ['session-pe.post-edit.json', 'session-pe.post-edit.json.123.tmp'];
+    for (const name of names) {
+      fs.writeFileSync(clientTempFile(name), '{}');
+      fs.utimesSync(clientTempFile(name), old, old);
+    }
+    fs.writeFileSync(clientTempFile('session-new.post-edit.json'), '{}');
+    const result = runHook(SWEEP, ['--report']);
+    assert.equal(result.status, 0, result.stderr);
+    for (const name of names) assert.ok(!fs.existsSync(clientTempFile(name)), name);
+    assert.ok(fs.existsSync(clientTempFile('session-new.post-edit.json')));
+  });
+
   test('sweep: --quick starts at most one run per interval', () => {
     writeState([]);
     const marker = clientTempFile('sweep.last');

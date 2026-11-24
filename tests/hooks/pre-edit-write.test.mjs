@@ -128,10 +128,11 @@ describeEachClient(ALL_CLIENTS, target => {
   fs.writeFileSync(LATE_MARKER_FILE, `${'x'.repeat(100 * 1024)}\n// <auto-` + 'generated />\n');
   const COMMENT_MARKER_FILE = path.join(TEMP_ROOT, 'comment-marker.cs');
   fs.writeFileSync(COMMENT_MARKER_FILE, '// <auto-' + 'generated />\nclass A {}\n');
-  // a large file is not read whole (64 MB of zero bytes: no line end at all)
-  const BIG_FILE = path.join(TEMP_ROOT, 'big.ts');
+  // a large file is not read whole: 600 MB of zero bytes (no line end at all), more than V8's longest string, so a read of
+  // the whole file as text fails; a non-code extension, so the edit's own text check does not read it either
+  const BIG_FILE = path.join(TEMP_ROOT, 'big.txt');
   fs.writeFileSync(BIG_FILE, '');
-  fs.truncateSync(BIG_FILE, 64 * 1024 * 1024);
+  fs.truncateSync(BIG_FILE, 600 * 1024 * 1024);
   // a path in its Git Bash form (C:\x -> /c/x), which the client opens as the drive path
   const gitBashForm = absolute => `/${absolute[0].toLowerCase()}/${absolute.slice(3).replace(/\\/g, '/')}`;
   const FOREIGN_FILE = path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md');
@@ -151,7 +152,7 @@ describeEachClient(ALL_CLIENTS, target => {
     ['a prose mention of generated output is no marker', PROSE_FILE, 0],
     ['a marker in a comment line', COMMENT_MARKER_FILE, 2],
     ['a marker after a very long first line', LATE_MARKER_FILE, 2],
-    ['a 64 MB file is not read whole', BIG_FILE, 0],
+    ['a 600 MB file is not read whole', BIG_FILE, 0],
     ['a source folder named coverage', path.join(REPO_DIR, 'tests', 'coverage', 'policy.ts'), 0],
     ['a source folder named obj', path.join(REPO_DIR, 'tests', 'obj', 'model.ts'), 0],
     ['secret .env file', path.join(REPO_DIR, 'tests', '.env'), 2],
@@ -225,6 +226,8 @@ describeEachClient(ALL_CLIENTS, target => {
     ['an installed hook', path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-bash.js'), 2],
     ['an installed hook in other case and with forward slashes', `${CONFIG_ROOT.replace(/\\/g, '/')}/HOOKS/cc/client.json`, 2],
     ['a new file in the hooks folder', path.join(CONFIG_ROOT, 'hooks', 'new.js'), 2],
+    // pre-read.js keeps its clean Grep listings there; an entry the agent could write would switch the secret check off
+    ['a kept Grep listing of pre-read.js', path.join(CONFIG_ROOT, 'hooks', 'cc', 'pre-read-listings', '0123abcd.json'), 2],
     ...(CLIENT.guardFiles || []).map(name => [`the guard file ${name}`, path.join(CONFIG_ROOT, ...name.split('/'), name.endsWith('/') ? 'x' : ''), 2]),
     ...(CLIENT.guardFiles || []).filter(name => !name.endsWith('/'))
       .map(name => [`the guard file ${name} with a trailing dot`, `${path.join(CONFIG_ROOT, ...name.split('/'))}.`, 2]),

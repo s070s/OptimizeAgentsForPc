@@ -318,6 +318,19 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(Date.now() - fs.statSync(attributed).mtimeMs < 60 * 1000, 'touched');
   });
 
+  test('touchSessionFiles also refreshes an existing session-<id>.post-edit.json file', () => {
+    const sessionFolder = path.join(HOOK_TEMP, target.tempName);
+    fs.mkdirSync(sessionFolder, { recursive: true });
+    const seen = path.join(sessionFolder, 'session-touch2.post-edit.json');
+    fs.writeFileSync(seen, '{}');
+    const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(seen, old, old);
+    const script = `require(${JSON.stringify(LIB)}).touchSessionFiles('touch2')`;
+    const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Date.now() - fs.statSync(seen).mtimeMs < 60 * 1000, 'touched');
+  });
+
   test('writeFileAtomic retries a rename the target briefly refuses and leaves no temp file either way', () => {
     const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'atomic-'));
     try {
@@ -480,6 +493,57 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.equal(plain.status, 2, plain.stderr);
       assert.match(plain.stderr, /internal error.*Use: rephrase or split the command/s);
     });
+  });
+
+  test('a fail-closed guard given malformed stdin says to rephrase, not to reinstall; a hook file that does not parse says reinstall', () => {
+    withHooksCopy(folder => {
+      const run = (body, input) => {
+        const script = `const lib = require(${JSON.stringify(path.join(folder, 'boot.js'))}).loadLib('pre-bash.js', 'refuse');`
+          + `lib.main('pre-bash.js', () => { ${body} }, { failClosed: true });`;
+        return spawnSync(process.execPath, ['-e', script], { input, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: hookEnvironment(HOOK_TEMP) });
+      };
+      const malformed = run('', '{ not json');
+      assert.equal(malformed.status, 2, malformed.stderr);
+      assert.match(malformed.stderr, /internal error.*Use: rephrase or split the command/s);
+      assert.doesNotMatch(malformed.stderr, /reinstall/);
+      fs.writeFileSync(path.join(folder, 'broken-module.js'), 'const = ;\n');
+      const unparsed = run("require('./broken-module');", '{}');
+      assert.equal(unparsed.status, 2, unparsed.stderr);
+      assert.match(unparsed.stderr, /hooks folder incomplete or unusable.*Use: reinstall this client\./s);
+    });
+  });
+
+  // pre-bash's globPaths and cd tracking, and pre-read's search folders, take their folder from foreign.directoryOf: a
+  // drive's root keeps its slash (a bare c: is the current folder on that drive for path.resolve and rg)
+  test('foreign.directoryOf keeps a drive root as c:/ and stays at it above the root', { skip: process.platform !== 'win32' && 'drive paths only' }, () => {
+    const directoryOf = word => lib.foreign.directoryOf(word, []);
+    assert.equal(directoryOf('C:/'), 'c:/');
+    assert.equal(directoryOf('C:\\'), 'c:/');
+    assert.equal(directoryOf('c:'), 'c:/');
+    assert.equal(directoryOf('C:/Users/..'), 'c:/');
+    assert.equal(directoryOf('C:/../..'), 'c:/');
+    assert.equal(directoryOf('C:/Users/'), 'c:/users');
+    assert.equal(directoryOf('C:/Users/x/..'), 'c:/users');
+    assert.equal(lib.foreign.absoluteFolder('c:/'), 'C:\\');
+    assert.equal(lib.foreign.absoluteFolder('c:'), 'C:\\');
+  });
+
+  test('resolveCommand finds the programs run() can start and skips the other PATHEXT extensions', { skip: process.platform !== 'win32' && 'PATHEXT only' }, () => {
+    const folder = fs.mkdtempSync(path.join(SCRATCH_BASE, 'hook-lib-path-'));
+    const savedPath = process.env.PATH;
+    try {
+      fs.writeFileSync(path.join(folder, 'startable.cmd'), '@echo off\r\n');
+      fs.writeFileSync(path.join(folder, 'scripted.vbs'), '\r\n');
+      fs.writeFileSync(path.join(folder, 'bare'), '\r\n');
+      process.env.PATH = folder;
+      assert.equal(path.basename(lib.resolveCommand('startable') || ''), 'startable.cmd');
+      assert.equal(lib.resolveCommand('scripted'), null, '.vbs is no program run() starts');
+      assert.equal(lib.resolveCommand('bare'), null, 'a name without an extension is none on Windows');
+      assert.equal(lib.resolveCommand('absent'), null);
+    } finally {
+      process.env.PATH = savedPath;
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   // Each variant breaks one field of the client's own client.json; client.js must refuse it and name that field.
