@@ -2,7 +2,7 @@
 // standard-library Python scripts, run the same way as in re-scripts.test.mjs, in temp folders only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -152,7 +152,7 @@ test('parity run: a per-case timeout fails the case, and matches only when both 
 test('parity --parity writes and replaces one row of PARITY.md; funcs without rizin exits 2 with a message', { skip: SKIP_REASON }, () => {
   const dir = makeTempDir();
   const repo = path.join(dir, 'repo');
-  fs.mkdirSync(repo);
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
   const first = writeFile(dir, 'a.bin', 'abc');
   const other = writeFile(dir, 'b.bin', 'abd');
   const same = writeFile(dir, 'c.bin', 'abc');
@@ -167,6 +167,23 @@ test('parity --parity writes and replaces one row of PARITY.md; funcs without ri
   assert.equal(text.match(/\| FR-001 \|/g).length, 1);
   assert.match(text, /\| FR-001 \| header bytes \| green \| bytes equal \|/);
   assert.match(text, /\| FR-002 \|/);
+  // the header is the template's text (S7-26)
+  const template = fs.readFileSync(path.join(SKILLS_DIR, 're-start', 'templates', 'PARITY.md'), 'utf8').replaceAll('\r\n', '\n');
+  assert.ok(text.replaceAll('\r\n', '\n').startsWith(template), 'PARITY_HEADER equals templates/PARITY.md');
+  // green on a difference is refused and writes nothing (S7-27)
+  const refused = runScript(PARITY_SCRIPT, ['bytes', first, other, '--parity', 'FR-003', '--status', 'green', '--repo', repo]);
+  assert.equal(refused.code, EXIT_DIFFERENT);
+  assert.match(refused.stderr, /green is refused/);
+  assert.doesNotMatch(fs.readFileSync(parityFile, 'utf8'), /FR-003/);
+  assert.equal(runScript(PARITY_SCRIPT, ['bytes', first, other, '--parity', 'FR-003', '--status', 'yellow', '--repo', repo]).code, EXIT_DIFFERENT);
+  assert.match(fs.readFileSync(parityFile, 'utf8'), /\| FR-003 \| bytes \| yellow \|/);
+  // a folder with neither .agents/project/re nor .git gets no PARITY.md (S7-27)
+  const stray = path.join(dir, 'stray');
+  fs.mkdirSync(stray);
+  const strayRun = runScript(PARITY_SCRIPT, ['bytes', first, same, '--parity', 'FR-009'], { cwd: stray });
+  assert.equal(strayRun.code, EXIT_CANNOT);
+  assert.match(strayRun.stderr, /neither \.agents\/project\/re nor \.git/);
+  assert.deepEqual(fs.readdirSync(stray), []);
   if (spawnSync(process.platform === 'win32' ? 'where' : 'which', ['rz-diff'], { shell: false }).status !== 0) {
     const funcs = runScript(PARITY_SCRIPT, ['funcs', first, same]);
     assert.equal(funcs.code, EXIT_CANNOT);
@@ -240,6 +257,89 @@ test('parity run: a case file or output name that leaves the work folder is refu
   assert.equal(ok.code, EXIT_MATCH, ok.stderr);
   assert.ok(fs.statSync(path.join(tempHome, 'claude', 're')).isDirectory(), 'work folders are created under <temp>/claude/re');
   assert.deepEqual(fs.readdirSync(path.join(tempHome, 'claude', 're')), [], 'and removed afterwards');
+  // another client's temp folder name (S7-01): nothing is created under claude
+  const otherHome = path.join(dir, 'tmp-codex');
+  fs.mkdirSync(otherHome);
+  const forCodex = runScript(PARITY_SCRIPT, ['run', makeRunFixture(makeTempDir(), { originalSource: program, rebuiltSource: program, cases: [{ name: 'ok' }] }), '--temp-name', 'codex'],
+    { env: { TEMP: otherHome, TMP: otherHome, TMPDIR: otherHome } });
+  assert.equal(forCodex.code, EXIT_MATCH, forCodex.stderr);
+  assert.deepEqual(fs.readdirSync(otherHome), ['codex']);
+  assert.ok(fs.statSync(path.join(otherHome, 'codex', 're')).isDirectory());
+});
+
+const PYTHON_CASES_SKIP = SKIP_REASON || !PYTHON_CASES_AVAILABLE && 'no python on PATH for the cases';
+
+test('parity run: a program that leaves a child holding the output pipe is cut off at the timeout (S7-04)', { skip: PYTHON_CASES_SKIP }, () => {
+  const leaver = 'import subprocess, sys, time\nsubprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"])\ntime.sleep(40)';
+  const dir = makeTempDir();
+  const fixture = makeRunFixture(dir, { originalSource: 'print("done")', rebuiltSource: leaver, cases: [{ name: 'leaver', timeout: 2 }] });
+  const started = Date.now();
+  const result = runScript(PARITY_SCRIPT, ['run', fixture]);
+  assert.equal(result.code, EXIT_DIFFERENT, result.stdout + result.stderr);
+  assert.match(result.stdout, /timeout in the rebuilt only/);
+  assert.ok(Date.now() - started < 30000, `took ${Date.now() - started} ms; the child's 40 s sleep must not hold the run`);
+});
+
+test('parity run: both sides timing out still match, and the case line says so', { skip: PYTHON_CASES_SKIP }, () => {
+  const sleeper = 'import time\ntime.sleep(30)';
+  const fixture = makeRunFixture(makeTempDir(), { originalSource: sleeper, rebuiltSource: sleeper, cases: [{ name: 'both-slow', timeout: 1 }] });
+  const result = runScript(PARITY_SCRIPT, ['run', fixture]);
+  assert.equal(result.code, EXIT_MATCH);
+  assert.match(result.stdout, /ok\s+both-slow \(both timed out\)/);
+});
+
+test('parity run: the programs get a short environment with TEMP set to their work folder; --inherit-env passes yours (S7-11)', { skip: PYTHON_CASES_SKIP }, () => {
+  const probe = [
+    'import os, sys',
+    'work = os.path.normcase(os.path.realpath(os.getcwd()))',
+    'temp = os.path.normcase(os.path.realpath(os.environ.get("TEMP", "")))',
+    'sys.exit(7 if os.environ.get("PARITY_PROBE_SECRET") else 9 if temp != work else 0)',
+  ].join('\n');
+  const fixture = makeRunFixture(makeTempDir(), { originalSource: probe, rebuiltSource: 'import sys\nsys.exit(0)', cases: [{ name: 'env', env: { PARITY_PROBE_CASE: '1' } }] });
+  const env = { PARITY_PROBE_SECRET: 'hunter2' };
+  const isolated = runScript(PARITY_SCRIPT, ['run', fixture], { env });
+  assert.equal(isolated.code, EXIT_MATCH, isolated.stdout + isolated.stderr);
+  const inherited = runScript(PARITY_SCRIPT, ['run', fixture, '--inherit-env'], { env });
+  assert.equal(inherited.code, EXIT_DIFFERENT, 'the original saw the secret');
+  assert.match(inherited.stdout, /exit code 7 vs 0/);
+});
+
+test('parity run: each case line is printed when the case ends, not at the end (S7-12)', { skip: PYTHON_CASES_SKIP }, async () => {
+  const sleepProgram = 'import sys, time\ntime.sleep(float(sys.argv[1]))';
+  const fixture = makeRunFixture(makeTempDir(), {
+    originalSource: sleepProgram, rebuiltSource: sleepProgram, cases: [{ name: 'quick', args: ['0'] }, { name: 'slow', args: ['20'] }],
+  });
+  const child = spawn('uv', ['run', '--no-project', 'python', '-I', PARITY_SCRIPT, 'run', fixture], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no case line while the second case still runs')), 15000);
+      child.stdout.on('data', chunk => {
+        if (/ok\s+quick/.test(chunk.toString())) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    assert.equal(child.exitCode, null, 'the run is still going when the first line arrives');
+  } finally {
+    child.kill();
+  }
+});
+
+test('parity tree: a dangling symlink does not abort the compare (S7-16)', { skip: SKIP_REASON }, (t) => {
+  const dir = makeTempDir();
+  writeFile(dir, 'a/same.txt', 'x');
+  writeFile(dir, 'b/same.txt', 'x');
+  try {
+    fs.symlinkSync(path.join(dir, 'nowhere'), path.join(dir, 'a', 'dangling'));
+    fs.symlinkSync(path.join(dir, 'nowhere'), path.join(dir, 'b', 'dangling'));
+  } catch {
+    t.skip('no symlink right on this PC');
+    return;
+  }
+  const result = runScript(PARITY_SCRIPT, ['tree', path.join(dir, 'a'), path.join(dir, 'b')]);
+  assert.equal(result.code, EXIT_MATCH, result.stdout + result.stderr);
+  assert.match(result.stdout, /equal \(2 files\)/);
 });
 
 test('re_workspace init: a target outside the repo adds no pattern; inside, the pattern is rooted and escaped', { skip: SKIP_REASON }, () => {
@@ -287,6 +387,11 @@ test('re_workspace init: creates the workspace, targets.json and .gitignore; a s
     { targets: [{ name: 'victim.exe', sha256, patterns: ['/victim.exe'] }] });
   assert.match(fs.readFileSync(path.join(workspace, 'STATE.md'), 'utf8'), new RegExp(`SHA-256: ${sha256}`));
   assert.ok(fs.statSync(path.join(tempHome, 'claude', 're', 'victim.exe')).isDirectory(), 'scratch folder under <temp>/claude/re');
+  // the client's temp folder name decides the scratch folder (S7-01)
+  const forCodex = runScript(WORKSPACE_SCRIPT, [...args, '--temp-name', 'codex'], { env });
+  assert.equal(forCodex.code, 0, forCodex.stderr);
+  assert.ok(fs.statSync(path.join(tempHome, 'codex', 're', 'victim.exe')).isDirectory(), 'scratch folder under <temp>/codex/re');
+  assert.match(forCodex.stdout, /scratch .*codex.re.victim\.exe/);
   const gitignore = fs.readFileSync(path.join(repo, '.gitignore'), 'utf8');
   assert.equal(gitignore, 'node_modules/\n# reverse-engineering targets (re_workspace.py)\n/victim.exe\n');
 
@@ -307,4 +412,43 @@ test('re_workspace init: creates the workspace, targets.json and .gitignore; a s
   assert.deepEqual(targets[1].patterns, ['/dump/', '*.dmp']);
   assert.match(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), /\/victim\.exe\n\/dump\/\n\*\.dmp\n$/);
   assert.equal(runScript(WORKSPACE_SCRIPT, ['init', path.join(dir, 'nope'), '--repo', repo], { env }).code, EXIT_CANNOT);
+});
+
+test('re_workspace init: a changed target prints old and new hash and fixes the STATE.md line; a dangling symlink does not abort (S7-15, S7-16)', { skip: SKIP_REASON }, (t) => {
+  const dir = makeTempDir();
+  const repo = path.join(dir, 'repo');
+  const tempHome = path.join(dir, 'tmp');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(tempHome);
+  const env = { TEMP: tempHome, TMP: tempHome, TMPDIR: tempHome };
+  const target = writeFile(repo, 'victim.exe', 'first');
+  const args = ['init', target, '--repo', repo];
+  const first = runScript(WORKSPACE_SCRIPT, args, { env });
+  assert.equal(first.code, 0, first.stderr);
+  assert.doesNotMatch(first.stdout, /target changed/);
+  const state = path.join(repo, '.agents', 'project', 're', 'STATE.md');
+  const oldHash = crypto.createHash('sha256').update('first').digest('hex');
+  assert.match(fs.readFileSync(state, 'utf8'), new RegExp(`- SHA-256: ${oldHash}`));
+  fs.writeFileSync(target, 'second');
+  const newHash = crypto.createHash('sha256').update('second').digest('hex');
+  const second = runScript(WORKSPACE_SCRIPT, args, { env });
+  assert.match(second.stdout, new RegExp(`target changed: ${oldHash} -> ${newHash}; STATE.md SHA-256 line updated`));
+  assert.match(fs.readFileSync(state, 'utf8'), new RegExp(`- SHA-256: ${newHash}`));
+  // a hand-edited line is left alone
+  fs.writeFileSync(state, fs.readFileSync(state, 'utf8').replace(newHash, 'my own note'));
+  fs.writeFileSync(target, 'third');
+  const third = runScript(WORKSPACE_SCRIPT, args, { env });
+  assert.match(third.stdout, /STATE\.md not touched/);
+  assert.match(fs.readFileSync(state, 'utf8'), /- SHA-256: my own note/);
+
+  const folder = path.join(repo, 'extracted');
+  writeFile(folder, 'one.bin', 'x');
+  try {
+    fs.symlinkSync(path.join(dir, 'nowhere'), path.join(folder, 'dangling'));
+  } catch {
+    t.skip('no symlink right on this PC');
+    return;
+  }
+  const withLink = runScript(WORKSPACE_SCRIPT, ['init', folder, '--repo', repo], { env });
+  assert.equal(withLink.code, 0, withLink.stderr);
 });

@@ -116,7 +116,7 @@ function Install-Client([string]$Client) {
     Write-Output "=== $Client -> $ConfigDir$(if ($DryRun) { ' (dry run)' })"
     foreach ($key in @($Counts.Keys)) { $Counts[$key] = 0 }
     $ManualSteps.Clear()
-    $script:ClientTree = Get-ClientTree $Client
+    $script:ClientTree = Get-ClientTree $Client 'install.ps1'
     if ($ClientTree) {
         Invoke-ClientStep $Client 'Install-ClientApp'
         Install-ClientTree

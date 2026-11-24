@@ -375,6 +375,24 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(lockDir), false);
   });
 
+  // Z10-09: a live pid that started at another time than the owner wrote down is a reused pid
+  fullTest('a lock whose live owner pid started at another time than the owner recorded (pid reuse) is taken over; the refusal names owner and age', () => {
+    const fixture = makeFixture();
+    const lockDir = path.join(fixture.main, '.git', 'land.lock');
+    fs.mkdirSync(lockDir);
+    const ownerFile = path.join(lockDir, 'owner.json');
+    const writeOwner = processStartedAt => fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), processStartedAt }));
+    // this test process lives; its real start time is about now minus its uptime
+    writeOwner(Math.round(Date.now() - process.uptime() * 1000));
+    const held = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '1500' } });
+    assert.equal(held.status, FAILED_EXIT_CODE, JSON.stringify(held.json));
+    assert.match(held.json.detail, new RegExp(`owner pid ${process.pid}, held for \\d+ min`));
+    writeOwner(Date.now() - 60 * 60 * 1000);
+    const landed = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '5000' } });
+    assert.equal(landed.status, 0, JSON.stringify(landed.json));
+    assert.equal(fs.existsSync(lockDir), false);
+  });
+
   fullTest('main checkout switched to another branch during the gate: nothing is merged into it', () => {
     const fixture = makeFixture();
     const switcher = path.join(fixture.root, 'switch-branch.mjs');
@@ -588,5 +606,130 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(run.status, 0, run.stderr);
     assert.match(run.stdout, /^username=some-user$/m);
     assert.match(run.stdout, /^password=FAKE-TOKEN$/m);
+  });
+
+  // A second clone of the fixture's origin that can push to it, as another PC would.
+  function otherClone(fixture) {
+    const other = path.join(fixture.root, 'other');
+    git(fixture.root, 'clone', '-q', fixture.origin, other);
+    git(other, 'config', 'user.name', 'Other');
+    git(other, 'config', 'user.email', 'other@example.com');
+    return other;
+  }
+
+  // R234-01
+  fullTest('origin has a commit the local main lacks: refused at checks before the gate runs, with the pull command', () => {
+    const fixture = makeFixture();
+    const other = otherClone(fixture);
+    commitFile(other, 'elsewhere.txt', 'from another PC\n', 'elsewhere');
+    git(other, 'push', '-q', 'origin', 'main');
+    const gateMarkerFile = path.join(fixture.root, 'gate.txt');
+    const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+    const { status, json } = land(fixture, ['--gate', `node "${slash(gateMarker)}" "${slash(gateMarkerFile)}"`]);
+    assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+    assert.equal(json.failedStep, 'checks');
+    assert.equal(json.gateExit, null);
+    assert.match(json.state, /nothing changed/);
+    assert.ok(json.detail.includes('pull --ff-only origin main'), json.detail);
+    assert.equal(fs.existsSync(gateMarkerFile), false);
+    assert.equal(git(fixture.main, 'rev-parse', 'HEAD'), mainBefore);
+  });
+
+  // R234-01
+  fullTest('origin moved during the gate: the rejected push names the undo (reset --keep, ff-only pull, land again), not a push by hand', () => {
+    const fixture = makeFixture();
+    const other = otherClone(fixture);
+    const mover = path.join(fixture.root, 'move-origin.mjs');
+    fs.writeFileSync(mover, [
+      'import { spawnSync } from "node:child_process";',
+      `const cwd = ${JSON.stringify(other)};`,
+      'const run = (...args) => spawnSync("git", args, { cwd });',
+      'run("commit", "-q", "--allow-empty", "-m", "pushed during the gate");',
+      'run("push", "-q", "origin", "main");',
+    ].join('\n'));
+    const mainBefore = git(fixture.main, 'rev-parse', 'HEAD');
+    const { status, json } = land(fixture, ['--gate', `node "${slash(mover)}"`]);
+    assert.equal(status, FAILED_EXIT_CODE, JSON.stringify(json));
+    assert.equal(json.failedStep, 'push');
+    assert.equal(json.pushOk, false);
+    assert.ok(json.state.includes(`reset --keep ${mainBefore}`), json.state);
+    assert.ok(json.state.includes('pull --ff-only origin main'), json.state);
+    assert.equal(json.state.includes('run by hand'), false, json.state);
+  });
+
+  // R234-02
+  fullTest('a gate that exits 0 and leaves a background program holding its pipes ends with the shell, not after the timeout', () => {
+    const fixture = makeFixture();
+    const startedAt = Date.now();
+    const { status, json } = land(fixture, ['--no-push', '--gate', 'sleep 20 & true', '--timeout', '0.2']);
+    assert.equal(status, 0, JSON.stringify(json));
+    assert.equal(json.gateExit, 0);
+    assert.ok(Date.now() - startedAt < 10000, 'the landing waited for the background program');
+  });
+
+  // R234-04
+  fullTest('a merge whose diffstat is over 1 MiB (thousands of files) still lands', () => {
+    const fixture = makeFixture();
+    const bulkDir = path.join(fixture.worktree, 'bulk');
+    fs.mkdirSync(bulkDir);
+    for (let number = 0; number < 6000; number++) {
+      fs.writeFileSync(path.join(bulkDir, `${'long-generated-file-name-'.repeat(4)}${number}.txt`), 'x\n');
+    }
+    git(fixture.worktree, 'add', '-A');
+    git(fixture.worktree, 'commit', '-q', '-m', 'thousands of files');
+    const { status, json } = land(fixture, ['--gate', gatePass, '--no-push']);
+    assert.equal(status, 0, JSON.stringify(json));
+    assert.equal(json.cleanupOk, true);
+    assert.equal(fs.readdirSync(path.join(fixture.main, 'bulk')).length, 6000);
+  });
+
+  // R234-05, R234-09
+  fullTest('an append-only conflict in a non-ASCII file name lands, with main\'s earlier line first', () => {
+    const fixture = makeFixture();
+    const name = 'Σημειώσεις-é.md';
+    commitFile(fixture.main, name, 'one\n', 'add the notes');
+    git(fixture.worktree, 'merge', '-q', '--no-edit', 'main');
+    commitFile(fixture.main, name, 'one\nA-01 from main\n', 'main appends');
+    commitFile(fixture.worktree, name, 'one\nA-02 from branch\n', 'branch appends');
+    const { status, json } = land(fixture, ['--gate', gatePass, '--no-push']);
+    assert.equal(status, 0, JSON.stringify(json));
+    const text = fs.readFileSync(path.join(fixture.main, name), 'utf8');
+    assert.ok(text.indexOf('A-01 from main') > 0 && text.indexOf('A-01 from main') < text.indexOf('A-02 from branch'), text);
+  });
+
+  // R234-06
+  fullTest('a branch with an upstream that is behind it is still deleted after landing (merged into main is what counts)', () => {
+    const fixture = makeFixture();
+    git(fixture.worktree, 'push', '-q', '-u', 'origin', BRANCH);
+    commitFile(fixture.worktree, 'later.txt', 'after the push\n', 'fix commit after the review push');
+    const { status, json } = land(fixture, ['--gate', gatePass, '--no-push']);
+    assert.equal(status, 0, JSON.stringify(json));
+    assert.equal(json.cleanupOk, true);
+    assert.equal(branchExists(fixture.main, BRANCH), false);
+  });
+
+  // R234-07
+  fullTest('refusals for a main checkout on another branch and a branch without a worktree name the command to run', () => {
+    const fixture = makeFixture();
+    git(fixture.main, 'switch', '-q', '-c', 'elsewhere');
+    const switched = land(fixture, ['--gate', gatePass]);
+    assert.equal(switched.json.failedStep, 'checks');
+    assert.ok(switched.json.detail.includes('switch main'), switched.json.detail);
+    git(fixture.main, 'switch', '-q', 'main');
+    git(fixture.main, 'worktree', 'remove', '--force', fixture.worktree);
+    const noWorktree = land(fixture, ['--gate', gatePass]);
+    assert.equal(noWorktree.json.failedStep, 'checks');
+    assert.ok(noWorktree.json.detail.includes(`worktree add`), noWorktree.json.detail);
+  });
+
+  // R234-10
+  fullTest('a refused conflict names merge-keep-both as the refuser and lists its own refusals, not "all are not append-only"', () => {
+    const fixture = makeFixture();
+    commitFile(fixture.main, 'readme.txt', 'main edit\n', 'main edits line one');
+    commitFile(fixture.worktree, 'readme.txt', 'branch edit\n', 'branch edits line one');
+    const { json } = land(fixture, ['--gate', gatePass]);
+    assert.equal(json.failedStep, 'merge-main');
+    assert.ok(json.detail.includes('merge-keep-both refused'), json.detail);
+    assert.equal(json.detail.includes('is not append-only: merge-keep-both'), false, json.detail);
   });
 });

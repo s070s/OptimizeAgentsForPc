@@ -6,15 +6,18 @@
   "skills-dir": "$HOME/.config/opencode/skills",
   "config-dir-home": "$HOME/.config/opencode",
   "config-dir": "~/.config/opencode",
+  "config-dir-env": "OPENCODE_GUARDS_CONFIG_DIR",
+  "config-dir-defaults": "$XDG_CONFIG_HOME/opencode|~/.config/opencode",
   "instruction-file": "AGENTS.md",
   "skill-invoke": "/",
-  "rule-tests-background": "in one foreground call whose timeout covers it (no background mode here)",
+  "rule-tests-background": "in one foreground call whose timeout covers it (background shells are not used here)",
   "pre-bash-hook": "pre-bash guard",
-  "background-mode": "this client has no background mode: run the job in the foreground with a timeout",
+  "background-mode": "background shells are not used here: run the job in the foreground with a timeout",
   "sweep-hook": "sweep guard",
+  "agent-implementer-wait": "Run a long job in one foreground `heavy.mjs` call whose timeout covers it, never in a polling loop; stop every process you started before reporting.",
   "global-frontmatter": "",
   "agent-implementer-frontmatter": [
-    "description: \"Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews.\"",
+    "description: \"Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates.\"",
     "mode: subagent",
     "# model and reasoning variant are per PC: set agents.implementer.model to \"provider/model#variant\" in opencode.json",
     "permissions:",
@@ -23,7 +26,7 @@
     "  - { action: websearch, resource: \"*\", effect: deny }"
   ],
   "agent-reviewer-frontmatter": [
-    "description: \"Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work; never below this for final review, verification, security work, or anything before push/merge/deploy.\"",
+    "description: \"Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work.\"",
     "mode: subagent",
     "# model and reasoning variant are per PC: set agents.reviewer.model to \"provider/model#variant\" in opencode.json",
     "permissions:",
@@ -81,14 +84,19 @@
   "gated-ship-worktree": "",
   "optimize-performance-1": "Output and profiles go to `<temp>/perf/`, never into the repo. Servers are the exception: ask the owner to start them in their own terminal (the shell tool cannot keep one running), never a shell, and stop them by PID when done.",
   "optimize-performance-2": "{{agents:skills-dir}}/optimize-performance",
+  "posix-script": "Run it with `bash` in this shell (variables as `NAME=value bash <script>`).",
   "owner-report-1": "question tool (else a plain message)",
-  "owner-report-2": "6. **Longer packs** (more than 5 decisions, a handover, an audit, anything longer than one screen): write a Markdown pack into the plan folder (OpenCode cannot publish pages); the chat message gives its path plus the top 3 items. Before publishing, remove account IDs, emails, phone numbers, keys,",
+  "owner-report-2": "6. **Longer packs** (more than 5 decisions, a handover, an audit, anything longer than one screen): write a Markdown pack into the plan folder (OpenCode cannot publish pages); the chat message gives its path plus the top 3 items. Before sharing, remove account IDs, emails, phone numbers, keys,",
+  "owner-report-3": "send them with a file-sending tool if this session has one. **None** → the message lists each file's absolute path (`C:\\…\\plans\\<n>-<name>\\<page>-before.png`) in the plan folder, and",
+  "owner-report-4": ": a pack in the plan folder is read by whoever opens that folder.",
+  "owner-report-5": "a Markdown pack in the plan folder",
   "helper-message-tool": "via a new subagent in the same worktree",
   "helper-follow-up": "asks the helper (a fresh helper in the same worktree)",
   "parallel-helpers-1": "`subagent` calls in one message run in parallel",
   "parallel-helpers-2": "The `subagent` tool has no worktree isolation of its own (an isolation option elsewhere would create",
   "parallel-helpers-3": "would edit the wrong tree): give each helper its worktree path in the brief",
   "parallel-helpers-4": "",
+  "parallel-helpers-5": "Pick the agent tier per part ({{agents:instruction-file}} Agents rule): the reviewer tier for design, refactors and unclear work, the implementer tier for clearly specified fixes, sweeps and tests. A reviewer or verifier agent, and any agent that merges into main, never runs below the reviewer tier.",
   "parallel-helpers-reference-1": "Task call: the project's implementer agent (or `general`); the model and variant come from the agent ({{agents:instruction-file}} Agents rule): the reviewer tier for design and refactors, the implementer tier for specified fixes, a reviewer or verifier agent never below the reviewer tier. The worktree above is the helper's isolation.",
   "parallel-helpers-reference-2": "Brief to a fresh helper in the same worktree",
   "program-ledger-1": "question tool (else a plain message)",
@@ -99,6 +107,7 @@
   "test-coverage-1": "{{agents:skills-dir}}/test-coverage",
   "usage-pacing-and-stable-stop-1": "opencode stats --days 1` (tokens and cost per model; it knows no plan limits, so ask the user for them",
   "usage-pacing-and-stable-stop-2": "Agents that errored when a usage limit hit",
+  "usage-pacing-and-stable-stop-3": "(`heavy.mjs` waits when every heavy slot is taken; else ask the user)",
   "visual-safe-deploy-1": "output in a `<temp>` log",
   "tool-bash": "bash",
   "tool-grep": "grep",
@@ -108,25 +117,17 @@
   "worktree-item-pipeline-1": "names the agent ({{agents:instruction-file}} Agents rule",
   "worktree-item-pipeline-2": "= implementer, review and integrate = reviewer tier",
   "worktree-item-pipeline-3": "(no workflow script) | Claude Code's Workflow tool has no OpenCode counterpart: the coordinator starts one implementer, one reviewer and one integrator per item with the `subagent` tool, using the briefs above",
+  "worktree-item-pipeline-4": "Relaunch not-approved items with one more fix round in the same worktree (the same implementer when its context is needed, else a fresh one), or integrate-only with a fresh integrator on the same branch; an integrator that says it was \"forced before the test run finished\" was interrupted: relaunch it the same way.",
   "worktree-item-pipeline-cyberjank-1": "Run the items with the subagent tool per the SKILL.md briefs.",
   "worktree-item-pipeline-recovery-1": "A helper's worktree is stale or `locked",
   "worktree-item-pipeline-recovery-2": "",
   "worktree-item-pipeline-recovery-3": "start the same item again",
   "worktree-item-pipeline-recovery-4": "batch",
   "worktree-item-pipeline-recovery-5": "| Integrator's tests ran in the main checkout | a `cd` applied to only part of a command | runner refuses the main checkout; every command starts `cd <wt> &&` |",
-  "rule-csharp-frontmatter": [
-    "name: rules-csharp",
-    "description: \"Use before editing or checking C# code: .cs, .csproj, .sln, .props, .targets, global.json files. Analyzer, fixer and format order.\""
-  ],
-  "rule-justfile-frontmatter": [
-    "name: rules-justfile",
-    "description: \"Use before creating or editing a justfile (justfile, Justfile, .justfile, *.just). Shell settings a new justfile starts with.\""
-  ],
   "rule-powershell-frontmatter": [
     "name: rules-powershell",
     "description: \"Use before writing, editing or running PowerShell: .ps1, .psm1, .psd1 files and pwsh commands. Script header, naming, output and analyzer rules.\""
   ],
-  "rule-powershell-indent": "",
   "rule-powershell-1": "the shell tool",
   "rule-powershell-2": "",
   "rule-tests-frontmatter": [
@@ -140,7 +141,7 @@
   ],
   "global-2": [
     "1. Orient (code task inside a git repo only; once per project per session; other tasks skip) → {{agents:instruction-file}} is loaded already: read `wip.md` (OpenCode memory folder, see step 5) and the files the task needs; navigate code with `rg` and ast-grep (skill find-and-search). The session-start guard already put `git status -sb`, `git log --oneline -n 10`, the time, the project's resume task (`.agents/project/tasks`, skill project-tasks) and the project's task list (`just --list` / `mise tasks`) into the system prompt: do not repeat them to orient (`git status -sb` again only where Git requires it).",
-    "2. Clarify: unambiguous task → no questions. Else ask me once, batched: everything whose answer changes the plan or result, plus every ask-first item the plan will foreseeably need (none in Bypass); nothing code, docs or context already answer; trivial, easily reversed choices with a conventional default → decide and state them in the report; follow up only if an answer opens a new unknown. When the plan does not hinge on the answers, send questions, plan and deadline in one message.",
+    "2. Clarify: unambiguous task → no questions. Else ask me once, batched: everything whose answer changes the plan or result, plus every ask-first item the plan will foreseeably need (none in Bypass; a command the guard asks for still shows its dialog); nothing code, docs or context already answer; trivial, easily reversed choices with a conventional default → decide and state them in the report; follow up only if an answer opens a new unknown. When the plan does not hinge on the answers, send questions, plan and deadline in one message.",
     "3. Plan: from code and docs checked this session, not from memory of how a library or framework behaves (the version is in the lockfile); anticipate issues, edge cases, failure scenarios, bugs; address them in the plan before any code → robust, reliable, maintainable. The steps follow `flow` (Settings); the finish checks (6) are plan steps. ≥3 steps → the `todowrite` tool (`opencode.json` turns it on with `experimental.todo`), one item per step, each marked done when finished, so nothing is dropped.",
     "4. Deadline: only when I ask for one → skill estimate-deadline (the prompt note shows the date and the session's wall-clock time incl. idle; step durations come from the skill's own time stamps).",
     "5. Do: efficiency first — reuse context: never re-read what is already in context or re-run a check whose inputs did not change; skip unneeded reasoning, tool calls, subagents; smallest complete solution, nothing outside the task; same error twice → stop retrying: find the root cause, change approach or ask; stop when done. Bug or failing check → skill debug-protocol. Every issue found while working, caused by the task or not, is fixed and re-checked in this session (an unrelated fix in its own commit, one line under Changes), never handed back for later. Task over ~30 min or spanning sessions: memory file `wip.md` in this project's OpenCode memory folder `{{agents:config-dir}}/projects/<project slug>/memory/` (the slug is the project's Windows path with every non-alphanumeric character as `-`; OpenCode has no memory of its own, this folder is the convention) (done / next / blockers / decisions / step times; never committed), updated at each step boundary — survives compaction and restarts. Its in-flight state is a table edited in place, every agent's id recorded at launch, not an appended log (format: skill program-ledger, \"In-flight table\").",
@@ -149,15 +150,19 @@
   "global-3": "hardware; `opencode.json` `instructions` loads it). The shell tool and POSIX scripts run in Git Bash. Always quote paths (many contain spaces). `<temp>` = `{{agents:temp}}` (Git Bash `{{agents:temp-git-bash}}`; OpenCode's own folder, shared with no other agent client;",
   "global-4": [
     "- Repo files: create/change them with the edit/write tools, in-place tools (`yq -i`, formatters, codemods) or the project's own generator; never pwsh `Set-Content`/`Out-File` or shell redirection into the repo (CRLF/BOM/encoding drift).",
-    "- Every command non-interactive (`--yes`, `CI=true`, `--no-input`; no pagers, prompts, colors, TTY; `env.json` already sets CI, PAGER, GIT_PAGER, GH_PAGER, NO_COLOR, FORCE_COLOR, GIT_TERMINAL_PROMPT for every shell-tool call), with a `timeout` argument matching its measured duration (unmeasured → treat as long and record the time); over ~2 min → the shell tool has no background mode and waits for its command: run it through `heavy.mjs` in one foreground call whose timeout covers the slot wait and the measured duration, then read its log with `rg`; no polling, never an `until`/`while` loop waiting for text that may never come; before reporting, a subagent stops every process it started; a stopped or timed-out command can leave its child processes (heavy.mjs, the test run) running: stop them too, by PID.",
-    "- Batch independent tool calls in one message (reads; edits to different files; independent agents; read-only shell commands in one call). CPU-heavy jobs (builds, test suites, headless browsers, Lighthouse, hyperfine) → `node {{agents:config-dir}}/scripts/heavy.mjs [--pwsh] -- <cmd>`: it waits for a free heavy slot (PC-wide) and a calm PC, runs at below-normal priority, logs to `<temp>/logs` and prints exit code, duration, log path and the last 20 lines; exit 75 = no slot within 5 min → ask; its timeout = up to 5 min (`--gate`: 30) of waiting + the job's measured duration. Test suites and landing gates add `--cache` (the full suite, e2e and landing gates also `--gate`: first in line, up to 30 min wait): a pass of the same command on the same clean git tree (no uncommitted or untracked files) and cwd in the last 24 h is reprinted instead of rerun, so the implementer's, the reviewer's and the gate's runs of one tree cost one run; commit before the run so it can be reused; never for benchmarks, measurements, flake reruns, or suites whose result depends on ignored or generated inputs or on environment the command does not set (`HEAVY_NO_CACHE=1` forces a rerun).",
-    "- Sessions: the heavy-job budget is PC-wide; close a session when its task is done (an open session keeps its MCP servers, browsers and shells alive); a session's cwd holds its folder: never leave it inside a worktree or temp folder that will be deleted."
+    "- Every command non-interactive (`--yes`, `CI=true`, `--no-input`; no pagers, prompts, colors, TTY; `env.json` already sets CI, PAGER, GIT_PAGER, GH_PAGER, NO_COLOR, FORCE_COLOR, GIT_TERMINAL_PROMPT for every shell-tool call), with a `timeout` argument matching its measured duration (unmeasured → treat as long and record the time); over ~2 min → background shells are not used here (the stop guard cannot track them), so the shell tool waits for its command: run it through `heavy.mjs` in one foreground call whose timeout covers the slot wait and the measured duration, then read its log with `rg`; no polling, never an `until`/`while` loop waiting for text that may never come; before reporting, a subagent stops every process it started; a stopped or timed-out command can leave its child processes (heavy.mjs, the test run) running: stop them too, by PID."
   ],
+  "heavy-shell": "",
+  "heavy-background": "",
+  "session-close": "close",
+  "reserved-name-removal": "remove it at once (pwsh: `cmd /c rd /s /q \"\\\\?\\<full path>\"`) and tell me",
   "global-5": "- Never start dev servers from a shell (the shell tool waits for the process; the {{agents:pre-bash-hook}} refuses it): ask me to start one in my own terminal, or use the project's build and test commands; sole exception: Playwright `webServer`, skill playwright-e2e.",
   "global-6": "- Test browsers (Playwright, Lighthouse, Chrome CLI, any script): launch only through something that closes them (Playwright `browser.close()`/`context.close()` in `finally`, the MCP `browser_close`, Lighthouse's own exit), with `TEMP` and `TMP` set to `<temp>/browser-profiles` (create it first; never a profile anywhere else); a persistent profile (`--user-data-dir`, `launchPersistentContext`) is one fixed, reused folder per project and purpose under `<temp>/browser-profiles/persistent/`; close every browser before the session ends (the {{agents:sweep-hook}} deletes leftover profiles and stops orphaned test browsers when OpenCode exits).",
   "global-7": "(the edit tool): `oldString` copied verbatim from the read output (indentation exact) with enough lines to be unique; a successful edit",
   "global-8": [
-    "- Toolkit use → skills (the `skill` tool), load the one the task needs: find-and-search (fd, eza, rg; human-only tools), ast-grep, jq-yq, measure (tokei, hyperfine), tasks-runtimes (just, mise, direnv), repomix, playwright-e2e, lighthouse, terminator-desktop, automation-pacing, git-gh, tech-guides (rules per tech, before writing code in it), optimize-performance (profiling per stack), code-health (analyzers, linters, type checks), security-audit (vulnerable packages, secrets, static security scans), dependency-upgrades (outdated packages, one at a time), test-coverage (coverage and mutation gaps). File-type rules are skills named by file type: load rules-csharp, rules-powershell, rules-justfile before touching those files, rules-tests before any test run.",
+    "- Toolkit use → skills (the `skill` tool), load the one the task needs: find-and-search (fd, eza, rg; human-only tools), ast-grep, jq-yq, measure (tokei, hyperfine), tasks-runtimes (just, mise, direnv), repomix, playwright-e2e, lighthouse, terminator-desktop, automation-pacing, git-gh, tech-guides (before writing code in a tech), optimize-performance, code-health, security-audit, dependency-upgrades (one package at a time), test-coverage. File-type rules: load the skill rules-powershell before touching PowerShell files, rules-tests before any test run; the C# and justfile rules:",
+    "{{agents:rule-csharp-body}}",
+    "{{agents:rule-justfile-body}}",
     "- Where a rule lives: never/always/ask → the guard plugin (`plugins/guards.js`), a permission rule in `opencode.json` or `env.json`; a procedure with flags or versions → a skill; only for one file type → a `rules-*` skill; project facts (build/test/lint/run commands, test-scoping flags, architecture, conventions, AV-excluded folder) → the project {{agents:instruction-file}}, personal overrides → `AGENTS.local.md` (listed in the project's `instructions`), measured durations, estimate ratio, gotchas and wip → the project's OpenCode memory folder; judgment and taste → this file."
   ],
   "global-9": [

@@ -82,6 +82,7 @@ skills/gate-and-ci-verdict/SKILL.md
 skills/gate-and-ci-verdict/adapters/cyberjank.md
 skills/gate-and-ci-verdict/adapters/restoria.md
 skills/gate-and-ci-verdict/evals/evals.json
+skills/gate-and-ci-verdict/reference.md
 skills/gate-and-ci-verdict/scripts/ci_watch.sh
 skills/gate-and-ci-verdict/scripts/verdict.sh
 skills/gated-ship/SKILL.md
@@ -109,6 +110,7 @@ skills/parallel-helpers/evals/evals.json
 skills/parallel-helpers/reference.md
 skills/parallel-helpers/scripts/worktree.mjs
 skills/playwright-e2e/SKILL.md
+skills/playwright-e2e/adapters/cyberjank.md
 skills/program-ledger/SKILL.md
 skills/program-ledger/adapters/cyberjank.md
 skills/program-ledger/adapters/mixcraft10mcp.md
@@ -142,6 +144,7 @@ skills/re-start/templates/README.md
 skills/re-start/templates/STATE.md
 skills/re-start/tools.md
 skills/re-triage/SKILL.md
+skills/re-triage/scripts/_redact.py
 skills/re-triage/scripts/app_inspect.py
 skills/re-triage/scripts/check_tools.py
 skills/re-triage/scripts/extract_endpoints.py
@@ -150,8 +153,6 @@ skills/re-verify/SKILL.md
 skills/re-verify/scripts/parity.py
 skills/refactor-modular/SKILL.md
 skills/repomix/SKILL.md
-skills/rules-csharp/SKILL.md
-skills/rules-justfile/SKILL.md
 skills/rules-powershell/SKILL.md
 skills/rules-tests/SKILL.md
 skills/security-audit/SKILL.md
@@ -242,5 +243,6 @@ skills/worktree-item-pipeline/adapters/restoria.md
 skills/worktree-item-pipeline/evals/evals.json
 skills/worktree-item-pipeline/references/integrator-protocol.md
 skills/worktree-item-pipeline/references/recovery.md
+skills/worktree-item-pipeline/scripts/lock.sh
 skills/worktree-item-pipeline/scripts/merge_item.sh
 skills/worktree-item-pipeline/scripts/par_run.sh

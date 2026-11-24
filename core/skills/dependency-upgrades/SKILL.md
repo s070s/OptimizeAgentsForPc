@@ -7,8 +7,8 @@ Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}
 `<temp>/dependency-upgrades/`, never into the repo.
 
 1. Plan: `node "{{agents:dependency-upgrades-1}}/../optimize-performance/scripts/plan.mjs" <project folder> --roles outdated,tests`.
-   "install now" → run it (skill fresh-pc-setup, `-DryRun` first). "only after the user agrees" → ask-first ({{agents:instruction-file}}), one batched question.
-   Upgrading packages is an install: ask first as `{{agents:config-dir}}/{{agents:instruction-file}}` says.
+   The plan ends with what its "install now", "only after the user agrees" and "by hand" lines mean (skill fresh-pc-setup, `-DryRun` first).
+   Upgrading packages is an install: ask first.
 2. Baseline: tests (and the build) must pass before the first upgrade. Run the outdated command and write the list
    (package, current, wanted, latest) to `<temp>/dependency-upgrades/outdated.md`.
 3. Order: security fixes first, then patch and minor versions, then majors. One package, or one tightly coupled group

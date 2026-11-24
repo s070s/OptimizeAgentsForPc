@@ -272,6 +272,30 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(verdict(t, ['--', 'false']).status, 1);
   });
 
+  // R5-12: a run over several packages prints "0 passed" or "no tests" for an empty one and a positive count for the rest.
+  test('verdict.sh passes a run whose empty package prints 0 passed next to a positive pass count, and still fails a real zero', (t) => {
+    const mixed = verdict(t, ['--', 'printf', '%s\\n', 'pkg a: 0 passed\npkg b: 12 passed']);
+    if (!mixed) return;
+    assert.equal(mixed.status, 0, mixed.stdout);
+    const noTestIsAvailable = verdict(t, ['--', 'printf', '%s\\n', 'No test is available in x.dll\nPassed: 20']);
+    assert.equal(noTestIsAvailable.status, 0, noTestIsAvailable.stdout);
+    assert.equal(verdict(t, ['--', 'printf', '%s\\n', '# tests 0\n# pass 0']).status, 1, 'node --test with no tests');
+    assert.equal(verdict(t, ['--', 'printf', '%s\\n', 'pkg a: 0 passed\npkg b: 0 passed']).status, 1, 'zero everywhere');
+  });
+
+  // R5-13 and R5-11: the default log is in this client's <temp>/logs, and the ANSI-stripped copy is removed.
+  test('verdict.sh logs under <temp>/<client>/logs by default and leaves no .clean copy', (t) => {
+    const logsFolder = path.join(scratchDir, target.tempName, 'logs');
+    const logCount = () => (fs.existsSync(logsFolder) ? fs.readdirSync(logsFolder).filter((name) => /^verdict\..*\.log$/.test(name)).length : 0);
+    const logsBefore = logCount();
+    const result = verdict(t, ['--', 'echo', '12 passed']);
+    if (!result) return;
+    assert.equal(result.status, 0, result.stdout);
+    assert.match(result.stdout, /logs[\\/]verdict\.[A-Za-z0-9]+\.log/);
+    assert.equal(logCount(), logsBefore + 1);
+    assert.deepEqual(fs.readdirSync(logsFolder).filter((name) => name.endsWith('.clean')), []);
+  });
+
   test('repeat_run.sh leaves no noise copy or child process of it running', (t) => {
     if (!bashPath) return t.skip('bash is not available');
     const folder = makeFolder('repeat');

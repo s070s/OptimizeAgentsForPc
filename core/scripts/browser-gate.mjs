@@ -10,8 +10,8 @@
 // followed by killing that browser process (the one this script started, by its handle). TEMP/TMP point to
 // <temp>/{{agents:temp-name}}/browser-profiles, created first, so Chromium's profile folders never land anywhere else; a TEMP that
 // already ends in browser-profiles is used as it is.
-// Playwright is not a dependency of this repo: it is found, in order, at $PLAYWRIGHT_CORE_DIR (the playwright-core
-// folder; used alone when set), from the current folder, in `npm root -g`, then in the npx cache. A candidate counts only
+// Playwright is not a dependency of this repo: it is found, in order, at $PLAYWRIGHT_CORE_DIR or $PLAYWRIGHT_CORE (the
+// playwright-core folder, the name the Playwright skills use too; used alone when set), from the current folder, in `npm root -g`, then in the npx cache. A candidate counts only
 // when the headless shell of the Chromium revision it wants is installed under %PLAYWRIGHT_BROWSERS_PATH% (default
 // %LOCALAPPDATA%\ms-playwright); a headless launch needs it, the full Chromium alone is not enough.
 // When none qualifies the gate fails with stage "playwright" and installs nothing.
@@ -114,14 +114,25 @@ function* candidateDirs() {
   yield* npxCacheDirs();
 }
 
+// The candidates in order, one at a time: the slow ones (npm root -g, the npx cache) run only when the earlier ones fail.
+function findUsableDir(candidateSource) {
+  const seen = [];
+  for (const dir of candidateSource) {
+    if (!fs.existsSync(dir)) continue;
+    seen.push(dir);
+    if (hasMatchingBrowser(dir)) return { usable: dir, candidates: seen };
+  }
+  return { usable: null, candidates: seen };
+}
+
 function loadChromium() {
-  const explicit = process.env.PLAYWRIGHT_CORE_DIR;
-  const candidates = explicit ? [explicit] : [...candidateDirs()].filter(dir => fs.existsSync(dir));
-  if (explicit && !fs.existsSync(explicit)) throw new GateError('playwright', `PLAYWRIGHT_CORE_DIR ${explicit} does not exist`);
-  const usable = candidates.find(hasMatchingBrowser);
+  const explicitName = ['PLAYWRIGHT_CORE_DIR', 'PLAYWRIGHT_CORE'].find(name => process.env[name]);
+  const explicit = explicitName ? process.env[explicitName] : '';
+  if (explicit && !fs.existsSync(explicit)) throw new GateError('playwright', `${explicitName} ${explicit} does not exist`);
+  const { usable, candidates } = findUsableDir(explicit ? [explicit] : candidateDirs());
   if (!usable) {
     const seen = candidates.length > 0 ? `found playwright-core at ${candidates.join(', ')} but no matching Chromium in ${browsersRoot()}` : 'no playwright-core found (current folder, npm root -g, npx cache)';
-    throw new GateError('playwright', `${seen}. Install one (ask first): npx playwright install chromium, or set PLAYWRIGHT_CORE_DIR`);
+    throw new GateError('playwright', `${seen}. Install one (ask first): npx playwright install chromium, or set PLAYWRIGHT_CORE_DIR (or PLAYWRIGHT_CORE)`);
   }
   return createRequire(import.meta.url)(usable).chromium;
 }

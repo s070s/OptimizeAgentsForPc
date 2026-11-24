@@ -7,7 +7,7 @@ description: Use to audit a whole codebase or release candidate, verify a 'no kn
 
 Many narrow auditors find more than one broad one, but their raw output is noisy: unverified, duplicated, mis-ranked. The pipeline is **evidence baseline -> lensed auditors -> adversarial verifier per auditor -> dedupe by root cause -> severity + routing -> registry -> fix items -> disjoint-file batches -> second independent audit**. Precedent: 25 auditors + 25 verifiers (50 agents, ~2.6 h) produced 360 raw findings -> 347 confirmed -> 249 root-cause rows -> 45 fix items in 15 batches (2026-10-07); an earlier swarm turned a false "feature-complete" claim into 48 verified defects (2026-09-24).
 
-**Adapter:** `adapters/<project>.md` (domains, cross-cutting lenses, baseline commands, existing audit tools, where the registry lives, later packages that own code). Large swarms need the user's opt-in and a usage reading (`usage-pacing-and-stable-stop`). A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
+**Adapter:** `adapters/<project>.md` (domains, cross-cutting lenses, baseline commands, existing audit tools, where the registry lives, later packages that own code). More than 6 agents need the user's opt-in that states the count and the model tier (for example "25 auditors + 25 verifiers, reviewer tier") and a usage reading (`usage-pacing-and-stable-stop`). Launch auditors in waves no larger than the client's limit on simultaneous agents (`parallel-helpers`), and give the baseline reads to the cheapest agent tier. A {{agents:project-profile}} found by walking up from the working directory (the profile used by parallel-helpers / gated-ship; it may sit above the repo, at the workspace root), when present, is a second source for the same facts: read it before asking.
 
 ## 1. Evidence baseline (before any auditor)
 
@@ -16,7 +16,7 @@ Run what is cheap and objective: the full test gate in every mode (`gate-and-ci-
 ## 2. Auditors
 
 - Fan out by **domain** (one per subsystem) **plus cross-cutting lenses** (tests/CI health, data and content integrity, build/release, performance and memory, save/load and security, docs-vs-code drift, accessibility/UX).
-- Every auditor gets the kinds checklist (`references/briefs.md`): correctness, crashes/hangs/softlocks, data loss, progression/flow blockers, exploits (repeatable rewards), wired on one end, lifetime bugs, timing/determinism, performance, leaks, UI/UX, accessibility, localization, data integrity, build/export, test health (false-green, depends-on-bug, flaky, missing coverage), security, docs drift, licensing.
+- Every auditor gets the kinds checklist in the auditor brief (`references/briefs.md`, the one copy of the list).
 - Return format: **compact findings only** (id, kind, severity, title, evidence `file:line`, repro or failing-test idea, "verified against live code: yes/no"). Never file dumps. Read-only.
 
 ## 3. Adversarial verification
@@ -37,7 +37,7 @@ Fix item = one root cause (or a tight cluster in the same files), with: covered 
 
 ## 6. Batches
 
-`scripts/batch_plan.py items.json --size 3` builds batches of at most 3 items with **disjoint files**, Criticals first, honouring waits; items that touch everything (allowlists, docs/count truth) are flagged `last` and go after all others; it prints the serialized hot-file chains. Execute batches with `worktree-item-pipeline`; one commit per root cause, red test first.
+`python -I -X utf8 "{{agents:skills-dir}}/audit-swarm-to-fix-batches/scripts/batch_plan.py" items.json --size 3` builds batches of at most 3 items with **disjoint files**, Criticals first, honouring waits; items that touch everything (allowlists, docs/count truth) are flagged `last` and go after all others; it prints the serialized hot-file chains. Execute batches with `worktree-item-pipeline`; one commit per root cause, red test first.
 
 ## 7. Second audit
 

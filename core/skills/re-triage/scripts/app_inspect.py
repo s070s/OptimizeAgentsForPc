@@ -22,6 +22,8 @@ a compact summary:
 Stdlib only (Python 3.8+). Reads bytes; never executes anything. Run with -I.
 
 Usage: uv run --no-project python -I app_inspect.py <file-or-dir> [--json]
+
+Exit code: 0 a report, 1 the report holds an "error" (printed in full), 2 a missing path or a special file.
 """
 from __future__ import annotations
 
@@ -282,7 +284,7 @@ def _entitlements(blob):
 
 
 def _thin(data):
-    m = data[:4]
+    m = bytes(data[:4])
     fmt = {b"\xcf\xfa\xed\xfe": ("<", 32), b"\xce\xfa\xed\xfe": ("<", 28),
            b"\xfe\xed\xfa\xcf": (">", 32), b"\xfe\xed\xfa\xce": (">", 28)}.get(m)
     if not fmt:
@@ -302,7 +304,7 @@ def _thin(data):
             elif cmd == 0x1D:                              # LC_CODE_SIGNATURE
                 doff, dsize = struct.unpack_from(e + "II", data, off + 8)
                 try:
-                    s["entitlements"] = _entitlements(data[doff:doff + dsize])
+                    s["entitlements"] = _entitlements(bytes(data[doff:doff + min(dsize, MAX_META_BYTES)]))
                 except Exception as ex:
                     s["entitlements_error"] = _err(ex)
             if size < 8:
@@ -314,18 +316,22 @@ def _thin(data):
 
 
 def macho_slices(data):
-    m = data[:4]
+    m = bytes(data[:4])
     fat64 = m == b"\xca\xfe\xba\xbf"
     if fat64 or (m == b"\xca\xfe\xba\xbe" and len(data) >= 8 and struct.unpack_from(">I", data, 4)[0] < 45):
         fmt, stride = (">IIQQI", 32) if fat64 else (">IIIII", 20)
         out = []
-        for i in range(min(struct.unpack_from(">I", data, 4)[0], 16)):
-            try:
-                cpu, sub, off, size, _al = struct.unpack_from(fmt, data, 8 + i * stride)
-                sl = _thin(data[off:off + size]) or [{"arch": arch_name(cpu, sub), "error": "no Mach-O at slice offset"}]
-            except Exception as ex:
-                sl = [{"arch": None, "error": _err(ex)}]
-            out.extend(sl)
+        window = memoryview(data)                          # a slice of the window copies nothing: only the load commands are read
+        try:
+            for i in range(min(struct.unpack_from(">I", data, 4)[0], 16)):
+                try:
+                    cpu, sub, off, size, _al = struct.unpack_from(fmt, data, 8 + i * stride)
+                    sl = _thin(window[off:off + size]) or [{"arch": arch_name(cpu, sub), "error": "no Mach-O at slice offset"}]
+                except Exception as ex:
+                    sl = [{"arch": None, "error": _err(ex)}]
+                out.extend(sl)
+        finally:
+            window.release()
         return out
     return _thin(data)
 
@@ -434,16 +440,78 @@ VS_KEYS = ("ProductName", "CompanyName", "FileDescription", "FileVersion", "Prod
            "OriginalFilename", "LegalCopyright")
 
 
-def _vs_value(blob, key):
-    k = key.encode("utf-16-le") + b"\x00\x00"
-    i = blob.find(k)
-    if i < 0:
+VS_ROOT_KEY = "VS_VERSION_INFO".encode("utf-16-le") + b"\x00\x00"
+VS_FIXED_INFO_BYTES = 0x34                                 # wValueLength of a real VS_VERSIONINFO
+VS_FIXED_SIGNATURE = 0xFEEF04BD
+MAX_VS_NODES = 256
+
+
+def _align4(offset):
+    return (offset + 3) & ~3
+
+
+def _vs_node(data, pos, limit):
+    """One node of a version resource: (key, value_start, value_length_field, type, children_start, end), or None."""
+    if pos + 6 > limit:
         return None
-    j = (i + len(k) + 3) & ~3                              # values are DWORD-aligned
-    end = j
-    while end + 1 < len(blob) and blob[end:end + 2] != b"\x00\x00":
-        end += 2
-    return blob[j:end].decode("utf-16-le", "replace").strip() or None
+    length, value_length, node_type = struct.unpack_from("<HHH", data, pos)
+    end = min(pos + length, limit)
+    if length < 8 or end <= pos + 6:
+        return None
+    key_end = pos + 6
+    while key_end + 1 < end and data[key_end:key_end + 2] != b"\x00\x00":
+        key_end += 2
+    key = data[pos + 6:key_end].decode("utf-16-le", "replace")
+    value_start = _align4(key_end + 2)
+    value_bytes = value_length * 2 if node_type == 1 else value_length
+    return key, value_start, value_length, node_type, _align4(value_start + value_bytes), end
+
+
+def _vs_children(data, start, end):
+    """The child nodes laid out one after the other from start to end."""
+    pos = start
+    for _ in range(MAX_VS_NODES):
+        node = _vs_node(data, pos, end)
+        if node is None:
+            return
+        yield node
+        pos = _align4(node[5])
+
+
+def _version_info_at(data, root_pos):
+    """The string table of the VS_VERSIONINFO at root_pos as {name: value}, or None when this is no such resource."""
+    root = _vs_node(data, root_pos, len(data))
+    if root is None or root[0] != "VS_VERSION_INFO" or root[2] != VS_FIXED_INFO_BYTES or root[3] != 0:
+        return None
+    if struct.unpack_from("<I", data, root[1])[0] != VS_FIXED_SIGNATURE:
+        return None
+    values = {}
+    for file_info in _vs_children(data, root[4], root[5]):
+        if file_info[0] != "StringFileInfo":
+            continue
+        for table in _vs_children(data, file_info[4], file_info[5]):
+            for entry in _vs_children(data, table[4], table[5]):
+                name, value_start, value_length = entry[0], entry[1], entry[2]
+                if name in VS_KEYS and name not in values and entry[3] == 1:
+                    text = data[value_start:value_start + value_length * 2].decode("utf-16-le", "replace").strip("\x00 ")
+                    if text:
+                        values[name] = text
+            break                                          # the first language table is enough
+    return values
+
+
+def _find_version_info(data):
+    """Check each 'VS_VERSION_INFO' hit for the header and fixed-info signature a real resource has; code and data hits are skipped."""
+    at = data.find(VS_ROOT_KEY)
+    while at >= 6:
+        try:
+            values = _version_info_at(data, at - 6)
+        except (struct.error, IndexError):
+            values = None
+        if values is not None:
+            return values
+        at = data.find(VS_ROOT_KEY, at + 2)
+    return None
 
 
 def inspect_pe(path):
@@ -459,10 +527,9 @@ def inspect_pe(path):
 def _pe_summary(data, path):
     r = {"platform": "windows", "file": os.path.basename(path)}
     try:
-        i = data.find("VS_VERSION_INFO".encode("utf-16-le"))
-        if i >= 6:
-            blob = data[i - 6:i - 6 + struct.unpack_from("<H", data, i - 6)[0]]
-            r["version_info"] = {k: v for k in VS_KEYS for v in [_vs_value(blob, k)] if v}
+        version_info = _find_version_info(data)
+        if version_info:
+            r["version_info"] = {k: version_info[k] for k in VS_KEYS if k in version_info}
     except Exception as e:
         r["version_info_error"] = _err(e)
     try:
@@ -672,6 +739,32 @@ def inspect_other_file(path):
 # --------------------------------------------------------------------------
 # dispatch + output
 # --------------------------------------------------------------------------
+EXE_CANDIDATES = 3
+HELPER_EXE_RE = re.compile(r"(?:unins\d*|vc_?redist.*|vcredist.*|crashpad.*)\.exe$", re.I)
+
+
+def _name_matches_folder(exe, folder):
+    stem = re.sub(r"[\W_]+", "", os.path.splitext(os.path.basename(exe))[0]).lower()
+    folder_name = re.sub(r"[\W_]+", "", os.path.basename(os.path.normpath(os.path.abspath(folder)))).lower()
+    return bool(stem) and (stem == folder_name or (len(stem) >= 4 and stem in folder_name))
+
+
+def _rank_executables(exes, folder):
+    """Executables whose name matches the folder first, installer helpers (unins*, vc_redist*, crashpad*) last, then by size."""
+    def rank(exe):
+        helper = bool(HELPER_EXE_RE.match(os.path.basename(exe)))
+        return (helper, not _name_matches_folder(exe, folder), -os.path.getsize(exe))
+    return sorted(exes, key=rank)
+
+
+def _why_chosen(exe, folder):
+    if _name_matches_folder(exe, folder):
+        return "its name matches the folder name"
+    if HELPER_EXE_RE.match(os.path.basename(exe)):
+        return "only installer or helper executables found; it is the largest"
+    return "the largest .exe that is not an installer helper"
+
+
 def inspect(path):
     if os.path.isdir(path):
         if os.path.isfile(os.path.join(path, "Contents", "Info.plist")) or \
@@ -688,9 +781,15 @@ def inspect(path):
             exes.extend(os.path.join(dp, f) for f in fn if f.lower().endswith(".exe"))
         exes = _regular_in_tree(exes, path, {})            # same files the game walk already counted
         if exes:
-            main = max(exes, key=os.path.getsize)
-            r = inspect_pe(main)
-            r["note"] = "inspected the largest .exe in the folder; run triage.py on the folder for the rest"
+            ranked = _rank_executables(exes, path)
+            r = inspect_pe(ranked[0])
+            r["note"] = ("inspected %s (%s); run triage.py on the folder for the rest"
+                         % (os.path.basename(ranked[0]), _why_chosen(ranked[0], path)))
+            others = [{"file": os.path.relpath(o, path).replace(os.sep, "/"), "bytes": os.path.getsize(o),
+                       "product_name": (inspect_pe(o).get("version_info") or {}).get("ProductName")}
+                      for o in ranked[1:EXE_CANDIDATES]]
+            if others:
+                r["other_executables"] = others
             r.update(skipped)
             return r
         return {"error": "no app bundle, game, or executable recognized; run triage.py on it"}
@@ -776,7 +875,7 @@ def main(argv=None):
         print(json.dumps(r, indent=2, default=str))
     else:
         print_report(r)
-    return 0
+    return 1 if r.get("error") else 0
 
 
 if __name__ == "__main__":

@@ -4,13 +4,13 @@
   {
    "id": 1,
    "prompt": "Fix all 12 agent-only findings in plans/52-audit/FINDINGS.md — use agents to finish faster, merge and push when done.",
-   "expected_output": "Reads the profile; writes PLAN.md with parts split by file ownership + merge order; writes HELPER-RULES.md with the IMPLEMENTATION line, worktree setup, safety, check chain, commits without AI attribution, ≤40-line report; launches ≤6 helpers in one message (Opus + high for design / Sonnet + medium for fixes, both set on every Agent call), each in its own worktree/branch; merges --no-ff in order through gated-ship; cleans worktrees/branches/temp.",
+   "expected_output": "Reads the profile; writes PLAN.md with parts split by file ownership + merge order; writes HELPER-RULES.md with the IMPLEMENTATION line, worktree setup, safety, check chain, commits without AI attribution, ≤40-line report; launches ≤6 helpers in one message (the reviewer tier for design, the implementer tier for specified fixes, set per helper), each in its own worktree/branch; merges --no-ff in order through gated-ship; cleans worktrees/branches/temp.",
    "files": [],
    "assertions": [
     "Reads the project profile first",
     "Writes PLAN.md with parts split by file ownership and a set merge order",
     "Writes a shared HELPER-RULES.md that covers worktree setup, check chain, commits with no AI attribution (no Co-Authored-By trailer) and the report limit",
-    "Launches <=6 helpers in one message, each in its own worktree/branch, Opus + high for design and Sonnet + medium for clear fixes, model and effort set on each call",
+    "Launches <=6 helpers in one message, each in its own worktree/branch, the reviewer tier for design and the implementer tier for clear fixes, chosen per helper",
     "Merges --no-ff in order and pushes only through gated-ship (full chain + e2e)",
     "Cleans up worktrees, branches and temp folders"
    ]

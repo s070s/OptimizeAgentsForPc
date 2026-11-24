@@ -64,6 +64,92 @@ if (args[0] === 'run' && args[1] === 'list') {
     assert.match(result.stdout, /CI unchecked: timed out/);
   });
 
+  // A fake gh for one finished run. <script> picks the answers: the options below are plain data written into the stub.
+  function writeFakeGh(name, settings) {
+    const file = path.join(scratchDir, `${name}.mjs`);
+    const counterFile = path.join(scratchDir, `${name}.count.json`);
+    fs.writeFileSync(file, `
+import fs from 'node:fs';
+const settings = ${JSON.stringify(settings)};
+const counterFile = ${JSON.stringify(counterFile)};
+const counts = fs.existsSync(counterFile) ? JSON.parse(fs.readFileSync(counterFile, 'utf8')) : {};
+const args = process.argv.slice(2);
+const key = args.slice(0, 2).join(' ');
+counts[key] = (counts[key] ?? 0) + 1;
+fs.writeFileSync(counterFile, JSON.stringify(counts));
+if (key === 'run list') {
+  console.log(JSON.stringify([{ databaseId: 1, workflowName: 'ci', status: 'completed', conclusion: settings.conclusion, createdAt: '2020-01-01T00:00:00Z' }]));
+} else if (key === 'run watch') {
+  process.exit(settings.watchExit ?? 0);
+} else if (key === 'run view' && args.includes('--log-failed')) {
+  console.log(settings.failedLog ?? '');
+} else if (key === 'run view' && args.includes('--log')) {
+  console.log(settings.fullLog ?? '');
+} else if (key === 'run view') {
+  const unfinished = counts[key] <= (settings.unfinishedViews ?? 0);
+  console.log(JSON.stringify({ conclusion: unfinished ? '' : settings.conclusion, status: unfinished ? 'in_progress' : 'completed', attempt: 1, jobs: settings.jobs ?? [] }));
+} else {
+  console.log('{}');
+}
+`);
+    return file;
+  }
+
+  function runCiCheck(fakeGh, extraArguments = [], extraEnvironment = {}) {
+    const started = Date.now();
+    const result = spawnSync(process.execPath, [CI_CHECK, '--repo', 'o/r', '--sha', 'abc', ...extraArguments], {
+      encoding: 'utf8', timeout: TEST_LIMIT_MS, env: { ...process.env, GH_BIN: fakeGh, ...extraEnvironment },
+    });
+    const jsonStart = result.stdout.indexOf('{\n');
+    return { ...result, elapsedMs: Date.now() - started, summary: jsonStart >= 0 ? JSON.parse(result.stdout.slice(jsonStart)) : null };
+  }
+
+  const TWO_JOBS = [
+    { name: 'build', conclusion: 'success', startedAt: '2026-01-01T10:00:00Z', completedAt: '2026-01-01T10:01:30Z' },
+    { name: 'smoke', conclusion: 'failure', startedAt: '2026-01-01T10:00:00Z', completedAt: '2026-01-01T10:47:00Z' },
+  ];
+
+  // R5-04 and R5-07
+  test('ci-check.mjs prints each job with its seconds, takes the last summary lines, and does not wait to settle on old completed runs', () => {
+    const fakeGh = writeFakeGh('durations', { conclusion: 'success', jobs: TWO_JOBS, fullLog: 'job\tstep\t2026-01-01T10:00:00.1Z suite(s): 3 passed\nnoise\njob\tstep\t2026-01-01T10:00:01.1Z suite(s): 5 passed, 0 failed' });
+    const result = runCiCheck(fakeGh, ['--summary-re', 'suite\\(s\\):']);
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /job build: success 90s/);
+    assert.match(result.stdout, /job smoke: failure 2820s/);
+    assert.deepEqual(result.summary.results[0].jobs[0], { name: 'build', conclusion: 'success', seconds: 90 });
+    assert.deepEqual(result.summary.results[0].summary, ['job\tstep\tsuite(s): 3 passed', 'job\tstep\tsuite(s): 5 passed, 0 failed']);
+    assert.ok(result.elapsedMs < 8000, `the settle wait (10 s before) was skipped: ${result.elapsedMs} ms`);
+  });
+
+  // R5-06
+  test('ci-check.mjs watches again when gh run watch returns while the run is still going', () => {
+    const fakeGh = writeFakeGh('early-watch', { conclusion: 'success', watchExit: 1, unfinishedViews: 1 });
+    const result = runCiCheck(fakeGh, [], { CI_CHECK_WAIT_MS: '20' });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /^PASS /m);
+  });
+
+  // R5-05
+  test('ci-check.mjs keeps the LAST error lines of a failed run, without timestamps and cut at 300 characters', () => {
+    const noise = Array.from({ length: 40 }, (_, index) => `job\tstep\t2026-01-01T10:00:${String(index).padStart(2, '0')}.0Z error: noise ${index} ${'x'.repeat(400)}`);
+    const failedLog = [...noise, 'job\tstep\t2026-01-01T10:59:59.0Z AssertionError: expected 1 to equal 2'].join('\n');
+    const fakeGh = writeFakeGh('tail', { conclusion: 'failure', failedLog, jobs: TWO_JOBS });
+    const result = runCiCheck(fakeGh);
+    assert.equal(result.status, 1, `${result.stdout}${result.stderr}`);
+    const tail = result.summary.results[0].logTail;
+    assert.equal(tail.length, 25);
+    assert.match(tail.at(-1), /AssertionError: expected 1 to equal 2$/);
+    assert.ok(tail.every((line) => line.length <= 300 && !/\d{4}-\d\d-\d\dT/.test(line)), 'every line is short and has no timestamp');
+    assert.deepEqual(result.summary.results[0].failedJobs, ['smoke']);
+  });
+
+  // R5-18
+  test('ci-check.mjs accepts a flag value that starts with -- and refuses a value that is another flag', () => {
+    const fakeGh = writeFakeGh('flag-values', { conclusion: 'success' });
+    assert.equal(runCiCheck(fakeGh, ['--flaky', '--foo']).status, 0);
+    assert.equal(runCiCheck(fakeGh, ['--flaky', '--no-rerun']).status, 2);
+  });
+
   test('ci-check.mjs rejects a --timeout that is not a positive number', () => {
     const result = spawnSync(process.execPath, [CI_CHECK, '--repo', 'o/r', '--sha', 'abc', '--timeout', 'soon'], { encoding: 'utf8', timeout: TEST_LIMIT_MS });
     assert.equal(result.status, 2);
@@ -113,7 +199,35 @@ if (args[0] === 'run' && args[1] === 'list') {
     assert.match(result.stdout, /GH_API_FAILED/);
   });
 
-  test('ci_watch.sh keeps going after one failed gh api call', { skip: bash ? false : 'Git Bash was not found next to git' }, () => {
+  // R5-10: one progress line per status change, and a log that cannot be fetched is said, not hidden.
+  test('ci_watch.sh prints a progress line only when a status changes and says when a job log was not fetched', { skip: bash ? false : 'Git Bash was not found next to git' }, () => {
+    const shimDir = path.join(scratchDir, 'shim-quiet');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const counter = forwardSlashes(path.join(shimDir, 'count.txt'));
+    const fakeGh = [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = api ]; then',
+      '  case "$2" in',
+      '    *actions/runs?head_sha*)',
+      `      n=$(cat "${counter}" 2>/dev/null || echo 0); echo $((n+1)) > "${counter}"`,
+      '      if [ "$n" -lt 3 ]; then printf \'1\\tci\\tqueued\\t-\\t2026-01-01\\n\'; else printf \'1\\tci\\tcompleted\\tsuccess\\t2026-01-01\\n\'; fi;;',
+      '    */jobs) case "$*" in *select*) echo 7;; *) echo "  JOB b: success";; esac;;',
+      '  esac',
+      '  exit 0',
+      'fi',
+      'if [ "$1" = run ]; then exit 1; fi',
+      'exit 0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(shimDir, 'gh'), fakeGh, { mode: 0o755 });
+    const environment = { ...process.env, PATH: `${shimDir}${path.delimiter}${process.env.PATH}`, CI_SUMMARY_RE: 'suite' };
+    const result = spawnSync(bash, [forwardSlashes(CI_WATCH), 'o/r', 'abc', '1', '600', '60'], { encoding: 'utf8', timeout: TEST_LIMIT_MS, env: environment, cwd: scratchDir });
+    assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+    assert.equal(result.stdout.split('\n').filter((line) => /ci=queued/.test(line)).length, 1, result.stdout);
+    assert.match(result.stdout, /LOG summary log not fetched for job 7/);
+  });
+
+  test('ci_watch.sh keeps going after one failed gh api call',{ skip: bash ? false : 'Git Bash was not found next to git' }, () => {
     const result = runWatchWithFailingApi('shim-fail-1', 1);
     assert.doesNotMatch(result.stdout, /GH_API_FAILED/);
     assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);

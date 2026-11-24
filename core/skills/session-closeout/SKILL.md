@@ -14,7 +14,7 @@ merge/push/CI part of a wrap-up; this one does the notes, memory and cleanup. pr
 plan and resume point — update its ledger in step 4 when the project has one.
 
 Script paths are in the skills' folders: `node "{{agents:skills-dir}}/<skill>/scripts/<file>"` (the quoted `$HOME`
-form works in PowerShell and Git Bash; `~` does not reach node from PowerShell).
+form works in PowerShell and Git Bash; a quoted `~` is not expanded).
 
 ## 0. Read the project profile first
 Read {{agents:project-profile}} (walk up from the working directory) → "Workspace and repos" (which repos to check),
@@ -25,7 +25,7 @@ project's current state; is there a done-log/schedule; which temp folders the wo
 continue. Ports you cannot find: say so in the report rather than guessing a list.
 
 ## At the start of a session
-Look for pending-cleanup memories (the profile's name, else `project-*-cleanup.md`). Run their check (e.g. list the
+List the project's memory folder yourself (no hook prints it on every client) and look for pending-cleanup memories (the profile's name, else `project-*-cleanup.md`). Run their check (e.g. list the
 folders), delete what is now free, report what is still locked, and delete the memory + its index line once nothing
 is left (else rewrite its list to the current truth).
 

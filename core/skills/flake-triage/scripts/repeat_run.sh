@@ -48,7 +48,8 @@ trap 'stop_noise; exit 130' INT TERM
 for i in $(seq 1 "$n"); do
   pids=()
   for _ in $(seq 1 "$noise"); do ( timeout --kill-after=10 "$noise_backstop" "$@" < /dev/null > /dev/null 2>&1 ) & pids+=($!); done
-  log=$(mktemp "${TMPDIR:-/tmp}/repeat.$i.XXXX.log")
+  scratch=${TMPDIR:-/tmp/{{agents:temp-name}}}; mkdir -p "$scratch"
+  log=$(mktemp "$scratch/repeat.$i.XXXX.log")
   if [ -n "${VERDICT_SH:-}" ]; then
     line=$(bash "$VERDICT_SH" -t "$t" ${err:+-e "$err"} -l "$log" -- "$@"); rc=$?
   else

@@ -2,7 +2,7 @@
 //   node {{agents:config-dir}}/scripts/land.mjs --repo <main checkout> --branch <name> --gate "<cmd>" [--post "<cmd>"]
 //     [--message <text>] [--push-helper gh:<user>] [--no-push] [--base main] [--remote origin] [--timeout <minutes>]
 // Steps, stopping at the first failure: (1) merge the base branch into the branch, in its worktree; a conflict goes to
-// merge-keep-both.mjs and, when that refuses, the merge is aborted; (2) run --gate in the worktree; (3) merge --no-ff
+// merge-keep-both.mjs (--theirs-first: the base's lines first) and, when that refuses, the merge is aborted; (2) run --gate in the worktree; (3) merge --no-ff
 // into the base branch of --repo under a short lock (<git common dir>/land.lock, holding the owner's pid; a dead owner's
 // lock is taken over), exactly the commit the gate ran on (a branch that moved during the gate stops the landing), only
 // when that commit still contains the base (else exit 12: main moved, redo the merge and the gate); (4) push, never forced; (5) run --post in --repo;
@@ -32,8 +32,14 @@ const LOCK_STALE_MS = 600000; // only for a lock folder with no readable owner f
 const LOCK_OWNER_MAX_HOLD_MS = 30 * 60000; // above the most git calls held under the lock (about 11 × GIT_TIMEOUT_MS)
 const TAKEOVER_GUARD_STALE_MS = 60000; // a takeover guard folder older than this was left by a crashed taker
 const LOCK_OWNER_FILE = 'owner.json';
+// the owner's process start time, as written and as Windows reports it, differ by the moment node needs to start up
+const OWNER_START_TOLERANCE_MS = 30000;
+const OWNER_START_LOOKUP_TIMEOUT_MS = 15000;
 const TIMED_OUT_STATUS = 124;
 const KILL_GRACE_MS = 5000;
+// how long a command's output pipes may stay open after its shell exited (a background program may hold them)
+const PIPE_DRAIN_MS = 2000;
+const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024; // spawnSync's 1 MiB default would kill git on a huge diffstat
 const COMMAND_MAX_OUTPUT_CHARS = 64 * 1024; // only the tail is reported
 const LOCK_POLL_MS = 500;
 const DETAIL_MAX_CHARS = 600;
@@ -110,7 +116,7 @@ function tail(text) {
 // Runs git without a terminal prompt; never throws.
 function git(cwd, args, timeout = GIT_TIMEOUT_MS) {
   const run = spawnSync('git', args, {
-    cwd, encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    cwd, encoding: 'utf8', timeout, maxBuffer: MAX_GIT_OUTPUT_BYTES, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
   return { status: run.status ?? -1, out: (run.stdout || '').trim(), err: tail(run.stderr || run.error?.message || run.stdout) };
 }
@@ -147,7 +153,7 @@ function runChecks(options) {
   const toplevel = gitOrStop('checks', 'nothing changed', repo, ['rev-parse', '--show-toplevel']);
   if (!samePath(toplevel, repo)) throw new Stop('checks', 'nothing changed', `--repo ${repo} is not the root of a checkout`);
   const current = gitOrStop('checks', 'nothing changed', repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (current !== baseBranch) throw new Stop('checks', 'nothing changed', `the main checkout is on ${current}, not ${baseBranch}`);
+  if (current !== baseBranch) throw new Stop('checks', 'nothing changed', `the main checkout is on ${current}, not ${baseBranch}; switch it with git -C "${repo}" switch ${baseBranch} when it has no work in progress`);
   if (gitOrStop('checks', 'nothing changed', repo, ['status', '--porcelain', '--untracked-files=no']) !== '') {
     throw new Stop('checks', 'nothing changed', `${baseBranch} has uncommitted changes in ${repo}: commit or stash them first`);
   }
@@ -160,31 +166,44 @@ function runChecks(options) {
     throw new Stop('checks', 'nothing changed', `${branch} is not ahead of ${baseBranch}: nothing to land`);
   }
   const worktree = findWorktree(repo, branch);
-  if (!worktree || samePath(worktree, repo)) throw new Stop('checks', 'nothing changed', `${branch} is not checked out in a separate worktree`);
+  if (!worktree || samePath(worktree, repo)) throw new Stop('checks', 'nothing changed', `${branch} is not checked out in a separate worktree; create one with git -C "${repo}" worktree add "<folder>" ${branch}`);
   requireCleanWorktree('checks', 'nothing changed', worktree);
   if (!options.noPush && git(repo, ['remote', 'get-url', remote]).status !== 0) {
     throw new Stop('checks', 'nothing changed', `no remote ${remote} in ${repo} (use --no-push to land without a push)`);
   }
+  if (!options.noPush) requireRemoteNotAhead(options);
   return worktree;
+}
+
+// A base branch that the remote has moved past would make the push fail after the whole gate ran: stop before it.
+function requireRemoteNotAhead(options) {
+  const { repo, remote, baseBranch, helperArgs } = options;
+  const fetch = git(repo, [...helperArgs, 'fetch', '--quiet', remote, baseBranch], PUSH_TIMEOUT_MS);
+  if (fetch.status !== 0 && /couldn't find remote ref/.test(fetch.err)) return; // the push creates the branch
+  if (fetch.status !== 0) throw new Stop('checks', 'nothing changed', `git fetch ${remote} ${baseBranch}: ${fetch.err} (use --no-push to land without a push)`);
+  const remoteTip = gitOrStop('checks', 'nothing changed', repo, ['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
+  if (git(repo, ['merge-base', '--is-ancestor', remoteTip, `refs/heads/${baseBranch}`]).status !== 0) {
+    throw new Stop('checks', 'nothing changed', `${remote}/${baseBranch} has commits that local ${baseBranch} lacks: run git -C "${repo}" pull --ff-only ${remote} ${baseBranch}, then land again`);
+  }
 }
 
 // Step 1: the branch gets the base branch merged in; append-only conflicts are resolved by keeping both sides.
 function mergeBaseIntoBranch(options, worktree) {
   const { baseBranch, branch } = options;
-  const merge = git(worktree, ['-c', 'merge.conflictStyle=diff3', 'merge', '--no-edit', baseBranch]);
+  const merge = git(worktree, ['-c', 'merge.conflictStyle=diff3', 'merge', '--no-edit', '--no-stat', baseBranch]);
   if (merge.status === 0) return;
-  const conflicted = git(worktree, ['diff', '--name-only', '--diff-filter=U']).out.split(/\r?\n/).filter(Boolean);
+  const conflicted = git(worktree, ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--diff-filter=U']).out.split('\0').filter(Boolean);
   const abortedState = `merge aborted, ${branch} and ${baseBranch} unchanged`;
   if (conflicted.length === 0) {
     git(worktree, ['merge', '--abort']);
     throw new Stop('merge-main', abortedState, `merging ${baseBranch} into ${branch} failed: ${merge.err}`);
   }
-  const keepBoth = spawnSync(process.execPath, [KEEP_BOTH_SCRIPT, ...conflicted.map(file => path.join(worktree, file))], {
+  const keepBoth = spawnSync(process.execPath, [KEEP_BOTH_SCRIPT, '--theirs-first', ...conflicted.map(file => path.join(worktree, file))], {
     encoding: 'utf8', timeout: GIT_TIMEOUT_MS,
   });
   if (keepBoth.status !== 0) {
     git(worktree, ['merge', '--abort']);
-    throw new Stop('merge-main', abortedState, `conflict in ${conflicted.join(', ')} is not append-only: ${tail(keepBoth.stderr)}`);
+    throw new Stop('merge-main', abortedState, `conflict in ${conflicted.join(', ')}; merge-keep-both refused: ${tail(keepBoth.stderr)}`);
   }
   const finish = git(worktree, ['add', '--', ...conflicted]);
   const commit = finish.status === 0 ? git(worktree, ['commit', '--no-edit', '-q']) : finish;
@@ -224,6 +243,8 @@ function runShell(command, cwd, timeoutMinutes) {
     let collected = '';
     let timedOut = false;
     let finished = false;
+    let shellExited = false;
+    const timeoutNote = `\ntimed out after ${timeoutMinutes} minutes; process tree killed`;
     const collect = chunk => {
       collected = (collected + chunk.toString('utf8')).slice(-COMMAND_MAX_OUTPUT_CHARS);
     };
@@ -236,13 +257,24 @@ function runShell(command, cwd, timeoutMinutes) {
       resolve({ status, output: tail(`${collected}${extra}`) });
     };
     const timer = setTimeout(() => {
+      // an exited shell has its status already and its pid may belong to another program by now: kill nothing then
+      if (shellExited) return;
       timedOut = true;
       killProcessTree(child.pid);
       // a pipe held open by a process that survived the kill must not hang the landing
-      setTimeout(() => finish(TIMED_OUT_STATUS, `\ntimed out after ${timeoutMinutes} minutes; process tree killed`), KILL_GRACE_MS).unref();
+      setTimeout(() => finish(TIMED_OUT_STATUS, timeoutNote), KILL_GRACE_MS).unref();
     }, timeoutMinutes * 60000);
     child.on('error', error => finish(-1, `\n${error.message}`));
-    child.on('close', code => finish(timedOut ? TIMED_OUT_STATUS : code ?? -1, timedOut ? `\ntimed out after ${timeoutMinutes} minutes; process tree killed` : ''));
+    // The command ends with its shell, not with its pipes: a background program that outlives it holds them open.
+    child.on('exit', code => {
+      shellExited = true;
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(timedOut ? TIMED_OUT_STATUS : code ?? -1, timedOut ? timeoutNote : '');
+      }, PIPE_DRAIN_MS).unref();
+    });
+    child.on('close', code => finish(timedOut ? TIMED_OUT_STATUS : code ?? -1, timedOut ? timeoutNote : ''));
   });
 }
 
@@ -265,12 +297,39 @@ function readLockOwner(lockDir) {
   }
 }
 
-// A lock is stale when its owner process is dead or the owner is older than LOCK_OWNER_MAX_HOLD_MS (the pid may have
-// been reused by an unrelated process). A lock without a readable owner (a landing that died between mkdir
+// This process's start time in ms since 1970, on the clock Windows reports for every process.
+function ownStartTime() {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+// What Windows says about a pid's start time, asked once per pid (a waiting landing polls), or null when unknown.
+const processStartTimes = new Map();
+function processStartTime(pid) {
+  if (processStartTimes.has(pid)) return processStartTimes.get(pid);
+  const script = `try { ([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds() } catch { '' }`;
+  let result;
+  for (const shell of ['pwsh', 'powershell.exe']) {
+    result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: OWNER_START_LOOKUP_TIMEOUT_MS });
+    if (result.error?.code !== 'ENOENT') break;
+  }
+  const startedAt = result.status === 0 && /^\d+$/.test((result.stdout || '').trim()) ? Number(result.stdout.trim()) : null;
+  processStartTimes.set(pid, startedAt);
+  return startedAt;
+}
+
+// A live pid that started at another time than the lock owner wrote down belongs to another program (Windows reused it).
+function ownerPidWasReused(owner) {
+  if (typeof owner.processStartedAt !== 'number') return false;
+  const actual = processStartTime(owner.pid);
+  return actual !== null && Math.abs(actual - owner.processStartedAt) > OWNER_START_TOLERANCE_MS;
+}
+
+// A lock is stale when its owner process is dead, was reused by another program or the owner is older than
+// LOCK_OWNER_MAX_HOLD_MS. A lock without a readable owner (a landing that died between mkdir
 // and the owner file, or an older land.mjs) is stale only after LOCK_STALE_MS.
 function lockIsStale(lockDir) {
   const owner = readLockOwner(lockDir);
-  if (owner) return !isProcessAlive(owner.pid) || !(Date.now() - Date.parse(owner.startedAt) < LOCK_OWNER_MAX_HOLD_MS);
+  if (owner) return !isProcessAlive(owner.pid) || !(Date.now() - Date.parse(owner.startedAt) < LOCK_OWNER_MAX_HOLD_MS) || ownerPidWasReused(owner);
   const ageMs = Date.now() - (fs.statSync(lockDir, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
   return ageMs > LOCK_STALE_MS;
 }
@@ -317,7 +376,7 @@ function acquireLock(repo) {
     try {
       fs.mkdirSync(lockDir);
       try {
-        fs.writeFileSync(path.join(lockDir, LOCK_OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+        fs.writeFileSync(path.join(lockDir, LOCK_OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), processStartedAt: ownStartTime() }));
       } catch (ownerError) {
         fs.rmSync(lockDir, { recursive: true, force: true });
         throw ownerError;
@@ -337,7 +396,9 @@ function acquireLock(repo) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
     }
   }
-  throw new Stop('merge', null, `another landing holds the lock ${lockDir}`);
+  const owner = readLockOwner(lockDir);
+  const ownerText = owner ? ` (owner pid ${owner.pid}, held for ${Math.round((Date.now() - Date.parse(owner.startedAt)) / 60000)} min; taken over once the owner has ended or after 30 min)` : '';
+  throw new Stop('merge', null, `another landing holds the lock ${lockDir}${ownerText}`);
 }
 
 // Step 3: optimistic merge under a short lock: the branch must already contain the base (merge_item.sh protocol).
@@ -366,7 +427,7 @@ function mergeIntoBase(options, gatedSha) {
     if (git(repo, ['status', '--porcelain', '--untracked-files=no']).out !== '') {
       throw new Stop('merge', null, `${baseBranch} got uncommitted changes while the gate ran`);
     }
-    const merge = git(repo, ['merge', '--no-ff', '-m', message, gatedSha]);
+    const merge = git(repo, ['merge', '--no-ff', '--no-stat', '-m', message, gatedSha]);
     if (merge.status !== 0) throw failedMergeStop(options, baseTip, merge.err);
     if (git(repo, ['rev-parse', 'HEAD^1']).out !== baseTip) {
       // A merge commit already sits on the base, so this is not "nothing merged" (exit 12): say how to undo it.
@@ -406,6 +467,10 @@ function pushBase(options, worktree) {
   const push = git(repo, [...helperArgs, 'push', remote, baseBranch], PUSH_TIMEOUT_MS);
   result.pushOk = push.status === 0;
   if (!result.pushOk) {
+    if (/non-fast-forward|fetch first/.test(push.err)) {
+      const baseTip = git(repo, ['rev-parse', 'HEAD^1']).out;
+      throw new Stop('push', `merged locally, not pushed: ${baseBranch} holds the merge ${result.mergeSha}, not gated against the new commits on ${remote}/${baseBranch}; worktree and branch kept; undo with git -C "${repo}" reset --keep ${baseTip}, then git -C "${repo}" pull --ff-only ${remote} ${baseBranch}, then land again`, push.err);
+    }
     throw new Stop('push', `merged locally, not pushed: ${baseBranch} holds the merge ${result.mergeSha}; worktree and branch kept; a rerun stops at "not ahead", so run by hand: ${remainingCommands(options, worktree, { push: true, post: true })}`, push.err);
   }
 }
@@ -444,8 +509,10 @@ function cleanUp(options, worktree) {
   }
   git(repo, ['worktree', 'prune']);
   if (fs.existsSync(worktree) && remove.status === 0 && problems.length === 0) problems.push(`the folder ${worktree} is still there`);
-  const deleteLocal = git(repo, ['branch', '-d', branch]);
-  if (deleteLocal.status !== 0) problems.push(`branch -d ${branch} failed (${deleteLocal.err}); run it again after the worktree is gone`);
+  // branch -d compares with the branch's upstream when it has one; what counts here is that the base holds it
+  const mergedIntoBase = git(repo, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, 'HEAD']).status === 0;
+  const deleteLocal = mergedIntoBase ? git(repo, ['branch', '-D', branch]) : { status: 1, err: `${branch} is not merged into ${options.baseBranch}` };
+  if (deleteLocal.status !== 0) problems.push(`deleting branch ${branch} failed (${deleteLocal.err}); run it again after the worktree is gone`);
   if (result.pushOk === true) {
     const remoteProblem = deleteRemoteBranch(options);
     if (remoteProblem) problems.push(remoteProblem);

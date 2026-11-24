@@ -6,17 +6,19 @@
 // --roles prints only those roles (names as in stacks.json), anywhere in the arguments; the folder is the first
 // argument that is not a flag and defaults to '.'.
 // Exit code: 0, or 1 when the folder does not exist or a role is unknown.
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const require = createRequire(import.meta.url);
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.dirname(SCRIPT_DIR);
 const SKILLS_DIR = path.dirname(SKILL_DIR);
-const lib = require(path.join(SKILLS_DIR, '..', 'hooks', 'cc', 'lib.js'));
+// The client's config dir (where install.ps1 writes pc-profile.json): its own environment variable, else the defaults in
+// order (a leading $NAME is that environment variable, skipped when unset; ~ is the home folder).
+// Skills can live apart from the hooks (one client installs its skills outside its config folder), so this file reads the profile itself.
+const CONFIG_DIR_ENV = '{{agents:config-dir-env}}';
+const CONFIG_DIR_DEFAULTS = '{{agents:config-dir-defaults}}'.split('|');
 const STACKS_PATH = path.join(SKILL_DIR, 'stacks.json');
 const INVENTORY_PATH = path.join(SKILLS_DIR, 'fresh-pc-setup', 'inventory.json');
 const SETUP_PATH = path.join(SKILLS_DIR, 'fresh-pc-setup', 'scripts', 'setup.ps1');
@@ -35,6 +37,34 @@ const UNITY_HUB_EDITORS = path.join(process.env.ProgramFiles || 'C:\\Program Fil
 const PERF_DIR = path.join(os.tmpdir(), '{{agents:temp-name}}', 'perf').split(path.sep).join('/');
 // The Microsoft Store's python.exe and python3.exe aliases point here when no Python is installed.
 const PYTHON_STORE_STUB = 'appinstallerpythonredirector.exe';
+
+// One default config dir with its $NAME or ~ start filled in; null when it needs an unset variable.
+function expandConfigDir(template) {
+  if (template.startsWith('~')) return path.join(os.homedir(), template.slice(1));
+  const variable = /^\$(\w+)/.exec(template);
+  if (!variable) return template;
+  const value = process.env[variable[1]];
+  return value ? path.join(value, template.slice(variable[0].length)) : null;
+}
+
+// The config dirs to look in: the client's variable, then each default.
+function configDirCandidates() {
+  return [process.env[CONFIG_DIR_ENV], ...CONFIG_DIR_DEFAULTS.map(expandConfigDir)].filter(Boolean);
+}
+
+// The PC profile (hardware, chosen optional tools) of the first config dir that holds a readable one; an empty object
+// when none does.
+function readPcProfile() {
+  for (const configDir of configDirCandidates()) {
+    try {
+      const profile = readJson(path.join(configDir, 'pc-profile.json'));
+      if (profile && typeof profile === 'object') return profile;
+    } catch {
+      // missing or unreadable here: try the next folder
+    }
+  }
+  return {};
+}
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
@@ -291,10 +321,31 @@ function programTarget(filePath) {
   }
 }
 
-// The first program file for bin in the folders, or null.
+// The file names of a folder, read once per run (lowercase on Windows, where names ignore case); empty when the
+// folder is missing. Testing names against this set replaces a stat call per name and folder.
+const folderListings = new Map();
+function folderNames(folder) {
+  if (!folderListings.has(folder)) {
+    let names = [];
+    try {
+      names = fs.readdirSync(folder);
+    } catch {
+      names = [];
+    }
+    folderListings.set(folder, new Set(process.platform === 'win32' ? names.map(name => name.toLowerCase()) : names));
+  }
+  return folderListings.get(folder);
+}
+
+// The first program file for bin in the folders, or null. Only a name the folder lists is stat'ed (isProgram).
 function findProgram(bin, folders) {
+  const names = executableNames(bin);
   for (const folder of folders) {
-    const found = executableNames(bin).map(name => path.join(folder, name)).find(isProgram);
+    const listed = folderNames(folder);
+    const found = names
+      .filter(name => listed.has(process.platform === 'win32' ? name.toLowerCase() : name))
+      .map(name => path.join(folder, name))
+      .find(isProgram);
     if (found) return found;
   }
   return null;
@@ -474,7 +525,11 @@ function printStack(entry, roles, shared, installs) {
 
 function printInstalls(installs) {
   const setup = `pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${SETUP_PATH}"`;
-  if (installs.install.size > 0) console.log(`\ninstall now (essential or chosen; -DryRun first): ${setup} -Only ${[...installs.install].join(',')}`);
+  const anything = installs.install.size + installs.ask.size + installs.dependencies.size + installs.byHand.size;
+  if (anything > 0) {
+    console.log('\nmeaning: "install now" = run it; "only after the user agrees" = ask first, in one batched question; "by hand" = tell the user.');
+  }
+  if (installs.install.size > 0) console.log(`install now (essential or chosen; -DryRun first): ${setup} -Only ${[...installs.install].join(',')}`);
   if (installs.ask.size > 0) console.log(`only after the user agrees (optional, not chosen): ${setup} -Only ${[...installs.ask].join(',')}`);
   if (installs.dependencies.size > 0) console.log(`only after the user agrees, add project dependencies: ${[...installs.dependencies].join(', ')}`);
   for (const [tool, reason] of installs.byHand) console.log(`by hand: ${tool}: ${reason}`);
@@ -512,8 +567,10 @@ function main() {
   const roles = requestedRoles ? knownRoles.filter(role => requestedRoles.includes(role)) : knownRoles;
   const inventory = readJson(INVENTORY_PATH);
   const inventoryById = new Map([...inventory.tools, ...(inventory.plugins ?? []), ...(inventory.mcp ?? [])].map(item => [item.id, item]));
-  const selection = lib.readPcProfile()?.selection || {};
+  const selection = readPcProfile().selection || {};
   const chosen = new Set([...(selection.chosen || []), ...(selection.optional || [])]);
+  // the commands print <temp> as this folder and write into it, so it must exist before the first one runs
+  fs.mkdirSync(PERF_DIR, { recursive: true });
   const files = projectFiles(projectDir);
   const detected = detectStacks(stacks, files);
   // a docs-only or unknown project still gets the repository-wide scanners (secrets, vulnerabilities)

@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import heapq
+import importlib.util
 import json
 import math
 import os
@@ -49,6 +50,19 @@ import zipfile
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+
+
+def _load_redact():
+    """Load _redact.py from this script's folder by path: `python -I` removes the folder from sys.path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_redact.py")
+    spec = importlib.util.spec_from_file_location("_redact", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True   # a script run must leave no __pycache__ behind
+    spec.loader.exec_module(module)
+    return module
+
+
+_redact = _load_redact()
 
 # ---------------------------------------------------------------------------
 # Magic-byte signatures, checked at offset 0 in order (more specific first).
@@ -102,7 +116,7 @@ ROUTES = {
     "native-elf": "skill re-native — `rz-bin -I` / `rz-bin -i` (imports), then the headless Ghidra export (DecompileExport.java)",
     "native-pe": "skill re-native — `rz-bin -I` / `rz-bin -i` (imports), then the headless Ghidra export (DecompileExport.java)",
     "macho": "skill re-native (Mach-O) + re-managed (Apple apps) — `rz-bin -I`, then the headless Ghidra export",
-    "macho-fat": "Fat Mach-O — thin one slice first (`lipo -thin arm64 in -output out`), then skill re-native",
+    "macho-fat": "Fat Mach-O — the slices are listed above; thin one (Ghidra's Mach-O loader opens a slice, or llvm-lipo / ipsw), then skill re-native",
     "java-class": "skill re-managed (Java) — `javap -p -c`, or `jadx -d out/ <file>`",
     "dotnet": "skill re-managed (.NET) — `ilspycmd <file> -o out/` (or -p for a project), or ILSpy",
     "android": "skill re-managed (Android) — `jadx -d out/ <apk>` then extract_endpoints.py out/; `apktool d` for resources",
@@ -209,6 +223,9 @@ FINGERPRINTS = [
      [(b"GDPC", b"Godot Engine")]),
 ]
 
+# Markers common enough in ordinary programs that alone they only make a "possible" fingerprint.
+WEAK_SINGLE_MARKERS = {b"ELECTRON_RUN_AS_NODE", b"InstallShield", b"UnityPlayer"}
+
 # .NET single-file bundle: apphosts carry an 8-byte header-offset placeholder
 # followed by this 32-byte signature; the offset is non-zero only when bundled.
 DOTNET_BUNDLE_SIG = bytes([
@@ -245,8 +262,8 @@ INTERESTING_PATTERNS = [
     (re.compile(rb"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}"), "email", b"@"),
     (re.compile(rb"-----BEGIN [A-Z ]+-----"), "pem-key/cert", b"-----BEGIN"),
     (re.compile(rb"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\b|AKIA[0-9A-Z]{16}"), "secret-ish", None),
-    (re.compile(rb"(?:/usr/|/bin/|/etc/|/data/data/|C:\\\\|\\\\Windows\\\\|\\\\Program Files)"), "path", None),
-    (re.compile(rb"(?:GCC: \(|clang version|rustc |go1\.\d+|Microsoft \(R\)|\.NETFramework|\.NETCoreApp|mono)"), "toolchain", None),
+    (re.compile(rb"(?:/usr/|/bin/|/etc/|/data/data/|[A-Za-z]:\\[\w .-]+\\|\\Windows\\|\\Program Files)"), "path", None),
+    (re.compile(rb"(?:GCC: \(|clang version|rustc |go1\.\d+|Microsoft \(R\)|\.NETFramework|\.NETCoreApp|(?<![A-Za-z])mono(?![A-Za-z]))"), "toolchain", None),
     (re.compile(rb"(?:CreateRemoteThread|VirtualAllocEx|WriteProcessMemory|URLDownloadToFile|WinHttpOpen|"
                 rb"InternetOpen|RegSetValueEx|CryptEncrypt|BCryptEncrypt|IsDebuggerPresent|ptrace|dlopen|execve|"
                 rb"LoadLibrary|GetProcAddress)"), "api-of-interest", None),
@@ -868,10 +885,15 @@ def run_fingerprints(found: dict, r: TriageResult) -> None:
     for name, route, hint, alternatives in FINGERPRINTS:
         if name in seen:
             continue
-        if any(all(m in found for m in alt) for alt in alternatives):
-            r.fingerprints.append({"name": name, "hint": hint})
-            if route and r.route_key in ("native-pe", "native-elf", "macho", "unknown"):
-                r.route_key = route
+        matched = [alt for alt in alternatives if all(m in found for m in alt)]
+        if not matched:
+            continue
+        # One stray word (a help text, a launcher, a tool that mentions the marker) is a hint, not proof:
+        # it keeps the original route, and a second marker or a stronger one changes it.
+        possible = all(len(alt) == 1 and alt[0] in WEAK_SINGLE_MARKERS for alt in matched)
+        r.fingerprints.append({"name": name + (" (possible)" if possible else ""), "hint": hint})
+        if route and not possible and r.route_key in ("native-pe", "native-elf", "macho", "unknown"):
+            r.route_key = route
     prefix = found.get(DOTNET_BUNDLE_SIG, b"")
     if len(prefix) == 8 and struct.unpack("<q", prefix)[0] > 0:
         r.fingerprints.append({"name": ".NET single-file bundle",
@@ -977,43 +999,60 @@ def valid_ipv4(s: bytes) -> bool:
     return all(p.isdigit() and int(p) <= 255 for p in parts) and parts[0] not in (b"0",)
 
 
-def mask_secret(secret: str) -> str:
-    """First 4 and last 4 characters plus the length, so a report never holds the full value."""
-    if len(secret) <= 12:
-        return secret[:2] + "…" + " (len %d)" % len(secret)
-    return "%s…%s (len %d)" % (secret[:4], secret[-4:], len(secret))
+REDACTED = _redact.REDACTED
+redact = _redact.redact   # one redaction for triage.py and extract_endpoints.py
 
 
-# A query or fragment parameter whose name contains one of these words has its value masked
-# (api_token, x-api-key, sessionToken, oauth_signature, passwd ...); the name length is capped against backtracking.
-SECRET_PARAM_WORDS = ("token", "key", "secret", "pass", "pwd", "sig", "auth", "credential", "session", "jwt",
-                      "assertion", "code")
-URL_USERINFO_RE = re.compile(r"(://[^/\s:@?#]*:)[^/\s?#]+(?=@)")
-URL_TOKEN_USER_RE = re.compile(r"(://)[^/\s:@?#]{16,}(?=@)")   # a token used as the username; git@ stays
-SECRET_PARAM_RE = re.compile(r"([?&;#][\w.\-\[\]]{0,40}?(?:%s)[\w.\-\[\]]{0,40}=)[^&#\s\"']*"
-                             % "|".join(SECRET_PARAM_WORDS), re.I)
-SECRET_VALUE_RE = re.compile(r"AKIA[0-9A-Z]{16}")
-REDACTED = "***"
+def hide_private_key_bodies(strings: list) -> list:
+    """Keep the BEGIN line of a PEM private key and drop its base64 body lines."""
+    lines = [s.decode("latin-1") for s in strings]
+    return [line.encode("latin-1") for line in _redact.drop_private_key_bodies(lines)]
 
 
-def redact(text: str) -> str:
-    """Hide secrets inside any printed string (URLs included): the userinfo password or token-shaped
-    username, the value of a secret-named query parameter or fragment field, and key-shaped values.
-    Host and path stay readable."""
-    text = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    text = URL_TOKEN_USER_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    text = SECRET_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    return SECRET_VALUE_RE.sub("AKIA" + REDACTED, text)   # ASCII only: the caller re-encodes as latin-1
+# Fail-closed pass after redact(): the first word after a secret keyword goes even without "=" or ":"
+# (api_key "value"); a value redact() already masked (*** or its separator) is left alone.
+KEYWORD_FOLLOWER_RE = re.compile(r"""(?i)((?<![A-Za-z0-9])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)"""
+                                 r"""\w{0,20}["'>]?\s{0,3}[=:]?\s{0,3}["'<]?)(?![*=:>])[^\s"'&;,<>]+""")
+
+
+def looks_secret_ish(text: bytes, keyword_pattern) -> bool:
+    """A keyword hit (password, api_key ...), a token shape, a Bearer header or a private-key header."""
+    decoded = text.decode("latin-1")
+    return (keyword_pattern.search(text) is not None or _redact.PEM_BEGIN_RE.search(decoded) is not None
+            or _redact.SECRET_SHAPE_RE.search(decoded) is not None or _redact.BEARER_RE.search(decoded) is not None)
+
+
+def secret_ish_lines(strings: list, keyword_pattern, show_secrets: bool) -> list:
+    """The strings that hold a secret-looking word or token, each cut at 80 characters, values masked."""
+    found = []
+    for s in strings:
+        if not looks_secret_ish(s, keyword_pattern):
+            continue
+        text = s.decode("latin-1", "replace")
+        shown = text if show_secrets else KEYWORD_FOLLOWER_RE.sub(r"\1" + REDACTED, redact(text))
+        shown = shown[:80]
+        if shown not in found:
+            found.append(shown)
+        if len(found) >= 15:
+            break
+    return found
 
 
 def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show_secrets: bool = False) -> None:
     strings = extract_strings(data, min_len)
+    if not show_secrets:
+        strings = hide_private_key_bodies(strings)
     # The one masking step: every category but secret-ish searches the redacted strings (so an
     # email cut from "user:pass@host" cannot leak the password); secret-ish needs the originals.
     safe_strings = strings if show_secrets else [redact(s.decode("latin-1")).encode("latin-1", "replace") for s in strings]
     interesting = {}
     for pat, name, pre in INTERESTING_PATTERNS:
-        source = strings if show_secrets or name == "secret-ish" else safe_strings
+        if name == "secret-ish":
+            interesting_found = secret_ish_lines(strings, pat, show_secrets)
+            if interesting_found:
+                interesting[name] = interesting_found
+            continue
+        source = strings if show_secrets else safe_strings
         joined = b"\n".join(source if pre is None else (s for s in source if pre in s))
         found, seen = [], set()
         for m in pat.finditer(joined):
@@ -1022,8 +1061,7 @@ def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show
                 continue
             if s not in seen:
                 seen.add(s)
-                text = s.decode("latin-1", "replace")
-                found.append(mask_secret(text) if name == "secret-ish" and not show_secrets else text)
+                found.append(s.decode("latin-1", "replace"))
             if len(found) >= 15:
                 break
         if found:
@@ -1033,7 +1071,7 @@ def surface_strings(data: bytes, r: TriageResult, min_len: int, top_n: int, show
     if not show_secrets:
         # A secret inside one of the longest strings would print in full there.
         secret_pattern = next(pat for pat, name, _ in INTERESTING_PATTERNS if name == "secret-ish")
-        sample_pool = [s for s in strings if not secret_pattern.search(s)]
+        sample_pool = [s for s in strings if not looks_secret_ish(s, secret_pattern)]
     samples = [s.decode("latin-1", "replace") for s in heapq.nlargest(top_n, sample_pool, key=len)]
     r.sample_strings = [(sample if show_secrets else redact(sample))[:160] for sample in samples]
 
@@ -1223,16 +1261,6 @@ def triage_file(path: str, r: TriageResult, args) -> None:
         surface_strings(data, r, args.min_len, args.strings, args.show_secrets)
 
     r.next_steps = [ROUTES.get(r.route_key, ROUTES["unknown"])]
-    if r.route_key == "macho-fat":
-        present = [a for a in r.format_details.get("slices", []) if " " not in a and not a.startswith("0x")]
-        if present:
-            r.next_steps[0] = ("Fat Mach-O — thin one slice first (`lipo -thin %s <file> -output out`), "
-                               "then references/ios.md" % present[0])
-        else:
-            r.next_steps[0] = ("Fat Mach-O — list the slices with `lipo -archs <file>`, thin one with "
-                               "`lipo -thin <arch> <file> -output out`, then references/ios.md")
-    for fp in r.fingerprints:
-        r.next_steps.append("%s: %s" % (fp["name"], fp["hint"]))
     if r.crypto:
         r.next_steps.append("Crypto constants found: jump to each address in Ghidra (or search memory for the "
                             "bytes) and follow xrefs to the routine that uses it")
@@ -1274,7 +1302,11 @@ def main(argv=None) -> int:
     if os.path.isdir(args.path):
         triage_directory(args.path, r, args.max_files)
     else:
-        triage_file(args.path, r, args)
+        try:
+            triage_file(args.path, r, args)
+        except OSError as error:   # locked by another process, or no read right
+            print("error: cannot read %s: %s" % (args.path, error.strerror or error), file=sys.stderr)
+            return 2
 
     if args.json:
         print(json.dumps(asdict(r), indent=2))

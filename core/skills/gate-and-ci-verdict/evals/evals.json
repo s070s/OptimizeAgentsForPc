@@ -19,7 +19,7 @@
    "name": "web-stale-ci-row",
    "project": "restoria",
    "prompt": "I just pushed to main. `gh run list --limit 1` shows a green ✓. Is CI green?",
-   "expected_output": "Not yet known: the newest row right after a push can be the previous commit's run; find the run(s) for the pushed SHA (head_sha filter, ci_watch.sh), wait to completion, judge by per-job conclusions, summary lines (# pass/# fail) and duration; report elapsed/expected time; never claim green without a run id for that SHA.",
+   "expected_output": "Not yet known: the newest row right after a push can be the previous commit's run; find the run(s) for the pushed SHA (head_sha filter, ci-check.mjs), wait to completion, judge by per-job conclusions, summary lines (# pass/# fail) and duration; report elapsed/expected time; never claim green without a run id for that SHA.",
    "assertions": [
     "Says the newest row may belong to the previous commit",
     "Filters runs by the pushed SHA",
