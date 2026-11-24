@@ -6,6 +6,8 @@
   "skills-dir": "$HOME/.agents/skills",
   "config-dir-home": "$HOME/.codex",
   "config-dir": "~/.codex",
+  "config-dir-env": "CODEX_HOME",
+  "config-dir-defaults": "~/.codex",
   "instruction-file": "AGENTS.md",
   "skill-invoke": "$",
   "rule-tests-background": "in one foreground call whose timeout covers it (no background mode here)",

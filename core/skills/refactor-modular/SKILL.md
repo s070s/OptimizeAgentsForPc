@@ -1,6 +1,6 @@
 ---
 name: refactor-modular
-description: "Refactor for DRY, single responsibility, reusable modules; behaviour kept."
+description: "Refactor, dedupe or split code: DRY, single responsibility, behaviour kept."
 ---
 
 # Refactor: DRY, single responsibility, modular
