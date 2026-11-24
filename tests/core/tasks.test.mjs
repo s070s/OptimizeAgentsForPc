@@ -1794,7 +1794,9 @@ test("check lists every unreadable task file; the other commands name them all; 
     assert.match(checked.out, /tasks\/Z-1\.json: /);
     assert.match(checked.out, /tasks\/Z-2\.json: /);
     assert.match(checked.out, /2 problem\(s\)/);
-    for (const args of [["next"], ["build"], ["set", "B-1", "doing"]]) {
+    const goodFile = projectFile(root, "tasks", "B-1.json");
+    const goodBefore = fs.readFileSync(goodFile, "utf8");
+    for (const args of [["next"], ["build"], ["set", "B-1", "doing"], ["set", "B-1", "blocked"], ["set", "B-1", "doing", "--force"]]) {
       const result = run(root, ...args, "--root", root);
       assert.equal(result.code, 1, args.join(" "));
       assert.match(result.out, /2 task file\(s\) cannot be read/);
@@ -1802,9 +1804,26 @@ test("check lists every unreadable task file; the other commands name them all; 
       assert.match(result.out, /tasks\/Z-2\.json/);
       assert.equal(result.out.includes(root), false, "no absolute path in the message");
     }
+    assert.equal(fs.readFileSync(goodFile, "utf8"), goodBefore, "a broken file stops set before it writes");
     const shown = run(root, "show", "--root", root, "B-1");
     assert.equal(shown.code, 0, shown.out);
     assert.match(shown.out, /^B-1 Good/);
+  });
+});
+
+test("refresh adds a missing parent object instead of crashing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "R-1", title: "One", objective: "One." }]);
+    const taskPath = projectFile(root, "tasks", "R-1.json");
+    const original = JSON.stringify(readJsonFile(taskPath));
+    const task = readJsonFile(taskPath);
+    delete task.validation;
+    writeJsonFile(taskPath, task);
+    const refreshed = run(root, "refresh", "--root", root);
+    assert.equal(refreshed.code, 0, refreshed.out);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    assert.equal(JSON.stringify(readJsonFile(taskPath)), original);
   });
 });
 

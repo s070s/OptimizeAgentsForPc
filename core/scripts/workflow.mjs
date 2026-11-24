@@ -110,7 +110,7 @@ const PROJECT_LIST_LABEL = 'project list';
 // The words of a file name: camelCase and every non-alphanumeric character split it ("TokenStore.cs" -> token, store, cs).
 function fileNameWords(filePath) {
   const baseName = filePath.slice(filePath.lastIndexOf('/') + 1);
-  return baseName.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return baseName.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 }
 // A path test by whole words, not substrings: "authors.md" and "tokenizer.js" are no auth and token files, while
 // "auth.js", "token-store.ts" and "security.md" are. A name that runs the word into another one ("tokenstore.ts") is missed.
@@ -120,10 +120,12 @@ function fileNameHasWord(wordList) {
 }
 const SECURITY_NAME_WORDS = [
   'guard', 'guards', 'permission', 'permissions', 'auth', 'authn', 'authz', 'oauth', 'oauth2', 'authentication', 'authorization',
+  'authorize', 'authorized', 'authorizer', 'authorizes', 'authenticate', 'authenticated', 'authenticator', 'authorizations',
+  'unauthorized', 'unauthenticated', 'jwt', 'csrf', 'xsrf',
   'secret', 'secrets', 'credential', 'credentials', 'token', 'tokens', 'password', 'passwords', 'crypto', 'cryptography', 'security',
 ];
 // deploy.sh, release.config.js: a file whose name starts with the word; notes and docs about a release are no release step.
-const DEPLOY_NAME_WORDS = new Set(['deploy', 'deploys', 'deployment', 'deployments', 'release', 'releases']);
+const DEPLOY_NAME_WORDS = new Set(['deploy', 'deploys', 'deployment', 'deployments', 'release', 'releases', 'deployer', 'releaser']);
 const DOCUMENT_EXTENSION = /\.(md|mdx|txt|rst)$/i;
 const deployScriptName = { test: (filePath) => DEPLOY_NAME_WORDS.has(fileNameWords(filePath)[0]) && !DOCUMENT_EXTENSION.test(filePath) };
 const RISKY_PATHS = [
@@ -148,7 +150,7 @@ const RISKY_PATHS = [
     // What an agent reads as its rules: a wrong sentence here reaches every session, whatever the diff size.
     label: 'agent instructions',
     patterns: [
-      /(^|\/)(CLAUDE|AGENTS|GEMINI)(\.local)?\.md$/i,
+      /(^|\/)(CLAUDE|AGENTS|GEMINI)(\.local)?\.md$/,
       /(^|\/)\.(claude|codex|copilot|opencode)\//i,
       /(^|\/)\.github\/(copilot-instructions\.md|instructions\/)/i,
       /(^|\/)skills\/[^/]+\/SKILL\.md$/i,
@@ -694,7 +696,7 @@ function commitsOfRange(top, range) {
   return output.split('\x01').filter(Boolean).map((chunk) => {
     const headerEnd = chunk.indexOf('\0');
     const [sha, ...parents] = chunk.slice(0, headerEnd).split(' ').filter(Boolean);
-    const changes = parents.length > 1 ? mergeChanges(top, sha, parents) : parseNumstat(chunk.slice(headerEnd + 1));
+    const changes = parents.length > 1 ? mergeChanges(top, sha, parents) : parseNumstat(chunk.slice(headerEnd + 1).replace(/^\n/, ''));
     return { sha, changes };
   });
 }

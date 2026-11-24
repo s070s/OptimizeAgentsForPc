@@ -645,6 +645,12 @@ const RISKY_CASES = [
   ['core/policy/rules.json', 'guard and hook code'],
   ['src/AuthService.cs', 'guard and hook code'],
   ['src/token-store.js', 'guard and hook code'],
+  ['src/JWTToken.cs', 'guard and hook code'],
+  ['src/CSRFToken.ts', 'guard and hook code'],
+  ['src/authorize.ts', 'guard and hook code'],
+  ['src/Authenticator.cs', 'guard and hook code'],
+  ['src/unauthorized.js', 'guard and hook code'],
+  ['scripts/deployer.rb', 'deploy and CI'],
   ['tools/Install-Things.ps1', 'installer'],
   ['bootstrap.sh', 'installer'],
   ['installer/files.txt', 'installer'],
@@ -906,6 +912,16 @@ test('review-kind: --json limit is null when review does not depend on size', wi
   const parsed = JSON.parse(kindText('--json'));
   assert.equal(parsed.kind, 'agent');
   assert.equal(parsed.limit, null);
+}));
+
+test('review-kind: --range counts a binary file as 0 lines, also when it is the first record of the commit', withRepo((context) => {
+  const { first } = { first: git(context.rootDir, 'rev-parse', 'HEAD').slice(0, 7) };
+  context.write('a.png', Buffer.from([0, 1, 2, 3, 0, 255]));
+  context.write('z.js', numberedLines(100));
+  const binary = context.commitAll('binary');
+  const parsed = JSON.parse(context.kindText('--range', `${first}..HEAD`, '--json'));
+  assert.deepEqual(parsed.commits.map((commit) => [commit.sha, commit.kind, commit.lines]), [[binary, 'agent', 100]]);
+  assert.match(context.kindText('--range', `${first}..HEAD`), /binary \(0 lines\): a\.png/);
 }));
 
 test('review-kind: --json for a range has commits and push_review', withRepo((context) => {

@@ -14,7 +14,7 @@
 //   node tasks.mjs drop <task_id> --reason text         status dropped: the task stays, covers nothing, blocks nothing
 //   node tasks.mjs split <task_id> <rows.json>          import subtasks just below the parent; the parent depends on all of them
 //   node tasks.mjs next                                 the resume task: id, title, objective, file
-//   node tasks.mjs show <task_id>                       title, objective, status, dependencies, files, criteria, commands
+//   node tasks.mjs show <task_id>                       title, status, dependencies, files, criteria, commands, stored notes and scope
 //   node tasks.mjs set <task_id> <status> [--commit sha] [--base sha] [--branch name]
 //                                         [--error text] [--note text] [--date YYYY-MM-DD]
 //                                         [--result AC-001=pass:evidence ...] [--force]
@@ -25,7 +25,7 @@
 //   node tasks.mjs requirements                         validate REQUIREMENTS.md itself (IDs, targets, guards, methods, sources)
 //   node tasks.mjs template                             write task-template.json from the commented template
 //   node tasks.mjs refresh                              rewrite the fixed texts of every task file from the template
-//  node tasks.mjs adopt <handoffs project folder> [--git mode] [--force]   copy a handoffs project in (source kept)
+//   node tasks.mjs adopt <handoffs project folder> [--git mode] [--force]   copy a handoffs project in (source kept)
 //
 // Every command takes --root <dir>; without it the project root is the git top-level of the current folder.
 // The task template is project/task-template.jsonc next to this script's scripts folder.
@@ -92,6 +92,8 @@ const USAGE =
   "usage: tasks.mjs init | git-mode | import | build | add | edit | drop | split | next | show | set | check | coverage | requirements | template | refresh | adopt (see the header of tasks.mjs)";
 // Commands that write under .agents/project/: they run one at a time per project (see withProjectLock).
 const LOCKED_COMMANDS = new Set(["init", "git-mode", "import", "build", "add", "edit", "drop", "split", "set", "refresh", "adopt"]);
+// Commands that write one task file and then rebuild the lists: a broken task file stops them before the write.
+const TASK_WRITING_COMMANDS = new Set(["add", "edit", "drop", "split", "set"]);
 const LOCK_WAIT_MS = Number(process.env.TASKS_LOCK_WAIT_MS) > 0 ? Number(process.env.TASKS_LOCK_WAIT_MS) : 10000;
 const LOCK_STALE_MS = 60000; // a lock held longer than this, or by a dead process, is taken over
 const LOCK_POLL_MS = 50;
@@ -1443,7 +1445,11 @@ function commandRefresh(paths) {
     const staleKeys = FIXED_TEXT_PATHS.filter((keys) => fixedTextDiffers(template, entry.data, keys));
     if (staleKeys.length === 0) continue;
     for (const keys of staleKeys) {
-      const parent = valueAt(entry.data, keys.slice(0, -1));
+      let parent = entry.data;
+      for (const key of keys.slice(0, -1)) {
+        if (!isPlainObject(parent[key])) parent[key] = {};
+        parent = parent[key];
+      }
       parent[keys.at(-1)] = clone(valueAt(template, keys));
     }
     writeText(path.join(paths.tasks, entry.file), toJsonText(entry.data));
@@ -1997,7 +2003,12 @@ function main() {
   if (!Object.hasOwn(commands, command ?? "")) fail(USAGE);
   commands[command]();
   const paths = projectPaths(resolveRoot(options));
-  if (LOCKED_COMMANDS.has(command)) return withProjectLock(paths.root, () => runCommand(command, paths, positional, options));
+  if (LOCKED_COMMANDS.has(command)) {
+    return withProjectLock(paths.root, () => {
+      if (TASK_WRITING_COMMANDS.has(command)) loadTaskEntries(paths.tasks);
+      return runCommand(command, paths, positional, options);
+    });
+  }
   return runCommand(command, paths, positional, options);
 }
 
