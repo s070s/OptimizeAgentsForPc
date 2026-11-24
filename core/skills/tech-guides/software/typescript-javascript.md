@@ -36,7 +36,7 @@ Applies to: Node 24, TypeScript 5.x to 7 (flag semantics from the tsconfig refer
 - Importing JSON in ESM needs `with { type: 'json' }`; without it the import fails. [Node ESM][node-esm]
 - CommonJS named exports seen from ESM are detected statically; names added to `module.exports` at runtime are not found, use the default import. [Node ESM][node-esm]
 - `require()` of an ES module works only if that module has no top-level `await`. [Node ESM][node-esm]
-- `verbatimModuleSyntax` (or at least `isolatedModules`; new project or owner request) applies when files are transpiled one at a time and flags type-only imports and constructs a single-file transpiler cannot handle are flagged. [TSConfig][tsconfig-strict]
+- `verbatimModuleSyntax` (or at least `isolatedModules`; new project or owner request) applies when files are transpiled one at a time: it flags type-only imports and constructs a single-file transpiler cannot handle. [TSConfig][tsconfig-strict]
 - `erasableSyntaxOnly` errors on TypeScript-only constructs with runtime behavior (enums, namespaces with code, parameter properties); enable it when the runtime strips types without compiling them. [TSConfig][tsconfig-strict]
 
 ## Performance

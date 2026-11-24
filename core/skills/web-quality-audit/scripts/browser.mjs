@@ -43,7 +43,7 @@ function npmCacheCopies(extraCacheRoots = []) {
 
 // Asked only when nothing else was found: `npm config get cache` costs a process start.
 function npmConfiguredCache() {
-  const result = spawnSync("npm", ["config", "get", "cache"], { encoding: "utf8", timeout: 15000, shell: process.platform === "win32" });
+  const result = spawnSync("npm config get cache", { encoding: "utf8", timeout: 15000, shell: process.platform === "win32" });
   return result.status === 0 ? result.stdout.trim() : "";
 }
 
@@ -150,7 +150,7 @@ async function sitemapLocPaths(source, depth = 0) {
   if (depth >= MAX_SITEMAP_INDEX_DEPTH) throw new Error(`sitemap ${source}: sitemap indexes nested more than ${MAX_SITEMAP_INDEX_DEPTH} deep`);
   const pages = [];
   for (const childPath of locs) {
-    const child = /^https?:/.test(source) ? new URL(childPath, source).href : join(dirname(source), childPath.split("/").pop());
+    const child = /^https?:/.test(source) ? new URL(childPath, source).href : join(dirname(source), ...childPath.split("/").filter(Boolean));
     pages.push(...await sitemapLocPaths(child, depth + 1));
   }
   return pages;

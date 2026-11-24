@@ -125,7 +125,7 @@ Applies to: OWASP Cheat Sheet Series (checked 2026-11), RFC 8725, MDN CORS guide
 - Architecture: legacy TLS clients go on an isolated endpoint without sensitive data, not on the main one. [OWASP Transport Layer Security][owasp-transport-layer-security]
 
 ## Verify
-- Dependencies: the project manager's audit (`npm audit`, `pnpm audit`, `yarn npm audit`), `trivy fs .`, `grype .`, OWASP Dependency-Check, or the project's Renovate/Dependabot alerts; fail CI on high severity.
+- Dependencies: the project manager's audit (`npm audit`, `pnpm audit`, `yarn audit` for Yarn 1, `yarn npm audit` for Yarn 2+), `trivy fs .`, `grype .`, OWASP Dependency-Check, or the project's Renovate/Dependabot alerts; fail CI on high severity.
 - Static analysis: Semgrep (SSRF, injection and crypto rules), CodeQL, language analyzers (Roslyn security analyzers, `bandit` for Python, `eslint-plugin-security`).
 - Secrets: a scanner such as gitleaks or trufflehog over the repository and history.
 - Headers and TLS: `curl -sI <url>` against the header list above; a TLS scanner for protocol versions.

@@ -153,6 +153,10 @@ describeEachClient(ALL_CLIENTS, target => {
       fs.writeFileSync(index, '<sitemapindex><sitemap><loc>https://live.example/sitemap-0.xml</loc></sitemap><sitemap><loc>https://live.example/sitemap-1.xml</loc></sitemap></sitemapindex>');
       assert.deepEqual(await sitemapPaths(index), ['/a', '/b', '/el/c']);
       assert.deepEqual(await sitemapPaths(index, '/el'), ['/el/c']);
+      fs.mkdirSync(path.join(folder, 'sitemap'));
+      fs.writeFileSync(path.join(folder, 'sitemap', '0.xml'), urlSet('/deep'));
+      fs.writeFileSync(path.join(folder, 'nested-index.xml'), '<sitemapindex><sitemap><loc>https://live.example/sitemap/0.xml</loc></sitemap></sitemapindex>');
+      assert.deepEqual(await sitemapPaths(path.join(folder, 'nested-index.xml')), ['/deep'], 'a child in a subfolder is read from there');
       fs.writeFileSync(path.join(folder, 'broken.xml'), '<sitemapindex><sitemap><loc>https://live.example/missing.xml</loc></sitemap></sitemapindex>');
       await assert.rejects(sitemapPaths(path.join(folder, 'broken.xml')), /file not found/);
       fs.writeFileSync(path.join(folder, 'plain.xml'), urlSet('/only'));
@@ -311,6 +315,8 @@ describeEachClient(ALL_CLIENTS, target => {
       '<div style="height:3000px"></div>',
       '<p id="reveal" style="opacity:0;color:#cccccc">Revealed on scroll</p>',
       '<p style="display:none">Hidden menu text</p>',
+      '<div style="opacity:0"><p style="color:#000">Inactive slide</p></div>',
+      '<p id="group" style="opacity:.5;background:#808080;color:#000;font-size:30px;margin:0">Faded group</p>',
       '<script>addEventListener("scroll", () => { document.getElementById("reveal").style.opacity = 1; });</script>',
     ].join('\n'));
     const server = await startServeStatic(root);
@@ -320,7 +326,9 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /#acacac on #ffffff/, 'the faded #595959 is measured as #acacac, not at full strength');
       assert.match(result.stdout, /#cccccc on #ffffff/, 'the text revealed by scrolling is measured');
-      assert.match(result.stdout, /hidden or zero-size text \(not judged\) 1;/);
+      assert.match(result.stdout, /hidden or zero-size text \(not judged\) 2;/, 'display:none text and text inside an opacity:0 ancestor');
+      assert.doesNotMatch(result.stdout, / 1:1 /, 'no invented 1:1 failure for the inactive slide');
+      assert.match(result.stdout, /2\.1[67]:1 < WCAG AA 3:1 \(large text\)/, 'a faded element with its own background fades as one group');
     } finally {
       server.stop();
     }

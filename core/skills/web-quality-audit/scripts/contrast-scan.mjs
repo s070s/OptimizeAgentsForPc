@@ -19,14 +19,15 @@ const paths = await pagePaths(options, base);
 const widths = String(options.widths ?? "390,1280").split(",").map(Number);
 const lightWeight = Number(options["light-weight"] ?? 0); // 0 = house rule off
 const lightTarget = Number(options["light-target"] ?? 7);
-const SCROLL_STEP = 400; // px per scroll step, as preview-css does: text that fades in when it comes into view
+const MIN_SCROLL_STEP = 400; // px; a step is one viewport less 100 px, so text that fades in when it comes into view is reached
 const SCROLL_WAIT_MS = 120;
 const MAX_SCROLL_STEPS = 100; // an endless feed must not keep the scan scrolling
 
 // Scrolls the whole page once (then back to the top) so reveal-on-scroll text is shown before it is measured.
 async function revealByScrolling(page) {
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
-  for (let step = 0, top = 0; top < height && step < MAX_SCROLL_STEPS; step++, top += SCROLL_STEP) {
+  const scrollStep = await page.evaluate((minimum) => Math.max(minimum, window.innerHeight - 100), MIN_SCROLL_STEP);
+  for (let step = 0, top = 0; top < height && step < MAX_SCROLL_STEPS; step++, top += scrollStep) {
     await page.evaluate((y) => window.scrollTo(0, y), top);
     await page.waitForTimeout(SCROLL_WAIT_MS);
   }
@@ -34,19 +35,19 @@ async function revealByScrolling(page) {
 }
 
 function scanPage({ lightWeight, lightTarget }) {
-  const { blend, ratio: contrast, hex, backgroundOf, textColourOf } = window.__colour;
+  const { ratio: contrast, hex, paintOf, opacityOf } = window.__colour;
   const problems = []; let checked = 0; let notJudged = 0; let hidden = 0;
   for (const element of document.querySelectorAll("body *")) {
     if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(element.tagName)) continue; // code, never painted text
-    const hasOwnText =[...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim());
+    const hasOwnText = [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim());
     if (!hasOwnText) continue;
     const rect = element.getBoundingClientRect(); const style = getComputedStyle(element);
     if (element.closest("[aria-hidden='true'], .sr-only, [hidden], iframe")) continue;
     if (!rect.width || !rect.height || style.visibility === "hidden" || Number(style.opacity) === 0) { hidden++; continue; }
-    const bg = backgroundOf(element);
-    const foreground = textColourOf(element); // colour alpha and the element's and ancestors' opacity
-    if (!bg || !foreground) { notJudged++; continue; }
-    const fg = blend(foreground, bg);
+    if (opacityOf(element) < 0.01) { hidden++; continue; } // inside a faded-out ancestor (inactive slide, closed menu)
+    const paint = paintOf(element); // text and background as painted: opacity of the element and its ancestors folded in
+    if (!paint || !paint.background) { notJudged++; continue; }
+    const { text: fg, background: bg } = paint;
     const ratio = contrast(fg, bg);
     const size = parseFloat(style.fontSize); const weight = Number(style.fontWeight);
     const large = size >= 24 || (size >= 18.66 && weight >= 700);
