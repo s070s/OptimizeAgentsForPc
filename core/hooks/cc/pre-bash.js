@@ -104,6 +104,19 @@ const SHELL_PROGRAMS = new Set(['cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh'
 const POSIX_SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 // bash -lc, sh -ec: a single-dash flag group holding c runs the next word as a command.
 const GROUPED_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/;
+// bash -s, sh -xs: a single-dash flag group holding s reads the script from standard input.
+const GROUPED_STDIN_FLAG = /^-[A-Za-z]*s[A-Za-z]*$/;
+// bash -o pipefail, -euo pipefail, +O extglob, --rcfile f: a POSIX shell option that takes the next word as its value
+const POSIX_SHELL_VALUE_OPTION = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
+// cmd /c, /k, /cTEXT and the Git Bash spellings //c, //k: cmd runs that text instead of reading standard input
+const CMD_TEXT_FLAG = /^\/\/?[ck]/i;
+// -EncodedCommand's value: base64 text, whole groups of four characters
+const BASE64_TEXT = /^[A-Za-z0-9+/]+={0,2}$/;
+const BASE64_GROUP_LENGTH = 4;
+// The operators that open and close a ( ), $( ) or { } group in splitCommands' operator lists, and the pipes.
+const GROUP_OPEN_OPERATORS = new Set(['(', '$(', '{']);
+const GROUP_CLOSE_OPERATORS = new Set([')', '}']);
+const PIPE_OPERATORS = new Set(['|', '|&']);
 // cmd /cTEXT, //cTEXT (Git Bash) and /kTEXT: the command text glued to the flag (group 1)
 const CMD_GLUED_COMMAND_FLAG = /^\/\/?[ck](.+)$/i;
 // Words that may come before the command name of a statement: { cd, if cd, ! find, builtin cd, ...
@@ -120,6 +133,10 @@ const SCRIPT_RUNNERS = new Set(['eval', 'source', '.']);
 const INVOKE_EXPRESSION_COMMANDS = new Set(['invoke-expression', 'iex']);
 // Producers whose literal output we can read when it is piped into a shell: echo 'git stash' | bash.
 const SHELL_TEXT_PRODUCERS = new Set(['echo', 'printf', 'write-output', 'write-host']);
+// A printf directive: %%, or % with any flags, width or precision and its conversion letter (%s, %-10s, %d).
+const PRINTF_DIRECTIVE = /%(?:%|[^%a-zA-Z]*[a-zA-Z])/g;
+// The directives whose printed text the hook reads: the argument as it is (%s), with escapes read (%b), shell-quoted (%q).
+const PRINTF_TEXT_DIRECTIVES = new Set(['%s', '%b', '%q']);
 // Shell syntax of the text being read: bash and friends, PowerShell, or cmd.
 const ESCAPE_CHARS = { posix: '\\', powershell: '`', cmd: '^' };
 // The characters a backslash escapes inside bash "..." (before any other it stays a backslash)
@@ -137,6 +154,8 @@ const POWERSHELL_DASH = /[\u2013\u2014\u2015]/g;
 const WINDOWS_POWERSHELL_VALUE_PARAMS = ['-psconsolefile', '-version', '-inputformat', '-outputformat', '-windowstyle',
   '-executionpolicy', '-ep', '-configurationname'];
 const WINDOWS_POWERSHELL_FILE_PARAM = '-file';
+// pwsh 7's parameters that take a value, beyond those of powershell.exe
+const PWSH_VALUE_PARAMS = [...WINDOWS_POWERSHELL_VALUE_PARAMS, '-workingdirectory', '-wd', '-settingsfile', '-custompipename'];
 const POWERSHELL_QUOTE_CHARS = POWERSHELL_SINGLE_QUOTES + POWERSHELL_DOUBLE_QUOTES;
 // A PowerShell word an @' or @" here-string may be glued to: one ending in an operator ($s=@', 'x',@', (@', 'a'+@')
 const HERE_STRING_AFTER_WORD = /[=,(+]$/;
@@ -252,6 +271,22 @@ const COMMAND_VALUE_FLAGS = new Map([
   ['gh', ['-R', '-X', '-H', '-f', '-F']],
   ['mise', ['-C', '-E', '-j']],
   ['uv', ['-p']],
+]);
+// git show $x, git log $x (git-output: --output writes a file) give no computed-option ask: a commit or range in a
+// variable is the usual use, kept without an ask on purpose (tests/core/pre-bash.cases.json).
+const COMPUTED_OPTION_EXEMPT_ENTRIES = new Set(['git-output']);
+// An argPattern that names one file, (^|[\\/])land\.mjs$, as its source; group 1: the name with its dots escaped.
+const FILE_NAME_PATTERN = /^\(\^\|\[\\\\\/\]\)((?:[\w-]|\\\.)+)\$$/;
+// Flags of commands with an option ask entry (rg --pre, fd --exec, git rm -f) whose next word is their value, never
+// an option: rg -e "$pattern" asks nothing (computedOptionReason)
+const OPTION_VALUE_FLAGS = new Map([
+  ['rg', ['-e', '--regexp', '-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not', '-f', '--file', '-r', '--replace',
+    '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '-E', '--encoding', '-j',
+    '--threads', '-M', '--max-columns', '--max-depth', '-d']],
+  ['fd', ['-e', '--extension', '-t', '--type', '-E', '--exclude', '-d', '--max-depth', '--min-depth', '--exact-depth', '-j',
+    '--threads', '-S', '--size', '-c', '--color', '--changed-within', '--changed-before', '--base-directory',
+    '--search-path', '-o', '--owner']],
+  ['git', ['-n', '--max-count', '--skip', '--author', '--committer', '--grep', '-S', '-G', '-L', '-u']],
 ]);
 // git takes any unambiguous start of a long flag (--del for --delete); --x is the shortest one checked
 const MIN_LONG_FLAG_PREFIX = 3;
@@ -453,9 +488,13 @@ const POWERSHELL_VARIABLE_WRITE = /variable:|\[ref\]|psvariable|\.value\s*=(?!=)
 const POWERSHELL_HOME_VARIABLE = /^\$(?:home|env:userprofile|env:home)$/i;
 // a $( ) whose only command prints shell set-up (eval "$(ssh-agent -s)", eval $(opam env)): eval runs that set-up
 // (one line: a line break would start another command)
-const ENV_SETUP_BODY = /^(?:ssh-agent(?:\.exe)?[ \t]+-[sc]|(?:mise[ \t]+(?:activate|env)|direnv[ \t]+(?:hook|export)|fnm[ \t]+env|opam[ \t]+env|brew[ \t]+shellenv)(?:[ \t]+[\w.=-]+)*)$/;
-// a line that defines a function or alias named like one of those tools runs its own text instead
-const ENV_SETUP_TOOL_DEFINITION = /(?:^|[^\w.-])(?:ssh-agent|mise|direnv|fnm|opam|brew)(?:\.exe)?\s*\(\s*\)|\b(?:function|alias)\s+(?:ssh-agent|mise|direnv|fnm|opam|brew)(?![\w.-])/;
+// (a bare ssh-agent prints the set-up for the shell it runs in)
+const ENV_SETUP_BODY = /^(?:ssh-agent(?:\.exe)?(?:[ \t]+-[sc])?|(?:mise[ \t]+(?:activate|env)|direnv[ \t]+(?:hook|export)|fnm[ \t]+env|opam[ \t]+env|brew[ \t]+shellenv)(?:[ \t]+[\w.=-]+)*)$/;
+// a line that defines a function or alias named like one of those tools runs its own text instead (PowerShell too:
+// function Mise { }, Set-Alias mise x, ${function:mise} = { })
+const ENV_SETUP_TOOL_DEFINITION = /(?:^|[^\w.-])(?:ssh-agent|mise|direnv|fnm|opam|brew)(?:\.exe)?\s*\(\s*\)|\b(?:function|alias|set-alias|new-alias|sal|nal)\s+(?:-name\s+)?['"]?(?:ssh-agent|mise|direnv|fnm|opam|brew)(?![\w.-])|function:(?:ssh-agent|mise|direnv|fnm|opam|brew)(?![\w.-])/i;
+// mise activate pwsh, fnm env --shell powershell: the word that makes a set-up tool print PowerShell
+const POWERSHELL_SHELL_WORDS = new Set(['pwsh', 'powershell']);
 // The most values of for-loop variables one word or command text is checked with, one by one.
 const MAX_LOOP_VALUES = 16;
 // bash commands that set variables from NAME=value arguments, and those that set them from input or a list
@@ -1406,7 +1445,8 @@ function lex(text, dialect) {
       openGroup('group');
       masked += next;
       index++;
-      pushOp('$(');
+      // process: bash <(curl ...) runs the group's output as its script (processSubstitutionScript)
+      pushOp('$(', { process: char });
     } else if (opensInputRedirect(text, index, dialect) && !inExpansion()) {
       // <file and 0<file feed the file to the command's input; <&3 duplicates a descriptor
       const fdPrefix = inWord && !wordQuoted && /^\d$/.test(word);
@@ -1613,6 +1653,8 @@ function splitCommands(tokens, dialect = 'posix') {
       const namesCommand = substitution && !token.glued
         && current.words.length === commandStart(current.words.map(word => word.value));
       const outer = current;
+      // bash <(...): the command reads a file a <( ) group's output fills
+      if (token.process === '<') current.afterInputProcess = true;
       tracker.finish(current);
       tracker.operator(token.value, previousOp);
       all.push(current, token.value);
@@ -3062,10 +3104,11 @@ function codeStringsOf(name, argTokens) {
   if (name === 'node') first = nodeCodeIndex(args);
   else if (PYTHON_COMMANDS.has(name)) first = pythonCodeIndex(args);
   else if (name === 'pwsh' || name === 'powershell') {
-    const flagIndex = args.findIndex(arg => powershellCommandFlag(arg) === 'command');
+    const flagIndex = args.findIndex(isPowershellTextFlag);
     first = flagIndex < 0 ? -1 : flagIndex + 1;
     if (name === 'powershell' && flagIndex < 0) first = windowsPowershellCommandIndex(args);
-    end = args.length;
+    // -CommandWithArgs takes one word of text: the words after it are its $args
+    end = flagIndex >= 0 && powershellCommandFlag(args[flagIndex]) === 'commandWithArgs' ? first + 1 : args.length;
   }
   if (first < 0 || first >= args.length) return [];
   if (end < 0) end = first + 1;
@@ -3158,15 +3201,20 @@ function runsInputAsScript(command, dialect) {
   return (name === 'source' || name === '.') && STDIN_SCRIPT_PATHS.has(words[start + 1]);
 }
 
-// For each command, whether it (or a later command of its pipeline) is a shell that executes what feeds it.
+// For each command, whether it (or a later command of its pipeline) is a shell that executes what feeds it; a ( ) or
+// { } group before a | feeds it as a whole ((cat <<EOF ...) | bash). `producers` from pipeProducers.
 // Computed in one backward pass so the whole analysis stays linear in the command length.
-function computeFeedsShell(commands, dialect) {
+function computeFeedsShell(commands, dialect, producers) {
   const feeds = new Array(commands.length).fill(false);
+  // the members of one fed group share their left side: it is marked once
+  const marked = new Set();
   for (let index = commands.length - 1; index >= 0; index--) {
     const command = commands[index];
-    const piped = command.after === '|' || command.after === '|&';
-    feeds[index] = hasShellWord(command) || runsInputAsScript(command, dialect)
-      || (piped && index + 1 < commands.length && feeds[index + 1]);
+    feeds[index] = feeds[index] || hasShellWord(command) || runsInputAsScript(command, dialect);
+    const producer = producers[index];
+    if (!feeds[index] || !producer || marked.has(producer)) continue;
+    marked.add(producer);
+    for (let at = producer.start; at <= producer.end; at++) feeds[at] = true;
   }
   return feeds;
 }
@@ -3181,13 +3229,22 @@ function isNestedCommandFlag(shell, word) {
   return NESTED_COMMAND_FLAGS.has(word.toLowerCase()) || (POSIX_SHELLS.has(shell) && GROUPED_COMMAND_FLAG.test(word));
 }
 
-// pwsh/powershell take any unambiguous prefix of -Command (-c, -com, ...) and of -EncodedCommand (-e, -ec, -enc, ...).
-// -Command is followed by the command text; -EncodedCommand by base64 (UTF-16LE) that decodes to it.
+// pwsh/powershell take any unambiguous prefix of -Command (-c, -com, ...) and of -EncodedCommand (-e, -enc, ...), and
+// its alias -ec; pwsh 7.4 and later also -CommandWithArgs (-cwa, or a prefix from -commandw on).
+// -Command is followed by the command text; -EncodedCommand by base64 (UTF-16LE) that decodes to it;
+// -CommandWithArgs by the command text, the words after it being its $args.
 function powershellCommandFlag(word) {
   const flag = powershellSwitch(word).toLowerCase();
   if (flag.length >= 2 && '-command'.startsWith(flag)) return 'command';
-  if (flag.length >= 2 && '-encodedcommand'.startsWith(flag)) return 'encoded';
+  if (flag === '-ec' || (flag.length >= 2 && '-encodedcommand'.startsWith(flag))) return 'encoded';
+  if (flag === '-cwa' || (flag.length >= '-commandw'.length && '-commandwithargs'.startsWith(flag))) return 'commandWithArgs';
   return null;
+}
+
+// True for a flag that is followed by PowerShell command text: -Command or -CommandWithArgs.
+function isPowershellTextFlag(word) {
+  const flag = powershellCommandFlag(word);
+  return flag === 'command' || flag === 'commandWithArgs';
 }
 
 // powershell /c, pwsh /Command and powershell <en dash>c: powershell.exe and pwsh read a leading / or Unicode dash
@@ -3204,6 +3261,19 @@ function analyzeEncodedCommand(word, context, depth) {
   if (decoded) analyzeText(decoded, context, depth + 1, 'powershell');
 }
 
+// pwsh -EncodedCommand <word>: literal base64 is decoded and checked; a value the hook cannot read (a variable,
+// "$(cat f)", a ( ) or $( ) right after the flag, text that is no base64) is refused.
+function analyzeEncodedWord(command, words, wordIndex, form, context, depth) {
+  const token = command.words[wordIndex];
+  if (!token) {
+    if (GROUP_OPENERS.has(command.after) && !command.afterResolved) stopComputedText(form);
+    return;
+  }
+  const isBase64 = BASE64_TEXT.test(token.value) && token.value.length % BASE64_GROUP_LENGTH === 0;
+  if (token.unresolved || !isBase64) stopComputedText(form);
+  analyzeEncodedCommand(words[wordIndex], context, depth);
+}
+
 function shellDialect(shell) {
   if (shell === 'cmd') return 'cmd';
   if (shell === 'pwsh' || shell === 'powershell') return 'powershell';
@@ -3215,23 +3285,27 @@ function shellDialect(shell) {
 function analyzeNestedShell(command, words, context, depth) {
   const nested = nestedShellCommand(words, context.dialect);
   if (!nested) return;
+  const form = nested.bare ? nested.shell : `${nested.shell} ${words[nested.flagIndex]}`;
   if (nested.encoded) {
-    if (nested.commandIndex < words.length) analyzeEncodedCommand(words[nested.commandIndex], context, depth);
+    analyzeEncodedWord(command, words, nested.commandIndex, form, context, depth);
     return;
   }
   // bash -c "$x" and pwsh -Command $x run text from a variable or a command: the command text word for a POSIX shell
-  // (the words after it are its $0, $1, ...), every word after the flag for PowerShell
-  const textTokens = POSIX_SHELLS.has(nested.shell) ? command.words.slice(nested.commandIndex, nested.commandIndex + 1)
+  // (the words after it are its $0, $1, ...) and for pwsh -CommandWithArgs, every word after the flag for PowerShell
+  const singleWord = POSIX_SHELLS.has(nested.shell) || nested.withArgs;
+  const textTokens = singleWord ? command.words.slice(nested.commandIndex, nested.commandIndex + 1)
     : command.words.slice(nested.commandIndex);
   const afterFlag = nested.commandIndex >= words.length && command.after === '$(' && !command.afterResolved;
-  const form = nested.bare ? nested.shell : `${nested.shell} ${words[nested.flagIndex]}`;
-  if (textTokens.some(token => token.unresolved) || afterFlag) stopComputedText(form);
+  // cat x | xargs sh -c, xargs pwsh -c echo: xargs adds the words it reads, which become the text (or join it)
+  const inputIsText = command.xargsInputUnknown && (!singleWord || nested.commandIndex >= words.length);
+  if (textTokens.some(token => token.tooManyLoopValues)) stopTooManyLoopValues(form);
+  if (textTokens.some(token => token.unresolved) || afterFlag || inputIsText) stopComputedText(form);
   if (nested.commandIndex < words.length) {
     const tokens = command.words.slice(nested.commandIndex);
     // cmd /cgit push: the text glued to /c starts the command
     if (nested.glued !== undefined) tokens[0] = { value: nested.glued };
     const texts = wordTextVariants(tokens);
-    if (texts === null) stopComputedText(form);
+    if (texts === null) stopTooManyLoopValues(form);
     // the nested shell is a process of its own: what its text sets ends with it
     texts.forEach(text => withOwnKnownValues(context, () => analyzeText(text, context, depth + 1, shellDialect(nested.shell))));
     analyzeWrittenNestedShell(command, texts[0], context, depth);
@@ -3282,9 +3356,14 @@ function nestedShellCommand(words, dialect) {
       }
       const powershellFlag = isPowershell ? powershellCommandFlag(words[index]) : null;
       if (powershellFlag === 'encoded') return { shell, commandIndex: index + 1, flagIndex: index, encoded: true };
+      if (powershellFlag === 'commandWithArgs') {
+        return { shell, commandIndex: index + 1, flagIndex: index, encoded: false, withArgs: true };
+      }
       if (powershellFlag === 'command' || isNestedCommandFlag(shell, words[index])) {
         // bash -c -- 'git stash': a -- ends the options, so the command is the word after it, not the -- itself.
-        const commandIndex = words[index + 1] === '--' ? index + 2 : index + 1;
+        // bash -c -x 'git stash': a POSIX shell reads options after -c too, up to the first word that is none.
+        const commandIndex = POSIX_SHELLS.has(shell) ? posixCommandTextIndex(words, index + 1)
+          : words[index + 1] === '--' ? index + 2 : index + 1;
         return { shell, commandIndex, flagIndex: index, encoded: false };
       }
       // cmd /cgit push and cmd /c"git push": cmd reads the text glued to /c (or /k) as the start of the command
@@ -3293,6 +3372,35 @@ function nestedShellCommand(words, dialect) {
     }
   }
   return null;
+}
+
+// The index of a POSIX shell's command text from `index` (the word after its -c): past the options bash still reads
+// there (-x, +e, -o pipefail), up to the first word that is none; a - or -- ends them.
+function posixCommandTextIndex(words, index) {
+  let cursor = index;
+  while (cursor < words.length && /^[-+]/.test(words[cursor])) {
+    const option = words[cursor];
+    cursor++;
+    if (option === '-' || option === '--') break;
+    if (POSIX_SHELL_VALUE_OPTION.test(option)) cursor++;
+  }
+  return cursor;
+}
+
+// How a POSIX shell's arguments (after its name) give it a script: { commandFlag: a -c flag runs a text,
+// readsStdin: -s reads standard input, operand: the index of the script file word, -1 for none }.
+// bash -o pipefail x.sh: the value of -o, -O, --rcfile and --init-file is no script; a - or -- ends the options.
+function posixShellScript(shell, args) {
+  let readsStdin = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '-' || arg === '--') return { commandFlag: false, readsStdin, operand: index + 1 < args.length ? index + 1 : -1 };
+    if (!/^[-+]/.test(arg)) return { commandFlag: false, readsStdin, operand: index };
+    if (isNestedCommandFlag(shell, arg)) return { commandFlag: true, readsStdin, operand: -1 };
+    if (GROUPED_STDIN_FLAG.test(arg)) readsStdin = true;
+    if (POSIX_SHELL_VALUE_OPTION.test(arg)) index++;
+  }
+  return { commandFlag: false, readsStdin, operand: -1 };
 }
 
 // powershell -NoProfile git push: the index of the first bare word of powershell.exe's arguments, which 5.1 runs as
@@ -4175,7 +4283,8 @@ function variableAt(value, offset, dialect, quoted) {
 
 // What a variable of the command line stands for: { value } for one set to literal text earlier in the line (and
 // bash's default IFS), { readable: true } for a variable of the system the hook leaves as written ($HOME, $env:TEMP),
-// else {} (computed: set from a command, or not set in this line at all).
+// else {} (computed: set from a command, or not set in this line at all). A for-loop variable gives { values } for a
+// list of literal words, { globs } for a list with glob words (its value is unknown, but matches one of them).
 function variableValue(name, context, dialect) {
   const key = dialect === 'powershell' ? `ps:${name.toLowerCase()}` : name;
   const followed = !context.unknownValues.has(dialect) && !context.ambiguousVariables.has(key);
@@ -4183,6 +4292,7 @@ function variableValue(name, context, dialect) {
   if (context.knownValues.has(key)) {
     const value = context.knownValues.get(key);
     if (Array.isArray(value)) return { values: value };
+    if (value !== null && typeof value === 'object') return { globs: value.globs };
     return value === null ? {} : { value };
   }
   if (dialect === 'posix' && name === 'IFS') return { value: DEFAULT_IFS };
@@ -4200,7 +4310,9 @@ function literalOutput(body, dialect) {
   if (words.length === 0 || words.some(token => token.refs.length > 0 || token.braces)) return null;
   const name = commandName(words[0].value);
   const args = words.slice(1).map(token => token.value);
-  if (name === 'printf' && (args.length !== 1 || args[0].includes('%'))) return null;
+  // printf -- -D prints -D
+  const printfOperands = name === 'printf' && args[0] === '--' ? args.slice(1) : args;
+  if (name === 'printf' && (printfOperands.length !== 1 || printfOperands[0].includes('%'))) return null;
   const text = producerText(name, args);
   return text === null ? null : text.replace(/\n+$/, '');
 }
@@ -4209,6 +4321,7 @@ function literalOutput(body, dialect) {
 // escape the hook does not read (\x70, \165, \c) may change it: echo -e and printf turn them into other characters.
 function producerText(name, args) {
   if (!SHELL_TEXT_PRODUCERS.has(name)) return null;
+  if (name === 'printf') return printfText(args);
   // echo takes only leading -n, -e and -E groups as flags and prints any other word (echo --hard); Write-Output and
   // Write-Host take -Parameters
   let flagCount = 0;
@@ -4217,9 +4330,54 @@ function producerText(name, args) {
   const printed = name === 'echo' ? args.slice(flagCount)
     : args.filter(arg => !(arg.startsWith('-') && arg.length > 1));
   const text = printed.join(' ');
-  const interpretsEscapes = name === 'printf' || (name === 'echo' && flags.some(flag => flag.includes('e')));
+  const interpretsEscapes = name === 'echo' && flags.some(flag => flag.includes('e'));
   if (interpretsEscapes && UNREAD_ESCAPE.test(text)) return null;
   return applyTextEscapes(text);
+}
+
+// The text printf prints. A format with %s, %b or %q is filled with the arguments, once per group of arguments it
+// takes, as printf repeats it; any other directive (%d, %5s, %c) gives null. A format with none is read with its
+// arguments joined, as before. printf -v NAME sets a variable and prints nothing; after -- no word is an option.
+function printfText(args) {
+  if (args[0] === '-v') return '';
+  const operands = args[0] === '--' ? args.slice(1) : args;
+  if (operands.length === 0) return '';
+  const [format, ...values] = operands;
+  const directives = [...format.matchAll(PRINTF_DIRECTIVE)];
+  const valueDirectives = directives.filter(match => match[0] !== '%%');
+  if (valueDirectives.length === 0) {
+    const printed = args[0] === '--' ? operands : operands.filter(arg => !(arg.startsWith('-') && arg.length > 1));
+    const text = printed.join(' ').replace(/%%/g, '%');
+    return UNREAD_ESCAPE.test(text) ? null : applyTextEscapes(text);
+  }
+  if (valueDirectives.some(match => !PRINTF_TEXT_DIRECTIVES.has(match[0]))) return null;
+  if (UNREAD_ESCAPE.test(format.replace(PRINTF_DIRECTIVE, ''))) return null;
+  const passes = Math.max(1, Math.ceil(values.length / valueDirectives.length));
+  let output = '';
+  let next = 0;
+  for (let pass = 0; pass < passes; pass++) {
+    let cursor = 0;
+    for (const match of directives) {
+      output += applyTextEscapes(format.slice(cursor, match.index));
+      cursor = match.index + match[0].length;
+      // a missing argument prints as empty text
+      const value = match[0] === '%%' ? '%' : printfValue(match[0], next < values.length ? values[next] : '');
+      if (match[0] !== '%%') next++;
+      if (value === null) return null;
+      output += value;
+    }
+    output += applyTextEscapes(format.slice(cursor));
+    // a long format repeated for many arguments: more text than a command may hold is not read
+    if (output.length > MAX_COMMAND_BYTES) return null;
+  }
+  return output;
+}
+
+// The text one printf directive prints for its argument; null for a %b escape the hook does not read.
+function printfValue(directive, value) {
+  if (directive === '%q') return shellQuoted(value);
+  if (directive === '%b') return UNREAD_ESCAPE.test(value) ? null : applyTextEscapes(value);
+  return value;
 }
 
 // One word with each expansion the hook can read put in: a variable set to literal text earlier in the line, a
@@ -4268,7 +4426,10 @@ function resolveWord(token, context, dialect) {
   if (loopNames.length === 0) return { value, fields, splitUnknown: splitter === null, changed, unresolved, variants: null };
   // count the combinations before making them: one per pass of every loop variable
   const combinations = loopNames.reduce((count, name) => count * pieces.find(piece => piece.loop === name).values.length, 1);
-  if (combinations > MAX_LOOP_VALUES || splitter === null) return { value, fields, splitUnknown: splitter === null, changed, unresolved: true, variants: null };
+  if (combinations > MAX_LOOP_VALUES || splitter === null) {
+    return { value, fields, splitUnknown: splitter === null, changed, unresolved: true, variants: null,
+      tooManyLoopValues: combinations > MAX_LOOP_VALUES && !unresolved };
+  }
   let passes = [{}];
   loopNames.forEach(name => {
     const values = pieces.find(piece => piece.loop === name).values;
@@ -4368,15 +4529,17 @@ function expandCommandWords(command, context, dialect) {
     const unresolved = resolved.unresolved || sampled || (resolved.variants !== null && values.length > 1);
     // IFS set to computed text: bash may split the word anywhere
     const splitUnknown = Boolean(resolved.splitUnknown);
+    // the loop values make more combinations than are checked: the word is literal text, just too many texts
+    const tooManyLoopValues = Boolean(resolved.tooManyLoopValues);
     if (!resolved.changed && values.length === 1 && values[0] === token.value) {
       const marked = unresolved || variants;
-      words.push(marked ? { ...token, unresolved, variants, splitUnknown } : token);
+      words.push(marked ? { ...token, unresolved, variants, splitUnknown, tooManyLoopValues } : token);
       if (marked) changed = true;
       return;
     }
     changed = true;
     values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants, splitUnknown,
-      sampled }));
+      sampled, tooManyLoopValues }));
   });
   // the words as written keep the asks a computed word gets (analyzeCommand): a value the hook reads only adds checks
   return changed ? { ...command, words, writtenWords: command.writtenWords || command.words } : command;
@@ -4432,7 +4595,9 @@ function recordKnownValues(command, context, dialect) {
   if (statementValues.every(value => ASSIGNMENT.test(value) || /^[A-Za-z_]\w*\+=/.test(value))) assignments = statement;
   else if (DECLARE_COMMANDS.has(first)) assignments = statement.slice(1).filter(token => /^[A-Za-z_]\w*\+?=/.test(token.value));
   else if (VARIABLE_READ_COMMANDS.has(first)) statementValues.slice(1).filter(word => /^[A-Za-z_]\w*$/.test(word)).forEach(word => context.knownValues.set(word, null));
-  else if (first === 'for' && /^[A-Za-z_]\w*$/.test(statementValues[1] || '')) context.knownValues.set(statementValues[1], uncertain ? null : forLoopValues(statement));
+  else if (first === 'for' && /^[A-Za-z_]\w*$/.test(statementValues[1] || '')) {
+    context.knownValues.set(statementValues[1], uncertain ? null : forLoopValues(statement) || forLoopGlobs(statement));
+  }
   else if (first === 'unset') statementValues.slice(1).forEach(word => context.knownValues.delete(word));
   assignments.forEach(token => {
     const [, variable, append, value] = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(token.value);
@@ -4564,6 +4729,16 @@ function forLoopValues(words) {
   return list.map(token => token.value);
 }
 
+// for f in tests/*.test.mjs: { globs }, the words of a loop list of plain unquoted words with at least one glob, whose
+// matches the loop variable takes; null for any other list.
+function forLoopGlobs(words) {
+  if ((words[2] || {}).value !== 'in') return null;
+  const list = words.slice(3);
+  const isPlain = token => !token.unresolved && !token.variants && !token.quoted;
+  if (list.length === 0 || list.length > MAX_LOOP_VALUES || !list.every(isPlain)) return null;
+  return list.some(token => /[*?[]/.test(token.value)) ? { globs: list.map(token => token.value) } : null;
+}
+
 // A PowerShell assignment in any spacing ($x = 'v', $x='v', $x= 'v', $x ='v'): { target, operator, valueTokens } with
 // the value's tokens (a glued value as a token of its own), or null.
 function powershellAssignment(words) {
@@ -4594,13 +4769,13 @@ function writtenWordsReason(command, callsName, context) {
   }
   const name = commandName(written[start]);
   return computedPolicyWordReason(name, args, command.after, context.dialect)
-    || computedArgReason(name, args, command.after, context.dialect);
+    || computedArgReason(name, args, command.after, context.dialect, context);
 }
 
 // node $s, robocopy a b $m, gh api $u: an ask entry that matches by an argument pattern (argPattern) may match the
 // computed argument, so the command asks when every other condition of the entry holds. A $( ) or ( ) right after the
 // command (`after`) is a computed argument too.
-function computedArgReason(name, args, after, dialect = 'posix') {
+function computedArgReason(name, args, after, dialect = 'posix', context = null) {
   const askEntries = askEntriesByCommand();
   // cp $x y (argNotLast) overwrites y with whatever $x is, /dev/null or not: an unknown source adds nothing to ask
   const entries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.argRegExp && !entry.argNotLast);
@@ -4609,7 +4784,7 @@ function computedArgReason(name, args, after, dialect = 'posix') {
   // node runs its script word: the words after it are the script's own (node x.mjs $y runs x.mjs)
   const candidates = name === 'node' ? [nodeScriptWord(allArgs)].filter(Boolean) : allArgs;
   const parsed = policyWords(name, allArgs);
-  const mayMatch = (word, pattern) => computedWordMayMatch(word, pattern, dialect);
+  const mayMatch = (word, pattern) => computedWordMayMatch(word, pattern, dialect, context);
   const entry = entries.find(candidate => candidates.some(word => mayMatch(word, candidate.argRegExp))
     && matchesPolicyEntry({ ...candidate, argRegExp: null }, allArgs, parsed));
   if (!entry) return null;
@@ -4618,11 +4793,41 @@ function computedArgReason(name, args, after, dialect = 'posix') {
   return `${name} ${shown.join(' ')} (a computed word; the command may need confirmation)`;
 }
 
+// git branch "$flag" foo, git rm $opt f, rg $opt cat pat: an ask entry that matches by an option (git branch -D,
+// rg --pre) may match a computed argument the shell turns into that option, so the command asks when every other
+// condition of the entry holds. A word that starts with literal text, comes after --, or is the value of a flag
+// (rg -e "$pattern"), or a for-loop variable over globs that start with literal text (for f in src/*.js), is no
+// option. A $( ) or ( ) right after the command (`after`) is a computed argument too.
+function computedOptionReason(name, args, after, context) {
+  const dialect = context.dialect;
+  const askEntries = askEntriesByCommand();
+  const entries = askEntries === null ? []
+    : (askEntries.get(name) || []).filter(entry => entry.options && !COMPUTED_OPTION_EXEMPT_ENTRIES.has(entry.id));
+  if (entries.length === 0) return null;
+  const parsed = policyWords(name, args);
+  const optionsEnd = parsed.options.indexOf('--');
+  const optionWords = optionsEnd < 0 ? parsed.options : parsed.options.slice(0, optionsEnd);
+  const valueFlags = OPTION_VALUE_FLAGS.get(name) || [];
+  const mayBeOption = (word, index) => isComputedWord(word, dialect) && !valueFlags.includes(optionWords[index - 1])
+    && !isLoopOverPaths(word, context);
+  const computed = optionWords.find(mayBeOption);
+  const groupAfter = GROUP_OPENERS.has(after) && optionsEnd < 0;
+  if (computed === undefined && !groupAfter) return null;
+  const entry = entries.find(candidate => matchesPolicyEntry({ ...candidate, options: null }, args, parsed));
+  if (!entry) return null;
+  const shownArgs = computed === undefined ? [...args, `${after}...)`] : args.slice(0, args.indexOf(computed) + 1);
+  const shown = shownArgs.map(word => (word.startsWith('@(') ? '@(...)' : word));
+  return `${name} ${shown.join(' ')} (a computed word may be an option unless -- comes before it; the command may need confirmation)`;
+}
+
 // A computed word may be an argument the pattern matches: always when an expansion ends it ($s, $(...)); when known
 // text with a / or \ follows the last expansion ($S/make-rows.mjs), only when the pattern matches that text from its
-// first separator on.
-function computedWordMayMatch(word, pattern, dialect = 'posix') {
+// first separator on. A for-loop variable over globs ($f of for f in tests/*.test.mjs) may match only when a glob does.
+function computedWordMayMatch(word, pattern, dialect = 'posix', context = null) {
   if (!isComputedWord(word, dialect)) return false;
+  const loopVariable = dialect === 'posix' && context ? VARIABLE_WORD.exec(word) : null;
+  const globs = loopVariable ? variableValue(loopVariable[1].replace(/^\{|\}$/g, ''), context, dialect).globs : undefined;
+  if (globs) return globs.some(glob => globMayMatch(glob, pattern));
   // cmd's %x% and !x! end at their closing % or !
   const lastCmdExpansion = dialect === 'cmd' ? Math.max(word.lastIndexOf('%'), word.lastIndexOf('!')) : -1;
   const lastExpansion = Math.max(word.lastIndexOf('$'), word.lastIndexOf(')'), word.lastIndexOf('`'), word.lastIndexOf('}'),
@@ -4631,6 +4836,26 @@ function computedWordMayMatch(word, pattern, dialect = 'posix') {
   const separator = tail.search(/[\\/]/);
   if (separator < 0) return true;
   return pattern.test(tail.slice(separator));
+}
+
+// $f of for f in src/*.js docs/*.md: a for-loop variable whose every glob starts with literal text other than a -, so
+// every path it takes does too, and none is an option.
+function isLoopOverPaths(word, context) {
+  const loopVariable = context.dialect === 'posix' ? VARIABLE_WORD.exec(word) : null;
+  if (!loopVariable) return false;
+  const globs = variableValue(loopVariable[1].replace(/^\{|\}$/g, ''), context, 'posix').globs;
+  return Boolean(globs) && globs.every(glob => /^[^-*?[]/.test(glob));
+}
+
+// True unless no path a glob matches can match the pattern. Read only for a pattern that names one file
+// ((^|[\\/])land\.mjs$: a path whose last name is land.mjs) and a glob whose last name holds only letters, digits,
+// . _ - * and ?: that last name, as a glob, is tested on the file name. Any other pattern or glob may match.
+function globMayMatch(glob, pattern) {
+  const fileName = FILE_NAME_PATTERN.exec(pattern.source);
+  const lastName = glob.split(/[\\/]/).pop();
+  if (!fileName || !/^[\w.*?-]*$/.test(lastName)) return true;
+  const lastNamePattern = lastName.replace(/[.-]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${lastNamePattern}$`, 'i').test(fileName[1].replace(/\\\./g, '.'));
 }
 
 // The script word node runs (its first word after the flags; - for standard input); null for node -e, -p or none.
@@ -4645,7 +4870,17 @@ function nodeScriptWord(args) {
 }
 
 function stopComputedText(form) {
-  stop(`${form} runs computed text the guard cannot read`, 'write the command out in full');
+  // eval and Invoke-Expression most often run a tool's printed shell set-up, which mise exec runs without
+  const runsSetup = form === 'eval' || INVOKE_EXPRESSION_COMMANDS.has(form);
+  stop(`${form} runs computed text the guard cannot read`,
+    runsSetup ? 'write the command out in full, or mise exec -- <command>' : 'write the command out in full');
+}
+
+// for a in 1 2 3 4 5; do for b in 1 2 3 4; do bash -c "echo $a $b": the text is literal, but each combination of the
+// loop values is checked on its own, and there are too many.
+function stopTooManyLoopValues(form) {
+  stop(`${form} text takes more than ${MAX_LOOP_VALUES} loop-value combinations to check`,
+    `fewer values per loop, or put the loop inside the ${form} text`);
 }
 
 // "${a[@]}" reset --hard, "$@", $a $b: a command name the hook cannot read whose words are unknown as well (a word
@@ -4839,7 +5074,10 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     // xargs runs the command with words it reads from its input: unknown input makes them computed words
     const policyArgs = command.xargsInputUnknown ? [...args, XARGS_INPUT_WORD] : args;
     if (!context.confirmation) context.confirmation = computedPolicyWordReason(name, policyArgs, command.after, context.dialect);
-    if (!context.confirmation) context.confirmation = computedArgReason(name, policyArgs, command.after, context.dialect);
+    if (!context.confirmation) context.confirmation = computedArgReason(name, policyArgs, command.after, context.dialect, context);
+    // (the words as the shell runs them: a for-loop variable over literal words is read; xargs input of file names is
+    // not taken for options, as fd -e js | xargs rg foo)
+    if (!context.confirmation) context.confirmation = computedOptionReason(name, args, command.after, context);
     // a value the hook reads for a variable or a $( ) only adds checks: the words as written keep their asks
     if (!context.confirmation && command.writtenWords) context.confirmation = writtenWordsReason(command, callsName, context);
     // IFS=$y; $x: the command name may split into any command and its words
@@ -4863,9 +5101,11 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
       const textTokens = command.words.slice(start + 1).filter(isEvalText);
       const groupAfter = command.after === '$(' && !command.afterResolved
         && !(command.afterEnvSetup && !context.envSetupShadowed);
-      if (textTokens.some(token => token.unresolved) || groupAfter) stopComputedText('eval');
+      if (textTokens.some(token => token.tooManyLoopValues)) stopTooManyLoopValues('eval');
+      // cat x | xargs eval: eval runs the words xargs reads as shell text
+      if (textTokens.some(token => token.unresolved) || groupAfter || command.xargsInputUnknown) stopComputedText('eval');
       const texts = wordTextVariants(textTokens);
-      if (texts === null) stopComputedText('eval');
+      if (texts === null) stopTooManyLoopValues('eval');
       texts.forEach(text => analyzeText(text, context, depth + 1, 'posix', true));
       const written = writtenCommandWords(command, name, context.dialect);
       if (written) {
@@ -4930,23 +5170,43 @@ function commandNameOf(command, dialect) {
 }
 
 // The dialect of a shell that runs its script from stdin (so piped text is executed); null when it does not.
-// A posix shell with no -c flag and no script file reads stdin; pwsh/powershell do so with -Command - or a bare -.
+// A posix shell reads stdin with -s, a /dev/stdin script, or no -c flag and no script file; source and . with a
+// /dev/stdin script; cmd without /c or /k; pwsh/powershell without command text or a script file; wsl alone.
 function readsStdinAsScript(command, dialect) {
   const words = command.words.map(token => token.value);
   const start = commandStart(words, null, dialect);
   const name = commandName(words[start] || '');
   const rest = words.slice(start + 1);
-  if (POSIX_SHELLS.has(name) || name === 'wsl') {
-    const hasCommandFlag = rest.some(word => isNestedCommandFlag(name, word));
-    const hasScriptFile = rest.some(word => !word.startsWith('-') && word !== '-');
-    return hasCommandFlag || hasScriptFile ? null : 'posix';
+  if (POSIX_SHELLS.has(name)) {
+    const script = posixShellScript(name, rest);
+    if (script.commandFlag) return null;
+    const readsStdin = script.readsStdin || script.operand < 0 || STDIN_SCRIPT_PATHS.has(rest[script.operand]);
+    return readsStdin ? 'posix' : null;
   }
-  if (name === 'pwsh' || name === 'powershell') {
-    const readsFromDash = rest.includes('-')
-      || rest.some((word, index) => powershellCommandFlag(word) === 'command' && rest[index + 1] === '-');
-    return readsFromDash ? 'powershell' : null;
-  }
+  if (dialect === 'posix' && (name === 'source' || name === '.')) return STDIN_SCRIPT_PATHS.has(rest[0]) ? 'posix' : null;
+  if (name === 'cmd') return rest.some(word => CMD_TEXT_FLAG.test(word)) ? null : 'cmd';
+  if (name === 'pwsh' || name === 'powershell') return powershellReadsStdin(rest) ? 'powershell' : null;
+  // wsl with no command runs the distribution's shell, which reads stdin (wsl bash, wsl -e bash: bash is the name)
+  if (start >= words.length && words.some(word => commandName(word) === 'wsl')) return 'posix';
   return null;
+}
+
+// pwsh/powershell run standard input as their script unless they get command text (-Command <text>, -EncodedCommand,
+// -CommandWithArgs, powershell's bare words) or a script file (-File <file>, pwsh's first bare word); - and
+// -Command - / -File - name standard input.
+function powershellReadsStdin(args) {
+  for (let index = 0; index < args.length; index++) {
+    const arg = powershellSwitch(args[index]);
+    if (arg === '-') return true;
+    const flag = powershellCommandFlag(arg);
+    if (flag === 'encoded') return false;
+    if (flag || psParameterPrefix(arg, WINDOWS_POWERSHELL_FILE_PARAM)) return args[index + 1] === '-';
+    if (!arg.startsWith('-')) return false;
+    // -ExecutionPolicy:Bypass holds its value
+    const takesValue = PWSH_VALUE_PARAMS.some(param => psParameterPrefix(arg, param));
+    if (takesValue && !arg.includes(':')) index++;
+  }
+  return true;
 }
 
 // A backslash escape other than \n, \t and \r: echo -e and printf print another character for it.
@@ -4958,39 +5218,195 @@ function applyTextEscapes(text) {
 }
 
 // The literal text a producer feeds down a pipe: a lone quoted string, or echo/printf/Write-Output arguments.
-// Null when the producer is anything else (cat, curl, a variable), whose output the hook cannot see.
+// Null when the producer is anything else (cat, curl, a variable), whose output the hook cannot see, or when a word
+// holds a value the hook cannot read (echo "git reset $mode"; PowerShell keeps a first word such as "$cmd" as written).
 function producerScriptText(command, dialect) {
-  if (command.words.length === 1 && command.words[0].quoted) return applyTextEscapes(command.words[0].value);
+  if (command.words.some(token => token.unresolved)) return null;
+  const first = command.words[0];
+  if (dialect === 'powershell' && first && (first.refs || []).length > 0) return null;
+  if (command.words.length === 1 && first.quoted) return applyTextEscapes(first.value);
   const words = command.words.map(token => token.value);
   const start = commandStart(words, null, dialect);
   return producerText(commandName(words[start] || ''), words.slice(start + 1));
 }
 
+// The text Invoke-Expression gets from one producer: a lone string or here-string as its text, else as for a shell.
+function invokeProducerText(command, dialect) {
+  const lone = command.words.length === 1 && command.words[0].quoted;
+  if (lone && !command.words[0].unresolved && (command.words[0].refs || []).length === 0) return hereStringBody(command.words[0].value);
+  return producerScriptText(command, dialect);
+}
+
+// For each command, the left side of the pipe whose output it reads, or null: { start, end } (the indices of that
+// command, or of every command of a ( ) or { } group before the |), with `argument` when the group is an argument of
+// a command before it (echo $(cat f) | bash), whose output the hook cannot put together. A command reads the pipe
+// when a | links it to that side, also inside a group the pipe feeds (cat x | (bash), cat x | { true; bash; }).
+function pipeProducers(commands) {
+  const producers = new Array(commands.length).fill(null);
+  commands.forEach((command, index) => {
+    const operators = command.beforeOperators || [];
+    const pipeAt = operators.findLastIndex(operator => PIPE_OPERATORS.has(operator));
+    if (pipeAt < 0 || index === 0) return;
+    const producer = pipeLeftSide(commands, index, operators.slice(0, pipeAt));
+    const opens = operators.slice(pipeAt + 1).filter(operator => GROUP_OPEN_OPERATORS.has(operator)).length;
+    pipeFedGroup(commands, index, opens).forEach(fed => {
+      producers[fed] = producer;
+    });
+  });
+  return producers;
+}
+
+// The commands before a | that feed it: the command right before, or the ( ) or { } group the operators before the |
+// close (`closing`).
+function pipeLeftSide(commands, index, closing) {
+  let depth = 0;
+  for (let position = closing.length - 1; position >= 0; position--) {
+    if (GROUP_CLOSE_OPERATORS.has(closing[position])) depth++;
+    if (GROUP_OPEN_OPERATORS.has(closing[position]) && depth > 0) depth--;
+  }
+  if (depth === 0) return { start: index - 1, end: index - 1, argument: false };
+  for (let start = index - 1; start >= 0; start--) {
+    const operators = commands[start].beforeOperators || [];
+    for (let position = operators.length - 1; position >= 0; position--) {
+      if (GROUP_CLOSE_OPERATORS.has(operators[position])) depth++;
+      if (GROUP_OPEN_OPERATORS.has(operators[position])) depth--;
+      if (depth > 0) continue;
+      // a separator (;, &&, a line break, |) or nothing before the opening: the group stands alone; else it is an
+      // argument of the command before it
+      const before = operators.slice(0, position);
+      const standsAlone = (start === 0 && before.length === 0)
+        || before.some(operator => !GROUP_OPEN_OPERATORS.has(operator) && !GROUP_CLOSE_OPERATORS.has(operator));
+      return { start, end: index - 1, argument: !standsAlone };
+    }
+  }
+  return { start: 0, end: index - 1, argument: true };
+}
+
+// The commands that read a pipe's output: the command after the |, and with `opens` ( or { right after the |, every
+// command of that group that no pipe of its own feeds.
+function pipeFedGroup(commands, index, opens) {
+  const fed = [index];
+  let depth = opens;
+  for (let at = index; depth > 0 && at < commands.length; at++) {
+    const ownPipe = (commands[at].beforeOperators || []).some(operator => PIPE_OPERATORS.has(operator));
+    if (at > index && !ownPipe) fed.push(at);
+    for (const operator of commands[at].afterOperators || []) {
+      if (GROUP_OPEN_OPERATORS.has(operator)) depth++;
+      if (GROUP_CLOSE_OPERATORS.has(operator)) depth--;
+      if (depth === 0) break;
+    }
+  }
+  return fed;
+}
+
+// The literal text the left side of a pipe prints, one command's after another's; null when any part of it cannot
+// be read. `readOne` reads one producer.
+function pipedText(commands, producer, dialect, readOne = producerScriptText) {
+  if (producer.argument) return null;
+  const texts = [];
+  for (let index = producer.start; index <= producer.end; index++) {
+    const text = readOne(commands[index], dialect);
+    if (text === null) return null;
+    texts.push(text);
+  }
+  return texts.join('\n');
+}
+
 // echo 'git stash' | bash, printf '...' | sh, '...' | pwsh -Command - : analyse the producer's literal text as the
 // shell's script; when the producer's output cannot be read (cat, curl, a variable), block instead.
-function checkTextPipedToShell(commands, index, context, depth) {
-  const command = commands[index];
-  if (command.before !== '|' && command.before !== '|&') return;
-  const consumerDialect = readsStdinAsScript(command, context.dialect);
-  const producer = commands[index - 1];
-  if (!consumerDialect || !producer) return;
-  const text = producerScriptText(producer, context.dialect);
+function checkTextPipedToShell(commands, index, producer, context, depth) {
+  if (!producer) return;
+  const consumerDialect = readsStdinAsScript(commands[index], context.dialect);
+  if (!consumerDialect) return;
+  const text = pipedText(commands, producer, context.dialect);
   if (text !== null) analyzeText(text, context, depth + 1, consumerDialect);
   else stop('a shell runs text piped into it that the hook cannot see', 'run the command directly, not piped into a shell');
 }
 
+// bash <(curl ...), source <(cat x), . <(echo ...): a POSIX shell with no -c, -s or script word, and source or . with
+// no file word, run what the <( ) right after them prints as their script. Its literal text is checked as that
+// script, a tool's shell set-up (source <(mise activate bash)) runs as eval "$(mise activate bash)" does, and any
+// other output is refused. The group's commands, from the one after the command to the one `processScriptGroup`
+// returns, are read once their own turn has checked them (a heredoc there is checked as script first).
+function processScriptGroup(commands, index, dialect) {
+  const command = commands[index];
+  if (dialect !== 'posix' || !command.afterInputProcess || command.after !== '$(' || index + 1 >= commands.length) return null;
+  const words = command.words.map(token => token.value);
+  const start = commandStart(words, null, 'posix');
+  const name = commandName(words[start] || '');
+  const rest = words.slice(start + 1);
+  const shellScript = POSIX_SHELLS.has(name) ? posixShellScript(name, rest) : null;
+  const runsGroup = shellScript ? !shellScript.commandFlag && !shellScript.readsStdin && shellScript.operand < 0
+    : (name === 'source' || name === '.') && rest.length === 0;
+  return runsGroup ? { start: index + 1, end: groupEndIndex(commands, index + 1) } : null;
+}
+
+// The check of processScriptGroup's group as the script it is.
+function checkProcessScriptGroup(commands, group, context, depth) {
+  const firstWords = commands[group.start].words.map(token => token.value);
+  if (group.end === group.start && !context.envSetupShadowed && ENV_SETUP_BODY.test(firstWords.join(' '))) return;
+  const texts = [];
+  for (let at = group.start; at <= group.end; at++) {
+    // source <(cat <<'EOF' ... EOF): the heredoc was checked as the script in its command's own turn
+    if (printsOnlyHeredocs(commands[at])) continue;
+    const text = producerScriptText(commands[at], 'posix');
+    if (text === null) stop('a shell runs text from a <( ) the hook cannot see', 'run the command directly');
+    texts.push(text);
+  }
+  analyzeText(texts.join('\n'), context, depth + 1, 'posix');
+}
+
+// cat <<'EOF' ... EOF: a bare cat that prints only its heredocs.
+function printsOnlyHeredocs(command) {
+  const words = command.words.map(token => token.value);
+  return words.length === 1 && words[0] === 'cat' && command.heredocs.length > 0 && command.inputs.length === 0
+    && command.hereStrings.length === 0;
+}
+
+// The index of the last command of the ( ), $( ) or <( ) group that `first` opens.
+function groupEndIndex(commands, first) {
+  let depth = 1;
+  for (let at = first; at < commands.length; at++) {
+    for (const operator of commands[at].afterOperators || []) {
+      if (GROUP_OPEN_OPERATORS.has(operator)) depth++;
+      if (GROUP_CLOSE_OPERATORS.has(operator)) depth--;
+      if (depth === 0) return at;
+    }
+  }
+  return commands.length - 1;
+}
+
 // "<text>" | iex: the literal text before the pipe (a string, a here-string, Write-Output/echo text) is what
 // Invoke-Expression runs; any other producer (a variable, Get-Content, a download) feeds it text the hook cannot read.
-function analyzeTextPipedToInvokeExpression(commands, index, context, depth) {
-  const command = commands[index];
-  const next = commands[index + 1];
-  if (command.after !== '|' || !next) return;
-  const name = commandNameOf(next, context.dialect);
+// A tool's PowerShell set-up (mise activate pwsh | Out-String | iex) runs as eval "$(mise activate bash)" does.
+function analyzeTextPipedToInvokeExpression(commands, index, producers, context, depth) {
+  const producer = producers[index];
+  if (!producer) return;
+  const name = commandNameOf(commands[index], context.dialect);
   if (!INVOKE_EXPRESSION_COMMANDS.has(name)) return;
-  const text = command.words.length === 1 && command.words[0].quoted ? hereStringBody(command.words[0].value)
-    : producerScriptText(command, context.dialect);
-  if (text === null || command.words.some(token => token.unresolved) || GROUP_OPENERS.has(command.after)) stopComputedText(name);
+  if (pipesPowershellSetup(commands, producers, producer, context)) return;
+  const text = pipedText(commands, producer, context.dialect, invokeProducerText);
+  if (text === null) stopComputedText(name);
   analyzeText(text, context, depth + 1, 'powershell');
+}
+
+// mise activate pwsh | Out-String | iex, (& fnm env --shell powershell) | iex: the left side of the pipe is one
+// command printing a tool's PowerShell set-up (through Out-String or not), from a tool the line does not define itself.
+function pipesPowershellSetup(commands, producers, producer, context) {
+  const single = side => Boolean(side) && !side.argument && side.start === side.end;
+  if (context.envSetupShadowed || !single(producer)) return false;
+  let setup = commands[producer.start];
+  const outString = setup.words.map(token => token.value);
+  if (outString.length === 1 && commandName(outString[0]) === 'out-string') {
+    const before = producers[producer.start];
+    if (!single(before)) return false;
+    setup = commands[before.start];
+  }
+  if (setup.words.some(token => token.unresolved || token.quoted)) return false;
+  const words = setup.words.map(token => token.value);
+  const start = commandStart(words, null, 'powershell');
+  const printsPowershell = words.slice(start + 1).some(word => POWERSHELL_SHELL_WORDS.has(word.toLowerCase()));
+  return printsPowershell && ENV_SETUP_BODY.test(words.slice(start).join(' '));
 }
 
 // xargs <command> runs the command with the words it reads from its input: the literal text an echo or printf pipes
@@ -5005,8 +5421,8 @@ function withXargsInput(command, commands, index, dialect) {
   const readsFile = flags.some(flag => /^(?:-a|--arg-file)/.test(flag));
   const producer = index > 0 && continuesPipeline(command) && !readsFile ? commands[index - 1] : null;
   const text = producer ? producerScriptText(producer, dialect) : null;
-  if (text === null) return { ...command, xargsInputUnknown: true };
   const replace = xargsReplaceString(flags);
+  if (text === null) return { ...withUnknownXargsInput(command, start, replace), xargsInputUnknown: true };
   const input = text.trim();
   if (replace !== null) {
     return { ...command, words: command.words.map((token, position) => (position <= start ? token
@@ -5015,6 +5431,19 @@ function withXargsInput(command, commands, index, dialect) {
   const added = input.split(/\s+/).filter(Boolean).map(value => ({ type: 'word', value, quoted: false, expansions: [], refs: [],
     braces: false }));
   return { ...command, words: [...command.words, ...added] };
+}
+
+// xargs -I{} with an input the hook cannot read: a word that is only the -I string becomes a computed word (sh -c {},
+// git {}, node {}), and the string inside a longer word becomes a variable the hook cannot read
+// (bash -c 'echo {}' reads as echo "$XARGS_INPUT").
+function withUnknownXargsInput(command, start, replace) {
+  if (replace === null || replace === '') return command;
+  const words = command.words.map((token, position) => {
+    if (position <= start || !token.value.includes(replace)) return token;
+    if (token.value === replace) return { ...token, value: XARGS_INPUT_WORD, quoted: false, refs: [], unresolved: true };
+    return { ...token, value: token.value.split(replace).join('"$XARGS_INPUT"'), refs: [] };
+  });
+  return { ...command, words };
 }
 
 // The string xargs replaces with each input line: -I X, -IX, -i, -iX, --replace[=X]; null without one.
@@ -5187,10 +5616,13 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   const startCwd = context.cwd;
   const commands = splitCommands(tokens, dialect);
   checkStopsByLookup(commands, dialect);
-  const feedsShellAt = computeFeedsShell(commands, dialect);
+  const producers = pipeProducers(commands);
+  const feedsShellAt = computeFeedsShell(commands, dialect, producers);
   let followedCd = false;
   // eval $( ... ), source <( ... ): from there on, heredocs are the script's source
   let insideScriptGroup = false;
+  // bash <( ... ): the <( ) groups whose output a shell runs, checked when their last command has been
+  const scriptGroups = [];
   // a posix ( ) subshell's TEMP=x or export ends with it: the variables as they were before each open (
   const subshellProfileVariables = [];
   collectConfirmation(context);
@@ -5218,10 +5650,13 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     for (let close = 0; dialect === 'posix' && close < command.closesAfter && subshellProfileVariables.length > 0; close++) {
       context.profileVariables = subshellProfileVariables.pop();
     }
-    analyzeTextPipedToInvokeExpression(commands, index, context, depth);
-    checkTextPipedToShell(commands, index, context, depth);
+    analyzeTextPipedToInvokeExpression(commands, index, producers, context, depth);
+    checkTextPipedToShell(commands, index, producers[index], context, depth);
+    const scriptGroup = processScriptGroup(commands, index, dialect);
+    if (scriptGroup) scriptGroups.push(scriptGroup);
+    scriptGroups.filter(group => group.end === index).forEach(group => checkProcessScriptGroup(commands, group, context, depth));
     collectConfirmation(context);
-    if (isScriptRunner(command, dialect) && command.after === '$(') insideScriptGroup = true;
+    if ((isScriptRunner(command, dialect) && command.after === '$(') || scriptGroup) insideScriptGroup = true;
     const changed = directoryAfter(command, context);
     if (changed === undefined) return;
     followedCd = changed !== null && CD_FOLLOWABLE_BEFORE.has(command.before) && command.after === '&&';

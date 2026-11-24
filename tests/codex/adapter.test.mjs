@@ -681,6 +681,7 @@ const BASH_ONLY_ASKS = {
   '$c reset --hard': 'a variable without & runs nothing in PowerShell',
   '$(printf %s gi)t reset --hard': 'in PowerShell a $( ) at the start is an expression: the word glued to it is a parse error',
   '$g stash': 'a variable without & runs nothing in PowerShell',
+  "sh <(printf 'git push --force')": 'PowerShell has no process substitution: its < is reserved, so the line is a parse error',
 };
 
 // An ask either reaches Codex's prompt (no answer, and a prompt rule covers it) or is refused with the hint.
