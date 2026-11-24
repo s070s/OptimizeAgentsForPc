@@ -240,7 +240,7 @@ describeEachClient(ALL_CLIENTS, target => {
     git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
     const result = runLeftovers('--repo', repo);
     assert.match(result.stdout, /branch    side  merged=true/, result.stdout);
-    assert.match(result.stdout, /cannot compare main with origin/main/);
+    assert.match(result.stdout, /cannot compare main with origin\/main/);
     assert.doesNotMatch(result.stdout, /develop/);
   });
 
@@ -256,11 +256,10 @@ describeEachClient(ALL_CLIENTS, target => {
         '  TCP    0.0.0.0:135            0.0.0.0:0              ABHOEREN        1111',
         `  TCP    [::1]:${port}          [::]:0                 ABHOEREN        4242`,
         `  TCP    127.0.0.1:${port}      127.0.0.1:50000        ESTABLISHED     9999`,
-      ].join('
-'));
+      ].join('\r\n'));
       const repo = makeRepo('lo2-ipv6');
       const result = runLeftovers('--repo', repo, '--ports', String(port), '--netstat-file', netstatFile);
-      assert.match(result.stdout, new RegExp(`port ${port} in use on ::1 \(pid/name 4242\)`), result.stdout);
+      assert.match(result.stdout, new RegExp(`port ${port} in use on ::1 \\(pid/name 4242\\)`), result.stdout);
     } finally {
       server.close();
     }

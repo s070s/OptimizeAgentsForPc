@@ -47,7 +47,7 @@ run_one() {
   fi
   echo "$key rc=$rc err=$err t=$(( $(date +%s) - t0 )) log=$logd/$name.log" >> "$out"
 }
-export -f run_one acquire_lock release_lock lock_owner_epoch
+export -f run_one acquire_lock release_lock lock_owner_epoch lock_is_stale steal_stale_lock
 export announce_every
 tr '\n' '\0' < "$jobs" | xargs -0 -P "$P" -I{KEY} bash -c 'run_one "$@"' _ {KEY} "$wt" "$out" "$logd" "$tmpl" "$tmp"
 rm -f "$jobs"
