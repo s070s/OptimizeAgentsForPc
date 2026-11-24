@@ -413,7 +413,7 @@ describeEachClient(ALL_CLIENTS, target => {
   test('the e2e and Lighthouse skills put the TEMP override inside the heavy job', () => {
     for (const skill of ['playwright-e2e', 'lighthouse']) {
       const text = fs.readFileSync(path.join(SKILLS_DIR, skill, 'SKILL.md'), 'utf8');
-      assert.match(text, /heavy\.mjs -- env TEMP="<temp>\/browser-profiles" TMP="<temp>\/browser-profiles" npx/, skill);
+      assert.match(text, /heavy\.mjs (--gate )?-- env TEMP="<temp>\/browser-profiles" TMP="<temp>\/browser-profiles" npx/, skill);
       assert.doesNotMatch(text, /TEMP="<temp>\/browser-profiles" TMP="\$TEMP" node/, skill);
     }
   });

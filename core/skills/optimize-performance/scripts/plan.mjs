@@ -16,7 +16,7 @@ const SKILL_DIR = path.dirname(SCRIPT_DIR);
 const SKILLS_DIR = path.dirname(SKILL_DIR);
 // The client's config dir (where install.ps1 writes pc-profile.json): its own environment variable, else the defaults in
 // order (a leading $NAME is that environment variable, skipped when unset; ~ is the home folder).
-// Skills can live apart from the hooks (Codex: skills in ~/.agents/skills), so this file reads the profile itself.
+// Skills can live apart from the hooks (one client installs its skills outside its config folder), so this file reads the profile itself.
 const CONFIG_DIR_ENV = '{{agents:config-dir-env}}';
 const CONFIG_DIR_DEFAULTS = '{{agents:config-dir-defaults}}'.split('|');
 const STACKS_PATH = path.join(SKILL_DIR, 'stacks.json');
