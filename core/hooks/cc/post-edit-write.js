@@ -15,6 +15,7 @@ const TOOL_TIMEOUT_MS = 50000;
 const PRETTIER_CONFIGS = [/^\.prettierrc/, /^prettier\.config\./];
 const ESLINT_CONFIGS = [/^eslint\.config\./, /^\.eslintrc/];
 const BIOME_CONFIGS = [/^biome\.jsonc?$/];
+const RUFF_CONFIGS = [/^\.?ruff\.toml$/];
 
 function localBin(root, name) {
   const base = path.join(root, 'node_modules', '.bin', name);
@@ -22,11 +23,13 @@ function localBin(root, name) {
   return candidates.find(candidate => fs.existsSync(candidate)) || null;
 }
 
-// Per tool: the config file names, and the package.json key that also configures it (null for none).
+// Per tool: the config file names, the package.json key that also configures it (null for none), and a pyproject.toml
+// table pattern that does (null for none).
 const TOOL_CONFIGS = {
-  prettier: { names: PRETTIER_CONFIGS, packageJsonKey: 'prettier' },
-  eslint: { names: ESLINT_CONFIGS, packageJsonKey: 'eslintConfig' },
-  biome: { names: BIOME_CONFIGS, packageJsonKey: null },
+  prettier: { names: PRETTIER_CONFIGS, packageJsonKey: 'prettier', pyprojectTable: null },
+  eslint: { names: ESLINT_CONFIGS, packageJsonKey: 'eslintConfig', pyprojectTable: null },
+  biome: { names: BIOME_CONFIGS, packageJsonKey: null, pyprojectTable: null },
+  ruff: { names: RUFF_CONFIGS, packageJsonKey: null, pyprojectTable: /^\s*\[tool\.ruff[\].]/m },
 };
 
 // path.relative compares case-insensitively on Windows (a lower-case drive letter from the client meets git's C:/...
@@ -46,14 +49,26 @@ function configuredTools(root, filePath) {
   while (isInside(stop, folder)) {
     const entries = fs.existsSync(folder) ? fs.readdirSync(folder) : [];
     const packageKeys = packageJsonKeys(path.join(folder, 'package.json'));
-    for (const [tool, { names, packageJsonKey }] of Object.entries(TOOL_CONFIGS)) {
-      if (entries.some(entry => names.some(pattern => pattern.test(entry))) || (packageJsonKey && packageKeys.includes(packageJsonKey))) found.add(tool);
+    const pyprojectText = entries.includes('pyproject.toml') ? readText(path.join(folder, 'pyproject.toml')) : '';
+    for (const [tool, { names, packageJsonKey, pyprojectTable }] of Object.entries(TOOL_CONFIGS)) {
+      const hasConfigFile = entries.some(entry => names.some(pattern => pattern.test(entry)));
+      const hasPackageKey = packageJsonKey !== null && packageKeys.includes(packageJsonKey);
+      const hasPyprojectTable = pyprojectTable !== null && pyprojectTable.test(pyprojectText);
+      if (hasConfigFile || hasPackageKey || hasPyprojectTable) found.add(tool);
     }
     const parent = path.dirname(folder);
     if (parent === folder) break;
     folder = parent;
   }
   return found;
+}
+
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 function packageJsonKeys(file) {
@@ -69,11 +84,16 @@ function ruffPath(root) {
   return fs.existsSync(venvRuff) ? venvRuff : lib.resolveCommand('ruff');
 }
 
-// Each step: [executable, args]. Only tools that already exist in the project or on PATH.
+// How a step's output counts: a formatter (no kind) that fails is a failure; a lint step's exit 1 with output (what is
+// left after --fix) and a report step's output (always exit 0) are findings, information for the model.
+const STEP_KIND = { lint: 'lint', report: 'report' };
+
+// Each step: [executable, args, kind, label]. Only tools that already exist in the project or on PATH.
 function plannedSteps(root, filePath) {
   const extension = path.extname(filePath).toLowerCase();
   const steps = [];
-  const configured = PRETTIER_EXTENSIONS.has(extension) || ESLINT_EXTENSIONS.has(extension) ? configuredTools(root, filePath) : new Set();
+  const configured = PRETTIER_EXTENSIONS.has(extension) || ESLINT_EXTENSIONS.has(extension) || extension === '.py'
+    ? configuredTools(root, filePath) : new Set();
   if (PRETTIER_EXTENSIONS.has(extension)) {
     const prettier = localBin(root, 'prettier');
     if (prettier && configured.has('prettier')) steps.push([prettier, ['--write', filePath]]);
@@ -81,19 +101,19 @@ function plannedSteps(root, filePath) {
   if (ESLINT_EXTENSIONS.has(extension)) {
     const eslint = configured.has('eslint') ? localBin(root, 'eslint') : null;
     const biome = configured.has('biome') ? localBin(root, 'biome') : null;
-    if (eslint) steps.push([eslint, ['--fix', filePath]]);
-    else if (biome) steps.push([biome, ['check', '--write', filePath]]);
+    if (eslint) steps.push([eslint, ['--fix', filePath], STEP_KIND.lint]);
+    else if (biome) steps.push([biome, ['check', '--write', filePath], STEP_KIND.lint]);
   }
-  if (extension === '.py') {
+  if (extension === '.py' && configured.has('ruff')) {
     const ruff = ruffPath(root);
-    if (ruff) steps.push([ruff, ['format', filePath]], [ruff, ['check', '--fix', filePath]]);
+    if (ruff) steps.push([ruff, ['format', filePath]], [ruff, ['check', '--fix', filePath], STEP_KIND.lint]);
   }
   if (POWERSHELL_EXTENSIONS.has(extension)) {
     const pwsh = lib.resolveCommand('pwsh');
     const quotedPath = filePath.replace(/'/g, "''");
     // report only: -Fix renamed functions without their calls and added a BOM; findings are information (exit 0)
     const script = `if (Get-Module -ListAvailable -Name PSScriptAnalyzer) { Invoke-ScriptAnalyzer -Path '${quotedPath}' | ForEach-Object { "$($_.Severity) line $($_.Line) $($_.RuleName): $($_.Message)" } }`;
-    if (pwsh) steps.push([pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], true]);
+    if (pwsh) steps.push([pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], STEP_KIND.report, 'PSScriptAnalyzer']);
   }
   if (extension === '.rs') {
     const rustfmt = lib.resolveCommand('rustfmt');
@@ -144,64 +164,140 @@ function withCrlf(bytes) {
   return converted;
 }
 
+// The repo root: the nearest folder above the file that holds a .git (a folder, or a file in a worktree); null outside a
+// repo. Walking up costs no process, where `git rev-parse` cost about 100 ms per edit.
+function findRepoRoot(startFolder) {
+  let folder = path.resolve(startFolder);
+  while (!fs.existsSync(path.join(folder, '.git'))) {
+    const parent = path.dirname(folder);
+    if (parent === folder) return null;
+    folder = parent;
+  }
+  return folder;
+}
+
+// Only a file the tool call creates can be a new, untracked file: a Write (content) or a patch's Add File (old_string '').
+function createsFile(toolInput) {
+  return typeof toolInput.content === 'string' || toolInput.old_string === '';
+}
+
 function matchNeighbourLineEndings(root, filePath) {
+  const bytes = fs.readFileSync(filePath);
+  if (bytes.includes(BYTE.cr) || bytes.includes(BYTE.nul) || !bytes.includes(BYTE.lf) || isShellScript(filePath, bytes)) return null;
   const folder = path.dirname(filePath);
   const extension = path.extname(filePath).toLowerCase();
-  if (lib.run('git', ['-C', folder, 'ls-files', '--error-unmatch', '--', path.basename(filePath)]).status === 0) return null;
-  const listing = lib.run('git', ['-C', folder, 'ls-files', '--eol', '--', '.']);
+  const listing = lib.run('git', ['-C', folder, '-c', 'core.quotePath=false', 'ls-files', '--eol', '--', '.']);
   if (listing.status !== 0) return null;
-  const sameKind = listing.stdout.split(/\r?\n/).filter(line => {
-    const name = line.split('\t').pop();
-    return line.trim() !== '' && !name.includes('/') && path.extname(name).toLowerCase() === extension;
-  });
+  const entries = listing.stdout.split(/\r?\n/).filter(line => line.trim() !== '').map(line => ({ line, name: line.split('\t').pop() }));
+  // a tracked file keeps the line ends it has
+  if (entries.some(entry => entry.name.toLowerCase() === path.basename(filePath).toLowerCase())) return null;
+  const sameKind = entries.filter(entry => !entry.name.includes('/') && path.extname(entry.name).toLowerCase() === extension).map(entry => entry.line);
   const indexEndings = sameKind.slice(0, EOL_NEIGHBOURS_CHECKED).map(line => (/^i\/(\S+)/.exec(line) || [])[1]).filter(Boolean);
   const crlf = indexEndings.filter(ending => ending === 'crlf').length;
   if (indexEndings.length === 0 || crlf * 2 <= indexEndings.length) return null;
   // an eol or text attribute (.gitattributes) already decides how git stores the file
   const attributes = lib.run('git', ['-C', folder, 'check-attr', 'eol', 'text', '--', path.basename(filePath)]);
   if (attributes.status !== 0 || /: (?:eol|text): (?!unspecified)/.test(attributes.stdout)) return null;
-  const bytes = fs.readFileSync(filePath);
-  if (bytes.includes(BYTE.cr) || bytes.includes(BYTE.nul) || !bytes.includes(BYTE.lf) || isShellScript(filePath, bytes)) return null;
   fs.writeFileSync(filePath, withCrlf(bytes));
   return `${path.relative(root, filePath)}: line endings set to CRLF like the tracked files of its folder`;
 }
 
+
+// Findings (a lint step's leftovers, PSScriptAnalyzer's report) are sent once per session: the same finding of the same
+// file is not sent again after the next edit. The state is one file per session in the client's temp folder; a finding
+// is known by its text without line numbers, so an edit that only moves it does not bring it back.
+function seenFilePath(sessionId) {
+  const startFile = lib.startFilePath(sessionId);
+  return startFile ? startFile.replace(/\.start$/, '.post-edit.json') : null;
+}
+
+function readSeenFindings(seenFile) {
+  try {
+    const seen = JSON.parse(fs.readFileSync(seenFile, 'utf8'));
+    return seen && typeof seen === 'object' && !Array.isArray(seen) ? seen : {};
+  } catch {
+    return {};
+  }
+}
+
+function findingKey(finding) {
+  const withoutPlace = finding.line.replace(/\bline \d+\b/g, 'line').replace(/:\d+:\d+:?/g, ':').replace(/^\s*\d+:\d+\s+/, '');
+  return `${finding.label}|${withoutPlace.trim()}`;
+}
+
+// The findings not sent before in this session for the file; the state then holds this edit's findings of the file.
+function takeNewFindings(sessionId, filePath, findings) {
+  const seenFile = seenFilePath(sessionId);
+  if (!seenFile) return findings;
+  // most edits have no findings and no state: nothing to read or write
+  if (findings.length === 0 && !fs.existsSync(seenFile)) return findings;
+  const seen = readSeenFindings(seenFile);
+  const known = new Set(Array.isArray(seen[filePath]) ? seen[filePath] : []);
+  const fresh = findings.filter(finding => !known.has(findingKey(finding)));
+  try {
+    lib.ensureTempDir();
+    lib.writeFileAtomic(seenFile, JSON.stringify({ ...seen, [filePath]: findings.map(findingKey) }));
+  } catch {
+    // the findings are sent again next time
+  }
+  return fresh;
+}
+
+// A run that ended at its timeout (or had no time left): the tool did not check the file.
+function isTimeout(result) {
+  return result.errorCode === 'ETIMEDOUT' || (result.status === -1 && !result.errorCode);
+}
+
 lib.main(HOOK, input => {
-  const filePath = lib.field(lib.field(input, 'tool_input'), 'file_path');
+  const toolInput = lib.field(input, 'tool_input');
+  const filePath = lib.field(toolInput, 'file_path');
   if (typeof filePath !== 'string' || !fs.existsSync(filePath)) return;
   const wipNote = wipSizeNote(filePath);
   if (wipNote) {
     lib.writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: wipNote } }));
     return;
   }
-  const topLevel = lib.run('git', ['-C', path.dirname(filePath), 'rev-parse', '--show-toplevel']);
-  if (topLevel.status !== 0) return;
-  const root = topLevel.stdout.trim();
-  const eolNote = matchNeighbourLineEndings(root, filePath);
+  const root = findRepoRoot(path.dirname(filePath));
+  if (!root) return;
+  const eolNote = createsFile(toolInput) ? matchNeighbourLineEndings(root, filePath) : null;
   if (eolNote) lib.log(HOOK, eolNote);
 
   const findings = [];
-  for (const [executable, args, reportsFindings] of plannedSteps(root, filePath)) {
+  const notChecked = [];
+  for (const [executable, args, kind, label] of plannedSteps(root, filePath)) {
     const result = lib.run(executable, args, { cwd: root, timeout: TOOL_TIMEOUT_MS });
     const output = `${result.stdout}${result.stderr}`.trim();
-    if (result.status !== 0) {
+    const toolName = label || path.basename(executable);
+    if (result.status !== 0 && isTimeout(result)) {
+      notChecked.push(`${toolName} not checked (timeout)`);
+      continue;
+    }
+    // what a lint step leaves after its fixes is a finding, like PSScriptAnalyzer's; any other failure is one of the tool
+    const isLintFinding = kind === STEP_KIND.lint && result.status === 1 && output !== '';
+    if (result.status !== 0 && !isLintFinding) {
       const firstLines = output.split(/\r?\n/).slice(0, MAX_REPORT_LINES).join('\n');
       lib.writeErr(`hook ${HOOK}: ${path.basename(executable)} failed on ${filePath} (exit ${result.status}):\n${firstLines}\n`);
       process.exit(2);
     }
-    if (output && reportsFindings) findings.push(...output.split(/\r?\n/));
-    else if (output) lib.log(HOOK, `${path.basename(executable)}: ${output.split(/\r?\n/)[0]}`);
+    if (output && (kind === STEP_KIND.report || isLintFinding)) {
+      findings.push(...output.split(/\r?\n/).filter(line => line.trim() !== '').map(line => ({ label: toolName, line })));
+    } else if (output) {
+      lib.log(HOOK, `${toolName}: ${output.split(/\r?\n/)[0]}`);
+    }
   }
 
   // Findings may predate this edit, so they go to the model as context, not as a failure.
-  if (findings.length > 0) {
-    const shown = findings.slice(0, MAX_REPORT_LINES).join('\n');
-    const more = findings.length > MAX_REPORT_LINES ? `\n(+${findings.length - MAX_REPORT_LINES} more)` : '';
-    lib.writeOut(JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PostToolUse',
-        additionalContext: `PSScriptAnalyzer findings in ${filePath} (information; may predate this edit):\n${shown}${more}`,
-      },
-    }));
+  const fresh = takeNewFindings(lib.field(input, 'session_id'), filePath, findings);
+  const notes = [];
+  if (fresh.length > 0) {
+    const labels = [...new Set(fresh.map(finding => finding.label))].join(', ');
+    const shown = fresh.slice(0, MAX_REPORT_LINES).map(finding => finding.line).join('\n');
+    const more = fresh.length > MAX_REPORT_LINES ? `\n(+${fresh.length - MAX_REPORT_LINES} more)` : '';
+    const repeated = findings.length - fresh.length > 0 ? `\n(${findings.length - fresh.length} earlier findings unchanged)` : '';
+    notes.push(`${labels} findings in ${filePath} (information; may predate this edit):\n${shown}${more}${repeated}`);
+  }
+  notes.push(...notChecked.map(note => `${note} on ${filePath}`));
+  if (notes.length > 0) {
+    lib.writeOut(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notes.join('\n') } }));
   }
 });

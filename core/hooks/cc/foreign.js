@@ -783,5 +783,5 @@ const guardRootOfWord = (word, directories, options = DOT_NAMES_HIDDEN) => forei
 const guardRootOfPath = filePath => foreignRootOfPath(filePath, GUARD_SET);
 
 module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, expandWord, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, guardSwitchPattern, isOwnClientPath, isSwitchSettingsFile,
+  foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, guardSwitchPattern, isOwnClientPath, isSwitchSettingsFile, projectSettingsFolder, tempFolders,
   isWithin, mayLeadToForeign, namesSwitchSettingsFile, numberRangeGlob, numberRangeSample, ownCopyHint };

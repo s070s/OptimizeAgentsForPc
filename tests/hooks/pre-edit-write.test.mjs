@@ -12,6 +12,9 @@ import { REPO_DIR, SCRATCH_BASE, ALL_CLIENTS, describeEachClient, hookEnvironmen
 describeEachClient(ALL_CLIENTS, target => {
   // the hook's TEMP: a scratch folder, so no hook log reaches the real %TEMP%\<client>
   const HOOK_TEMP = makeScratchTemp('pre-edit-write-temp');
+  // the hook also counts <LOCALAPPDATA>\Temp\<temp name> as the client's temp folder: a scratch one, so the repo's own
+  // place in the real temp folder (a worktree there) does not make every file writable in plan mode
+  const HOOK_LOCAL_APP_DATA = makeScratchTemp('pre-edit-write-local');
   const HOOK = path.join(target.treeDir, 'hooks', 'cc', 'pre-edit-write.js');
   // this client's temp folder name and the first config dir and temp folder of another client (client.json foreignRoots)
   const CLIENT = readClient(target.treeDir);
@@ -118,6 +121,17 @@ describeEachClient(ALL_CLIENTS, target => {
   const TEMP_ROOT = fs.mkdtempSync(path.join(SCRATCH_BASE, 'pre-edit-write-test-'));
   const MARKED_FILE = path.join(TEMP_ROOT, 'marked.txt');
   fs.writeFileSync(MARKED_FILE, '// @gener' + 'ated by a tool\nconst a = 1;\n');
+  // a doc that only mentions generated output in prose, a marker after a very long first line, a marker in a comment
+  const PROSE_FILE = path.join(TEMP_ROOT, 'prose.md');
+  fs.writeFileSync(PROSE_FILE, '# Tool\n\nThis tool reads the auto-' + 'generated API list.\n');
+  const LATE_MARKER_FILE = path.join(TEMP_ROOT, 'late-marker.txt');
+  fs.writeFileSync(LATE_MARKER_FILE, `${'x'.repeat(100 * 1024)}\n// <auto-` + 'generated />\n');
+  const COMMENT_MARKER_FILE = path.join(TEMP_ROOT, 'comment-marker.cs');
+  fs.writeFileSync(COMMENT_MARKER_FILE, '// <auto-' + 'generated />\nclass A {}\n');
+  // a large file is not read whole (64 MB of zero bytes: no line end at all)
+  const BIG_FILE = path.join(TEMP_ROOT, 'big.ts');
+  fs.writeFileSync(BIG_FILE, '');
+  fs.truncateSync(BIG_FILE, 64 * 1024 * 1024);
   // a path in its Git Bash form (C:\x -> /c/x), which the client opens as the drive path
   const gitBashForm = absolute => `/${absolute[0].toLowerCase()}/${absolute.slice(3).replace(/\\/g, '/')}`;
   const FOREIGN_FILE = path.join(os.homedir(), ...FOREIGN_CONFIG.split('/'), 'notes.md');
@@ -132,6 +146,14 @@ describeEachClient(ALL_CLIENTS, target => {
   const PATH_CASES = [
     ['lockfile', path.join(REPO_DIR, 'tests', 'package-lock.json'), 2],
     ['lockfile in any case', path.join(REPO_DIR, 'tests', 'Cargo.lock'), 2],
+    ['lockfile deno.lock', path.join(REPO_DIR, 'tests', 'deno.lock'), 2],
+    ['lockfile pdm.lock', path.join(REPO_DIR, 'tests', 'pdm.lock'), 2],
+    ['a prose mention of generated output is no marker', PROSE_FILE, 0],
+    ['a marker in a comment line', COMMENT_MARKER_FILE, 2],
+    ['a marker after a very long first line', LATE_MARKER_FILE, 2],
+    ['a 64 MB file is not read whole', BIG_FILE, 0],
+    ['a source folder named coverage', path.join(REPO_DIR, 'tests', 'coverage', 'policy.ts'), 0],
+    ['a source folder named obj', path.join(REPO_DIR, 'tests', 'obj', 'model.ts'), 0],
     ['secret .env file', path.join(REPO_DIR, 'tests', '.env'), 2],
     ['secret .env.local file', path.join(REPO_DIR, 'tests', '.env.local'), 2],
     ['env template stays editable', path.join(REPO_DIR, 'tests', '.env.example'), 0],
@@ -166,7 +188,7 @@ describeEachClient(ALL_CLIENTS, target => {
   function runHook(toolInput, environment = {}) {
     const input = { tool_name: 'Edit', tool_input: { file_path: CODE_FILE, ...toolInput }, cwd: REPO_DIR };
     const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: hookEnvironment(HOOK_TEMP, environment) });
+      env: hookEnvironment(HOOK_TEMP, { LOCALAPPDATA: HOOK_LOCAL_APP_DATA, ...environment }) });
     return { status: result.status, stderr: (result.stderr || '').trim() };
   }
 
@@ -253,7 +275,7 @@ describeEachClient(ALL_CLIENTS, target => {
     test(`mode: ${name} -> ${expect}`, () => {
       const input = { tool_name: 'Write', permission_mode: mode, tool_input: { file_path: filePath, content: 'x\n' }, cwd: REPO_DIR };
       const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-        env: hookEnvironment(HOOK_TEMP, { [CLIENT.configDirEnv]: CONFIG_ROOT }) });
+        env: hookEnvironment(HOOK_TEMP, { LOCALAPPDATA: HOOK_LOCAL_APP_DATA, [CLIENT.configDirEnv]: CONFIG_ROOT }) });
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, READ_ONLY_REFUSAL);
     });
@@ -320,6 +342,92 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
+  // A variable (or a /x/ drive form) followed by .. : the client expands it, the file system does not, so the path
+  // leads somewhere else than its expanded reading shows. The placement guards check both readings.
+  const HOME_FORM = os.homedir().replace(/\\/g, '/');
+  const DOT_DOT_CASES = [
+    ["another client's config dir behind $TEMP/../..", `${HOME_FORM}/w/$TEMP/../../${FOREIGN_CONFIG}/x.md`, /belongs to another agent client/],
+    ["another client's config dir behind %TEMP%/../..", `${HOME_FORM}/w/%TEMP%/../../${FOREIGN_CONFIG}/x.md`, /belongs to another agent client/],
+    ["another client's config dir behind /x/..", `/x/..${FOREIGN_FILE.slice(2).replace(/\\/g, '/')}`, /belongs to another agent client/],
+    ['an installed hook behind $TEMP/../..', `${CONFIG_ROOT.replace(/\\/g, '/')}/w/$TEMP/../../hooks/cc/x.js`, GUARD_REFUSAL],
+  ];
+  for (const [name, filePath, refusal] of DOT_DOT_CASES) {
+    test(`both readings: ${name} -> 2`, () => {
+      const result = runHook({ file_path: filePath, content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT });
+      assert.equal(result.status, 2, result.stderr || '(no stderr)');
+      assert.match(result.stderr, refusal);
+    });
+  }
+
+  test('both readings: a variable path without .. keeps its exemptions', () => {
+    const planFile = `$${GUARD_ROOT_VARIABLE}/plans/a-plan.md`;
+    const input = { tool_name: 'Write', permission_mode: MODE_UNDER_TEST, tool_input: { file_path: planFile, content: 'x\n' }, cwd: REPO_DIR };
+    const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+      env: hookEnvironment(HOOK_TEMP, { LOCALAPPDATA: HOOK_LOCAL_APP_DATA, [CLIENT.configDirEnv]: CONFIG_ROOT, [GUARD_ROOT_VARIABLE]: CONFIG_ROOT }) });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  // The temp folders of the exemption and of the plan mode are foreign.js's list: %LOCALAPPDATA%\Temp too, as the
+  // foreign-root checks use it, when TEMP points elsewhere.
+  test('the client\'s <LOCALAPPDATA>\\Temp folder is exempt like the one TEMP names', () => {
+    const localAppData = fs.mkdtempSync(path.join(TEMP_ROOT, 'local-app-data-'));
+    const exempt = path.join(localAppData, 'Temp', CLIENT.tempName, 'new', 'package-lock.json');
+    const checked = path.join(localAppData, 'Temp', CLIENT.tempName, 'package-lock.json');
+    assert.equal(runHook({ file_path: exempt, content: 'x\n' }, { LOCALAPPDATA: localAppData }).status, 0);
+    assert.equal(runHook({ file_path: checked, content: 'x\n' }, { LOCALAPPDATA: localAppData }).status, 2);
+  });
+
+  // An edit whose old_string alone holds no silencer, but that finishes one whose start is in the file
+  const FINISHED = [
+    ['an Edit finishing a ts comment directive', 'a.ts', '// @ts-' + 'foo\nconst a = 1;\n', { old_string: 'foo', new_string: 'ignore' }, 2],
+    ['an Edit finishing a focused test', 'b.test.ts', "it." + "foo('works', fn);\n", { old_string: 'foo', new_string: 'only' }, 2],
+    ['an Edit finishing a python pragma', 'c.py', 'import os  # no' + 'q\n', { old_string: 'noq', new_string: 'noqa' }, 2],
+    ['a MultiEdit whose second edit finishes what the first added', 'd.ts', '// ts\nconst a = 1;\n',
+      { edits: [{ old_string: '// ts', new_string: '// @ts-' + 'ig' }, { old_string: '@ts-' + 'ig', new_string: '@ts-' + 'ignore' }] }, 2],
+    ['an Edit of CRLF text that finishes a silencer', 'e.ts', '// @ts-' + 'foo\r\nconst a = 1;\r\n', { old_string: 'foo', new_string: 'ignore' }, 2],
+    ['an Edit next to an existing silencer', 'f.ts', '// @ts-' + 'ignore\nconst a = 1;\n', { old_string: 'const a = 1', new_string: 'const a = 2' }, 0],
+    ['an Edit that removes a silencer', 'g.ts', '// @ts-' + 'ignore\nconst a = 1;\n', { old_string: '// @ts-' + 'ignore\n', new_string: '' }, 0],
+  ];
+  for (const [name, file, text, toolInput, expect] of FINISHED) {
+    test(`whole text: ${name} -> ${expect}`, () => {
+      const filePath = path.join(TEMP_ROOT, `finished-${file}`);
+      fs.writeFileSync(filePath, text);
+      const result = runHook({ file_path: filePath, ...toolInput });
+      assert.equal(result.status, expect, result.stderr || '(no stderr)');
+    });
+  }
+
+  // A git-ignored file: the client's dev-server config stays editable, any other ignored file is refused with a hint
+  // that names what to do.
+  test('a git-ignored <settings folder>/launch.json is editable; another ignored file is refused with the new hint', () => {
+    const repo = fs.mkdtempSync(path.join(TEMP_ROOT, 'ignored-repo-'));
+    const init = spawnSync('git', ['init', '-q', repo], { encoding: 'utf8', timeout: HOOK_TIMEOUT_MS });
+    assert.equal(init.status, 0, init.stderr);
+    fs.writeFileSync(path.join(repo, '.gitignore'), `${SETTINGS_FOLDER}/\ndist/\n`);
+    const launch = runHook({ file_path: path.join(repo, SETTINGS_FOLDER, 'launch.json'), content: '{}\n' });
+    assert.equal(launch.status, 0, launch.stderr);
+    const other = runHook({ file_path: path.join(repo, SETTINGS_FOLDER, 'notes.md'), content: 'x\n' });
+    assert.equal(other.status, 2, other.stderr);
+    const built = runHook({ file_path: path.join(repo, 'dist', 'app.js'), content: 'x\n' });
+    assert.equal(built.status, 2, built.stderr);
+    assert.match(built.stderr, /git-ignored file\. Use: edit the source it is built from; for a hand-written ignored file, ask me/);
+    const generated = runHook({ file_path: MARKED_FILE, content: 'x\n' });
+    assert.match(generated.stderr, /generated file\. Use: regenerate instead/);
+  });
+
+  // The installed agent files (client.json guardFiles) set the tools of the read-only tiers: no edit of them
+  test('an installed agent file is a guard file; a user agent file of the config dir stays editable', () => {
+    const agentFiles = (CLIENT.guardFiles || []).filter(name => name.startsWith('agents/'));
+    assert.equal(agentFiles.length, 3, 'implementer, reviewer and searcher');
+    for (const name of agentFiles) {
+      const result = runHook({ file_path: path.join(CONFIG_ROOT, ...name.split('/')), content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT });
+      assert.equal(result.status, 2, `${name}: ${result.stderr}`);
+      assert.match(result.stderr, GUARD_REFUSAL);
+    }
+    const own = runHook({ file_path: path.join(CONFIG_ROOT, 'agents', 'my-own-agent.md'), content: 'x\n' }, { [CLIENT.configDirEnv]: CONFIG_ROOT });
+    assert.equal(own.status, 0, own.stderr);
+  });
+
   after(() => fs.rmSync(TEMP_ROOT, { recursive: true, force: true }));
 
   for (const [name, toolInput, expect] of EDITS) {
@@ -352,7 +460,7 @@ describeEachClient(ALL_CLIENTS, target => {
     test(`${name} -> ${expect}`, () => {
       const input = { tool_name: 'NotebookEdit', tool_input: toolInput, cwd: REPO_DIR };
       const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-        env: hookEnvironment(HOOK_TEMP) });
+        env: hookEnvironment(HOOK_TEMP, { LOCALAPPDATA: HOOK_LOCAL_APP_DATA }) });
       assert.equal(result.status, expect, (result.stderr || '').trim() || '(no stderr)');
     });
   }
