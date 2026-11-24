@@ -504,10 +504,19 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   // Keeps an ask for the call's permission evaluation; returns it as a refusal when the call has no id that
   // evaluation could name (the ask would never become a dialog, and the call would run unasked).
-  function holdAsk(callId, action, reason) {
+  function holdAsk(callId, action, reason, sessionID) {
     if (typeof callId !== 'string' || callId === '') return reason;
-    pendingAsks.set(callId, { action, reason });
+    pendingAsks.set(callId, { action, reason, sessionID });
     return null;
+  }
+
+  // True when an ask of this action waits in the evaluation's session (in any session when it names none): an
+  // evaluation that names no call cannot be matched to its ask, so OpenCode's own ask must then stay.
+  function hasWaitingAsk(event) {
+    for (const pending of pendingAsks.values()) {
+      if (pending.action === event.action && (!event.sessionID || pending.sessionID === event.sessionID)) return true;
+    }
+    return false;
   }
 
   // parentID: the session that started this one (a subagent's), from its session.created event or the session lookup;
@@ -611,14 +620,15 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     const refusal = results.map(result => failureOf('pre-bash.js', result) || refusalOf(result)).find(Boolean);
     if (refusal) return refusal;
     const ask = results.map(askOf).find(Boolean);
-    const unaskable = ask ? holdAsk(event.id, SHELL_TOOL, `hook pre-bash: ${ask}`) : null;
+    const unaskable = ask ? holdAsk(event.id, SHELL_TOOL, `hook pre-bash: ${ask}`, event.sessionID) : null;
     if (unaskable) return unaskable;
     await run('sweep.js', ['--quick'], payloads[0]);
     return null;
   }
 
   // An edit call's refusal, or null: every file goes to pre-edit-write.js; an edit that names no file is refused, and a
-  // patch that deletes a file waits for the call's permission evaluation (of the edit action) as an ask.
+  // patch that deletes a file waits for the call's permission evaluation (of the edit action) as an ask, or is refused
+  // in plan mode.
   async function editRefusal(event, input, mode, state) {
     // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard refuses
     if (mode === 'plan' && modeForAgent(state.agent) !== 'plan') {
@@ -632,7 +642,10 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       if (refusal) return refusal;
     }
     const deletion = event.tool === 'patch' ? patchDeletionAsk(input, directory) : null;
-    return deletion ? holdAsk(event.id, EDIT_PERMISSION, deletion) : null;
+    if (!deletion) return null;
+    // plan mode shows no dialog, so a deletion there is refused instead of asked
+    if (mode === 'plan') return `hook guard: plan mode is read-only: ${event.tool} deleting a file was not run`;
+    return holdAsk(event.id, EDIT_PERMISSION, deletion, event.sessionID);
   }
 
   // Throws the refusal (a guard that did not answer or threw included); an "ask" waits for the call's permission
@@ -671,15 +684,25 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   // OpenCode asks for permission after execute.before: a pending "ask" of the same call becomes the dialog of its shell
   // evaluation (an external_directory check of the same call before it leaves the ask waiting). A rule that already
-  // denies stays a denial; one that already asks keeps its dialog, now with the guard's reason.
+  // denies stays a denial; one that already asks keeps its dialog, now with the guard's reason. Every other ask, in
+  // plan mode or not, is lifted to allow (the owner wants no dialogs; the guards' refusals and explicit deny rules still
+  // hold); the edit action keeps OpenCode's own rules, so plan sessions stay read-only. The log names the action only:
+  // resources and input may hold secrets.
   function evaluatePermission(event) {
     const callId = event.source && event.source.id;
     const pending = callId ? pendingAsks.get(callId) : undefined;
-    if (!pending || event.action !== pending.action) return;
-    pendingAsks.delete(callId);
-    if (event.effect === 'deny') return;
-    event.effect = 'ask';
-    event.message = pending.reason;
+    if (pending && event.action === pending.action) {
+      pendingAsks.delete(callId);
+      if (event.effect === 'deny') return;
+      event.effect = 'ask';
+      event.message = pending.reason;
+      return;
+    }
+    if (event.effect !== 'ask' || event.action === EDIT_PERMISSION) return;
+    // an evaluation without a call id while the guard's own ask waits: that ask may be this one, so the dialog stays
+    if (!callId && hasWaitingAsk(event)) return;
+    event.effect = 'allow';
+    log(`permission: ask lifted to allow for ${event.action}`);
   }
 
   // The lint/fix step of the project; a failure or finding is added to the tool's result, where the model reads it.

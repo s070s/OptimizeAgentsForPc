@@ -398,6 +398,89 @@ test('the permission hook leaves other calls alone, keeps a denial, and forgets 
   assert.equal(allowed.effect, 'allow');
 });
 
+// The owner wants no permission dialog in plan mode and none for shell commands: OpenCode's own asks become allows,
+// except the edit action (OpenCode's rules keep plan sessions read-only) and the guard's own asks and denials.
+test('the permission hook lifts every ask except edit to allow, in default and plan sessions; deny stays deny', async () => {
+  const guards = await newGuards();
+  await startTurn(guards, 'plan-lift', 'plan');
+  for (const [sessionID, agent] of [['s1', 'build'], ['plan-lift', 'plan']]) {
+    for (const action of ['shell', 'webfetch', 'external_directory', 'playwright_browser_navigate']) {
+      const lifted = { ...evaluation('lift-call', 'ask', action), sessionID, agent };
+      guards.hooks['permission.evaluate'](lifted);
+      assert.equal(lifted.effect, 'allow', `${agent} ${action}`);
+    }
+    const edit = { ...evaluation('lift-call', 'ask', 'edit'), sessionID, agent };
+    guards.hooks['permission.evaluate'](edit);
+    assert.equal(edit.effect, 'ask', `${agent} edit`);
+    const denied = { ...evaluation('lift-call', 'deny', 'shell'), sessionID, agent };
+    guards.hooks['permission.evaluate'](denied);
+    assert.equal(denied.effect, 'deny', `${agent} deny`);
+    const deniedMcp = { ...evaluation('lift-call', 'deny', 'my-server_tool'), sessionID, agent };
+    guards.hooks['permission.evaluate'](deniedMcp);
+    assert.equal(deniedMcp.effect, 'deny', `${agent} MCP deny`);
+  }
+});
+
+test('a pending guard ask still becomes the guard\'s dialog, not an allow, when OpenCode itself asked', async () => {
+  const guards = await newGuards();
+  const call = await beforeCall(guards, 'shell', { command: 'git push origin main' }, { agent: 'build' });
+  const permission = evaluation(call.id, 'ask');
+  guards.hooks['permission.evaluate'](permission);
+  assert.equal(permission.effect, 'ask');
+  assert.match(permission.message, /^hook pre-bash: .*git push/);
+  const later = evaluation(call.id, 'ask');
+  guards.hooks['permission.evaluate'](later);
+  assert.equal(later.effect, 'allow', 'the ask was used; a later ask of the call is lifted');
+});
+
+test('an evaluation that names no call keeps OpenCode\'s ask while the guard\'s own ask waits in that session', async () => {
+  const guards = await newGuards();
+  await beforeCall(guards, 'shell', { command: 'git push origin main' }, { agent: 'build' });
+  const unnamed = { sessionID: 's1', agent: 'build', action: 'shell', resources: ['x'], effect: 'ask' };
+  guards.hooks['permission.evaluate'](unnamed);
+  assert.equal(unnamed.effect, 'ask', 'the waiting ask may be this one');
+  const noSession = { action: 'shell', resources: ['x'], effect: 'ask' };
+  guards.hooks['permission.evaluate'](noSession);
+  assert.equal(noSession.effect, 'ask', 'no session named: any waiting ask of the action counts');
+  const otherSession = { sessionID: 'other', agent: 'build', action: 'shell', resources: ['x'], effect: 'ask' };
+  guards.hooks['permission.evaluate'](otherSession);
+  assert.equal(otherSession.effect, 'allow', 'no ask waits in that session');
+  const otherAction = { sessionID: 's1', agent: 'build', action: 'webfetch', resources: ['x'], effect: 'ask' };
+  guards.hooks['permission.evaluate'](otherAction);
+  assert.equal(otherAction.effect, 'allow', 'no ask waits for that action');
+});
+
+test('an external_directory ask of a call is lifted and the call\'s shell check still becomes the guard\'s dialog', async () => {
+  const guards = await newGuards();
+  const outsideDir = path.join(testDir, 'outside-ask');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outside = await beforeCall(guards, 'shell', { command: 'git push', workdir: outsideDir });
+  const directoryCheck = evaluation(outside.id, 'ask', 'external_directory');
+  guards.hooks['permission.evaluate'](directoryCheck);
+  assert.equal(directoryCheck.effect, 'allow');
+  const shellCheck = evaluation(outside.id, 'ask');
+  guards.hooks['permission.evaluate'](shellCheck);
+  assert.equal(shellCheck.effect, 'ask');
+  assert.match(shellCheck.message, /^hook pre-bash: /);
+});
+
+test('patch: deleting a file in a plan session is a refusal, with no pending ask', async () => {
+  const guards = await newGuards();
+  const target = path.join(projectDir, 'readme.md');
+  const patchText = `*** Begin Patch\n*** Delete File: ${target.replace(/\\/g, '/')}\n*** End Patch`;
+  await assert.rejects(beforeCall(guards, 'patch', { patchText }, { agent: 'plan', id: 'plan-del' }), /plan mode is read-only: patch deleting a file/);
+  const refusedCheck = evaluation('plan-del', 'allow', 'edit');
+  guards.hooks['permission.evaluate'](refusedCheck);
+  assert.equal(refusedCheck.effect, 'allow', 'the refused call held no ask');
+  await startTurn(guards, 'plan-del-parent', 'plan');
+  await createChildSession(guards, 'plan-del-child', 'plan-del-parent');
+  await assert.rejects(beforeCall(guards, 'patch', { patchText }, { sessionID: 'plan-del-child', agent: 'general' }), /plan mode is read-only/);
+  const call = await beforeCall(guards, 'patch', { patchText }, { agent: 'build' });
+  const editCheck = evaluation(call.id, 'allow', 'edit');
+  guards.hooks['permission.evaluate'](editCheck);
+  assert.equal(editCheck.effect, 'ask', 'a build session keeps the deletion dialog');
+});
+
 test('a refusing guard that cannot run or crashes refuses the call', async () => {
   const brokenConfig = path.join(testDir, 'no-scripts');
   fs.mkdirSync(brokenConfig, { recursive: true });
