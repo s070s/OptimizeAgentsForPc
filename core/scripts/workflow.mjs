@@ -107,6 +107,25 @@ const VALUE_OPTIONS = { '--config-dir': 'configDir', '--root': 'root', '--base':
 // review-kind: each risky label with the path patterns (forward slashes, case-insensitive) that make a diff need the
 // agent review whatever its size. The project's review_always globs add the label PROJECT_LIST_LABEL.
 const PROJECT_LIST_LABEL = 'project list';
+// The words of a file name: camelCase and every non-alphanumeric character split it ("TokenStore.cs" -> token, store, cs).
+function fileNameWords(filePath) {
+  const baseName = filePath.slice(filePath.lastIndexOf('/') + 1);
+  return baseName.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+// A path test by whole words, not substrings: "authors.md" and "tokenizer.js" are no auth and token files, while
+// "auth.js", "token-store.ts" and "security.md" are. A name that runs the word into another one ("tokenstore.ts") is missed.
+function fileNameHasWord(wordList) {
+  const words = new Set(wordList);
+  return { test: (filePath) => fileNameWords(filePath).some((word) => words.has(word)) };
+}
+const SECURITY_NAME_WORDS = [
+  'guard', 'guards', 'permission', 'permissions', 'auth', 'authn', 'authz', 'oauth', 'oauth2', 'authentication', 'authorization',
+  'secret', 'secrets', 'credential', 'credentials', 'token', 'tokens', 'password', 'passwords', 'crypto', 'cryptography', 'security',
+];
+// deploy.sh, release.config.js: a file whose name starts with the word; notes and docs about a release are no release step.
+const DEPLOY_NAME_WORDS = new Set(['deploy', 'deploys', 'deployment', 'deployments', 'release', 'releases']);
+const DOCUMENT_EXTENSION = /\.(md|mdx|txt|rst)$/i;
+const deployScriptName = { test: (filePath) => DEPLOY_NAME_WORDS.has(fileNameWords(filePath)[0]) && !DOCUMENT_EXTENSION.test(filePath) };
 const RISKY_PATHS = [
   {
     label: 'guard and hook code',
@@ -114,7 +133,7 @@ const RISKY_PATHS = [
       /(^|\/)hooks\//i,
       /(^|\/)policy\//i,
       /(^|\/)(auth|security|secrets?|permissions?|guards?|\.husky|\.githooks)\//i,
-      /(^|\/)[^/]*(guard|permission|auth|secret|credential|token|password|crypto|security)[^/]*$/i,
+      fileNameHasWord(SECURITY_NAME_WORDS),
       /(^|\/)[^/]*hooks?[^/]*\.(json|ya?ml|toml)$/i,
     ],
   },
@@ -125,11 +144,21 @@ const RISKY_PATHS = [
       /(^|\/)(\.claude|\.codex|\.copilot|clients\/[^/]+\/files)\/(.*\/)?config\.toml$/i,
     ],
   },
+  {
+    // What an agent reads as its rules: a wrong sentence here reaches every session, whatever the diff size.
+    label: 'agent instructions',
+    patterns: [
+      /(^|\/)(CLAUDE|AGENTS|GEMINI)(\.local)?\.md$/i,
+      /(^|\/)\.(claude|codex|copilot|opencode)\//i,
+      /(^|\/)\.github\/(copilot-instructions\.md|instructions\/)/i,
+      /(^|\/)skills\/[^/]+\/SKILL\.md$/i,
+    ],
+  },
   { label: 'installer', patterns: [/(^|\/)(install|uninstall|setup|bootstrap)[^/]*\.(ps1|sh|cmd|bat|mjs|js|py)$/i, /(^|\/)installer\//i] },
   { label: 'migration', patterns: [/(^|\/)migrations?\//i, /\.sql$/i] },
   {
     label: 'deploy and CI',
-    patterns: [/(^|\/)\.github\/workflows\//i, /(^|\/)(deploy|release)[^/]*$/i, /(^|\/)dockerfile[^/]*$/i, /(^|\/)docker-compose[^/]*$/i, /\.tf$/i,
+    patterns: [/(^|\/)\.github\/workflows\//i, deployScriptName, /(^|\/)dockerfile[^/]*$/i, /(^|\/)docker-compose[^/]*$/i, /\.tf$/i,
       /(^|\/)(\.gitlab-ci\.yml|azure-pipelines\.yml|Jenkinsfile)$/i],
   },
   {
@@ -250,7 +279,7 @@ function projectFileLookup(parsed, required, gitTimeoutMs = GIT_TIMEOUT_MS) {
     const reason = problem ?? 'run inside a git repository';
     throw new FailedError(`no project root: ${reason} or pass --root <dir>`);
   }
-  return { filePath: root ? path.join(root, PROJECT_SETTINGS_SUBPATH) : null, problem };
+  return { filePath: root ? path.join(root, PROJECT_SETTINGS_SUBPATH) : null, problem, root };
 }
 
 // Reads one settings file; keeps only valid pairs and warns on stderr about the rest (unless quiet), adding the keys it
@@ -348,7 +377,7 @@ function mergeLayers(user, project) {
   return { values, sources };
 }
 
-// Also returns the project's review_always list (null when unset), the ignored keys per file (labelled "user file" /
+// Also returns the project root (null outside git; found once and reused by review-kind), the project's review_always list (null when unset), the ignored keys per file (labelled "user file" /
 // "project file") and why the project file was not looked up (git trouble), for `line`.
 function effectiveSettings(parsed, gitTimeoutMs = GIT_TIMEOUT_MS) {
   const ignoredUser = [];
@@ -358,7 +387,7 @@ function effectiveSettings(parsed, gitTimeoutMs = GIT_TIMEOUT_MS) {
   const project = readSettingsFile(projectLookup.filePath, { ignoredKeys: ignoredProject, allowList: true });
   const ignored = [['user file', ignoredUser], ['project file', ignoredProject]].filter(([, keys]) => keys.length > 0);
   const reviewAlways = project[REVIEW_ALWAYS_KEY] ?? null;
-  return { ...mergeLayers(user, project), reviewAlways, ignored, projectProblem: projectLookup.problem };
+  return { ...mergeLayers(user, project), reviewAlways, ignored, projectProblem: projectLookup.problem, projectRoot: projectLookup.root };
 }
 
 // The file a write goes to: the project file with --project, else the user file.
@@ -639,20 +668,43 @@ function hasHead(top) {
   return spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: top, timeout: GIT_TIMEOUT_MS, stdio: 'ignore' }).status === 0;
 }
 
+// The tracked files' changes against HEAD, or against the empty tree in a repository with no commit yet. HEAD is tried
+// first and the no-commit case is looked up only when that fails, so the usual run spends no extra git call on it.
+function trackedChangesAgainstHead(top) {
+  const args = ['diff', '--numstat', '-z', '-M', 'HEAD', '--'];
+  const result = spawnSync('git', args, { cwd: top, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER_BYTES });
+  if (!result.error && result.status === 0) return parseNumstat(result.stdout);
+  if (hasHead(top)) return parseNumstat(runGit(top, args));
+  return parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', emptyTreeSha(top), '--']));
+}
+
 // The working tree (staged, unstaged and untracked files that are not ignored) against a ref; without a ref, against
 // HEAD, or against the empty tree in a repository with no commit yet.
 function workingTreeChanges(top, ref) {
-  const base = ref ?? (hasHead(top) ? 'HEAD' : emptyTreeSha(top));
-  const tracked = parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', base, '--']));
+  const tracked = ref ? parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', ref, '--'])) : trackedChangesAgainstHead(top);
   const untracked = runGit(top, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
   return [...tracked, ...untracked.map((name) => untrackedChange(top, name))];
 }
 
-// One commit against its first parent (the empty tree for a root commit).
-function commitChanges(top, sha) {
-  const parentSha = runGit(top, ['rev-list', '--parents', '-n', '1', sha]).trim().split(' ')[1];
-  const parentTree = parentSha ?? emptyTreeSha(top);
-  return parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', parentTree, sha, '--']));
+// Every commit of a range, oldest first, in one git call: [{ sha, changes }]. Each commit is shown against its first
+// parent (a root commit against the empty tree); git log shows no files for a merge, so those get mergeChanges.
+// Output: SOH, "<sha> <parents>", NUL, then the numstat records of that commit.
+function commitsOfRange(top, range) {
+  const output = runGit(top, ['log', '--reverse', '--root', '-z', '-M', '--numstat', '--format=%x01%H %P', range, '--']);
+  return output.split('\x01').filter(Boolean).map((chunk) => {
+    const headerEnd = chunk.indexOf('\0');
+    const [sha, ...parents] = chunk.slice(0, headerEnd).split(' ').filter(Boolean);
+    const changes = parents.length > 1 ? mergeChanges(top, sha, parents) : parseNumstat(chunk.slice(headerEnd + 1));
+    return { sha, changes };
+  });
+}
+
+// A merge counts only the files that differ from every parent (a conflict resolution, or a change made in the merge
+// itself): a file taken whole from one side was reviewed with that side's commits and is not read again.
+function mergeChanges(top, sha, parents) {
+  const [first, ...others] = parents.map((parent) => parseNumstat(runGit(top, ['diff', '--numstat', '-z', '-M', parent, sha, '--'])));
+  const otherPaths = others.map((changes) => new Set(changes.map((change) => change.path)));
+  return first.filter((change) => otherPaths.every((paths) => paths.has(change.path)));
 }
 
 function kindAndReason(review, facts) {
@@ -702,8 +754,7 @@ function pushReviewSummary(commitCount, shortShas) {
 }
 
 function rangeResult(values, reviewAlways, top, range) {
-  const shas = runGit(top, ['rev-list', '--reverse', range]).split('\n').filter(Boolean);
-  const commits = shas.map((sha) => ({ sha: sha.slice(0, SHORT_SHA_LENGTH), ...decideReview(values, reviewAlways, commitChanges(top, sha)) }));
+  const commits = commitsOfRange(top, range).map(({ sha, changes }) => ({ sha: sha.slice(0, SHORT_SHA_LENGTH), ...decideReview(values, reviewAlways, changes) }));
   const selfShas = commits.filter((commit) => commit.kind === 'self').map((commit) => commit.sha);
   const pushReview = values.review_push === 'off' ? null : selfShas;
   const summary = pushReviewSummary(commits.length, pushReview);
@@ -739,10 +790,10 @@ function reviewKindCommand(parsed) {
   if (parsed.base !== null && parsed.range !== null) throw new UsageError('review-kind takes --base or --range, not both');
   if (parsed.base !== null) checkRefText(parsed.base, '--base');
   if (parsed.range !== null) checkRange(parsed.range);
-  const { values, reviewAlways } = effectiveSettings(parsed);
-  const { root, problem } = findProjectRoot(parsed, GIT_TIMEOUT_MS);
-  if (!root) throw new FailedError(problem ?? 'not inside a git repository (pass --root <dir>)');
-  const top = path.resolve(runGit(root, ['rev-parse', '--show-toplevel']).trim());
+  const { values, reviewAlways, projectRoot, projectProblem } = effectiveSettings(parsed);
+  if (!projectRoot) throw new FailedError(projectProblem ?? 'not inside a git repository (pass --root <dir>)');
+  // Without --root the root found is already the top level; --root may name a folder inside the repository.
+  const top = parsed.root ? path.resolve(runGit(projectRoot, ['rev-parse', '--show-toplevel']).trim()) : projectRoot;
   if (parsed.range === null) {
     const result = decideReview(values, reviewAlways, workingTreeChanges(top, parsed.base));
     return parsed.json ? `${JSON.stringify(result, null, 2)}\n` : `${result.kind}: ${result.reason}\n`;
