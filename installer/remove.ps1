@@ -1,7 +1,8 @@
 # Uninstaller functions, dot-sourced by uninstall.ps1 after installer/common.ps1 (the caller's strict mode and error
 # preference apply). Besides the state common.ps1 describes they read the caller's $ChangedItems (what the PC changed
 # and so stayed, per client), $RemoveChangedValues (true: those go too), $RemovedFiles (every file this run removed)
-# and $TouchedConfigFiles (every config file this run rewrote).
+# $RemovedFolders (every folder this run removed: its path -> the files that were in it) and $TouchedConfigFiles
+# (every config file this run rewrote).
 #
 # Client interface (more steps of clients/<client>/install.ps1, run through Invoke-ClientStep):
 #   Get-ClientApp         the client's programs: [ordered]@{ kind = desktop|cli; name; package (winget id); command;
@@ -19,13 +20,21 @@ $RecycleFlags = 0x0004 -bor 0x0010 -bor 0x0040 -bor 0x0200 -bor 0x0400 -bor 0x40
 $RecyclePathLimit = 259
 # Tests: with AGENTS_INSTALL_TEST=1 removed paths move into this folder instead of the Recycle Bin.
 $TestTrashVariable = 'AGENTS_UNINSTALL_TRASH_DIR'
+# Tests: the Recycle Bin size limit in MB that stands in for the registry's (not set: unknown, the shell decides).
+$TestRecycleCapacityVariable = 'AGENTS_TEST_RECYCLE_CAPACITY_MB'
+# Why a path did not go to the Recycle Bin, by path (Move-ToRecycleBin fills it, Move-PathToBin reads it).
+$script:RecycleRefusal = @{}
 # The backup names install.ps1 writes (<file>.bak-<yyyyMMdd-HHmmss-fff>-<pid>; older runs left out the last part).
 $BackupNamePattern = '\.bak-\d{8}-\d{6}(-\d{3}-\d+)?$'
 # How long a client's `<command> --version` may take in the health check.
 $CommandStartTimeoutMs = 60000
 
-if (-not ('OptimizeAgents.RecycleBin' -as [type])) {
-    Add-Type -Namespace OptimizeAgents -Name RecycleBin -MemberDefinition @'
+# Add-Type cannot redefine a type: a pwsh session that loaded an older remove.ps1 (without GetVolumeName) gets the new
+# type under another name.
+$RecycleBinTypeName = 'RecycleBin'
+if (('OptimizeAgents.RecycleBin' -as [type]) -and -not [OptimizeAgents.RecycleBin].GetMethod('GetVolumeName')) { $RecycleBinTypeName = 'RecycleBin2' }
+if (-not (('OptimizeAgents.' + $RecycleBinTypeName) -as [type])) {
+    Add-Type -Namespace OptimizeAgents -Name $RecycleBinTypeName -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct FileOperation {
     public IntPtr Window;
@@ -39,29 +48,104 @@ public struct FileOperation {
 }
 [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 public static extern int SHFileOperation(ref FileOperation operation);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern bool GetVolumePathName(string fileName, System.Text.StringBuilder volumePathName, uint bufferLength);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, System.Text.StringBuilder volumeName, uint bufferLength);
+// The \\?\Volume{guid}\ name of the volume a path lies on; null when Windows does not say.
+public static string GetVolumeName(string path) {
+    var mountPoint = new System.Text.StringBuilder(1024);
+    if (!GetVolumePathName(path, mountPoint, 1024)) return null;
+    var volumeName = new System.Text.StringBuilder(1024);
+    if (!GetVolumeNameForVolumeMountPoint(mountPoint.ToString(), volumeName, 1024)) return null;
+    return volumeName.ToString();
+}
 '@
 }
+$RecycleBinType = ('OptimizeAgents.' + $RecycleBinTypeName) -as [type]
 
 # --- Recycle Bin
 
+# The Recycle Bin size limit in MB of the volume a path lies on; 0 when that drive has no bin (a network or removable
+# drive, or a bin turned off for it: the shell would delete for good); $null when it is not known (the shell decides then).
+function Get-RecycleCapacityMb([string]$Path) {
+    if ($env:AGENTS_INSTALL_TEST -eq '1') {
+        $standIn = [Environment]::GetEnvironmentVariable($TestRecycleCapacityVariable)
+        if ($standIn) { return [long]$standIn }
+        return $null
+    }
+    $root = [IO.Path]::GetPathRoot($Path)
+    if ($root.StartsWith('\')) { return 0 }
+    if ([IO.DriveInfo]::new($root).DriveType -in @([IO.DriveType]::Network, [IO.DriveType]::Removable)) { return 0 }
+    $volumeName = $RecycleBinType::GetVolumeName($Path)
+    if (-not $volumeName -or $volumeName -notmatch 'Volume(\{[0-9a-fA-F-]+\})') { return $null }
+    $keyPath = "HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$($Matches[1])"
+    if ([Microsoft.Win32.Registry]::GetValue($keyPath, 'NukeOnDelete', 0) -eq 1) { return 0 }
+    $limit = [Microsoft.Win32.Registry]::GetValue($keyPath, 'MaxCapacity', $null)
+    if ($null -eq $limit) { return $null }
+    return [long]$limit
+}
+
+# The size of a file, or of every file below a folder, in bytes.
+function Get-PathSize([string]$Path) {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { return [IO.FileInfo]::new($Path).Length }
+    $options = [IO.EnumerationOptions]::new()
+    $options.RecurseSubdirectories = $true
+    $options.IgnoreInaccessible = $true
+    $options.AttributesToSkip = [IO.FileAttributes]0
+    $total = [long]0
+    foreach ($file in [IO.DirectoryInfo]::new($Path).EnumerateFiles('*', $options)) { $total += $file.Length }
+    return $total
+}
+
+# True when the path is larger than the Recycle Bin limit of its volume (the shell would delete it for good, not move
+# it); the reason goes into $RecycleRefusal.
+function Test-ExceedsRecycleBin([string]$Path) {
+    $capacityMb = Get-RecycleCapacityMb $Path
+    if ($null -eq $capacityMb) { return $false }
+    if ($capacityMb -eq 0) {
+        $script:RecycleRefusal[$Path] = "$Path cannot go to the Recycle Bin (it is turned off for that drive, or the drive has none): delete it by hand"
+        return $true
+    }
+    $sizeMb = [Math]::Ceiling((Get-PathSize $Path) / 1MB)
+    if ($sizeMb -le $capacityMb) { return $false }
+    $script:RecycleRefusal[$Path] = "$Path is larger than the Recycle Bin ($sizeMb MB > $capacityMb MB): raise the Recycle Bin size of that drive, or delete it by hand, then run uninstall.ps1 again"
+    return $true
+}
+
 # Moves files and folders to the Recycle Bin (tests: into the trash folder); returns the paths that are still there.
-# Only full paths are taken: the shell would read a relative one against the current folder.
+# Only full paths are taken: the shell would read a relative one against the current folder. A path the bin cannot
+# take is not handed to the shell in a non-interactive run (its question would wait on a screen nobody watches);
+# $RecycleRefusal says why a path stayed. In a console the shell's own question (delete for good?) is the last safety net.
 function Move-ToRecycleBin([string[]]$Paths) {
     $existing = @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
     if ($existing.Count -eq 0 -or $DryRun) { return @() }
     foreach ($path in $existing) { if (-not [IO.Path]::IsPathFullyQualified($path)) { throw "not a full path: $path" } }
-    if ($env:AGENTS_INSTALL_TEST -eq '1') { return @(Move-ToTestTrash $existing) }
-    $tooLong = @($existing | Where-Object { $_.Length -gt $RecyclePathLimit })
-    $fitting = @($existing | Where-Object { $_.Length -le $RecyclePathLimit })
+    # the test trash folder takes any length
+    $limit = if ($env:AGENTS_INSTALL_TEST -eq '1') { [int]::MaxValue } else { $RecyclePathLimit }
+    $tooLong = @($existing | Where-Object { $_.Length -gt $limit })
+    foreach ($path in $tooLong) { $script:RecycleRefusal[$path] = "$path is too long for the Recycle Bin (over $RecyclePathLimit characters): move or delete it by hand" }
+    $fitting = @($existing | Where-Object { $_.Length -le $limit })
+    $tooBig = @()
+    if (-not (Test-InteractiveConsole)) {
+        $tooBig = @($fitting | Where-Object { Test-ExceedsRecycleBin $_ })
+        $fitting = @($fitting | Where-Object { $_ -notin $tooBig })
+    }
+    if ($env:AGENTS_INSTALL_TEST -eq '1') { return @(@(Move-ToTestTrash $fitting) + $tooBig + $tooLong) }
     if ($fitting.Count -gt 0) {
-        $operation = [OptimizeAgents.RecycleBin+FileOperation]::new()
+        $operation = [Activator]::CreateInstance($RecycleBinType.GetNestedType('FileOperation'))
         $operation.Function = $RecycleDeleteFunction
         # a list of paths, each ending in a NUL, and one more NUL at the end (the marshaller adds that one)
         $operation.From = ($fitting -join "`0") + "`0"
         $operation.Flags = $RecycleFlags
-        [void][OptimizeAgents.RecycleBin]::SHFileOperation([ref]$operation)
+        $code = $RecycleBinType::SHFileOperation([ref]$operation)
+        foreach ($path in @($fitting | Where-Object { Test-Path -LiteralPath $_ })) {
+            $script:RecycleRefusal[$path] = if ($operation.AnyOperationsAborted) { "$path stayed: the delete was declined (a No to Windows' question about deleting for good) or stopped; run uninstall.ps1 again and answer Yes, or delete it by hand" }
+            elseif ($code -ne 0) { "$path could not go to the Recycle Bin (Windows error code 0x$($code.ToString('X')): in use, or locked); close the program using it and run uninstall.ps1 again" }
+            else { "$path could not go to the Recycle Bin (in use?); close the program using it and run uninstall.ps1 again" }
+        }
     }
-    return @(@($fitting | Where-Object { Test-Path -LiteralPath $_ }) + $tooLong)
+    return @(@($fitting | Where-Object { Test-Path -LiteralPath $_ }) + $tooBig + $tooLong)
 }
 
 function Move-ToTestTrash([string[]]$Paths) {
@@ -78,22 +162,32 @@ function Move-ToTestTrash([string[]]$Paths) {
 }
 
 # Removes paths to the Recycle Bin and says so per path; the ones that stayed are an issue. $RemovedFiles collects
-# every file that went (a folder counts with each file below it).
+# every file that went (a folder counts with each file below it), $RemovedFolders each removed folder with its files.
 function Move-PathToBin([string[]]$Paths, [string]$Root, [string]$What) {
     $existing = @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     if ($existing.Count -eq 0) { return }
-    $files = foreach ($path in $existing) {
-        if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
-        else { Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } }
+    $filesOf = @{}
+    $folders = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in $existing) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) { $filesOf[$path] = @(Get-FullPath $path); continue }
+        [void]$folders.Add($path)
+        $filesOf[$path] = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     }
+    $script:RecycleRefusal = @{}
     $left = @(Move-ToRecycleBin $existing)
     foreach ($path in $existing) {
         $label = if ($Root -and (Test-PathInside $path $Root)) { [IO.Path]::GetRelativePath($Root, $path) } else { $path }
-        if ($path -in $left) { $Issues.Add("$What`: $path could not go to the Recycle Bin (in use, or a path longer than $RecyclePathLimit characters); close the program using it and run uninstall.ps1 again"); continue }
-        Write-Change 'removed' $label
+        if ($path -in $left) {
+            $reason = if ($script:RecycleRefusal.ContainsKey($path)) { $script:RecycleRefusal[$path] } else { "$path could not go to the Recycle Bin (in use?); close the program using it and run uninstall.ps1 again" }
+            $Issues.Add("$What`: $reason")
+        }
+        else { Write-Change 'removed' $label }
+        # a path that is gone (a dry run counts as gone) took every file with it; one that stayed is checked file by file
+        $gone = $DryRun -or -not (Test-Path -LiteralPath $path)
+        $removedHere = @($filesOf[$path] | Where-Object { $gone -or -not (Test-Path -LiteralPath $_) })
+        foreach ($file in $removedHere) { $RemovedFiles.Add($file) }
+        if ($gone -and $folders.Contains($path)) { $RemovedFolders[(Get-FullPath $path)] = $removedHere }
     }
-    foreach ($file in @($files)) { if ($file -and -not (Test-Path -LiteralPath $file)) { $RemovedFiles.Add((Get-FullPath $file)) } }
-    if ($DryRun) { foreach ($file in @($files)) { if ($file) { $RemovedFiles.Add((Get-FullPath $file)) } } }
 }
 
 # The folders the removed files were in, when nothing is left in them, up to (not including) the root.
@@ -345,11 +439,45 @@ function Get-StillNamedFile([string]$ConfigRoot, [string[]]$ConfigFiles, [string
         })
 }
 
+# What this run removed, ready for the config check (built once per run, not per client): the files that went one by
+# one with the forms of their paths, and each removed folder with its files. A config that names a file below a folder
+# names the folder too, so a folder's files are looked at only when a config text names the folder.
+function Get-RemovedPathIndex {
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $inFolder = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $folders = [System.Collections.Generic.List[object]]::new()
+    foreach ($folder in @($RemovedFolders.Keys)) {
+        foreach ($file in $RemovedFolders[$folder]) { [void]$inFolder.Add($file) }
+        $folders.Add([ordered]@{ forms = @(Get-PathForm $folder); files = @($RemovedFolders[$folder]) })
+    }
+    $loose = [System.Collections.Generic.List[object]]::new()
+    foreach ($file in $RemovedFiles) {
+        if ($inFolder.Contains($file) -or -not $seen.Add($file)) { continue }
+        $loose.Add(@(Get-PathForm $file))
+    }
+    return [ordered]@{ loose = $loose; folders = $folders }
+}
+
+# The path forms of the first removed file a config text still names ($null when it names none).
+function Find-NamedRemovedFile([string]$Text, $Index) {
+    foreach ($forms in $Index.loose) {
+        foreach ($form in $forms) { if ($Text.IndexOf($form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $forms } }
+    }
+    foreach ($folder in $Index.folders) {
+        $folderNamed = @($folder.forms | Where-Object { $Text.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+        if (-not $folderNamed) { continue }
+        foreach ($file in $folder.files) {
+            $forms = @(Get-PathForm $file)
+            foreach ($form in $forms) { if ($Text.IndexOf($form, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $forms } }
+        }
+    }
+    return $null
+}
+
 # Issues for a client whose config this run touched or whose files it removed: each native config file still reads,
-# and none names a file this run removed.
-function Test-ClientConfigHealth([string]$Client, $Manifest, [string[]]$ConfigFiles) {
+# and none names a file this run removed ($RemovedIndex comes from Get-RemovedPathIndex).
+function Test-ClientConfigHealth([string]$Client, $Manifest, [string[]]$ConfigFiles, $RemovedIndex) {
     $clientConfigDir = Get-ClientConfigDir $Manifest
-    $removedForms = @($RemovedFiles | Select-Object -Unique | ForEach-Object { , @(Get-PathForm $_) })
     foreach ($relativePath in $ConfigFiles) {
         $path = Join-Path $clientConfigDir $relativePath
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
@@ -366,10 +494,8 @@ function Test-ClientConfigHealth([string]$Client, $Manifest, [string[]]$ConfigFi
         # Codex's own [hooks.state."<path>"] trust tables may name a removed hooks file; they are harmless records
         $searchText = $text
         if ($path.EndsWith('.toml')) { $searchText = (@($text -split '\r?\n') | Where-Object { -not $_.TrimStart().StartsWith('[hooks.state.') }) -join "`n" }
-        foreach ($forms in $removedForms) {
-            $named = @($forms | Where-Object { $searchText.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
-            if ($named.Count -gt 0) { $Issues.Add("$Client`: $relativePath still names $($forms[0]), which this run removed"); break }
-        }
+        $namedForms = Find-NamedRemovedFile $searchText $RemovedIndex
+        if ($namedForms) { $Issues.Add("$Client`: $relativePath still names $($namedForms[0]), which this run removed") }
     }
 }
 
