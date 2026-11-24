@@ -4,7 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import os from "node:os";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { migrateTask } from "../../core/scripts/tasks.mjs";
 import { SCRATCH_BASE } from "../support/rendered-clients.mjs";
@@ -1616,5 +1618,277 @@ test("split writes the parent before its subtasks", () => {
     // File times can tie, but the parent is never newer than a subtask.
     assert.ok(modified("DM-003") <= modified("DM-003-a"));
     assert.ok(modified("DM-003") <= modified("DM-003-b"));
+  });
+});
+
+// ---------- audit 3: row fields, locking, labels, stored notes, broken files, refresh, pipes, commits ----------
+
+function runWithEnv(cwd, extraEnv, ...args) {
+  const result = spawnSync(process.execPath, [TOOL, ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: COMMAND_TIMEOUT_MS,
+    env: { ...process.env, TZ: "UTC", ...extraEnv },
+  });
+  return { code: result.status, out: result.stdout + result.stderr };
+}
+
+function runAsync(cwd, ...args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [TOOL, ...args], { cwd, env: { ...process.env, TZ: "UTC" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (out += chunk));
+    child.on("close", (code) => resolve({ code, out }));
+  });
+}
+
+function projectLockDir(root) {
+  const hash = crypto.createHash("sha1").update(path.resolve(root).toLowerCase()).digest("hex").slice(0, 16);
+  return path.join(os.tmpdir(), `agents-tasks-lock-${hash}`);
+}
+
+test("import and split refuse a row key that would be dropped silently, and write nothing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    const before = snapshot(root);
+    const misspelled = run(root, "import", "--root", root, writeRows(dir, [
+      { id: "A-1", title: "One", objective: "One." },
+      { id: "A-2", title: "Two", objective: "Two.", dependencies: ["A-1"], acceptance_criteria: [{ description: "c" }] },
+    ]));
+    assert.equal(misspelled.code, 1);
+    assert.match(misspelled.out, /row 1: unknown field dependencies \(did you mean depends_on\?\)/);
+    assert.deepEqual(snapshot(root), before);
+    const other = run(root, "import", "--root", root, writeRows(dir, [{ id: "A-1", title: "One", objective: "One.", colour: "red" }]));
+    assert.match(other.out, /row 0: unknown field colour; the fields are listed/);
+    importSample(dir, root, [{ id: "A-1", title: "One", objective: "One." }]);
+    const split = run(root, "split", "--root", root, "A-1", writeRows(dir, [{ id: "A-1a", title: "Part", objective: "Part.", criteria: ["x"] }]));
+    assert.equal(split.code, 1);
+    assert.match(split.out, /unknown field criteria \(did you mean ac\?\)/);
+  });
+});
+
+test("every field of the README's Row fields list is accepted as a row key", () => {
+  const readme = fs.readFileSync(path.join(REPO, "core", "project", "README.md"), "utf8");
+  const section = readme.split("## Row fields")[1].split("## Commands")[0];
+  const names = new Set();
+  for (const bullet of section.split("\n").filter((line) => line.startsWith("- "))) {
+    // Names inside parentheses are the fields of a nested object; the sentence after the first full stop is prose.
+    const list = bullet.split(/\.\s/)[0].replace(/\([^)]*\)/g, "");
+    for (const match of list.matchAll(/`([a-z_]+)`/g)) names.add(match[1]);
+  }
+  assert.ok(names.size >= 35, `found ${names.size} names`);
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    for (const name of names) {
+      const row = { id: "A-1", title: "One", objective: "One.", [name]: null };
+      const result = run(root, "import", "--root", root, writeRows(dir, [row]), "--force");
+      assert.doesNotMatch(result.out, /unknown field/, `${name}: ${result.out}`);
+    }
+  });
+});
+
+test("parallel set commands never leave TASKS.md or index.json stale", async () => {
+  fs.mkdirSync(TEMP_BASE, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(TEMP_BASE, "test-"));
+  try {
+    const root = makeProject(path.join(dir, "repo"));
+    const ids = ["P-1", "P-2", "P-3", "P-4", "P-5", "P-6"];
+    importSample(dir, root, ids.map((id) => ({ id, title: `Task ${id}`, objective: `Do ${id}.` })));
+    for (const status of ["blocked", "todo", "blocked", "todo"]) {
+      const results = await Promise.all(ids.map((id) => runAsync(root, "set", "--root", root, id, status, "--note", `to ${status}`)));
+      results.forEach((result) => assert.equal(result.code, 0, result.out));
+      const checked = run(root, "check", "--root", root);
+      assert.equal(checked.code, 0, `after ${status}: ${checked.out}`);
+      const index = readJsonFile(projectFile(root, "tasks", "index.json"));
+      assert.deepEqual(index.tasks.map((task) => task.status), ids.map(() => status));
+    }
+    assert.equal(fs.existsSync(projectLockDir(root)), false, "the lock folder is removed after the last command");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock left by a dead process is taken over, a live one makes set give up without changing anything", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "L-1", title: "Lock", objective: "Lock." }]);
+    const lockDir = projectLockDir(root);
+    const deadChild = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+    const deadPid = Number(deadChild.stdout);
+    fs.mkdirSync(lockDir);
+    fs.writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString() }));
+    try {
+      const taken = run(root, "set", "--root", root, "L-1", "doing");
+      assert.equal(taken.code, 0, taken.out);
+      assert.equal(fs.existsSync(lockDir), false);
+
+      fs.mkdirSync(lockDir);
+      fs.writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+      const before = snapshot(root);
+      const blocked = runWithEnv(root, { TASKS_LOCK_WAIT_MS: "300" }, "set", "--root", root, "L-1", "blocked");
+      assert.equal(blocked.code, 1);
+      assert.match(blocked.out, /another tasks\.mjs run holds the project lock/);
+      assert.deepEqual(snapshot(root), before);
+      assert.equal(run(root, "next", "--root", root).code, 0, "a read-only command does not wait for the lock");
+    } finally {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a project with no task says no tasks, not all done", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    assert.match(run(root, "next", "--root", root).out, /no tasks yet/);
+    assert.equal(readJsonFile(projectFile(root, "tasks", "index.json")).resume_label, "no tasks");
+    assert.match(fs.readFileSync(projectFile(root, "TASKS.md"), "utf8"), /\*\*Resume:\*\* no tasks yet\./);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    importSample(dir, root, [{ id: "N-1", title: "One", objective: "One." }]);
+    assert.equal(run(root, "set", "--root", root, "N-1", "done", "--result", "AC-001=pass:ok").code, 0);
+    assert.equal(readJsonFile(projectFile(root, "tasks", "index.json")).resume_label, "all done");
+  });
+});
+
+test("show and next print what a blocked task stored, and the guidance and scope of a task", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [
+      {
+        id: "S-1",
+        title: "Stored",
+        objective: "Store things.",
+        guidance: ["Use the adapter interface"],
+        out_of_scope: ["the old importer"],
+        restricted_paths: ["secrets/"],
+        nfr: [{ category: "performance", description: "Fast enough", target: "<= 200 ms", verification_method: "benchmark" }],
+      },
+    ]);
+    assert.equal(run(root, "set", "--root", root, "S-1", "blocked", "--error", "tests failed on CI", "--note", "rerun after the fix", "--base", "1111111", "--branch", "feat").code, 0);
+    const shown = run(root, "show", "--root", root, "S-1").out;
+    assert.match(shown, /resume_note: rerun after the fix/);
+    assert.match(shown, /last_error: tests failed on CI/);
+    assert.match(shown, /git: base 1111111, branch feat/);
+    assert.match(shown, /guidance:\n {2}- Use the adapter interface/);
+    assert.match(shown, /out_of_scope:\n {2}- the old importer/);
+    assert.match(shown, /restricted_paths:\n {2}- secrets\//);
+    assert.match(shown, /requirements:\n {2}- NFR-L001 Fast enough/);
+    const next = run(root, "next", "--root", root).out;
+    assert.match(next, /blocked: S-1 Stored/);
+    assert.match(next, /resume_note: rerun after the fix/);
+    assert.match(next, /last_error: tests failed on CI/);
+    // A fresh task shows none of the optional lines.
+    importSample(dir, root, [{ id: "S-2", title: "Plain", objective: "Plain." }]);
+    assert.doesNotMatch(run(root, "show", "--root", root, "S-2").out, /resume_note|last_error|guidance|out_of_scope|restricted_paths|requirements:|git:/);
+  });
+});
+
+test("check lists every unreadable task file; the other commands name them all; show still works", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "B-1", title: "Good", objective: "Good." }]);
+    fs.writeFileSync(projectFile(root, "tasks", "Z-1.json"), "{ broken");
+    fs.writeFileSync(projectFile(root, "tasks", "Z-2.json"), "not json at all");
+    const checked = run(root, "check", "--root", root);
+    assert.equal(checked.code, 1);
+    assert.match(checked.out, /tasks\/Z-1\.json: /);
+    assert.match(checked.out, /tasks\/Z-2\.json: /);
+    assert.match(checked.out, /2 problem\(s\)/);
+    const goodFile = projectFile(root, "tasks", "B-1.json");
+    const goodBefore = fs.readFileSync(goodFile, "utf8");
+    for (const args of [["next"], ["build"], ["set", "B-1", "doing"], ["set", "B-1", "blocked"], ["set", "B-1", "doing", "--force"]]) {
+      const result = run(root, ...args, "--root", root);
+      assert.equal(result.code, 1, args.join(" "));
+      assert.match(result.out, /2 task file\(s\) cannot be read/);
+      assert.match(result.out, /tasks\/Z-1\.json/);
+      assert.match(result.out, /tasks\/Z-2\.json/);
+      assert.equal(result.out.includes(root), false, "no absolute path in the message");
+    }
+    assert.equal(fs.readFileSync(goodFile, "utf8"), goodBefore, "a broken file stops set before it writes");
+    const shown = run(root, "show", "--root", root, "B-1");
+    assert.equal(shown.code, 0, shown.out);
+    assert.match(shown.out, /^B-1 Good/);
+  });
+});
+
+test("refresh adds a missing parent object instead of crashing", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "R-1", title: "One", objective: "One." }]);
+    const taskPath = projectFile(root, "tasks", "R-1.json");
+    const original = JSON.stringify(readJsonFile(taskPath));
+    const task = readJsonFile(taskPath);
+    delete task.validation;
+    writeJsonFile(taskPath, task);
+    const refreshed = run(root, "refresh", "--root", root);
+    assert.equal(refreshed.code, 0, refreshed.out);
+    assert.doesNotMatch(refreshed.out, /TypeError/);
+    const after = readJsonFile(taskPath);
+    const before = JSON.parse(original);
+    for (const key of ["checks", "existing_test_failures", "unavailable_checks"]) assert.deepEqual(after.validation[key], before.validation[key], key);
+  });
+});
+
+test("check hints at refresh for an outdated fixed text, and refresh fixes only the fixed texts", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "R-1", title: "One", objective: "One." }, { id: "R-2", title: "Two", objective: "Two." }]);
+    const taskPath = projectFile(root, "tasks", "R-1.json");
+    const task = readJsonFile(taskPath);
+    const original = JSON.stringify(task);
+    task.implementation.rules.push("An older wording.");
+    task.execution = { ...task.execution, extra: "old key" };
+    writeJsonFile(taskPath, task);
+    const untouchedBefore = fs.readFileSync(projectFile(root, "tasks", "R-2.json"), "utf8");
+    const checked = run(root, "check", "--root", root);
+    assert.equal(checked.code, 1);
+    assert.match(checked.out, /tasks\/R-1\.json: implementation\.rules differs from the template \(run tasks\.mjs refresh\)/);
+    assert.match(checked.out, /tasks\/R-1\.json: execution differs from the template/);
+    const refreshed = run(root, "refresh", "--root", root);
+    assert.equal(refreshed.code, 0, refreshed.out);
+    assert.match(refreshed.out, /refreshed the fixed texts of 1 task file/);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    assert.equal(JSON.stringify(readJsonFile(taskPath)), original);
+    assert.equal(fs.readFileSync(projectFile(root, "tasks", "R-2.json"), "utf8"), untouchedBefore);
+    assert.match(run(root, "refresh", "--root", root).out, /refreshed the fixed texts of 0 task file/);
+  });
+});
+
+test("requirements reads an escaped pipe inside a cell and still reports a bad method on its own line", () => {
+  withTempDir((dir) => {
+    const good = [
+      "| ID | Requirement | Source | Verification |",
+      "|---|---|---|---|",
+      "| FR-001 | Output `a \\| b` is shown | owner | unit_test |",
+      "| FR-002 | Choice a \\| b works | owner | unit_test |",
+      "",
+    ].join("\n");
+    const result = runRequirements(dir, good);
+    assert.equal(result.code, 0, result.out);
+    assert.match(result.out, /ok: 2 requirement row\(s\) checked/);
+    const bad = good.replace("| FR-002 | Choice a \\| b works | owner | unit_test |", "| FR-002 | Choice a \\| b works | owner | testing |");
+    const badResult = runRequirements(dir, bad);
+    assert.equal(badResult.code, 1);
+    assert.match(badResult.out, /REQUIREMENTS\.md:4: FR-002 verification "testing" is not one of/);
+    assert.match(badResult.out, /1 problem\(s\)/);
+  });
+});
+
+test("set checks --commit and --base against the project's repository", () => {
+  withTempDir((dir) => {
+    const root = makeGitRepo(makeProject(path.join(dir, "repo")));
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "first");
+    const head = git(root, "rev-parse", "--short", "HEAD");
+    importSample(dir, root, [{ id: "C-1", title: "Commit", objective: "Commit." }]);
+    const before = snapshot(root);
+    const wrong = run(root, "set", "--root", root, "C-1", "done", "--commit", "deadbeefnotasha", "--result", "AC-001=pass:ok");
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.out, /--commit deadbeefnotasha is not a commit of this repository/);
+    assert.deepEqual(snapshot(root), before);
+    assert.equal(run(root, "set", "--root", root, "C-1", "doing", "--base", head).code, 0);
+    const done = run(root, "set", "--root", root, "C-1", "done", "--commit", head, "--result", "AC-001=pass:ok");
+    assert.equal(done.code, 0, done.out);
+    assert.equal(readTask(root, "C-1").tracking.done_commit, head);
   });
 });

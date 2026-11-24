@@ -645,14 +645,28 @@ const RISKY_CASES = [
   ['core/policy/rules.json', 'guard and hook code'],
   ['src/AuthService.cs', 'guard and hook code'],
   ['src/token-store.js', 'guard and hook code'],
+  ['src/JWTToken.cs', 'guard and hook code'],
+  ['src/CSRFToken.ts', 'guard and hook code'],
+  ['src/authorize.ts', 'guard and hook code'],
+  ['src/Authenticator.cs', 'guard and hook code'],
+  ['src/unauthorized.js', 'guard and hook code'],
+  ['scripts/deployer.rb', 'deploy and CI'],
   ['tools/Install-Things.ps1', 'installer'],
   ['bootstrap.sh', 'installer'],
   ['installer/files.txt', 'installer'],
   ['db/migrations/001.txt', 'migration'],
   ['schema.SQL', 'migration'],
   ['.github/workflows/ci.yml', 'deploy and CI'],
-  ['scripts/deploy-prod.txt', 'deploy and CI'],
-  ['release-notes.txt', 'deploy and CI'],
+  ['scripts/deploy-prod.sh', 'deploy and CI'],
+  ['release.config.js', 'deploy and CI'],
+  ['CLAUDE.md', 'agent instructions'],
+  ['AGENTS.md', 'agent instructions'],
+  ['.claude/rules/a.md', 'agent instructions'],
+  ['.github/copilot-instructions.md', 'agent instructions'],
+  ['core/skills/x/SKILL.md', 'agent instructions'],
+  ['docs/security.md', 'guard and hook code'],
+  ['src/Token.cs', 'guard and hook code'],
+  ['tests/guard.test.js', 'guard and hook code'],
   ['app/Dockerfile', 'deploy and CI'],
   ['docker-compose.yml', 'deploy and CI'],
   ['infra/main.tf', 'deploy and CI'],
@@ -705,6 +719,11 @@ for (const [riskyPath, label] of RISKY_CASES) {
     assert.equal(kindText(), `agent: risky path ${riskyPath} (${label})\n`);
   }));
 }
+
+test('review-kind: a file name that only holds a risky word inside another word is not risky', withRepo(({ write, kindText }) => {
+  for (const name of ['authors.md', 'src/tokenizer.js', 'src/Author.cs', 'src/secretary.ts', 'Release-notes.md', 'docs/deployment-notes.txt']) write(name, 'x\n');
+  assert.match(kindText(), /^self: 6 changed lines in 6 files \(limit 80\), no risky path\n$/);
+}));
 
 test('review-kind: a path that only looks close is not risky', withRepo(({ write, kindText }) => {
   write('src/hookshot/readme.txt', 'x\n');
@@ -895,6 +914,16 @@ test('review-kind: --json limit is null when review does not depend on size', wi
   assert.equal(parsed.limit, null);
 }));
 
+test('review-kind: --range counts a binary file as 0 lines, also when it is the first record of the commit', withRepo((context) => {
+  const { first } = { first: git(context.rootDir, 'rev-parse', 'HEAD').slice(0, 7) };
+  context.write('a.png', Buffer.from([0, 1, 2, 3, 0, 255]));
+  context.write('z.js', numberedLines(100));
+  const binary = context.commitAll('binary');
+  const parsed = JSON.parse(context.kindText('--range', `${first}..HEAD`, '--json'));
+  assert.deepEqual(parsed.commits.map((commit) => [commit.sha, commit.kind, commit.lines]), [[binary, 'agent', 100]]);
+  assert.match(context.kindText('--range', `${first}..HEAD`), /binary \(0 lines\): a\.png/);
+}));
+
 test('review-kind: --json for a range has commits and push_review', withRepo((context) => {
   const { first, small, large, risky } = threeCommits(context);
   const parsed = JSON.parse(context.kindText('--range', `${first}..HEAD`, '--json'));
@@ -1055,4 +1084,104 @@ test('review_always: preset --project keeps an existing list', withSandbox(({ ru
   assert.equal(run('preset', 'strict', '--project').status, 0);
   assert.deepEqual(readJson(projectFile).review_always, ['a/*']);
   assert.equal(readJson(projectFile).review, 'strict');
+}));
+
+// ---- review-kind: git calls, merges ----
+
+function countGitCalls(tracePath) {
+  const calls = fs.readFileSync(tracePath, 'utf8').split('\n').filter((line) => /built-in: git /.test(line));
+  fs.rmSync(tracePath, { force: true });
+  return calls;
+}
+
+test('review-kind: a push range costs the same few git calls for any number of commits', withRepo((context) => {
+  const { rootDir, write, commitAll, configDir } = context;
+  const first = git(rootDir, 'rev-parse', 'HEAD');
+  for (let index = 0; index < 6; index += 1) {
+    write(`f${index}.txt`, numberedLines(2));
+    commitAll(`c${index}`);
+  }
+  const tracePath = path.join(rootDir, '..', `git-trace-${process.pid}.txt`);
+  fs.rmSync(tracePath, { force: true });
+  // No --root: the project root and the top level come from one git call.
+  const result = spawnSync(process.execPath, [SCRIPT_PATH, 'review-kind', '--range', `${first}..HEAD`, '--config-dir', configDir], {
+    encoding: 'utf8', cwd: rootDir, env: { ...GIT_ENV, GIT_TRACE: tracePath },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /push review: 6 of 6 commits had only a self-review: /);
+  const gitCalls = countGitCalls(tracePath);
+  assert.equal(gitCalls.length, 2, gitCalls.join('\n'));
+}));
+
+test('review-kind: the working tree costs three git calls without --root', withRepo((context) => {
+  const { rootDir, write, configDir } = context;
+  const tracePath = path.join(rootDir, '..', `git-trace-wt-${process.pid}.txt`);
+  fs.rmSync(tracePath, { force: true });
+  write('a.txt', numberedLines(2));
+  const result = spawnSync(process.execPath, [SCRIPT_PATH, 'review-kind', '--config-dir', configDir], { encoding: 'utf8', cwd: rootDir, env: { ...GIT_ENV, GIT_TRACE: tracePath } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'self: 2 changed lines in 1 file (limit 80), no risky path\n');
+  const gitCalls = countGitCalls(tracePath);
+  assert.equal(gitCalls.length, 3, gitCalls.join('\n'));
+}));
+
+test('review-kind: a repository with no commit yet is judged against the empty tree', withRepo(({ write, kindText }) => {
+  write('a.txt', numberedLines(5));
+  assert.equal(kindText(), 'self: 5 changed lines in 1 file (limit 80), no risky path\n');
+}, { firstCommit: false }));
+
+test('review-kind: --range reads a root commit and a rename against their parents', withRepo((context) => {
+  const { rootDir, write, commitAll, kindText } = context;
+  write('old.txt', numberedLines(10));
+  const added = commitAll('add');
+  git(rootDir, 'mv', 'old.txt', 'new.txt');
+  const moved = commitAll('move');
+  const lines = kindText('--range', 'HEAD').trim().split('\n');
+  assert.ok(lines[0].endsWith('self: 1 changed lines in 1 file (limit 80), no risky path'), lines[0]);
+  assert.equal(lines[1], `${added} self: 10 changed lines in 1 file (limit 80), no risky path`);
+  assert.equal(lines[2], `${moved} self: 0 changed lines in 1 file (limit 80), no risky path`);
+}));
+
+test('review-kind: a clean merge is not counted again', withRepo((context) => {
+  const { rootDir, write, commitAll, kindText } = context;
+  const first = git(rootDir, 'rev-parse', 'HEAD');
+  const mainBranch = git(rootDir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  git(rootDir, 'checkout', '-q', '-b', 'side');
+  write('hooks/h.js', 'x\n');
+  const side = commitAll('side');
+  git(rootDir, 'checkout', '-q', mainBranch);
+  write('m.txt', numberedLines(3));
+  const mainCommit = commitAll('main');
+  git(rootDir, 'merge', '--no-ff', '-q', '-m', 'merge', 'side');
+  const merge = git(rootDir, 'rev-parse', 'HEAD').slice(0, 7);
+  const parsed = JSON.parse(kindText('--range', `${first}..HEAD`, '--json'));
+  const bySha = Object.fromEntries(parsed.commits.map((commit) => [commit.sha, commit]));
+  assert.equal(bySha[merge].kind, 'none', 'a clean merge changes nothing of its own');
+  assert.equal(bySha[merge].files, 0);
+  assert.equal(bySha[side].kind, 'agent');
+  assert.equal(parsed.lines, 4, 'side 1 + main 3, the merge adds none');
+  assert.deepEqual(parsed.risky, [{ path: 'hooks/h.js', label: 'guard and hook code' }]);
+  assert.deepEqual(parsed.push_review, [mainCommit]);
+}));
+
+test('review-kind: a merge that resolves a conflict is judged on that file', withRepo((context) => {
+  const { rootDir, write, commitAll, kindText } = context;
+  const first = git(rootDir, 'rev-parse', 'HEAD');
+  const mainBranch = git(rootDir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  git(rootDir, 'checkout', '-q', '-b', 'side');
+  write('hooks/c.js', 'side\n');
+  commitAll('side');
+  git(rootDir, 'checkout', '-q', mainBranch);
+  write('hooks/c.js', 'main\n');
+  commitAll('main');
+  const merged = spawnSync('git', [...GIT_IDENTITY, 'merge', '--no-ff', '-q', '-m', 'merge', 'side'], { cwd: rootDir, encoding: 'utf8', env: GIT_ENV });
+  assert.notEqual(merged.status, 0, 'the merge must conflict');
+  write('hooks/c.js', 'resolved\n');
+  git(rootDir, 'add', '-A');
+  git(rootDir, 'commit', '-q', '--no-edit');
+  const merge = git(rootDir, 'rev-parse', 'HEAD').slice(0, 7);
+  const parsed = JSON.parse(kindText('--range', `${first}..HEAD`, '--json'));
+  const mergeEntry = parsed.commits.find((commit) => commit.sha === merge);
+  assert.equal(mergeEntry.kind, 'agent');
+  assert.deepEqual(mergeEntry.risky, [{ path: 'hooks/c.js', label: 'guard and hook code' }]);
 }));
