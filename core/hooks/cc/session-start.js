@@ -1,5 +1,5 @@
 'use strict';
-// SessionStart: time, workflow settings, git state and task list into context; records the session start time. (A client without hook
+// SessionStart: time, workflow settings, project resume task, git state and task list into context; records the session start time. (A client without hook
 // events runs it from its plugin on the first prompt of a primary agent and adds its output to the system prompt.)
 const fs = require('fs');
 const os = require('os');
@@ -13,6 +13,8 @@ const git = require('./git');
 const STATUS_MAX_LINES = 20;
 const LOG_MAX_LINES = 11;
 const TASK_LIST_MAX_LINES = 12;
+const RESUME_LINE_MAX_CHARS = 240;
+const RESUME_INDEX_MAX_BYTES = 1024 * 1024;
 // workflow.mjs runs before the git commands; a stall must not use up the time they need
 const WORKFLOW_TIMEOUT_MS = 5000;
 const COMPACT_NOTE = lib.client.compactNote;
@@ -55,6 +57,29 @@ function workflowLine(cwd) {
   return line === '' ? null : line;
 }
 
+// One line with the project's resume task, from the index that scripts/tasks.mjs build writes (resume_task_id and
+// resume_label are already decided there); null when there is no index or it is not the expected shape.
+function oneLine(text) {
+  return text.replace(/[\r\n]/g, ' ');
+}
+
+function resumeTaskLine(cwd) {
+  const indexFile = path.join(cwd, '.agents', 'project', 'tasks', 'index.json');
+  try {
+    if (fs.statSync(indexFile).size > RESUME_INDEX_MAX_BYTES) return null;
+    const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+    if (index === null || typeof index !== 'object' || typeof index.resume_label !== 'string') return null;
+    const label = oneLine(index.resume_label);
+    if (index.resume_task_id === null) return `project tasks: ${label}`.slice(0, RESUME_LINE_MAX_CHARS);
+    if (typeof index.resume_task_id !== 'string') return null;
+    const task = Array.isArray(index.tasks) ? index.tasks.find(entry => entry && entry.task_id === index.resume_task_id) : null;
+    const title = task && typeof task.title === 'string' ? ` ${oneLine(task.title)}` : '';
+    return `project tasks, resume (${label}): ${oneLine(index.resume_task_id)}${title}`.slice(0, RESUME_LINE_MAX_CHARS);
+  } catch (error) {
+    return null;
+  }
+}
+
 // The section's lines, cut to maxLines with a marker saying how many were left out.
 function cappedSection(lines, maxLines) {
   if (lines.length <= maxLines) return lines;
@@ -78,6 +103,8 @@ lib.main('session-start', input => {
   if (notice) lines.push(notice);
   const workflow = workflowLine(cwd);
   if (workflow) lines.push(workflow);
+  const resumeLine = resumeTaskLine(cwd);
+  if (resumeLine) lines.push(resumeLine);
 
   const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
   if (topLevel.status === 0) {

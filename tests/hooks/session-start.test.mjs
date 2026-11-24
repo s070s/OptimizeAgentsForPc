@@ -75,4 +75,51 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /^workflow: clarify=\w+/m);
     assert.doesNotMatch(result.stdout, /project overrides/);
   });
+
+  const TASK_INDEX = '.agents/project/tasks/index.json';
+
+  test('session-start prints the project resume task from the task index', () => {
+    const index = {
+      resume_task_id: 'T-2', resume_label: 'next task',
+      tasks: [{ task_id: 'T-1', title: 'First', status: 'done' }, { task_id: 'T-2', title: 'Second thing', status: 'todo' }],
+    };
+    const result = runSessionStart({ [TASK_INDEX]: JSON.stringify(index) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^project tasks, resume \(next task\): T-2 Second thing$/m);
+  });
+
+  test('session-start says when every project task is done', () => {
+    const result = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: null, resume_label: 'all done', tasks: [] }) });
+    assert.match(result.stdout, /^project tasks: all done$/m);
+  });
+
+  test('session-start prints no task line without an index and ignores a broken one', () => {
+    assert.doesNotMatch(runSessionStart().stdout, /project tasks/);
+    const broken = runSessionStart({ [TASK_INDEX]: '{not json' });
+    assert.equal(broken.status, 0, broken.stderr);
+    assert.doesNotMatch(broken.stdout, /project tasks/);
+    assert.match(broken.stdout, /^workflow: clarify=\w+/m);
+  });
+
+  test('session-start prints no task line when resume_task_id is not a string, or the index is over 1 MB', () => {
+    const notString = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: 7, resume_label: 'next task', tasks: [] }) });
+    assert.equal(notString.status, 0, notString.stderr);
+    assert.doesNotMatch(notString.stdout, /project tasks/);
+    const padding = 'x'.repeat(1024 * 1024 + 10);
+    const huge = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: 'T-1', resume_label: 'next task', tasks: [], padding }) });
+    assert.equal(huge.status, 0, huge.stderr);
+    assert.doesNotMatch(huge.stdout, /project tasks/);
+  });
+
+  test('session-start turns line breaks in the resume title and label into spaces', () => {
+    const index = {
+      resume_task_id: 'T-1', resume_label: 'next\r\ntask',
+      tasks: [{ task_id: 'T-1', title: 'Line one\nforged: line two', status: 'todo' }],
+    };
+    const result = runSessionStart({ [TASK_INDEX]: JSON.stringify(index) });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^project tasks, resume \(next {2}task\): T-1 Line one forged: line two$/m);
+    const done = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: null, resume_label: 'all\ndone', tasks: [] }) });
+    assert.match(done.stdout, /^project tasks: all done$/m);
+  });
 });

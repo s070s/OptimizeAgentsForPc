@@ -5,7 +5,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 # Workflow
 
-Sixteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
+Eighteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
 The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line shows `ci` and `flow` only when a file sets them, marked `(user)` when the user file does. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file (`(user)`), then the defaults (`ci=off`, `flow=per-task`). A line with `(ignored: …)` names keys in a file that the script skipped (unknown key or invalid value), or `whole file` when the file is not valid JSON or not an object; `(project file not read: …)` means git could not locate the project root (git not found, timed out or failed), so only the user file applies. Fix the file with `{{agents:skill-invoke}}workflow set` or `reset`.
 
@@ -20,9 +20,9 @@ The `workflow:` line printed at session start is authoritative for the session. 
 | `{{agents:skill-invoke}}workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
 
-Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line|values> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys and values given to `set` are case-insensitive; preset names and the files are lower-case. A bad key or value, a key given twice, or `tests=tdd` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
+Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line|values|review-kind> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys and values given to `set` are case-insensitive; preset names and the files are lower-case. A bad key or value, a key given twice, or `tests=tdd` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
-Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, full_suite commit, test_writing on, review strict, review_at task, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, full_suite push, test_writing on, review self, review_at end, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, full_suite never, test_writing off, review off, review_at auto, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
+Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, full_suite commit, test_writing on, review strict, review_small 40, review_at task, review_push agent, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, full_suite push, test_writing on, review self, review_small 150, review_at end, review_push agent, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, full_suite never, test_writing off, review off, review_small 80, review_at auto, review_push off, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
 
 ## What each level means
 
@@ -37,10 +37,10 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 | | full | a full plan with edge cases, failure scenarios and the checks as steps |
 | requirements | off | no requirement list |
 | | light | restate the request as a short checklist |
-| | full | numbered requirements with acceptance criteria; the report maps each to evidence |
+| | full | REQUIREMENTS.md through skill project-requirements: numbered requirements with acceptance criteria; the report maps each to evidence |
 | tasks | off | no task breakdown |
 | | list | a task list for work with 3 or more steps |
-| | files | a task list naming the files each task touches and its test |
+| | files | task files through skill project-tasks (`node {{agents:config-dir}}/scripts/tasks.mjs`): each names the files it touches and its test |
 | implement | on | write the code |
 | | off | analysis and plan only; change no files |
 | tests | off | run no tests |
@@ -56,12 +56,16 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 | | off | write no new tests; run the existing ones as `tests` says |
 | review | off | no review |
 | | self | review your own diff |
+| | sized | the default: self-review of the diff for a small low-risk change, else one `reviewer` pass as under `agent`; risky = built-in guard, security, permission, installer, migration, CI or dependency paths, or the project's `review_always` globs |
 | | agent | one `reviewer` pass per task, fix every finding; re-review only after a Critical/High fix, at most once (global Agents rules) |
 | | strict | same, plus a re-review after every fix round, at most 2, then the main session |
+| review_small | 40, 80, 150 | `sized` only: the most changed lines (added + deleted) a self-review may cover; default 80 |
 | review_at | auto | as `flow` says (per-task: after each task; batch: once over the whole diff) |
 | | task | after each task, before its commit |
 | | end | once over the whole diff, after the last task |
 | | push | once over everything not yet pushed, before the push |
+| review_push | agent | the default: before a push, one `reviewer` pass over the unpushed commits that had only a self-review (the range); never a lighter review |
+| | off | no review before a push |
 | commit | off | never commit; leave changes uncommitted |
 | | ask | ask before each commit |
 | | auto | commit at each working boundary |
@@ -79,12 +83,13 @@ Presets: `strict` = clarify thorough, plan full, requirements full, tasks files,
 
 ## Combinations
 - `tests=off` wins over `full_suite`: no tests run at all.
-- `review=off` wins over `review_at`.
+- `review=off` wins over `review_at` and `review_push`.
+- `push=never`: the push review runs once at the end of the work.
 - A gate tied to an event that never happens (`full_suite=push` or `review_at=push` with `push=never`; `full_suite=commit` with `commit=off`) runs once at the end instead.
 - `full_suite=end` runs on the final tree, after the last commit when commits are allowed.
 - `tests=tdd` needs `test_writing=on`; the script refuses the pair. If the line still shows both (a hand edit, or a user file and a project file that combine), follow `test_writing=off` and treat `tests` as `full`.
 
 ## What is enforced
-Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push`, and every `land.mjs` run without `--no-push` and `gated-push.mjs` run without `--dry-run`, needs the user's approval: a dialog in Claude Code (none in bypassPermissions mode, where it counts as approved; refused in plan mode until the plan is approved) and OpenCode, a Codex prompt rule in Codex for `git push` and a guard refusal there for the two scripts, and a guard refusal in Copilot (ask in chat; the user runs the push). OpenCode's own rule also asks for `land.mjs --no-push` (its rules cannot leave out one flag). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook.
+Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push`, and every `land.mjs` run without `--no-push` and `gated-push.mjs` run without `--dry-run`, needs the user's approval: a dialog in Claude Code (none in bypassPermissions mode, where it counts as approved; refused in plan mode until the plan is approved) and OpenCode, a Codex prompt rule in Codex for `git push` and a guard refusal there for the two scripts, and a guard refusal in Copilot (ask in chat; the user runs the push). OpenCode's own rule also asks for `land.mjs --no-push` (its rules cannot leave out one flag). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook. The size call of `review=sized` is a tool result, not the agent's guess: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" review-kind [--base <ref>|--range <a>..<b>|--range <ref>] [--json] --config-dir "{{agents:config-dir-home}}"` prints `self` or `agent` with the reason (changed lines against `review_small`, risky paths); with `--range` it lists each commit and the ones the push review must cover. It is read-only.
 
 A level never overrides a hard rule: ask-first items, the built-in safety rules and a project's own instructions stay in force. `push=auto` covers only a normal push of the current branch to its upstream; a force push and any push or merge into main, shared or others' branches stay ask-first.
