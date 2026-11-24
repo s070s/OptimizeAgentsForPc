@@ -192,6 +192,8 @@ test('item-pipeline.js names the config dir by its slot, reviews as the reviewer
   const reviewCall = text.split('\n').find(line => /agent\(reviewPrompt/.test(line));
   assert.match(reviewCall, /agentType: 'reviewer'/);
   assert.match(text, /PAR: '[^']*heavy\.mjs -- bash <SKILL_SCRIPTS>\/par_run\.sh/);
+  assert.match(text, /exit 75 = no heavy slot/);
+  assert.match(text, /oldest first, the last one is HEAD/);
   assert.match(text, /skip this step: the reviewed tree is the merged tree/);
 });
 
@@ -212,7 +214,7 @@ function runTemplate({ args, agent, filledAdapter }) {
 test('item-pipeline.js stops with the unfilled ADAPTER fields before any agent starts', async () => {
   let agentCalls = 0;
   await assert.rejects(runTemplate({ args: [{ id: 'X' }], agent: async () => { agentCalls += 1; } }),
-    /fill ADAPTER: PROJECT, MAIN, SKILL_SCRIPTS, BOOTSTRAP, CACHE_REBUILD, TEST_ONE, PAR, MERGE_ENV/);
+    /fill ADAPTER: PROJECT, MAIN, SKILL_SCRIPTS, BOOTSTRAP, CACHE_REBUILD, TEST_ONE, PAR, MERGE_ENV, SPEC, VERDICT/);
   assert.equal(agentCalls, 0);
 });
 

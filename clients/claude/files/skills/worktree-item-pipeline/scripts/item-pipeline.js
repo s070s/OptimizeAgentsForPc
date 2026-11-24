@@ -38,6 +38,8 @@ const WHOLLY_PLACEHOLDER = /^<[\s\S]*>$/
 const unfilled = ['PROJECT', 'MAIN', 'SKILL_SCRIPTS', 'BOOTSTRAP', 'CACHE_REBUILD', 'TEST_ONE']
   .filter(key => WHOLLY_PLACEHOLDER.test(String(A[key]).trim()))
   .concat(['PAR', 'MERGE_ENV'].filter(key => String(A[key]).includes('<main>')))
+  .concat(String(A.SPEC).includes('<plan path>') ? ['SPEC'] : [])
+  .concat(String(A.VERDICT).includes('<error regex>') ? ['VERDICT'] : [])
 if (unfilled.length) throw new Error(`fill ADAPTER: ${unfilled.join(', ')}`)
 
 // Every agent() call sets model and effort (CLAUDE.md Agents rule): the cheapest pair that reliably does the stage.
@@ -55,14 +57,14 @@ SHELL: start every command with "cd <your worktree> &&". Run commands in the FOR
 GIT: small atomic commits, explicit 'git add <paths>', messages in the repo's style with no AI attribution (no Co-Authored-By or "Generated with" lines). ${A.NEVER}
 ${A.EXTRA_RULES}`
 
-const PARTEXT = `Run tests in parallel: ${A.PAR} (one line per test 'key rc= err= t=', final DONE; green = rc=0 and err=0). Use a results file name unique to your item.`
+const PARTEXT = `Run tests in parallel: ${A.PAR} (one line per test 'key rc= err= t=', final DONE; green = rc=0 and err=0). Use a results file name unique to your item. It runs through heavy.mjs: exit 75 = no heavy slot came free within 5 min, not a test result; run it again. Give the Bash call a timeout of 5 min plus the run time.`
 
 const IMPL = {
   type: 'object',
   properties: {
     worktree_path: { type: 'string' }, branch: { type: 'string' },
     status: { type: 'string', enum: ['done', 'stale', 'wrong', 'blocked'] },
-    commits: { type: 'array', items: { type: 'object', properties: { sha: { type: 'string' }, subject: { type: 'string' } }, required: ['sha', 'subject'] } },
+    commits: { type: 'array', description: 'oldest first, the last one is HEAD', items: { type: 'object', properties: { sha: { type: 'string' }, subject: { type: 'string' } }, required: ['sha', 'subject'] } },
     red_runs: { type: 'array', items: { type: 'string' } }, green_runs: { type: 'array', items: { type: 'string' } },
     tests_to_rerun: { type: 'array', items: { type: 'string' } },
     deviations: { type: 'string' }, open_concerns: { type: 'string' },
