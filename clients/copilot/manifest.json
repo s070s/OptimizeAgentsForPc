@@ -4,7 +4,7 @@
   "layers": ["core", "clients/copilot/files"],
   "phrases": "clients/copilot/phrases.json",
   "exclude": [],
-  "clientOnlyNames": ["copilot-adapter", "copilot-instructions.md", "mcp-config.json", "ignoredSkillsLocations", "disabledMcpServers"],
+  "clientOnlyNames": ["copilot-adapter", "copilot-instructions.md", "mcp-config.json", "ignoredSkillsLocations", "disabledMcpServers", "report_intent"],
   "targets": {
     "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "instructions/optimize-agents.instructions.md",

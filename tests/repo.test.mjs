@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_CLIENTS, REPO_DIR, describeEachClient } from './support/rendered-clients.mjs';
 import { filesUnder, readFrontmatter, readJson, skillFiles } from './support/tree-files.mjs';
+import { readManifest } from '../tools/render.mjs';
 
 // Every client lists every skill description in its context; the sum stays within this budget.
 const DESCRIPTION_BUDGET_CHARS = 8000;
@@ -16,6 +17,12 @@ const CHECK_TIMEOUT_MS = 30000;
 const GUIDE_HEADINGS = ['## Correctness', '## Performance', '## Security', '## Errors and causes', '## Bad practices', '## Edge cases', '## Verify'];
 const MAX_GUIDE_LINES = 250;
 const RULE_SECTIONS = ['## Correctness', '## Performance', '## Security', '## Edge cases'];
+// Clients whose rules run long jobs in one foreground call (OpenCode does not use its background shells: the stop guard
+// cannot track them; Codex has none).
+const FOREGROUND_ONLY_CLIENTS = ['opencode', 'codex'];
+// Clients whose guards refuse a removal command instead of asking (Copilot cannot show a hook's question; Codex refuses
+// every wrapped form such as `cmd /c rd`).
+const REMOVAL_REFUSED_CLIENTS = ['copilot', 'codex'];
 
 test('every JSON file in the repo root parses', () => {
   for (const name of fs.readdirSync(REPO_DIR).filter(entry => entry.endsWith('.json'))) {
@@ -161,5 +168,46 @@ describeEachClient(ALL_CLIENTS, target => {
       const result = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
       assert.equal(result.status, 0, `${label(filePath)}: ${result.stderr}`);
     }
+  });
+
+  const rulesText = () => fs.readFileSync(path.join(target.treeDir, readManifest(target.id).targets['rules/global.md']), 'utf8');
+  const agentTexts = () => {
+    const files = filesUnder(path.join(target.treeDir, 'agents'), '');
+    return new Map(files.map(filePath => [path.basename(filePath), fs.readFileSync(filePath, 'utf8')]));
+  };
+
+  test('the implementer waits for long runs the way this client runs them', () => {
+    const implementer = [...agentTexts()].find(([name]) => name.startsWith('implementer.'));
+    assert.ok(implementer, 'no implementer agent file');
+    if (FOREGROUND_ONLY_CLIENTS.includes(target.id)) {
+      assert.doesNotMatch(implementer[1], /completion notice|background run/);
+      assert.match(implementer[1], /one foreground `heavy\.mjs` call/);
+    } else {
+      assert.match(implementer[1], /never in a sleep or polling loop/);
+    }
+  });
+
+  test('no agent description offers reviews to the implementer, and the reviewer answers a non-review brief directly', () => {
+    const files = [...agentTexts().values()];
+    const codexConfig = path.join(target.treeDir, 'config.toml');
+    if (fs.existsSync(codexConfig)) files.push(fs.readFileSync(codexConfig, 'utf8'));
+    for (const text of files) assert.doesNotMatch(text, /single-file reviews/);
+    const reviewer = [...agentTexts()].find(([name]) => name.startsWith('reviewer.'));
+    assert.match(reviewer[1], /instead of a review gets a direct answer/);
+  });
+
+  test('the rules file names only this client\'s tools and steps', () => {
+    const text = rulesText();
+    assert.doesNotMatch(text, /session's task list/);
+    if (target.id !== 'claude') assert.doesNotMatch(text, /TaskStop/);
+    // where the guards refuse every removal, the rules hand the reserved-name recipe to the user instead of running it
+    if (REMOVAL_REFUSED_CLIENTS.includes(target.id)) assert.match(text, /give the exact command \(`cmd \/c rd [^`]+`\) for me to run/);
+    else assert.match(text, /remove it at once \(pwsh: `cmd \/c rd/);
+  });
+
+  test('the C# and justfile rules reach the client, as a rule file or inline in the rules file', () => {
+    const texts = filesUnder(target.treeDir, '.md').map(filePath => fs.readFileSync(filePath, 'utf8'));
+    assert.ok(texts.some(text => text.includes('`roslynator analyze <sln|csproj> -v m`')), 'no C# rule');
+    assert.ok(texts.some(text => text.includes('set windows-shell := ["pwsh"')), 'no justfile rule');
   });
 });
