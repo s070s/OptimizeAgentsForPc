@@ -20,7 +20,9 @@ an extracted firmware root filesystem, or any source tree, and pulls out:
   - secret-shaped strings (masked by default; --show-secrets to reveal)
 
 Each hit carries file:line so you can jump straight to it. Files are read as
-text and never executed. Treat results as leads to confirm, not conclusions.
+text and never executed. A file with a NUL byte in its first 8 KiB (a firmware binary)
+is scanned only for runs of 6 or more printable characters; its hits carry file@0xOFFSET.
+Treat results as leads to confirm, not conclusions.
 
 Usage:
     uv run --no-project python -I extract_endpoints.py <dir-or-file> [--json] [--show-secrets]
@@ -29,11 +31,25 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import stat
 import sys
+
+
+def _load_redact():
+    """Load _redact.py from this script's folder by path: `python -I` removes the folder from sys.path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_redact.py")
+    spec = importlib.util.spec_from_file_location("_redact", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True   # a script run must leave no __pycache__ behind
+    spec.loader.exec_module(module)
+    return module
+
+
+_redact = _load_redact()
 
 MAX_LOCS = 8
 
@@ -63,7 +79,7 @@ PATTERNS = {
     "net_lib": re.compile(r"""\b(Retrofit|OkHttp|HttpURLConnection|Volley|Ktor|Apollo|URLSession|NSURLSession|Alamofire|axios|XMLHttpRequest|WebSocket|gRPC|grpc|socket\.io|HttpClient)"""),
     # The JWT branch may not start inside a longer [\w-] run: with only \b, every
     # "-eyJ" in one long run was a fresh start that rescanned the whole run.
-    "secret_ish": re.compile(r"""\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|sk_live_[0-9A-Za-z]{10,}|gh[pousr]_[0-9A-Za-z]{30,}|xox[baprs]-[0-9A-Za-z-]{10,}|(?<![\w-])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"""),
+    "secret_ish": _redact.SECRET_SHAPE_RE,
 }
 
 CODE_EXT = {".java", ".kt", ".kts", ".smali", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
@@ -73,6 +89,11 @@ DEFAULT_EXT = CODE_EXT | {".json", ".xml", ".plist", ".html", ".htm", ".cfg", ".
                           ".properties", ".txt", ".yaml", ".yml", ".env", ".sh", ".wat", ".proto",
                           ".graphql", ".gql", ""}  # "" = extensionless config/binaries in firmware roots
 SKIP_DIRS = {".git", "node_modules", ".gradle", "build", "__pycache__", ".idea", ".svn"}
+# build/ and .gradle/ are skipped only beside a Gradle project file: elsewhere "build" can be app code.
+GRADLE_ONLY_DIRS = {"build", ".gradle"}
+GRADLE_PROJECT_FILES = {"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"}
+BINARY_PEEK_BYTES = 8192
+PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e]{6,}")
 
 # Reverse-DNS package names (com.example.app, android.app, java.net) look like hosts.
 # A real hostname essentially never starts with one of these labels.
@@ -138,31 +159,9 @@ def host_in_context(chunk: str, start: int, end: int, h: str) -> bool:
     return tld in STRONG_TLDS and (whole or len(first) > 2)
 
 
-def mask(secret: str) -> str:
-    if len(secret) <= 12:
-        return secret[:2] + "…" + " (len %d)" % len(secret)
-    return "%s…%s (len %d)" % (secret[:4], secret[-4:], len(secret))
-
-
-# A query or fragment parameter whose name contains one of these words has its value masked
-# (api_token, x-api-key, sessionToken, oauth_signature, passwd ...); the name length is capped against backtracking.
-SECRET_PARAM_WORDS = ("token", "key", "secret", "pass", "pwd", "sig", "auth", "credential", "session", "jwt",
-                      "assertion", "code")
-URL_USERINFO_RE = re.compile(r"(://[^/\s:@?#]*:)[^/\s?#]+(?=@)")
-URL_TOKEN_USER_RE = re.compile(r"(://)[^/\s:@?#]{16,}(?=@)")   # a token used as the username; git@ stays
-SECRET_PARAM_RE = re.compile(r"([?&;#][\w.\-\[\]]{0,40}?(?:%s)[\w.\-\[\]]{0,40}=)[^&#\s\"']*"
-                             % "|".join(SECRET_PARAM_WORDS), re.I)
-REDACTED = "***"
-
-
-def redact(text: str) -> str:
-    """Hide secrets inside any printed value (URLs included): the userinfo password or token-shaped
-    username, the value of a secret-named query parameter or fragment field, and anything the
-    secret_ish pattern matches. Host and path stay readable."""
-    text = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    text = URL_TOKEN_USER_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    text = SECRET_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    return PATTERNS["secret_ish"].sub(lambda m: mask(m.group(0)), text)
+REDACTED = _redact.REDACTED
+URL_USERINFO_RE = _redact.URL_USERINFO_RE
+redact = _redact.redact   # one redaction for triage.py and extract_endpoints.py
 
 
 def redact_findings(findings: dict) -> dict:
@@ -186,10 +185,11 @@ class Results:
             locs.append(loc)
 
 
-def scan_text(text: str, rel: str, is_code: bool, res: Results, keep_noise: bool) -> None:
+def scan_text(text: str, rel: str, is_code: bool, res: Results, keep_noise: bool, offsets: list | None = None) -> None:
+    """offsets: for a binary's printable runs (one per line), the file offset of each run, used instead of the line number."""
     pending_smali = None
     for lineno, line in enumerate(text.splitlines(), 1):
-        loc = "%s:%d" % (rel, lineno)
+        loc = "%s:%d" % (rel, lineno) if offsets is None else "%s@%#x" % (rel, offsets[lineno - 1])
         # smali Retrofit annotations span lines: the annotation type, then `value = "..."`
         m = SMALI_ANNOT_RE.search(line)
         if m:
@@ -254,7 +254,14 @@ def iter_files(root: str, exts, max_bytes: int, skipped: dict):
         return
     root_real = os.path.realpath(root)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        is_gradle_project = bool(GRADLE_PROJECT_FILES & set(filenames))
+        kept = []
+        for d in dirnames:
+            if d in SKIP_DIRS and (d not in GRADLE_ONLY_DIRS or is_gradle_project):
+                skipped["dirs"][d] = skipped["dirs"].get(d, 0) + 1
+            else:
+                kept.append(d)
+        dirnames[:] = kept
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower()
             if exts is not None and ext not in exts:
@@ -310,17 +317,24 @@ def main(argv=None) -> int:
 
     base = args.path if os.path.isdir(args.path) else (os.path.dirname(args.path) or ".")
     res, n = Results(), 0
-    skipped_all = {"large": [], "special": [], "symlink_out_of_tree": []}
+    skipped_all = {"large": [], "special": [], "symlink_out_of_tree": [], "dirs": {}}
     skipped = skipped_all["large"]
+    binary_files = 0
     for path in iter_files(args.path, exts, args.max_bytes, skipped_all):
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
+            with open(path, "rb") as f:
+                data = f.read()
         except OSError:
             continue
         n += 1
         rel = os.path.relpath(path, base).replace("\\", "/")
-        scan_text(text, rel, os.path.splitext(path)[1].lower() in CODE_EXT, res, args.keep_noise)
+        if b"\0" in data[:BINARY_PEEK_BYTES]:
+            binary_files += 1
+            runs = list(PRINTABLE_RUN_RE.finditer(data))
+            scan_text("\n".join(run.group().decode("ascii") for run in runs), rel, False, res, args.keep_noise,
+                      [run.start() for run in runs])
+            continue
+        scan_text(data.decode("utf-8", errors="replace"), rel, os.path.splitext(path)[1].lower() in CODE_EXT, res, args.keep_noise)
 
     findings = res.data
     if not args.show_secrets:
@@ -330,6 +344,7 @@ def main(argv=None) -> int:
         print(json.dumps({"files_scanned": n, "skipped_large": len(skipped),
                           "skipped_special": len(skipped_all["special"]),
                           "skipped_symlink_out_of_tree": len(skipped_all["symlink_out_of_tree"]),
+                          "skipped_dirs": skipped_all["dirs"], "binary_files_scanned_as_strings": binary_files,
                           "findings": findings}, indent=2))
         return 0
 
@@ -364,6 +379,10 @@ def main(argv=None) -> int:
               "first (skill re-native or re-managed), then re-run on the output directory.")
     if skipped:
         print("\nnote: skipped %d file(s) over --max-bytes, e.g. %s" % (len(skipped), skipped[0]))
+    if skipped_all["dirs"]:
+        print("note: skipped folders: " + ", ".join("%s x%d" % item for item in sorted(skipped_all["dirs"].items())))
+    if binary_files:
+        print("note: %d binary file(s) scanned as printable strings only; hits show file@0xOFFSET" % binary_files)
     if skipped_all["special"]:
         print("note: skipped %d non-regular file(s) (FIFO/socket/device), e.g. %s"
               % (len(skipped_all["special"]), skipped_all["special"][0]))

@@ -4,11 +4,18 @@
 Subcommands:
     bytes <a> <b>                       two files: equal, or the first difference
     tree <dirA> <dirB>                  two folders: missing, extra and different files
-    run <cases.json> [--tolerance N]    same inputs to both programs; exit code, stdout, written files
+    run <cases.json> [--tolerance N] [--temp-name NAME] [--inherit-env]
+                                        same inputs to both programs; exit code, stdout, written files.
+                                        Work folders: <temp>/<NAME>/re (NAME default claude: pass the client's
+                                        temp folder name). The programs get a small environment (PATH, system
+                                        folders, TEMP set to their work folder, plus the case's env), not yours:
+                                        --inherit-env passes the whole environment. Run an untrusted original
+                                        only inside the sandbox of skill re-dynamic.
     funcs <original> <rebuilt> [--function NAME]   per function through rz-diff (rizin)
 
 Add --parity <id> [--item TEXT] [--status green|yellow|red] [--evidence TEXT] to record the result
-as one row of .agents/project/re/PARITY.md (under --repo, default the current folder).
+as one row of .agents/project/re/PARITY.md (under --repo, default the current folder, which must hold
+.agents/project/re or .git). Status green is refused on a difference.
 
 Exit code: 0 match, 1 difference, 2 cannot check.
 
@@ -23,6 +30,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -31,13 +40,19 @@ EXIT_MATCH, EXIT_DIFFERENT, EXIT_CANNOT = 0, 1, 2
 CONTEXT_BYTES = 16
 CHUNK_BYTES = 1 << 20
 TIMEOUT_EXIT_CODE = 124
+KILL_WAIT_SECONDS = 5
 DEFAULT_TIMEOUT_SECONDS = 30
 DEFAULT_TOLERANCE = 1e-6
+DEFAULT_TEMP_NAME = "claude"
+# What a program under test gets from the environment unless --inherit-env is given (TEMP, TMP and TMPDIR are the work folder).
+SAFE_ENV_NAMES = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "OS", "NUMBER_OF_PROCESSORS",
+                  "PROCESSOR_ARCHITECTURE", "LANG", "LC_ALL")
 PARITY_RELATIVE_PATH = os.path.join(".agents", "project", "re", "PARITY.md")
+# The same text as core/skills/re-start/templates/PARITY.md (a test compares them).
 PARITY_HEADER = (
     "# Parity\n\n"
     "One row per requirement or function. green = matches the original, yellow = partial (gap named "
-    "in the evidence), red = differs or not checked yet.\n\n"
+    "in the evidence), red = differs or not checked yet. Rows are written by `parity.py` (skill `re-verify`).\n\n"
     "| id | item | status | evidence |\n"
     "|---|---|---|---|\n"
 )
@@ -82,17 +97,27 @@ def compare_bytes(path_a: str, path_b: str) -> tuple[bool, str]:
 
 
 # ---------- tree ----------
-def list_files(root: str) -> dict[str, str]:
+def list_files(root: str) -> tuple[dict[str, str], int]:
+    """(relative name -> path of every regular file and symlink, number of skipped pipes, devices and sockets)."""
     found = {}
+    skipped = 0
     for current, _dirs, names in os.walk(root):
         for name in names:
             full = os.path.join(current, name)
-            found[os.path.relpath(full, root).replace(os.sep, "/")] = full
-    return found
+            mode = os.lstat(full).st_mode
+            if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                found[os.path.relpath(full, root).replace(os.sep, "/")] = full
+            else:
+                skipped += 1
+    return found, skipped
 
 
 def sha256_of(path: str) -> str:
+    """The content hash of a file; a symlink (also a dangling one) counts by its link text."""
     digest = hashlib.sha256()
+    if os.path.islink(path):
+        digest.update(b"link:" + os.readlink(path).encode("utf-8", errors="replace"))
+        return digest.hexdigest()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(CHUNK_BYTES), b""):
             digest.update(chunk)
@@ -103,20 +128,21 @@ def compare_tree(dir_a: str, dir_b: str) -> tuple[bool, str]:
     for folder in (dir_a, dir_b):
         if not os.path.isdir(folder):
             raise FileNotFoundError(folder)
-    files_a, files_b = list_files(dir_a), list_files(dir_b)
+    (files_a, skipped_a), (files_b, skipped_b) = list_files(dir_a), list_files(dir_b)
+    skipped_note = f" (skipped {skipped_a} and {skipped_b} pipes, devices or sockets)" if skipped_a or skipped_b else ""
     missing = sorted(set(files_a) - set(files_b))
     extra = sorted(set(files_b) - set(files_a))
     different = []
     for name in sorted(set(files_a) & set(files_b)):
-        size_a, size_b = os.path.getsize(files_a[name]), os.path.getsize(files_b[name])
+        size_a, size_b = os.lstat(files_a[name]).st_size, os.lstat(files_b[name]).st_size
         if size_a != size_b or sha256_of(files_a[name]) != sha256_of(files_b[name]):
             different.append(f"{name} (size {size_a} vs {size_b})")
     lines = [f"missing in B: {name}" for name in missing]
     lines += [f"extra in B: {name}" for name in extra]
     lines += [f"different: {entry}" for entry in different]
     if not lines:
-        return True, f"equal ({len(files_a)} files)"
-    return False, "\n".join(lines) + f"\n{len(missing)} missing, {len(extra)} extra, {len(different)} different"
+        return True, f"equal ({len(files_a)} files){skipped_note}"
+    return False, "\n".join(lines) + f"\n{len(missing)} missing, {len(extra)} extra, {len(different)} different{skipped_note}"
 
 
 # ---------- run ----------
@@ -143,13 +169,13 @@ def same_content(data_a: bytes, data_b: bytes, tolerance: float) -> bool:
         return False
 
 
-def scratch_root() -> str:
-    """<temp>/claude/re: %TEMP% on Windows, else $TMPDIR or /tmp."""
+def scratch_root(temp_name: str = DEFAULT_TEMP_NAME) -> str:
+    """<temp>/<temp_name>/re: %TEMP% on Windows, else $TMPDIR or /tmp."""
     if os.name == "nt":
         base = os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir()
     else:
         base = os.environ.get("TMPDIR") or "/tmp"
-    root = os.path.join(base, "claude", "re")
+    root = os.path.join(base, temp_name, "re")
     os.makedirs(root, exist_ok=True)
     return root
 
@@ -165,8 +191,46 @@ def inside_workdir(workdir: str, name: str) -> str:
     return target
 
 
-def run_program(command: list[str], case: dict, timeout: float, base_env: dict) -> dict:
-    workdir = tempfile.mkdtemp(prefix="parity-", dir=scratch_root())
+def program_environment(workdir: str, inherit_env: bool) -> dict:
+    """The environment of a program under test: yours with --inherit-env, else a short allow-list with the work folder as temp."""
+    if inherit_env:
+        return dict(os.environ)
+    env = {name: value for name, value in os.environ.items() if name.upper() in SAFE_ENV_NAMES}
+    env.update({"TEMP": workdir, "TMP": workdir, "TMPDIR": workdir})
+    return env
+
+
+def kill_process_tree(process: subprocess.Popen) -> None:
+    """Kill the program and the children it started: run()'s own timeout kills only the direct process."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, timeout=KILL_WAIT_SECONDS * 3)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.kill()
+
+
+def run_with_timeout(command: list[str], workdir: str, env: dict, stdin_bytes: bytes | None, timeout: float) -> dict:
+    group_options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    process = subprocess.Popen(command, cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               stdin=subprocess.DEVNULL if stdin_bytes is None else subprocess.PIPE, **group_options)
+    try:
+        stdout, _ = process.communicate(input=stdin_bytes, timeout=timeout)
+        return {"code": process.returncode, "stdout": stdout, "timed_out": False}
+    except subprocess.TimeoutExpired:
+        kill_process_tree(process)
+        try:
+            stdout, _ = process.communicate(timeout=KILL_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:                    # a child that escaped the kill still holds the pipe
+            stdout = b""
+            process.stdout.close()
+        return {"code": TIMEOUT_EXIT_CODE, "stdout": stdout or b"", "timed_out": True}
+
+
+def run_program(command: list[str], case: dict, timeout: float, inherit_env: bool, temp_name: str) -> dict:
+    workdir = tempfile.mkdtemp(prefix="parity-", dir=scratch_root(temp_name))
     try:
         for name in case.get("outputs") or []:
             inside_workdir(workdir, name)
@@ -175,15 +239,10 @@ def run_program(command: list[str], case: dict, timeout: float, base_env: dict) 
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as handle:
                 handle.write(content.encode("utf-8") if isinstance(content, str) else bytes(content))
-        env = {**base_env, **(case.get("env") or {})}
+        env = {**program_environment(workdir, inherit_env), **(case.get("env") or {})}
         stdin_text = case.get("stdin")
-        try:
-            done = subprocess.run(command + [str(arg) for arg in case.get("args", [])], cwd=workdir, env=env,
-                                  input=None if stdin_text is None else stdin_text.encode("utf-8"),
-                                  capture_output=True, timeout=timeout, stdin=None if stdin_text is not None else subprocess.DEVNULL)
-            result = {"code": done.returncode, "stdout": done.stdout, "timed_out": False}
-        except subprocess.TimeoutExpired as expired:
-            result = {"code": TIMEOUT_EXIT_CODE, "stdout": expired.stdout or b"", "timed_out": True}
+        result = run_with_timeout(command + [str(arg) for arg in case.get("args", [])], workdir, env,
+                                  None if stdin_text is None else stdin_text.encode("utf-8"), timeout)
         result["files"] = {}
         for name in case.get("outputs") or []:
             path = inside_workdir(workdir, name)
@@ -220,7 +279,9 @@ def first_text_difference(data_a: bytes, data_b: bytes) -> str:
     return f"first byte difference at offset {index}; sizes {len(data_a)} vs {len(data_b)}; original {data_a[index:index + 24]!r} rebuilt {data_b[index:index + 24]!r}"
 
 
-def run_cases(cases_path: str, tolerance_override: float | None) -> tuple[bool, str]:
+def run_cases(cases_path: str, tolerance_override: float | None, inherit_env: bool = False,
+              temp_name: str = DEFAULT_TEMP_NAME) -> tuple[bool, str]:
+    """Runs every case, printing each case line as it finishes; returns the verdict and the summary line."""
     with open(cases_path, encoding="utf-8") as handle:
         spec = json.load(handle)
     original, rebuilt = spec.get("original"), spec.get("rebuilt")
@@ -228,17 +289,17 @@ def run_cases(cases_path: str, tolerance_override: float | None) -> tuple[bool, 
         raise ValueError("cases file needs original, rebuilt and cases")
     tolerance = tolerance_override if tolerance_override is not None else float(spec.get("tolerance", DEFAULT_TOLERANCE))
     default_timeout = float(spec.get("timeout", DEFAULT_TIMEOUT_SECONDS))
-    lines, failed = [], 0
+    failed = 0
     for index, case in enumerate(spec["cases"]):
         name = case.get("name", f"case-{index + 1}")
         timeout = float(case.get("timeout", default_timeout))
-        result_a = run_program(list(original), case, timeout, dict(os.environ))
-        result_b = run_program(list(rebuilt), case, timeout, dict(os.environ))
+        result_a = run_program(list(original), case, timeout, inherit_env, temp_name)
+        result_b = run_program(list(rebuilt), case, timeout, inherit_env, temp_name)
         problems = compare_case(case, result_a, result_b, tolerance)
         failed += bool(problems)
-        lines.append(f"{'FAIL' if problems else 'ok  '} {name}" + "".join(f"\n       {problem}" for problem in problems))
-    lines.append(f"{len(spec['cases']) - failed} of {len(spec['cases'])} cases match (tolerance {tolerance:g})")
-    return failed == 0, "\n".join(lines)
+        note = " (both timed out)" if result_a["timed_out"] and result_b["timed_out"] else ""
+        print(f"{'FAIL' if problems else 'ok  '} {name}{note}" + "".join(f"\n       {problem}" for problem in problems), flush=True)
+    return failed == 0, f"{len(spec['cases']) - failed} of {len(spec['cases'])} cases match (tolerance {tolerance:g})"
 
 
 # ---------- funcs ----------
@@ -323,6 +384,11 @@ def cell(text: str) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
+def is_parity_repo(repo: str) -> bool:
+    """True for a folder that already holds the RE workspace or is a git root: PARITY.md is never created in a random folder."""
+    return os.path.isdir(os.path.join(repo, os.path.dirname(PARITY_RELATIVE_PATH))) or os.path.exists(os.path.join(repo, ".git"))
+
+
 def record_row(repo: str, row_id: str, item: str, status: str, evidence: str) -> str:
     path = os.path.join(repo, PARITY_RELATIVE_PATH)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -365,17 +431,23 @@ def main() -> int:
         command.add_argument("--repo", default=".", help="repo root holding .agents/ (default: current folder)")
         if name == "run":
             command.add_argument("--tolerance", type=float, default=None)
+            command.add_argument("--temp-name", default=DEFAULT_TEMP_NAME, help="the client's temp folder name under <temp> (default: claude)")
+            command.add_argument("--inherit-env", action="store_true", help="give the programs your whole environment")
         if name == "funcs":
             command.add_argument("--function")
     args = parser.parse_args()
 
+    if args.parity and not is_parity_repo(args.repo):
+        print(f"cannot check: --repo {os.path.abspath(args.repo)} holds neither .agents/project/re nor .git; "
+              "pass --repo <repo root> to record a row", file=sys.stderr)
+        return EXIT_CANNOT
     try:
         if args.command == "bytes":
             matched, text = compare_bytes(args.a, args.b)
         elif args.command == "tree":
             matched, text = compare_tree(args.dir_a, args.dir_b)
         elif args.command == "run":
-            matched, text = run_cases(args.cases, args.tolerance)
+            matched, text = run_cases(args.cases, args.tolerance, args.inherit_env, args.temp_name)
         else:
             matched, text = compare_functions(args.original, args.rebuilt, args.function)
     # TypeError and AttributeError: a badly formed cases file (files as a list, a content of null) is "cannot check"
@@ -388,6 +460,9 @@ def main() -> int:
         return EXIT_CANNOT
     if args.parity:
         status = args.status or ("green" if matched else "red")
+        if status == "green" and not matched:
+            print("not recorded: status green is refused on a difference (use yellow or red)", file=sys.stderr)
+            return EXIT_DIFFERENT
         evidence = args.evidence or "parity.py " + " ".join(sys.argv[1:])
         path = record_row(args.repo, args.parity, args.item or args.command, status, evidence)
         print(f"recorded {args.parity} = {status} in {path}")

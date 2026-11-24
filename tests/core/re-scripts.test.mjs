@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
@@ -196,7 +197,8 @@ test('triage.py masks secret-shaped strings unless --show-secrets is given', { s
     const masked = runPython(triage, [target]);
     assert.equal(masked.code, 0);
     assert.ok(!masked.stdout.includes(fakeKey), 'the full key is not in the default report');
-    assert.ok(masked.stdout.includes('AKIA…MNOP'), 'the masked form is shown');
+    assert.ok(masked.stdout.includes('AKIA***'), 'the masked form is shown');
+    assert.ok(!masked.stdout.includes('MNOP'), 'no tail of the key is shown');
     const revealed = runPython(triage, [target, '--show-secrets']);
     assert.ok(revealed.stdout.includes(fakeKey), '--show-secrets prints the key');
   } finally {
@@ -274,6 +276,142 @@ test('triage.py masks secrets inside URLs unless --show-secrets is given', { ski
     }
     const revealed = runPython(triage, [target, '--show-secrets']).stdout;
     for (const secret of URL_SECRET_VALUES) assert.ok(revealed.includes(secret), `--show-secrets prints ${secret}`);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// Token shapes the keyword search never saw (S7-03, S7-19): none may print, and the keyword hit shows its line.
+const FAKE_TOKENS = [
+  'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r',
+  'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8',
+  'sk-proj-' + 'Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1H',
+  'BearerTokenValue1234567890abcdef',
+];
+const FAKE_PEM_BODY = [
+  'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun',
+  'VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK',
+  'LxoS+tdexFCSpcvGfWZ0OfNRtaDCPAqXBuTa3dyVLv0oHYD6zELD9jgBcEXy3Yd2',
+];
+
+test('triage.py hides private-key bodies, tokens and secret values; the keyword hit shows its masked line', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const text = [
+      '-----BEGIN RSA PRIVATE KEY-----', ...FAKE_PEM_BODY, '-----END RSA PRIVATE KEY-----',
+      'Authorization: Bearer ' + FAKE_TOKENS[0], 'token=' + FAKE_TOKENS[1], 'key ' + FAKE_TOKENS[2],
+      'password=hunter2hunter2', 'Authorization: Bearer ' + FAKE_TOKENS[3], ''].join('\n');
+    const target = writeFile(directory, 'secrets.bin', Buffer.from(text));
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    for (const extra of [[], ['--json']]) {
+      const output = runPython(triage, [target, ...extra]).stdout;
+      for (const secret of [...FAKE_PEM_BODY, ...FAKE_TOKENS, 'hunter2hunter2']) {
+        assert.ok(!output.includes(secret), `${extra.join(' ')}: ${secret} is printed`);
+      }
+      assert.ok(output.includes('BEGIN RSA PRIVATE KEY'), 'the header line stays');
+      assert.ok(output.includes('password=***'), 'the keyword hit shows its line with the value masked');
+    }
+    const revealed = runPython(triage, [target, '--show-secrets']).stdout;
+    assert.ok(revealed.includes(FAKE_PEM_BODY[0]) && revealed.includes('hunter2hunter2'), '--show-secrets prints them');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py masks JSON, XML and space-separated secret values and a one-line PEM', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const secrets = ['hunter2hunter2', 'S3cr3tValueXYZ123', 'xmlPassValue99', 'TclKeyValue777', 'LuxRT4kmOnelineBodyQ'];
+    const text = [
+      '{"password": "hunter2hunter2", "client_secret": "S3cr3tValueXYZ123"}',
+      '<password>xmlPassValue99</password>',
+      'set api_key "TclKeyValue777"',
+      '{"private_key":"-----BEGIN PRIVATE KEY-----\\nLuxRT4kmOnelineBodyQ\\n-----END PRIVATE KEY-----\\n"}', ''].join('\n');
+    const target = writeFile(directory, 'forms.bin', Buffer.from(text));
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    for (const extra of [[], ['--json']]) {
+      const output = runPython(triage, [target, ...extra]).stdout;
+      for (const secret of secrets) {
+        assert.ok(!output.includes(secret), `${extra.join(' ')}: ${secret} is printed`);
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py and extract_endpoints.py mask the same token shapes the same way and show no key tail', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const shapes = [FAKE_AWS_KEY, FAKE_TOKENS[0], FAKE_TOKENS[1], FAKE_TOKENS[2]];
+    const target = writeFile(directory, 'tokens.txt', shapes.map(token => `value = "${token}"`).join('\n') + '\n');
+    const triage = runPython(path.join(TRIAGE_SCRIPTS, 'triage.py'), [target]).stdout;
+    const endpoints = runPython(path.join(TRIAGE_SCRIPTS, 'extract_endpoints.py'), [directory]).stdout;
+    for (const token of shapes) {
+      assert.ok(!triage.includes(token) && !endpoints.includes(token), 'token printed');
+      assert.ok(!triage.includes(token.slice(-4)) && !endpoints.includes(token.slice(-4)), 'tail printed');
+    }
+    const masks = ['AKIA***', 'jwt***', 'gh_token***', 'sk-***'];
+    for (const mask of masks) {
+      assert.ok(triage.includes(mask), `triage shows ${mask}`);
+      assert.ok(endpoints.includes(mask), `extract_endpoints shows ${mask}`);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py finds Windows paths, not "monotonic"; single stray words keep the route; fat Mach-O points to re-native', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const withPath = writeFile(directory, 'a.bin', Buffer.from('padding\0build C:\\Users\\dev\\src\\app.pdb here\0clock_monotonic\0x'));
+    const interesting = runJson(triage, [withPath]).data.interesting || {};
+    assert.ok((interesting.path || []).length > 0, JSON.stringify(interesting));
+    assert.ok(!JSON.stringify(interesting.toolchain || []).includes('mono'), 'monotonic is no toolchain');
+    for (const marker of ['ELECTRON_RUN_AS_NODE=', 'see InstallShield docs', 'UnityPlayer.dll']) {
+      const file = writeFile(directory, `marker-${marker.length}.exe`, makePe({ extra: Buffer.from(marker) }));
+      const result = runJson(triage, [file, '--no-strings']);
+      assert.equal(result.data.route_key, 'native-pe', marker);
+      assert.ok(fingerprintNames(result.data).some(name => name.endsWith('(possible)')), `${marker} is only possible`);
+    }
+    const sure = runJson(triage, [writeFile(directory, 'real.exe', makePe({ extra: Buffer.from('electron.asar Electron') })), '--no-strings']);
+    assert.equal(sure.data.route_key, 'asar');
+    const fatHeader = Buffer.alloc(28);
+    fatHeader.writeUInt32BE(0xcafebabe, 0);
+    fatHeader.writeUInt32BE(1, 4);
+    fatHeader.writeUInt32BE(0x0100000c, 8);
+    const fat = runJson(triage, [writeFile(directory, 'fat.bin', Buffer.concat([fatHeader, Buffer.alloc(64)])), '--no-strings']);
+    assert.equal(fat.data.route_key, 'macho-fat');
+    assert.ok(fat.data.next_steps[0].includes('re-native') && !fat.data.next_steps.join('\n').includes('ios.md'), fat.data.next_steps[0]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py prints each fingerprint hint once and exits 2 with one line for an unreadable file', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const target = writeFile(directory, 'app.exe', makePe({ extra: Buffer.from('electron.asar Electron') }));
+    const output = runPython(triage, [target, '--no-strings']).stdout;
+    assert.equal(output.split('app code lives in resources/app.asar').length - 1, 1, 'the hint is printed once');
+    // A file locked by another process cannot be made portably, so open() fails the way a sharing violation does.
+    const wrapper = writeFile(directory, 'run-unreadable.py', [
+      'import builtins, importlib.util, sys',
+      'sys.dont_write_bytecode = True',
+      'def refuse(*arguments, **options):',
+      '    raise PermissionError(13, "Permission denied")',
+      'builtins.open = refuse',
+      `spec = importlib.util.spec_from_file_location("triage", ${JSON.stringify(triage)})`,
+      'module = importlib.util.module_from_spec(spec)',
+      'sys.modules["triage"] = module',
+      'spec.loader.exec_module(module)',
+      `sys.exit(module.main([${JSON.stringify(target)}]))`, ''].join('\n'));
+    const failing = runPython(wrapper, []);
+    assert.equal(failing.code, 2);
+    assert.equal(failing.output.trim().split('\n').length, 1, failing.output);
+    assert.ok(failing.output.startsWith('error: cannot read'), failing.output);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -520,4 +658,273 @@ test('running the scripts leaves no bytecode cache in the skill folders', { skip
   for (const directory of [TRIAGE_SCRIPTS, NATIVE_SCRIPTS]) {
     assert.ok(!fs.existsSync(path.join(directory, '__pycache__')), `${directory} has __pycache__`);
   }
+});
+
+
+// ---- S7-02, S7-08, S7-10, S7-13, S7-14, S7-17, S7-18, S7-22, S7-23, S7-24, S7-25 -------------------------------------
+
+function utf16(text) {
+  return Buffer.from(text + '\0', 'utf16le');
+}
+
+function padTo4(buffer) {
+  return Buffer.concat([buffer, Buffer.alloc((4 - (buffer.length % 4)) % 4)]);
+}
+
+// One node of a Windows version resource: header, key, value, children (each part DWORD-aligned).
+function versionNode(key, type, valueLengthField, value, children = []) {
+  const body = Buffer.concat([padTo4(Buffer.concat([Buffer.alloc(6), utf16(key)])), padTo4(value), ...children.map(padTo4)]);
+  body.writeUInt16LE(body.length, 0);
+  body.writeUInt16LE(valueLengthField, 2);
+  body.writeUInt16LE(type, 4);
+  return body;
+}
+
+function makeVersionResource(productName) {
+  const fixed = Buffer.alloc(0x34);
+  fixed.writeUInt32LE(0xfeef04bd, 0);
+  const text = (key, value) => versionNode(key, 1, value.length + 1, utf16(value));
+  const table = versionNode('040904B0', 1, 0, Buffer.alloc(0), [text('ProductName', productName), text('CompanyName', 'Real Company')]);
+  return versionNode('VS_VERSION_INFO', 0, 0x34, fixed, [versionNode('StringFileInfo', 1, 0, Buffer.alloc(0), [table])]);
+}
+
+test('app_inspect.py reads the PE version resource, not an earlier VS_VERSION_INFO string (S7-10)', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const decoy = padTo4(Buffer.concat([Buffer.from('AAAAAA'), utf16('VS_VERSION_INFO'), utf16('ProductName'), Buffer.from('\u0000\u0001garbage-not-a-resource')]));
+    const exe = writeFile(directory, 'app.exe', makePe({ extra: Buffer.concat([decoy, makeVersionResource('Real App')]) }));
+    const result = runJson(path.join(TRIAGE_SCRIPTS, 'app_inspect.py'), [exe]);
+    assert.equal(result.code, 0, result.stdout);
+    assert.equal(result.data.version_info?.ProductName, 'Real App', JSON.stringify(result.data));
+    assert.equal(result.data.version_info?.CompanyName, 'Real Company');
+    const onlyDecoy = writeFile(directory, 'decoy.exe', makePe({ extra: decoy }));
+    assert.equal(runJson(path.join(TRIAGE_SCRIPTS, 'app_inspect.py'), [onlyDecoy]).data.version_info, undefined);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// A stored (uncompressed) zip: enough for the APK and IPA readers.
+function makeZip(entries) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(entries)) {
+    const data = Buffer.from(content);
+    const nameBytes = Buffer.from(name);
+    const crc = zlib.crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(33, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(20, 6);
+    header.writeUInt16LE(33, 14);
+    header.writeUInt32LE(crc, 16);
+    header.writeUInt32LE(data.length, 20);
+    header.writeUInt32LE(data.length, 24);
+    header.writeUInt16LE(nameBytes.length, 28);
+    header.writeUInt32LE(offset, 42);
+    central.push(Buffer.concat([header, nameBytes]));
+    parts.push(local, nameBytes, data);
+    offset += local.length + nameBytes.length + data.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(central.length, 8);
+  end.writeUInt16LE(central.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, directory, end]);
+}
+
+// Android binary XML: a string pool, then start/end element chunks (attributes: name, string value).
+function makeBinaryManifest() {
+  const strings = ['manifest', 'package', 'com.demo.app', 'versionName', '1.2.3', 'uses-permission', 'name', 'android.permission.INTERNET'];
+  const stringBytes = strings.map(value => Buffer.concat([Buffer.from([value.length & 0xff, value.length >> 8]), Buffer.from(value, 'utf16le'), Buffer.alloc(2)]));
+  const offsets = Buffer.alloc(strings.length * 4);
+  let position = 0;
+  stringBytes.forEach((bytes, index) => {
+    offsets.writeUInt32LE(position, index * 4);
+    position += bytes.length;
+  });
+  const stringData = padTo4(Buffer.concat(stringBytes));
+  const poolHeader = Buffer.alloc(28);
+  poolHeader.writeUInt16LE(0x0001, 0);
+  poolHeader.writeUInt16LE(28, 2);
+  poolHeader.writeUInt32LE(28 + offsets.length + stringData.length, 4);
+  poolHeader.writeUInt32LE(strings.length, 8);
+  poolHeader.writeUInt32LE(28 + offsets.length, 20);
+  const pool = Buffer.concat([poolHeader, offsets, stringData]);
+  const startElement = (nameIndex, attributes) => {
+    const chunk = Buffer.alloc(16 + 20 + attributes.length * 20);
+    chunk.writeUInt16LE(0x0102, 0);
+    chunk.writeUInt16LE(16, 2);
+    chunk.writeUInt32LE(chunk.length, 4);
+    chunk.writeUInt32LE(0xffffffff, 16);
+    chunk.writeUInt32LE(nameIndex, 20);
+    chunk.writeUInt16LE(20, 24);
+    chunk.writeUInt16LE(20, 26);
+    chunk.writeUInt16LE(attributes.length, 28);
+    attributes.forEach(([attributeName, valueIndex], index) => {
+      const at = 36 + index * 20;
+      chunk.writeUInt32LE(0xffffffff, at);
+      chunk.writeUInt32LE(attributeName, at + 4);
+      chunk.writeUInt32LE(valueIndex, at + 8);
+      chunk.writeUInt16LE(8, at + 12);
+      chunk[at + 15] = 3;
+      chunk.writeUInt32LE(valueIndex, at + 16);
+    });
+    return chunk;
+  };
+  const endElement = nameIndex => {
+    const chunk = Buffer.alloc(24);
+    chunk.writeUInt16LE(0x0103, 0);
+    chunk.writeUInt16LE(16, 2);
+    chunk.writeUInt32LE(24, 4);
+    chunk.writeUInt32LE(nameIndex, 20);
+    return chunk;
+  };
+  const body = Buffer.concat([pool, startElement(0, [[1, 2], [3, 4]]), startElement(5, [[6, 7]]), endElement(5), endElement(0)]);
+  const header = Buffer.alloc(8);
+  header.writeUInt16LE(0x0003, 0);
+  header.writeUInt16LE(8, 2);
+  header.writeUInt32LE(8 + body.length, 4);
+  return Buffer.concat([header, body]);
+}
+
+test('app_inspect.py reads an APK manifest and an IPA Info.plist (S7-17)', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const inspect = path.join(TRIAGE_SCRIPTS, 'app_inspect.py');
+    const apk = writeFile(directory, 'demo.apk', makeZip({ 'AndroidManifest.xml': makeBinaryManifest(), 'classes.dex': 'dex' }));
+    const android = runJson(inspect, [apk]);
+    assert.equal(android.code, 0, android.stdout);
+    assert.equal(android.data.package, 'com.demo.app', JSON.stringify(android.data));
+    assert.equal(android.data.version, '1.2.3');
+    assert.deepEqual(android.data.permissions, ['android.permission.INTERNET']);
+    assert.equal(android.data.dex_files, 1);
+
+    const plist = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.demo.ios</string>'
+      + '<key>CFBundleShortVersionString</key><string>2.0</string><key>CFBundleExecutable</key><string>Demo</string>'
+      + '<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>demoapp</string></array></dict></array></dict></plist>';
+    const ipa = writeFile(directory, 'demo.ipa', makeZip({ 'Payload/Demo.app/Info.plist': plist }));
+    const ios = runJson(inspect, [ipa]);
+    assert.equal(ios.code, 0, ios.stdout);
+    assert.equal(ios.data.bundle_id, 'com.demo.ios', JSON.stringify(ios.data));
+    assert.deepEqual(ios.data.url_schemes, ['demoapp']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('app_inspect.py reads fat Mach-O slices without copying them and exits 1 on an error report (S7-23, S7-25)', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const inspect = path.join(TRIAGE_SCRIPTS, 'app_inspect.py');
+    const slice = Buffer.alloc(64);
+    slice.writeUInt32LE(0xfeedfacf, 0);
+    slice.writeUInt32LE(0x0100000c, 4);
+    const fat = Buffer.alloc(8 + 20);
+    fat.writeUInt32BE(0xcafebabe, 0);
+    fat.writeUInt32BE(1, 4);
+    fat.writeUInt32BE(0x0100000c, 8);
+    fat.writeUInt32BE(0, 12);
+    fat.writeUInt32BE(0x100, 16);
+    fat.writeUInt32BE(slice.length, 20);
+    const macho = writeFile(directory, 'fat.bin', Buffer.concat([fat, Buffer.alloc(0x100 - fat.length), slice]));
+    const result = runJson(inspect, [macho]);
+    assert.equal(result.code, 0, result.stdout);
+    assert.equal(result.data.platform, 'macho');
+    assert.equal(result.data.slices?.[0]?.arch, 'arm64', JSON.stringify(result.data));
+    const unknown = runJson(inspect, [writeFile(directory, 'plain.txt', 'just text')]);
+    assert.equal(unknown.code, 1);
+    assert.ok(unknown.data.error);
+    assert.equal(runPython(inspect, [path.join(directory, 'missing')]).code, 2);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('app_inspect.py picks the executable named like the folder and skips installer helpers (S7-24)', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const folder = path.join(directory, 'CoolApp');
+    writeFile(folder, 'unins000.exe', makePe({ extra: Buffer.alloc(4000) }));
+    writeFile(folder, 'vc_redist.x64.exe', makePe({ extra: Buffer.alloc(9000) }));
+    writeFile(folder, 'CoolApp.exe', makePe({ extra: makeVersionResource('Cool App') }));
+    const result = runJson(path.join(TRIAGE_SCRIPTS, 'app_inspect.py'), [folder]);
+    assert.equal(result.data.version_info?.ProductName, 'Cool App', JSON.stringify(result.data));
+    assert.match(result.data.note, /CoolApp\.exe/);
+    assert.deepEqual((result.data.other_executables || []).map(entry => entry.file).sort(), ['unins000.exe', 'vc_redist.x64.exe']);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('extract_endpoints.py scans a binary as printable strings with offsets and reports skipped folders (S7-08, S7-22)', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    writeFile(directory, 'fw/bin/daemon', Buffer.concat([Buffer.from([0, 1, 2, 3]), Buffer.from('https://fw.example.io/api/v1/status'), Buffer.from([0, 0])]));
+    writeFile(directory, 'app/build/Net.java', 'String u = "https://app.example.io/in-build";\n');
+    writeFile(directory, 'gradle/build.gradle', '// project\n');
+    writeFile(directory, 'gradle/build/Gen.java', 'String u = "https://gen.example.io/generated";\n');
+    const result = runJson(path.join(TRIAGE_SCRIPTS, 'extract_endpoints.py'), [directory]);
+    assert.equal(result.code, 0, result.stdout);
+    const urls = result.data.findings.url || {};
+    assert.deepEqual(urls['https://fw.example.io/api/v1/status'], ['fw/bin/daemon@0x4']);
+    assert.ok(urls['https://app.example.io/in-build'], 'a build folder outside a Gradle project is scanned');
+    assert.ok(!urls['https://gen.example.io/generated'], 'the build folder of a Gradle project is skipped');
+    assert.deepEqual(result.data.skipped_dirs, { build: 1 });
+    assert.equal(result.data.binary_files_scanned_as_strings, 1);
+    assert.match(runPython(path.join(TRIAGE_SCRIPTS, 'extract_endpoints.py'), [directory]).stdout, /skipped folders: build x1/);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('check_tools.py lists no macOS/Linux-only tool on Windows unless --all, and knows the tools triage recommends (S7-02, S7-18)', { skip: SKIP_REASON }, () => {
+  const script = path.join(TRIAGE_SCRIPTS, 'check_tools.py');
+  const byTask = JSON.parse(runPython(script, ['--json']).stdout).by_task;
+  for (const tool of ['upx', 'innoextract', 'pwsh', 'uv']) assert.ok(tool in byTask.triage, `${tool} is a triage tool`);
+  assert.ok('pwsh' in byTask.triage && byTask.triage.uv === true, 'uv runs this script, so it is present');
+  if (process.platform === 'win32') {
+    assert.ok(!('otool' in byTask.native) && !('strace' in byTask.dynamic), 'macOS/Linux-only tools are hidden on Windows');
+    assert.match(runPython(script, ['--all', '--task', 'dynamic']).stdout, /strace/);
+    assert.doesNotMatch(runPython(script, ['--task', 'dynamic']).stdout, /strace/);
+    assert.doesNotMatch(runPython(script, ['--verbose']).stdout, /install: apt install/);
+  }
+  const have = runPython(script, ['--have']);
+  assert.equal(have.code, 0);
+  assert.ok(have.stdout.split(/\r?\n/).includes('uv'));
+});
+
+test('Ghidra export scripts agree: API groups, section headings, limits and time budget (S7-13, S7-14)', () => {
+  const java = fs.readFileSync(path.join(NATIVE_SCRIPTS, 'DecompileExport.java'), 'utf8');
+  const python = fs.readFileSync(path.join(NATIVE_SCRIPTS, 'decompile_export.py'), 'utf8');
+  const javaGroups = [...java.matchAll(/\{"([^"]+)", "((?:[^"\\]|\\.)*)"\}/g)].map(match => [match[1], match[2].replaceAll('\\\\', '\\')]);
+  const pythonGroups = [...python.matchAll(/\("([^"]+)", r"([^"]*)"\)/g)].map(match => [match[1], match[2]]);
+  assert.equal(javaGroups.length, 7);
+  assert.deepEqual(pythonGroups, javaGroups);
+  for (const heading of ['-- ENTRY POINTS --', '-- IMPORTS (', '-- DEFINED STRINGS (first ', '-- MOST CALLED FUNCTIONS', '-- FUNCTIONS CALLING NOTABLE APIs', 'DECOMPILED FUNCTIONS']) {
+    assert.ok(java.includes(heading) && python.includes(heading), `both scripts write ${heading}`);
+  }
+  for (const [javaName, pythonName] of [['DEFAULT_MAX_FUNCS', 'DEFAULT_MAX_FUNCS'], ['DEFAULT_MAX_SECONDS', 'DEFAULT_MAX_SECONDS'], ['PROGRESS_EVERY', 'PROGRESS_EVERY'],
+    ['FLUSH_EVERY', 'FLUSH_EVERY'], ['MAX_IMPORTS_SHOWN', 'MAX_IMPORTS_SHOWN'], ['MAX_STRINGS_SHOWN', 'MAX_STRINGS_SHOWN']]) {
+    const javaValue = java.match(new RegExp(`${javaName} = (\\d+);`))?.[1];
+    assert.ok(javaValue, `${javaName} in the Java script`);
+    assert.equal(python.match(new RegExp(`^${pythonName} = (\\d+)$`, 'm'))?.[1], javaValue, `${pythonName} matches`);
+  }
+  for (const text of [java, python]) {
+    assert.match(text, /stopped: /);
+    assert.match(text, /flush\(\)/);
+  }
+  assert.ok(java.includes('hasStringValue()') && python.includes('hasStringValue()'));
 });

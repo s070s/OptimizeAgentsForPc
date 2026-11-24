@@ -20,6 +20,7 @@ Usage:
     uv run --no-project python -I check_tools.py --task android  # one task, with install hints
     uv run --no-project python -I check_tools.py --json          # machine-readable
     uv run --no-project python -I check_tools.py --have          # just the names that are present
+    uv run --no-project python -I check_tools.py --all           # also the macOS/Linux-only tools on Windows
 
 Tasks: triage, native, debug, android, ios, dotnet, java, js, wasm, dynamic,
        network, firmware, emulation, diffing
@@ -149,6 +150,11 @@ TOOLS = {
     "pcsx2":     ("emulation: PlayStation 2 emulator + debugger", "toolkit group reverse-engineering (winget PCSX2Team.PCSX2)", ("pcsx2-qt",)),
     "dosbox-x":  ("emulation: DOS / early Windows with debugger", "toolkit group reverse-engineering (winget joncampbell123.DOSBox-X)"),
     "Cpp2IL":    ("unity: IL2CPP binary -> .NET assemblies", "download the Windows pre-release exe from github.com/SamboyCoding/Cpp2IL/releases (the mise package is too old), put it on PATH as cpp2il", ("cpp2il",)),
+    # packers / installers / runtimes that triage.py recommends
+    "upx":       ("triage: unpack UPX-packed files (upx -d on a copy)", "github.com/upx/upx/releases (put upx.exe on PATH) / apt install upx-ucl"),
+    "innoextract": ("triage: unpack Inno Setup installers without running them", "constexpr.org/innoextract (put innoextract.exe on PATH) / apt install innoextract"),
+    "pwsh":      ("scripts: PowerShell 7", "toolkit essential (winget Microsoft.PowerShell)"),
+    "uv":        ("scripts: run the bundled Python scripts", "toolkit essential (winget astral-sh.uv)"),
     # diffing
     "rz-diff":   ("diffing: binary diff (rizin)", "ships with rizin"),
     "radiff2":   ("diffing: binary diff (radare2)", "ships with radare2"),
@@ -157,7 +163,7 @@ TOOLS = {
 }
 
 TASKS = {
-    "triage":    ["file", "xxd", "strings", "diec"],
+    "triage":    ["file", "xxd", "strings", "diec", "upx", "innoextract", "pwsh", "uv"],
     "native":    ["ghidra", "analyzeHeadless", "pyghidraRun", "rizin", "r2",
                   "cutter", "objdump", "readelf", "nm", "c++filt", "dumpbin", "otool", "lipo"],
     "debug":     ["gdb", "lldb", "x64dbg", "windbg"],
@@ -173,6 +179,28 @@ TASKS = {
     "emulation": ["qemu-user", "qemu-system-arm", "pcsx2", "dosbox-x"],
     "diffing":   ["rz-diff", "radiff2", "bindiff"],
 }
+
+
+# Tools that exist only on macOS or Linux: not listed on Windows unless --all is given.
+UNIX_ONLY_TOOLS = {"otool", "lipo", "plutil", "codesign", "dtruss", "strace", "ltrace"}
+
+
+def relevant_tools(show_all: bool) -> dict:
+    """TOOLS, without the macOS/Linux-only ones on Windows."""
+    if os.name != "nt" or show_all:
+        return TOOLS
+    return {name: entry for name, entry in TOOLS.items() if name not in UNIX_ONLY_TOOLS}
+
+
+def install_hint(name: str) -> str:
+    """The install hint; on Windows an apt/brew-only hint says so instead of offering a command that does not exist."""
+    hint = TOOLS[name][1]
+    if os.name != "nt":
+        return hint
+    hint = re.sub(r"\s*/\s*(?:apt|brew) install .*$", "", hint)
+    if hint.startswith(("apt install", "brew install", "preinstalled")):
+        return "no Windows package; in WSL: " + TOOLS[name][1]
+    return hint
 
 
 GHIDRA_GLOBS = ("C:/ghidra*", "C:/Program Files/ghidra*", "C:/tools/ghidra*", "~/ghidra*",
@@ -256,14 +284,37 @@ def present(name: str) -> bool:
     if name == "ghidra":
         names += ("ghidraRun",)
     for n in names:
-        if shutil.which(n):
+        if on_path(n):
             return True
-        # Also probe a couple of common Windows aliases.
-        if os.name == "nt":
-            for alt in (n + ".exe", n + ".bat", n + ".cmd"):
-                if shutil.which(alt):
-                    return True
     return in_known_install_folder(name)
+
+
+_PATH_INDEX = None
+
+
+def path_index() -> set:
+    """Lower-cased file names of every PATH folder, read once (Windows: shutil.which per name and extension cost 13 s)."""
+    global _PATH_INDEX
+    if _PATH_INDEX is None:
+        _PATH_INDEX = set()
+        for folder in os.environ.get("PATH", "").split(os.pathsep):
+            try:
+                with os.scandir(folder or ".") as entries:
+                    _PATH_INDEX.update(entry.name.lower() for entry in entries)
+            except OSError:
+                continue
+    return _PATH_INDEX
+
+
+def on_path(name: str) -> bool:
+    if os.name != "nt":
+        return shutil.which(name) is not None
+    extensions = [ext.lower() for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+    index = path_index()
+    lowered = name.lower()
+    if lowered in index and lowered.endswith(tuple(extensions)):   # the name already carries its extension
+        return True
+    return any(lowered + ext in index for ext in extensions)
 
 
 def use_utf8_output() -> None:
@@ -280,15 +331,19 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--have", action="store_true", help="print only installed tool names")
     ap.add_argument("--verbose", action="store_true", help="every task in detail, with install hints")
+    ap.add_argument("--all", action="store_true", help="on Windows also list the macOS/Linux-only tools")
     ap.add_argument("--ghidra-dir", help="Ghidra install folder, if not in a standard location")
     args = ap.parse_args(argv)
 
     global GHIDRA_FOUND, JDK_OK
     GHIDRA_FOUND = ghidra_dir(args.ghidra_dir)
-    jver = java_version()
+    # java -version costs time: run it only where its result is shown, or where macOS needs it to judge the java stubs
+    shows_jdk = args.json or args.verbose or not args.task or args.task in ("java", "android")
+    jver = java_version() if (shows_jdk and not args.have) or sys.platform == "darwin" else None
     JDK_OK = jver is not None
 
-    status = {name: present(name) for name in TOOLS}
+    tools = relevant_tools(args.all)
+    status = {name: present(name) for name in tools}
 
     if args.have:
         for name in sorted(n for n, ok in status.items() if ok):
@@ -304,7 +359,7 @@ def main(argv=None) -> int:
         out = {
             "have": sorted(n for n, ok in status.items() if ok),
             "missing": sorted(n for n, ok in status.items() if not ok),
-            "by_task": {t: {n: status.get(n, False) for n in names} for t, names in tasks.items()},
+            "by_task": {t: {n: status.get(n, False) for n in names if n in tools} for t, names in tasks.items()},
             "java_major": jver,
             "ghidra_dir": GHIDRA_FOUND,
             "python_libs": libs,
@@ -313,7 +368,7 @@ def main(argv=None) -> int:
         return 0
 
     have_count = sum(1 for ok in status.values() if ok)
-    print("REVERSE-ENGINEERING TOOLBOX  ({} of {} known tools present)".format(have_count, len(TOOLS)))
+    print("REVERSE-ENGINEERING TOOLBOX  ({} of {} known tools present)".format(have_count, len(tools)))
 
     # Default: one compact line per task. Install hints only when asked
     # (--task/--verbose), because this runs every session and its output stays in
@@ -321,7 +376,7 @@ def main(argv=None) -> int:
     if not args.task and not args.verbose:
         for task, names in tasks.items():
             have = [n for n in names if status.get(n)]
-            miss = [n for n in names if not status.get(n)]
+            miss = [n for n in names if n in tools and not status.get(n)]
             print("  {:<10} have: {:<34} missing: {}".format(
                 task, ", ".join(have) or "-", ", ".join(miss) or "-")
                 + (jdk_note if task in ("java", "android") else ""))
@@ -335,7 +390,7 @@ def main(argv=None) -> int:
         return 0
 
     for task, names in tasks.items():
-        shown = [n for n in names if n in TOOLS]
+        shown = [n for n in names if n in tools]
         present_here = [n for n in shown if status.get(n)]
         print("\n[{}]  {}/{} present".format(task, len(present_here), len(shown))
               + (jdk_note if task in ("java", "android") else ""))
@@ -343,7 +398,7 @@ def main(argv=None) -> int:
             print("  ghidra dir: " + GHIDRA_FOUND)
         for n in shown:
             mark = "OK  " if status.get(n) else "--  "
-            purpose, hint = TOOLS[n][:2]
+            purpose, hint = TOOLS[n][0], install_hint(n)
             line = "  {}{:<16} {}".format(mark, n, purpose)
             if not status.get(n):
                 line += "\n        install: {}".format(hint)

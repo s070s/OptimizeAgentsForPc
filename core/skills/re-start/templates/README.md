@@ -6,7 +6,7 @@
 `.agents/project/re/targets.json` lists the targets whose files must never be committed. A guard hook reads it.
 
 ```json
-{"targets": [{"name": "app.exe", "sha256": "<hex>", "patterns": ["app.exe", "app-dump/"]}]}
+{"targets": [{"name": "app.exe", "sha256": "<hex>", "patterns": ["/app.exe", "/app-dump/"]}]}
 ```
 
 - `name`: the target's file or folder name; one entry per name (a rerun updates it).
