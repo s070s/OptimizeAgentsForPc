@@ -326,7 +326,7 @@ test('parity run: each case line is printed when the case ends, not at the end (
   }
 });
 
-test('parity tree: a dangling symlink does not abort the compare (S7-16)', { skip: SKIP_REASON }, () => {
+test('parity tree: a dangling symlink does not abort the compare (S7-16)', { skip: SKIP_REASON }, (t) => {
   const dir = makeTempDir();
   writeFile(dir, 'a/same.txt', 'x');
   writeFile(dir, 'b/same.txt', 'x');
@@ -334,7 +334,8 @@ test('parity tree: a dangling symlink does not abort the compare (S7-16)', { ski
     fs.symlinkSync(path.join(dir, 'nowhere'), path.join(dir, 'a', 'dangling'));
     fs.symlinkSync(path.join(dir, 'nowhere'), path.join(dir, 'b', 'dangling'));
   } catch {
-    return;                                                // no symlink right on this PC
+    t.skip('no symlink right on this PC');
+    return;
   }
   const result = runScript(PARITY_SCRIPT, ['tree', path.join(dir, 'a'), path.join(dir, 'b')]);
   assert.equal(result.code, EXIT_MATCH, result.stdout + result.stderr);
@@ -413,7 +414,7 @@ test('re_workspace init: creates the workspace, targets.json and .gitignore; a s
   assert.equal(runScript(WORKSPACE_SCRIPT, ['init', path.join(dir, 'nope'), '--repo', repo], { env }).code, EXIT_CANNOT);
 });
 
-test('re_workspace init: a changed target prints old and new hash and fixes the STATE.md line; a dangling symlink does not abort (S7-15, S7-16)', { skip: SKIP_REASON }, () => {
+test('re_workspace init: a changed target prints old and new hash and fixes the STATE.md line; a dangling symlink does not abort (S7-15, S7-16)', { skip: SKIP_REASON }, (t) => {
   const dir = makeTempDir();
   const repo = path.join(dir, 'repo');
   const tempHome = path.join(dir, 'tmp');
@@ -445,7 +446,8 @@ test('re_workspace init: a changed target prints old and new hash and fixes the 
   try {
     fs.symlinkSync(path.join(dir, 'nowhere'), path.join(folder, 'dangling'));
   } catch {
-    return;                                                // no symlink right on this PC
+    t.skip('no symlink right on this PC');
+    return;
   }
   const withLink = runScript(WORKSPACE_SCRIPT, ['init', folder, '--repo', repo], { env });
   assert.equal(withLink.code, 0, withLink.stderr);

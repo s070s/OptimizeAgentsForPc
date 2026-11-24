@@ -1,7 +1,7 @@
 """Shared secret redaction for triage.py and extract_endpoints.py (one source, so the two never drift).
 
 Both scripts load this file by path (importlib, from their own folder) because `python -I` removes the
-script folder from sys.path. Masks show the kind and the length of a value, never any of its characters.
+script folder from sys.path. Masks show only the kind of a value (e.g. AKIA***), never its length or any of its characters.
 """
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ SECRET_PARAM_RE = re.compile(r"([?&;#][\w.\-\[\]]{0,40}?(?:%s)[\w.\-\[\]]{0,40}=
                              % "|".join(SECRET_PARAM_WORDS), re.I)
 # "password=hunter2", "api_key: abc": the word and its separator stay, the value goes.
 KEYWORD_VALUE_RE = re.compile(r"""((?<![A-Za-z0-9])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\w{0,20}"""
-                              r"""\s{0,3}[=:]\s{0,3}["']?)[^\s"'&;,]+""", re.I)
+                              r"""["'>]?\s{0,3}[=:]\s{0,3}["']?)[^\s"'&;,<]+""", re.I)
+# One-line PEM (escaped backslash-n, as in a service-account JSON): everything after the BEGIN header goes, up to the END.
+PEM_INLINE_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(?:(?!-----END ).)*(-----END [A-Z ]*PRIVATE KEY-----)?")
 BEARER_RE = re.compile(r"(\bBearer\s+)[A-Za-z0-9._~+/=\-]{12,}", re.I)
 
 # Token shapes, each with the label its mask shows. The JWT branch may not start inside a longer [\w-] run:
@@ -51,6 +53,7 @@ def redact(text: str) -> str:
     """Hide secrets inside any printed value (URLs included): the userinfo password or token-shaped
     username, the value of a secret-named query parameter or fragment field, 'keyword=value' pairs,
     Bearer tokens and every token shape. Host and path stay readable."""
+    text = PEM_INLINE_RE.sub(lambda m: m.group(1) + REDACTED + (m.group(2) or ""), text)
     text = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, text)
     text = URL_TOKEN_USER_RE.sub(lambda m: m.group(1) + REDACTED, text)
     text = SECRET_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)

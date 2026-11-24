@@ -1009,11 +1009,17 @@ def hide_private_key_bodies(strings: list) -> list:
     return [line.encode("latin-1") for line in _redact.drop_private_key_bodies(lines)]
 
 
+# Fail-closed pass after redact(): the first word after a secret keyword goes even without "=" or ":"
+# (api_key "value"); a value redact() already masked (*** or its separator) is left alone.
+KEYWORD_FOLLOWER_RE = re.compile(r"""(?i)((?<![A-Za-z0-9])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)"""
+                                 r"""\w{0,20}["'>]?\s{0,3}[=:]?\s{0,3}["'<]?)(?![*=:>])[^\s"'&;,<>]+""")
+
+
 def looks_secret_ish(text: bytes, keyword_pattern) -> bool:
-    """A keyword hit (password, api_key ...), a token shape or a Bearer header."""
+    """A keyword hit (password, api_key ...), a token shape, a Bearer header or a private-key header."""
     decoded = text.decode("latin-1")
-    return (keyword_pattern.search(text) is not None or _redact.SECRET_SHAPE_RE.search(decoded) is not None
-            or _redact.BEARER_RE.search(decoded) is not None)
+    return (keyword_pattern.search(text) is not None or _redact.PEM_BEGIN_RE.search(decoded) is not None
+            or _redact.SECRET_SHAPE_RE.search(decoded) is not None or _redact.BEARER_RE.search(decoded) is not None)
 
 
 def secret_ish_lines(strings: list, keyword_pattern, show_secrets: bool) -> list:
@@ -1023,7 +1029,8 @@ def secret_ish_lines(strings: list, keyword_pattern, show_secrets: bool) -> list
         if not looks_secret_ish(s, keyword_pattern):
             continue
         text = s.decode("latin-1", "replace")
-        shown = (text if show_secrets else redact(text))[:80]
+        shown = text if show_secrets else KEYWORD_FOLLOWER_RE.sub(r"\1" + REDACTED, redact(text))
+        shown = shown[:80]
         if shown not in found:
             found.append(shown)
         if len(found) >= 15:

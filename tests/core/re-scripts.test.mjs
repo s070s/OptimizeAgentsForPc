@@ -318,6 +318,28 @@ test('triage.py hides private-key bodies, tokens and secret values; the keyword 
   }
 });
 
+test('triage.py masks JSON, XML and space-separated secret values and a one-line PEM', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const secrets = ['hunter2hunter2', 'S3cr3tValueXYZ123', 'xmlPassValue99', 'TclKeyValue777', 'LuxRT4kmOnelineBodyQ'];
+    const text = [
+      '{"password": "hunter2hunter2", "client_secret": "S3cr3tValueXYZ123"}',
+      '<password>xmlPassValue99</password>',
+      'set api_key "TclKeyValue777"',
+      '{"private_key":"-----BEGIN PRIVATE KEY-----\\nLuxRT4kmOnelineBodyQ\\n-----END PRIVATE KEY-----\\n"}', ''].join('\n');
+    const target = writeFile(directory, 'forms.bin', Buffer.from(text));
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    for (const extra of [[], ['--json']]) {
+      const output = runPython(triage, [target, ...extra]).stdout;
+      for (const secret of secrets) {
+        assert.ok(!output.includes(secret), `${extra.join(' ')}: ${secret} is printed`);
+      }
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('triage.py and extract_endpoints.py mask the same token shapes the same way and show no key tail', { skip: SKIP_REASON }, () => {
   const directory = makeTempDir();
   try {
