@@ -32,6 +32,9 @@ const LOCK_STALE_MS = 600000; // only for a lock folder with no readable owner f
 const LOCK_OWNER_MAX_HOLD_MS = 30 * 60000; // above the most git calls held under the lock (about 11 × GIT_TIMEOUT_MS)
 const TAKEOVER_GUARD_STALE_MS = 60000; // a takeover guard folder older than this was left by a crashed taker
 const LOCK_OWNER_FILE = 'owner.json';
+// the owner's process start time, as written and as Windows reports it, differ by the moment node needs to start up
+const OWNER_START_TOLERANCE_MS = 30000;
+const OWNER_START_LOOKUP_TIMEOUT_MS = 15000;
 const TIMED_OUT_STATUS = 124;
 const KILL_GRACE_MS = 5000;
 const COMMAND_MAX_OUTPUT_CHARS = 64 * 1024; // only the tail is reported
@@ -265,12 +268,39 @@ function readLockOwner(lockDir) {
   }
 }
 
-// A lock is stale when its owner process is dead or the owner is older than LOCK_OWNER_MAX_HOLD_MS (the pid may have
-// been reused by an unrelated process). A lock without a readable owner (a landing that died between mkdir
+// This process's start time in ms since 1970, on the clock Windows reports for every process.
+function ownStartTime() {
+  return Math.round(Date.now() - process.uptime() * 1000);
+}
+
+// What Windows says about a pid's start time, asked once per pid (a waiting landing polls), or null when unknown.
+const processStartTimes = new Map();
+function processStartTime(pid) {
+  if (processStartTimes.has(pid)) return processStartTimes.get(pid);
+  const script = `try { ([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds() } catch { '' }`;
+  let result;
+  for (const shell of ['pwsh', 'powershell.exe']) {
+    result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: OWNER_START_LOOKUP_TIMEOUT_MS });
+    if (result.error?.code !== 'ENOENT') break;
+  }
+  const startedAt = result.status === 0 && /^\d+$/.test((result.stdout || '').trim()) ? Number(result.stdout.trim()) : null;
+  processStartTimes.set(pid, startedAt);
+  return startedAt;
+}
+
+// A live pid that started at another time than the lock owner wrote down belongs to another program (Windows reused it).
+function ownerPidWasReused(owner) {
+  if (typeof owner.processStartedAt !== 'number') return false;
+  const actual = processStartTime(owner.pid);
+  return actual !== null && Math.abs(actual - owner.processStartedAt) > OWNER_START_TOLERANCE_MS;
+}
+
+// A lock is stale when its owner process is dead, was reused by another program or the owner is older than
+// LOCK_OWNER_MAX_HOLD_MS. A lock without a readable owner (a landing that died between mkdir
 // and the owner file, or an older land.mjs) is stale only after LOCK_STALE_MS.
 function lockIsStale(lockDir) {
   const owner = readLockOwner(lockDir);
-  if (owner) return !isProcessAlive(owner.pid) || !(Date.now() - Date.parse(owner.startedAt) < LOCK_OWNER_MAX_HOLD_MS);
+  if (owner) return !isProcessAlive(owner.pid) || !(Date.now() - Date.parse(owner.startedAt) < LOCK_OWNER_MAX_HOLD_MS) || ownerPidWasReused(owner);
   const ageMs = Date.now() - (fs.statSync(lockDir, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
   return ageMs > LOCK_STALE_MS;
 }
@@ -317,7 +347,7 @@ function acquireLock(repo) {
     try {
       fs.mkdirSync(lockDir);
       try {
-        fs.writeFileSync(path.join(lockDir, LOCK_OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+        fs.writeFileSync(path.join(lockDir, LOCK_OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), processStartedAt: ownStartTime() }));
       } catch (ownerError) {
         fs.rmSync(lockDir, { recursive: true, force: true });
         throw ownerError;
@@ -337,7 +367,9 @@ function acquireLock(repo) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_POLL_MS);
     }
   }
-  throw new Stop('merge', null, `another landing holds the lock ${lockDir}`);
+  const owner = readLockOwner(lockDir);
+  const ownerText = owner ? ` (owner pid ${owner.pid}, held for ${Math.round((Date.now() - Date.parse(owner.startedAt)) / 60000)} min; taken over once the owner has ended or after 30 min)` : '';
+  throw new Stop('merge', null, `another landing holds the lock ${lockDir}${ownerText}`);
 }
 
 // Step 3: optimistic merge under a short lock: the branch must already contain the base (merge_item.sh protocol).

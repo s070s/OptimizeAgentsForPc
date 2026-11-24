@@ -375,6 +375,24 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(fs.existsSync(lockDir), false);
   });
 
+  // Z10-09: a live pid that started at another time than the owner wrote down is a reused pid
+  fullTest('a lock whose live owner pid started at another time than the owner recorded (pid reuse) is taken over; the refusal names owner and age', () => {
+    const fixture = makeFixture();
+    const lockDir = path.join(fixture.main, '.git', 'land.lock');
+    fs.mkdirSync(lockDir);
+    const ownerFile = path.join(lockDir, 'owner.json');
+    const writeOwner = processStartedAt => fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), processStartedAt }));
+    // this test process lives; its real start time is about now minus its uptime
+    writeOwner(Math.round(Date.now() - process.uptime() * 1000));
+    const held = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '1500' } });
+    assert.equal(held.status, FAILED_EXIT_CODE, JSON.stringify(held.json));
+    assert.match(held.json.detail, new RegExp(`owner pid ${process.pid}, held for \\d+ min`));
+    writeOwner(Date.now() - 60 * 60 * 1000);
+    const landed = land(fixture, ['--gate', gatePass, '--no-push'], { env: { LAND_LOCK_WAIT_MS: '5000' } });
+    assert.equal(landed.status, 0, JSON.stringify(landed.json));
+    assert.equal(fs.existsSync(lockDir), false);
+  });
+
   fullTest('main checkout switched to another branch during the gate: nothing is merged into it', () => {
     const fixture = makeFixture();
     const switcher = path.join(fixture.root, 'switch-branch.mjs');
