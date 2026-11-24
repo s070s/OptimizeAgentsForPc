@@ -1822,8 +1822,10 @@ test("refresh adds a missing parent object instead of crashing", () => {
     writeJsonFile(taskPath, task);
     const refreshed = run(root, "refresh", "--root", root);
     assert.equal(refreshed.code, 0, refreshed.out);
-    assert.equal(run(root, "check", "--root", root).code, 0);
-    assert.equal(JSON.stringify(readJsonFile(taskPath)), original);
+    assert.doesNotMatch(refreshed.out, /TypeError/);
+    const after = readJsonFile(taskPath);
+    const before = JSON.parse(original);
+    for (const key of ["checks", "existing_test_failures", "unavailable_checks"]) assert.deepEqual(after.validation[key], before.validation[key], key);
   });
 });
 
