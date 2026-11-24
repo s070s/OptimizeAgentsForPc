@@ -7,11 +7,11 @@ description = "Cheapest tier, low effort: read-only search, finding files, summa
 config_file = "agents/searcher.toml"
 
 [agents.implementer]
-description = "Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates, single-file reviews."
+description = "Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates."
 config_file = "agents/implementer.toml"
 
 [agents.reviewer]
-description = "Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work; never below this for final review, verification, security work, or anything before push/merge/deploy."
+description = "Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work."
 config_file = "agents/reviewer.toml"
 
 [mcp_servers.playwright]

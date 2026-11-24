@@ -90,10 +90,21 @@ export function codexAgentInstructions(name) {
   return body;
 }
 
+const RULES_DIR = path.join(REPO_DIR, 'core', 'rules');
+
+// The body of core/rules/<name>.md without its front matter, for a client that inlines a short file-type rule into its
+// rules file instead of installing it as a skill whose description would cost as much as the rule.
+export function ruleBody(name) {
+  const text = fs.readFileSync(path.join(RULES_DIR, `${name}.md`), 'utf8');
+  return text.replace(FRONT_MATTER, '').trim();
+}
+
 export const GENERATORS = {
   'opencode-shell-asks': () => openCodeShellAsks(),
   'codex-shell-rules': () => codexShellRules(),
   'codex-agent-implementer-instructions': () => codexAgentInstructions('implementer'),
   'codex-agent-reviewer-instructions': () => codexAgentInstructions('reviewer'),
   'codex-agent-searcher-instructions': () => codexAgentInstructions('searcher'),
+  'rule-csharp-body': () => ruleBody('csharp'),
+  'rule-justfile-body': () => ruleBody('justfile'),
 };

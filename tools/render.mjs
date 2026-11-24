@@ -3,8 +3,9 @@
 // clients/<client>/manifest.json names the tree and an ordered list of layers (folders under the repo root); a file in
 // a later layer replaces the file at the same path in an earlier one, so clients/<client>/files overrides core/.
 // `targets` maps a source path to another installed path (core/rules/tests.md -> skills/rules-tests/SKILL.md).
-// `exclude` lists folder prefixes ("project/") of layer-relative paths that are never installed.
-// Layer names, target paths and exclude prefixes are plain forward-slash relative paths (letters, digits, . _ -).
+// `exclude` lists folder prefixes ("project/") and single files ("rules/csharp.md") of layer-relative paths that are
+// never installed.
+// Layer names, target paths and exclude entries are plain forward-slash relative paths (letters, digits, . _ -).
 // Every {{agents:<slot>}} marker is replaced by that slot's value from the client's phrases.json (a string, or an
 // array of lines joined with "\n"; slots in the manifest's `generatedSlots` are computed by tools/generators.mjs,
 // e.g. OpenCode's shell "ask" rules from core/policy/shell-policy.json); a value may hold markers of its own. An unknown slot, a slot no file uses, a
@@ -69,10 +70,16 @@ export function checkManifestPaths(manifest, manifestLabel) {
     requireSafePath(source, 'a target source', manifestLabel);
     requireSafePath(target, 'a target path', manifestLabel);
   }
-  for (const prefix of exclude) {
-    if (typeof prefix !== 'string' || !prefix.endsWith('/')) throw new RenderError(`${manifestLabel}: an exclude prefix must be a folder ending in "/": ${JSON.stringify(prefix)}`);
-    requireSafePath(prefix.slice(0, -1), 'an exclude prefix', manifestLabel);
+  for (const entry of exclude) {
+    if (typeof entry !== 'string') throw new RenderError(`${manifestLabel}: an exclude entry must be a string: ${JSON.stringify(entry)}`);
+    const plainPath = entry.endsWith('/') ? entry.slice(0, -1) : entry;
+    requireSafePath(plainPath, 'an exclude entry', manifestLabel);
   }
+}
+
+// A folder entry ("project/") excludes everything below it; any other entry excludes that one file.
+function excludeEntryFor(relativePath, exclude) {
+  return exclude.find(entry => (entry.endsWith('/') ? relativePath.startsWith(entry) : relativePath === entry));
 }
 
 export function readManifest(client) {
@@ -89,14 +96,18 @@ export function readManifest(client) {
   return complete;
 }
 
-// Every file below a folder as forward-slash paths relative to it, sorted. A missing folder is an empty layer
-// (git keeps no empty folders, so a layer without files yet has no folder).
+// Files a tool leaves in a working tree and git ignores (Python bytecode, logs, temp and backup files): never installed.
+const LEFTOVER_FILE = /(^|\/)__pycache__\/|\.(pyc|log|tmp)$|\.bak-[^/]*$/;
+
+// Every file below a folder as forward-slash paths relative to it, sorted, leftovers skipped. A missing folder is an
+// empty layer (git keeps no empty folders, so a layer without files yet has no folder).
 function listFiles(directory) {
   if (!fs.existsSync(directory)) return [];
   const found = [];
   for (const entry of fs.readdirSync(directory, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
-    found.push(path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
+    const relativePath = path.relative(directory, path.join(entry.parentPath, entry.name)).split(path.sep).join('/');
+    if (!LEFTOVER_FILE.test(relativePath)) found.push(relativePath);
   }
   return found.sort();
 }
@@ -114,12 +125,17 @@ function requireNoCaseCollisions(installedPaths) {
 
 export function collectFiles(manifest, rootDir = REPO_DIR) {
   const unusedTargets = new Set(Object.keys(manifest.targets));
+  const unusedExcludes = new Set(manifest.exclude);
   const sources = new Map();
   for (const layer of manifest.layers) {
     const layerDir = path.join(rootDir, layer);
     const claimed = new Map();
     for (const relativePath of listFiles(layerDir)) {
-      if (manifest.exclude.some(prefix => relativePath.startsWith(prefix))) continue;
+      const excludeEntry = excludeEntryFor(relativePath, manifest.exclude);
+      if (excludeEntry !== undefined) {
+        unusedExcludes.delete(excludeEntry);
+        continue;
+      }
       unusedTargets.delete(relativePath);
       const installedPath = manifest.targets[relativePath] ?? relativePath;
       if (claimed.has(installedPath)) {
@@ -132,6 +148,8 @@ export function collectFiles(manifest, rootDir = REPO_DIR) {
     }
   }
   if (unusedTargets.size > 0) throw new RenderError(`targets name files no layer has: ${[...unusedTargets].join(', ')}`);
+  // A folder entry that lost its trailing slash would read as a file name and exclude nothing.
+  if (unusedExcludes.size > 0) throw new RenderError(`exclude entry matches no file: ${[...unusedExcludes].join(', ')}`);
   requireNoCaseCollisions(sources.keys());
   return sources;
 }

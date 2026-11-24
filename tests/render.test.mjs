@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, readManifest, readPhrases, renderClient, renderFiles, renderTo, withConfigDir } from '../tools/render.mjs';
+import { REPO_DIR, RENDERED_MARKER, RenderError, checkManifestPaths, collectFiles, phraseMap, readManifest, readPhrases, renderClient, renderFiles, renderTo, withConfigDir } from '../tools/render.mjs';
 import { SCRATCH_BASE } from './support/rendered-clients.mjs';
 
 const BOM = '﻿';
@@ -73,6 +73,14 @@ test('a generated slot gets its value from tools/generators.mjs', () => {
   assert.match(phrases.get('opencode-shell-asks'), /^ {4}\{ "action": "shell", "resource": "git push", "effect": "ask" \},$/m);
 });
 
+test('a rule body slot holds the core rule file without its front matter', () => {
+  const phrases = readPhrases(readManifest('codex'));
+  const source = fs.readFileSync(path.join(REPO_DIR, 'core', 'rules', 'csharp.md'), 'utf8');
+  assert.ok(phrases.get('rule-csharp-body').startsWith('- C#: '), phrases.get('rule-csharp-body'));
+  assert.ok(source.trimEnd().endsWith(phrases.get('rule-csharp-body')));
+  assert.doesNotMatch(phrases.get('rule-justfile-body'), /^---|\{\{agents:/m);
+});
+
 test('render stops on a generated slot without a generator', () => {
   const manifest = { client: 'claude', phrases: 'clients/claude/phrases.json', generatedSlots: ['no-such-slot'] };
   assert.throws(() => readPhrases(manifest), error => error instanceof RenderError && /no generator for slot no-such-slot/.test(error.message));
@@ -115,9 +123,23 @@ test('collect stops on two installed paths that differ only in case', () => {
   assert.throws(() => collect({ core: { 'Skill.md': '1' }, client: { 'skill.md': '2' } }), rejects(/differ only in case/));
 });
 
+test('collect skips tool leftovers: __pycache__ folders, .pyc, .log, .tmp and .bak- files', () => {
+  const sources = collect({ core: { 's/__pycache__/x.cpython-314.pyc': '1', 's/y.pyc': '1', 'run.log': '1', 't.tmp': '1', 'a.md.bak-1': '1', 'keep.py': '2', 'catalog.txt': '3' } });
+  assert.deepEqual([...sources.keys()].sort(), ['catalog.txt', 'keep.py']);
+});
+
 test('collect never installs a file under an exclude prefix', () => {
   const sources = collect({ core: { 'project/template.txt': '1', 'projects.txt': '2', 'keep.txt': '3' } }, { exclude: ['project/'] });
   assert.deepEqual([...sources.keys()].sort(), ['keep.txt', 'projects.txt']);
+});
+
+test('collect never installs a file an exclude entry names, and keeps its neighbours and longer names', () => {
+  const sources = collect({ core: { 'rules/csharp.md': '1', 'rules/csharp.md.bak': '2', 'rules/tests.md': '3' } }, { exclude: ['rules/csharp.md'] });
+  assert.deepEqual([...sources.keys()].sort(), ['rules/csharp.md.bak', 'rules/tests.md']);
+});
+
+test('collect stops on an exclude entry that matches no file, such as a folder name without its slash', () => {
+  assert.throws(() => collect({ core: { 'agents/a.md': '1' } }, { exclude: ['agents'] }), rejects(/exclude entry matches no file: agents/));
 });
 
 test('collect refuses a file that would install as the render marker', () => {
@@ -136,7 +158,7 @@ test('manifest paths: targets must be a plain object', () => {
   }
 });
 
-test('manifest paths: layers, target sources, target paths and exclude prefixes must be plain relative paths', () => {
+test('manifest paths: layers, target sources, target paths and exclude entries must be plain relative paths', () => {
   const bad = ['../x', 'a/../b', './a', 'a//b', '/abs', 'C:/abs', 'a\b', 'a b', '', 'a/', '.', '..'];
   for (const value of bad) {
     assert.throws(() => checkManifestPaths({ ...MANIFEST, layers: [value] }, 'manifest'), rejects(/a layer is not a plain/), `layer ${value}`);
@@ -144,8 +166,11 @@ test('manifest paths: layers, target sources, target paths and exclude prefixes 
     assert.throws(() => checkManifestPaths({ ...MANIFEST, targets: { 'a.txt': value } }, 'manifest'), rejects(/target path/), `target ${value}`);
   }
   assert.throws(() => checkManifestPaths({ ...MANIFEST, layers: [3] }, 'manifest'), rejects(/a layer/));
-  assert.throws(() => checkManifestPaths({ ...MANIFEST, exclude: ['../x/'] }, 'manifest'), rejects(/exclude prefix/));
-  assert.throws(() => checkManifestPaths({ ...MANIFEST, exclude: ['project'] }, 'manifest'), rejects(/ending in "\/"/));
+  for (const value of ['../x/', '../x', '/', 'a b/', 'a//b']) {
+    assert.throws(() => checkManifestPaths({ ...MANIFEST, exclude: [value] }, 'manifest'), rejects(/exclude entry is not a plain/), `exclude ${value}`);
+  }
+  assert.throws(() => checkManifestPaths({ ...MANIFEST, exclude: [3] }, 'manifest'), rejects(/exclude entry must be a string/));
+  assert.doesNotThrow(() => checkManifestPaths({ ...MANIFEST, exclude: ['project/', 'rules/csharp.md'] }, 'manifest'));
 });
 
 function scratchFolder() {
