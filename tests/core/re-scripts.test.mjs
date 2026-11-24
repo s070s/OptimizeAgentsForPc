@@ -196,7 +196,8 @@ test('triage.py masks secret-shaped strings unless --show-secrets is given', { s
     const masked = runPython(triage, [target]);
     assert.equal(masked.code, 0);
     assert.ok(!masked.stdout.includes(fakeKey), 'the full key is not in the default report');
-    assert.ok(masked.stdout.includes('AKIA…MNOP'), 'the masked form is shown');
+    assert.ok(masked.stdout.includes('AKIA***'), 'the masked form is shown');
+    assert.ok(!masked.stdout.includes('MNOP'), 'no tail of the key is shown');
     const revealed = runPython(triage, [target, '--show-secrets']);
     assert.ok(revealed.stdout.includes(fakeKey), '--show-secrets prints the key');
   } finally {
@@ -274,6 +275,120 @@ test('triage.py masks secrets inside URLs unless --show-secrets is given', { ski
     }
     const revealed = runPython(triage, [target, '--show-secrets']).stdout;
     for (const secret of URL_SECRET_VALUES) assert.ok(revealed.includes(secret), `--show-secrets prints ${secret}`);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// Token shapes the keyword search never saw (S7-03, S7-19): none may print, and the keyword hit shows its line.
+const FAKE_TOKENS = [
+  'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r',
+  'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8',
+  'sk-proj-' + 'Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1H',
+  'BearerTokenValue1234567890abcdef',
+];
+const FAKE_PEM_BODY = [
+  'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun',
+  'VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK',
+  'LxoS+tdexFCSpcvGfWZ0OfNRtaDCPAqXBuTa3dyVLv0oHYD6zELD9jgBcEXy3Yd2',
+];
+
+test('triage.py hides private-key bodies, tokens and secret values; the keyword hit shows its masked line', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const text = [
+      '-----BEGIN RSA PRIVATE KEY-----', ...FAKE_PEM_BODY, '-----END RSA PRIVATE KEY-----',
+      'Authorization: Bearer ' + FAKE_TOKENS[0], 'token=' + FAKE_TOKENS[1], 'key ' + FAKE_TOKENS[2],
+      'password=hunter2hunter2', 'Authorization: Bearer ' + FAKE_TOKENS[3], ''].join('\n');
+    const target = writeFile(directory, 'secrets.bin', Buffer.from(text));
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    for (const extra of [[], ['--json']]) {
+      const output = runPython(triage, [target, ...extra]).stdout;
+      for (const secret of [...FAKE_PEM_BODY, ...FAKE_TOKENS, 'hunter2hunter2']) {
+        assert.ok(!output.includes(secret), `${extra.join(' ')}: ${secret} is printed`);
+      }
+      assert.ok(output.includes('BEGIN RSA PRIVATE KEY'), 'the header line stays');
+      assert.ok(output.includes('password=***'), 'the keyword hit shows its line with the value masked');
+    }
+    const revealed = runPython(triage, [target, '--show-secrets']).stdout;
+    assert.ok(revealed.includes(FAKE_PEM_BODY[0]) && revealed.includes('hunter2hunter2'), '--show-secrets prints them');
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py and extract_endpoints.py mask the same token shapes the same way and show no key tail', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const shapes = [FAKE_AWS_KEY, FAKE_TOKENS[0], FAKE_TOKENS[1], FAKE_TOKENS[2]];
+    const target = writeFile(directory, 'tokens.txt', shapes.map(token => `value = "${token}"`).join('\n') + '\n');
+    const triage = runPython(path.join(TRIAGE_SCRIPTS, 'triage.py'), [target]).stdout;
+    const endpoints = runPython(path.join(TRIAGE_SCRIPTS, 'extract_endpoints.py'), [directory]).stdout;
+    for (const token of shapes) {
+      assert.ok(!triage.includes(token) && !endpoints.includes(token), 'token printed');
+      assert.ok(!triage.includes(token.slice(-4)) && !endpoints.includes(token.slice(-4)), 'tail printed');
+    }
+    const masks = ['AKIA***', 'jwt***', 'gh_token***', 'sk-***'];
+    for (const mask of masks) {
+      assert.ok(triage.includes(mask), `triage shows ${mask}`);
+      assert.ok(endpoints.includes(mask), `extract_endpoints shows ${mask}`);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py finds Windows paths, not "monotonic"; single stray words keep the route; fat Mach-O points to re-native', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const withPath = writeFile(directory, 'a.bin', Buffer.from('padding\0build C:\\Users\\dev\\src\\app.pdb here\0clock_monotonic\0x'));
+    const interesting = runJson(triage, [withPath]).data.interesting || {};
+    assert.ok((interesting.path || []).length > 0, JSON.stringify(interesting));
+    assert.ok(!JSON.stringify(interesting.toolchain || []).includes('mono'), 'monotonic is no toolchain');
+    for (const marker of ['ELECTRON_RUN_AS_NODE=', 'see InstallShield docs', 'UnityPlayer.dll']) {
+      const file = writeFile(directory, `marker-${marker.length}.exe`, makePe({ extra: Buffer.from(marker) }));
+      const result = runJson(triage, [file, '--no-strings']);
+      assert.equal(result.data.route_key, 'native-pe', marker);
+      assert.ok(fingerprintNames(result.data).some(name => name.endsWith('(possible)')), `${marker} is only possible`);
+    }
+    const sure = runJson(triage, [writeFile(directory, 'real.exe', makePe({ extra: Buffer.from('electron.asar Electron') })), '--no-strings']);
+    assert.equal(sure.data.route_key, 'asar');
+    const fatHeader = Buffer.alloc(28);
+    fatHeader.writeUInt32BE(0xcafebabe, 0);
+    fatHeader.writeUInt32BE(1, 4);
+    fatHeader.writeUInt32BE(0x0100000c, 8);
+    const fat = runJson(triage, [writeFile(directory, 'fat.bin', Buffer.concat([fatHeader, Buffer.alloc(64)])), '--no-strings']);
+    assert.equal(fat.data.route_key, 'macho-fat');
+    assert.ok(fat.data.next_steps[0].includes('re-native') && !fat.data.next_steps.join('\n').includes('ios.md'), fat.data.next_steps[0]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('triage.py prints each fingerprint hint once and exits 2 with one line for an unreadable file', { skip: SKIP_REASON }, () => {
+  const directory = makeTempDir();
+  try {
+    const triage = path.join(TRIAGE_SCRIPTS, 'triage.py');
+    const target = writeFile(directory, 'app.exe', makePe({ extra: Buffer.from('electron.asar Electron') }));
+    const output = runPython(triage, [target, '--no-strings']).stdout;
+    assert.equal(output.split('app code lives in resources/app.asar').length - 1, 1, 'the hint is printed once');
+    // A file locked by another process cannot be made portably, so open() fails the way a sharing violation does.
+    const wrapper = writeFile(directory, 'run-unreadable.py', [
+      'import builtins, importlib.util, sys',
+      'sys.dont_write_bytecode = True',
+      'def refuse(*arguments, **options):',
+      '    raise PermissionError(13, "Permission denied")',
+      'builtins.open = refuse',
+      `spec = importlib.util.spec_from_file_location("triage", ${JSON.stringify(triage)})`,
+      'module = importlib.util.module_from_spec(spec)',
+      'sys.modules["triage"] = module',
+      'spec.loader.exec_module(module)',
+      `sys.exit(module.main([${JSON.stringify(target)}]))`, ''].join('\n'));
+    const failing = runPython(wrapper, []);
+    assert.equal(failing.code, 2);
+    assert.equal(failing.output.trim().split('\n').length, 1, failing.output);
+    assert.ok(failing.output.startsWith('error: cannot read'), failing.output);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

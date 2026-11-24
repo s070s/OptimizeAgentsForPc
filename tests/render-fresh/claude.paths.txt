@@ -133,6 +133,7 @@ skills/re-start/templates/README.md
 skills/re-start/templates/STATE.md
 skills/re-start/tools.md
 skills/re-triage/SKILL.md
+skills/re-triage/scripts/_redact.py
 skills/re-triage/scripts/app_inspect.py
 skills/re-triage/scripts/check_tools.py
 skills/re-triage/scripts/extract_endpoints.py

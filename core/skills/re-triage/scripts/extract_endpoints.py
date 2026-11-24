@@ -29,11 +29,25 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import stat
 import sys
+
+
+def _load_redact():
+    """Load _redact.py from this script's folder by path: `python -I` removes the folder from sys.path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_redact.py")
+    spec = importlib.util.spec_from_file_location("_redact", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True   # a script run must leave no __pycache__ behind
+    spec.loader.exec_module(module)
+    return module
+
+
+_redact = _load_redact()
 
 MAX_LOCS = 8
 
@@ -63,7 +77,7 @@ PATTERNS = {
     "net_lib": re.compile(r"""\b(Retrofit|OkHttp|HttpURLConnection|Volley|Ktor|Apollo|URLSession|NSURLSession|Alamofire|axios|XMLHttpRequest|WebSocket|gRPC|grpc|socket\.io|HttpClient)"""),
     # The JWT branch may not start inside a longer [\w-] run: with only \b, every
     # "-eyJ" in one long run was a fresh start that rescanned the whole run.
-    "secret_ish": re.compile(r"""\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|sk_live_[0-9A-Za-z]{10,}|gh[pousr]_[0-9A-Za-z]{30,}|xox[baprs]-[0-9A-Za-z-]{10,}|(?<![\w-])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"""),
+    "secret_ish": _redact.SECRET_SHAPE_RE,
 }
 
 CODE_EXT = {".java", ".kt", ".kts", ".smali", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
@@ -138,31 +152,9 @@ def host_in_context(chunk: str, start: int, end: int, h: str) -> bool:
     return tld in STRONG_TLDS and (whole or len(first) > 2)
 
 
-def mask(secret: str) -> str:
-    if len(secret) <= 12:
-        return secret[:2] + "…" + " (len %d)" % len(secret)
-    return "%s…%s (len %d)" % (secret[:4], secret[-4:], len(secret))
-
-
-# A query or fragment parameter whose name contains one of these words has its value masked
-# (api_token, x-api-key, sessionToken, oauth_signature, passwd ...); the name length is capped against backtracking.
-SECRET_PARAM_WORDS = ("token", "key", "secret", "pass", "pwd", "sig", "auth", "credential", "session", "jwt",
-                      "assertion", "code")
-URL_USERINFO_RE = re.compile(r"(://[^/\s:@?#]*:)[^/\s?#]+(?=@)")
-URL_TOKEN_USER_RE = re.compile(r"(://)[^/\s:@?#]{16,}(?=@)")   # a token used as the username; git@ stays
-SECRET_PARAM_RE = re.compile(r"([?&;#][\w.\-\[\]]{0,40}?(?:%s)[\w.\-\[\]]{0,40}=)[^&#\s\"']*"
-                             % "|".join(SECRET_PARAM_WORDS), re.I)
-REDACTED = "***"
-
-
-def redact(text: str) -> str:
-    """Hide secrets inside any printed value (URLs included): the userinfo password or token-shaped
-    username, the value of a secret-named query parameter or fragment field, and anything the
-    secret_ish pattern matches. Host and path stay readable."""
-    text = URL_USERINFO_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    text = URL_TOKEN_USER_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    text = SECRET_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
-    return PATTERNS["secret_ish"].sub(lambda m: mask(m.group(0)), text)
+REDACTED = _redact.REDACTED
+URL_USERINFO_RE = _redact.URL_USERINFO_RE
+redact = _redact.redact   # one redaction for triage.py and extract_endpoints.py
 
 
 def redact_findings(findings: dict) -> dict:
