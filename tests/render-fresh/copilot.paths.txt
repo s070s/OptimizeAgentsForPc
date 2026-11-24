@@ -25,6 +25,7 @@ hooks/cc/stop.js
 hooks/cc/sweep.js
 hooks/cc/timefmt.js
 hooks/cc/user-prompt-submit.js
+hooks/cc/waitloop.js
 hooks/copilot-adapter.mjs
 instructions/csharp.instructions.md
 instructions/justfile.instructions.md

@@ -397,6 +397,15 @@ function findGitBash() {
   return [besideGit, defaultPath].find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 
+// The note on busy orphaned processes for the session-start line (sweep.js) and the prompt note
+// (user-prompt-submit.js): the first few reports; every one is in hooks.log already.
+const REPORTED_IN_LINE = 3;
+
+function formatBusyReports(reports) {
+  const more = reports.length > REPORTED_IN_LINE ? `; ${reports.length - REPORTED_IN_LINE} more in hooks.log` : '';
+  return `${paths.BUSY_ORPHANS_NOTE}: ${reports.slice(0, REPORTED_IN_LINE).join('; ')}${more}`;
+}
+
 // Runs a hook body; any error is logged. The hook then exits 0 (fail open), or, with `failClosed` (the guards that
 // refuse a call), refuses with exit 2 so that a crash never lets the call through.
 function main(hookName, handler, options = {}) {
@@ -426,6 +435,7 @@ module.exports = {
   describeRunFailure,
   field,
   findGitBash,
+  formatBusyReports,
   log,
   main,
   quoteForCmd,

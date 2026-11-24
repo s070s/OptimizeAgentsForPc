@@ -26,6 +26,7 @@ hooks/cc/stop.js
 hooks/cc/sweep.js
 hooks/cc/timefmt.js
 hooks/cc/user-prompt-submit.js
+hooks/cc/waitloop.js
 plugins.json
 project/README.md
 project/task-template.jsonc
