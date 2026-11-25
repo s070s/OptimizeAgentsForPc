@@ -131,8 +131,17 @@ function oneLine(text) {
   return text.replace(/[\r\n]/g, ' ');
 }
 
-function resumeTaskLine(cwd) {
-  const indexFile = path.join(cwd, '.agents', 'project', 'tasks', 'index.json');
+// A linked worktree has no copy of an uncommitted, ignored or local .agents/project: when its own folder is missing,
+// the main worktree's folder (the parent of the common git dir) is used; the worktree's own folder wins when it exists.
+function projectFolderRoot(top, commonDir) {
+  if (fs.existsSync(path.join(top, '.agents', 'project'))) return top;
+  if (!commonDir || path.basename(commonDir) !== '.git') return top;
+  const mainTop = path.dirname(commonDir);
+  return fs.existsSync(path.join(mainTop, '.agents', 'project')) ? mainTop : top;
+}
+
+function resumeTaskLine(projectRoot) {
+  const indexFile = path.join(projectRoot, '.agents', 'project', 'tasks', 'index.json');
   try {
     if (fs.statSync(indexFile).size > RESUME_INDEX_MAX_BYTES) return null;
     const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
@@ -143,6 +152,19 @@ function resumeTaskLine(cwd) {
     const task = Array.isArray(index.tasks) ? index.tasks.find(entry => entry && entry.task_id === index.resume_task_id) : null;
     const title = task && typeof task.title === 'string' ? ` ${oneLine(task.title)}` : '';
     return `project tasks, resume (${label}): ${oneLine(index.resume_task_id)}${title}`.slice(0, RESUME_LINE_MAX_CHARS);
+  } catch (error) {
+    return null;
+  }
+}
+
+// One line naming the project memory index when it holds entries (a "- " line each), so a fact an agent recorded
+// there is found in the next session; null when the file is missing, unreadable, over 1 MB or has no entry.
+function projectMemoryLine(projectRoot) {
+  const memoryFile = path.join(projectRoot, '.agents', 'project', 'memory', 'MEMORY.md');
+  try {
+    if (fs.statSync(memoryFile).size > RESUME_INDEX_MAX_BYTES) return null;
+    const entries = fs.readFileSync(memoryFile, 'utf8').split(/\r?\n/).filter(line => line.startsWith('- ')).length;
+    return entries === 0 ? null : `project memory: ${entries} ${entries === 1 ? 'entry' : 'entries'} in ${memoryFile}`;
   } catch (error) {
     return null;
   }
@@ -166,8 +188,10 @@ lib.main('session-start', input => {
   const startFile = lib.startFilePath(sessionId);
   lib.touchSessionFiles(sessionId); // the start, attributed and per-repo snapshot files
   if (startFile && !fs.existsSync(startFile)) lib.writeFileAtomic(startFile, String(Math.floor(now.getTime() / 1000)));
-  const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
-  const top = topLevel.status === 0 ? topLevel.stdout.trim() : null;
+  // one call gives the top level and the common git dir (git 2.31 and later)
+  const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
+  const [top = null, commonDirText = null] = topLevel.status === 0 ? topLevel.stdout.trim().split('\n').map(line => line.trim()) : [];
+  const commonDir = commonDirText ? path.resolve(commonDirText) : null;
   if (source === 'compact') {
     // only when there is a wip memory to read, and with its path
     const wipFile = wip.findWipFile(lib.field(input, 'transcript_path'), top ? [cwd, top] : [cwd], sessionId);
@@ -178,8 +202,11 @@ lib.main('session-start', input => {
   const workflow = workflowLine(cwd);
   if (workflow) lines.push(workflow);
   // the task index sits under the repo top (scripts/tasks.mjs), whatever folder the session was launched in
-  const resumeLine = resumeTaskLine(top || cwd);
+  const projectRoot = top ? projectFolderRoot(top, commonDir) : cwd;
+  const resumeLine = resumeTaskLine(projectRoot);
   if (resumeLine) lines.push(resumeLine);
+  const memoryLine = projectMemoryLine(projectRoot);
+  if (memoryLine) lines.push(memoryLine);
 
   if (top) {
     // what is already uncommitted in this repo now, so the Stop hook only blocks for changes made later; one file per

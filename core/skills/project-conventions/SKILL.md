@@ -21,6 +21,6 @@ Modules or layers and what each owns; entry points; data flow; external services
 ## Rules
 - Record only what the code shows or the owner states. Never add a rule because it is common elsewhere.
 - Mixed usage: record each form with its count (`rg -c`) and mark it as an open question instead of picking one.
-- End each file with **Open questions**. Ask the owner once, batched, only those whose answer changes how code gets written; record each answer with its date.
+- End each file with **Open questions**. With `clarify=off` ask nothing: record each as an assumption with your default and state it in the report; with `clarify=blockers` ask only when blocked. Otherwise ask the owner once, batched, only those whose answer changes how code gets written; record each answer with its date.
 - Existing files: update in place and keep what the owner wrote.
 - `AGENTS.md` points to `CONVENTIONS.md`; add that one line if it is missing.

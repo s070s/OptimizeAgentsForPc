@@ -36,6 +36,7 @@ instructions/tests.instructions.md
 mcp-config.json
 optimize-agents.hooks.json
 project/README.md
+project/ROWS.md
 project/task-template.jsonc
 scripts/browser-gate.mjs
 scripts/heavy.mjs

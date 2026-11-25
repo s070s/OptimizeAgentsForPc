@@ -11,8 +11,8 @@ One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.2); 
 
 ## Plan tasks
 1. Read `REQUIREMENTS.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, `STACK.md` and `config.json` in `.agents/project/`. No folder yet → skill project-init first.
-2. Cut the work by the cut rule in `{{agents:config-dir}}/project/README.md` (Cutting tasks).
-3. Write the rows as one JSON array in a scratch file outside the repo: `id` (`<prefix>-001`, prefix from `config.json`), `title` (imperative), `objective`, `order`, `depends_on`, requirements with the IDs from `REQUIREMENTS.md`, `ac`, `files`, `commands`, `guidance`, `source_ref` (for example `REQUIREMENTS.md FR-003`). All row fields: `{{agents:config-dir}}/project/README.md` (Row fields).
+2. Cut the work by the cut rule in `{{agents:config-dir}}/project/ROWS.md` (Cutting tasks).
+3. Write the rows as one JSON array in a scratch file outside the repo: `id` (`<prefix>-001`, prefix from `config.json`), `title` (imperative), `objective`, `order`, `depends_on`, requirements with the IDs from `REQUIREMENTS.md`, `ac`, `files`, `commands`, `guidance`, `source_ref` (for example `REQUIREMENTS.md FR-003`). All row fields: `{{agents:config-dir}}/project/ROWS.md` (Row fields).
 4. Validation commands must exist in the repo (a package script, task or file that is there); `config.json` `validation_commands` are added to every task.
 5. `T requirements` (the file itself must be sound), then `T import <rows.json>` (it refuses to overwrite; `--force` only to replace your own fresh import), then `T check`. One more task later: `T add <id> --title … --objective …`.
 
