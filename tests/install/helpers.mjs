@@ -14,7 +14,8 @@ export const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const INSTALL = path.join(REPO_DIR, 'install.ps1');
 export const SYNC = path.join(REPO_DIR, 'sync.ps1');
 export const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
-export const SCRIPT_TIMEOUT_MS = 5 * 60 * 1000;
+// Only a hang guard: an uninstall of all four clients took over 6 minutes on a loaded 6-core PC (2026-11-25).
+export const SCRIPT_TIMEOUT_MS = 10 * 60 * 1000;
 const ANSI_CODES = /\x1b\[[0-9;]*m/g;
 // claude: `plugin ... list --json` answers with empty JSON lists; opencode: a 2.x version.
 const FAKE_PROGRAMS = {
