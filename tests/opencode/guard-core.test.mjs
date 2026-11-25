@@ -37,7 +37,10 @@ const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 const WINDOWS_POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 fs.writeFileSync(path.join(configDir, 'opencode.json'), `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(SOURCE_DIR, 'opencode.json'), 'utf8')), shell: GIT_BASH }, null, 2)}\n`);
 // the child scripts and the module itself read TEMP at start: set it before the module is imported
-Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1' });
+// ProgramData holds OpenCode's system config: a scratch one, so a real %ProgramData%\opencode never changes a result
+const systemConfigParent = path.join(testDir, 'program-data');
+fs.mkdirSync(path.join(systemConfigParent, 'opencode'), { recursive: true });
+Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, ProgramData: systemConfigParent, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1' });
 const core = await import(pathToFileURL(path.join(configDir, 'hooks', 'guard-core.mjs')).href);
 const plugin = await import(pathToFileURL(path.join(SOURCE_DIR, 'plugins', 'guards.js')).href);
 
@@ -371,27 +374,45 @@ test('the shell tool\'s dialect comes from the shell of the config files, the pr
   assert.deepEqual(core.parseJsonc('{ "a": "q\\" ,}" }'), { a: 'q" ,}' });
 });
 
-// OPENCODE_CONFIG_DIR's config was not read: a shell set there was checked in the other files' dialect.
-test('a shell set in OPENCODE_CONFIG_DIR may win: another dialect checks both, an unreadable shell refuses every call', async () => {
+// OpenCode 2.3.0's order, listed by `opencode-cli debug config` (docs/OPENCODE-FACTS.md section 11, "Config order"): the
+// config dir's files (OPENCODE_CONFIG_DIR takes the dir's place), OPENCODE_CONFIG, the project's, its .opencode/ ones,
+// then the system config. The last file that sets a shell wins.
+test('config files follow OpenCode\'s order:OPENCODE_CONFIG_DIR replaces the config dir, the system config comes last', async () => {
   const customDir = path.join(testDir, 'custom-config-dir');
+  const customFile = path.join(testDir, 'custom-config.json');
+  const systemConfig = path.join(systemConfigParent, 'opencode', 'opencode.json');
+  const project = path.join(testDir, 'order-project');
   fs.mkdirSync(customDir, { recursive: true });
-  const customConfig = path.join(customDir, 'opencode.json');
+  fs.mkdirSync(project, { recursive: true });
+  const names = files => files.map(file => path.relative(testDir, file).replaceAll('\\', '/'));
   try {
+    assert.deepEqual(names(core.configFiles(configDir, project)), [
+      'config/opencode.json', 'config/opencode.jsonc', 'order-project/opencode.json', 'order-project/opencode.jsonc',
+      'order-project/.opencode/opencode.json', 'order-project/.opencode/opencode.jsonc',
+      'program-data/opencode/opencode.json', 'program-data/opencode/opencode.jsonc',
+    ]);
     process.env.OPENCODE_CONFIG_DIR = customDir;
-    fs.writeFileSync(customConfig, JSON.stringify({ shell: 'C:/Program Files/Git/bin/bash.exe' }));
-    assert.deepEqual(core.configuredDialect(configDir, projectDir), { dialect: 'Bash', unsupported: false }, 'the same dialect as the config dir\'s');
-    fs.writeFileSync(customConfig, JSON.stringify({ shell: WINDOWS_POWERSHELL }));
-    assert.deepEqual(core.configuredDialect(configDir, projectDir), { dialect: null, unsupported: false });
-    const both = await newGuards();
-    await assert.rejects(beforeCall(both, 'shell', { command: 'Start-Process git stash' }), /hook pre-bash: /, 'the PowerShell check');
-    await assert.rejects(beforeCall(both, 'shell', { command: 'echo `git stash`' }), /hook pre-bash: /, 'the Bash check');
-    fs.writeFileSync(customConfig, JSON.stringify({ shell: 'cmd.exe' }));
-    const unreadable = await newGuards();
+    process.env.OPENCODE_CONFIG = customFile;
+    assert.deepEqual(names(core.configFiles(configDir, project)).slice(0, 4), [
+      'custom-config-dir/opencode.json', 'custom-config-dir/opencode.jsonc', 'custom-config.json', 'order-project/opencode.json',
+    ], 'the custom dir instead of the config dir, then the custom file');
+    delete process.env.OPENCODE_CONFIG;
+    // the config dir's own Git Bash is not read while OPENCODE_CONFIG_DIR replaces it
+    fs.writeFileSync(path.join(customDir, 'opencode.json'), JSON.stringify({ shell: WINDOWS_POWERSHELL }));
+    assert.equal(core.configuredShell(configDir, project), WINDOWS_POWERSHELL);
+    assert.deepEqual(core.configuredDialect(configDir, project), { dialect: 'PowerShell', unsupported: false });
+    // the system config wins over the project's file, as OpenCode lists it last
+    fs.writeFileSync(path.join(project, 'opencode.json'), JSON.stringify({ shell: GIT_BASH }));
+    fs.writeFileSync(systemConfig, JSON.stringify({ shell: 'cmd.exe' }));
+    assert.deepEqual(core.configuredDialect(configDir, project), { dialect: null, unsupported: true });
+    const unreadable = await newGuards({ directory: project });
     await assert.rejects(beforeCall(unreadable, 'shell', { command: 'dir' }), /this shell's syntax is not checked/);
-    process.env.OPENCODE_CONFIG_DIR = configDir;
-    assert.deepEqual(core.configuredDialect(configDir, projectDir), { dialect: 'Bash', unsupported: false }, 'the config dir itself');
+    fs.rmSync(systemConfig);
+    assert.deepEqual(core.configuredDialect(configDir, project), { dialect: 'Bash', unsupported: false }, 'the project file again');
   } finally {
     delete process.env.OPENCODE_CONFIG_DIR;
+    delete process.env.OPENCODE_CONFIG;
+    fs.rmSync(systemConfig, { force: true });
   }
 });
 

@@ -120,7 +120,7 @@
   "global-3": "hardware; the end of this file holds a copy). Codex's shell tool runs pwsh: write PowerShell; Git Bash only for a POSIX script. Always quote paths (many contain spaces). `<temp>` = `{{agents:temp}}` (Git Bash `{{agents:temp-git-bash}}`; Codex's own folder;",
   "global-4": [
     "- Repo files: create/change them with the apply_patch tool, in-place tools (`yq -i`, formatters, codemods) or the project's own generator; never pwsh `Set-Content`/`Out-File` or shell redirection into the repo (CRLF/BOM/encoding drift).",
-    "- Every command non-interactive (`--yes`, `$env:CI='true'`, `--no-input`; no pagers, prompts, colors, TTY), with a timeout matching its measured duration (unmeasured → treat as long and record the time); over ~2 min → no background mode: one foreground `heavy.mjs` call whose timeout covers the slot wait and the measured duration, then `rg` its log; never a polling or `until`/`while` loop; before reporting, a subagent stops every process it started, by PID, children included."
+    "- Every command non-interactive (`--yes`, `--no-input`; `config.toml` already sets `CI=true`, no pagers, no colors, no git prompt; no prompts, TTY), with a timeout matching its measured duration (unmeasured → treat as long and record the time); over ~2 min → no background mode: one foreground `heavy.mjs` call whose timeout covers the slot wait and the measured duration, then `rg` its log; never a polling or `until`/`while` loop; before reporting, a subagent stops every process it started, by PID, children included."
   ],
   "heavy-shell": " (Git Bash; `--pwsh` for PowerShell)",
   "heavy-background": "",
@@ -137,7 +137,7 @@
   ],
   "global-9": [
     "- Codex agents are `config.toml` roles (`[agents.<name>]`, managed block) whose role files `{{agents:config-dir}}/agents/<name>.toml` fix the effort; spawn one with `spawn_agent` and its agent type. Model per PC: `agents.default_subagent_model` in `config.toml` outside the managed block (unset = the session's own). Cheapest pair that reliably does the job; cost: strongest > mid > cheapest.",
-    "  - Defined agents: searcher = cheapest model, low; implementer = mid model, medium; reviewer = strongest model, high; never below reviewer for final review, verification, security work, or anything before push/merge/deploy.",
+    "  - Defined agents: the effort is fixed per role (searcher low, implementer medium, reviewer high); the model tier comes only from this PC's `model` line in the role file, so roles without a model line all run the same model (`agents.default_subagent_model`, else the session's own); never below reviewer for final review, verification, security work, or anything before push/merge/deploy.",
     "  - The strongest model with the highest effort: only after the reviewer tier failed, or I ask."
   ],
   "global-10": "(effort",

@@ -35,7 +35,7 @@ const FOREIGN_ROOTS = '<foreignRoots>';
 // the variables install.ps1's tests point into the scratch home (helpers.mjs scratchEnv); every other variable a
 // client names is removed, so no inherited value leads a hook to the real folders
 const SCRATCH_VARIABLES = new Set(['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR',
-  'COPILOT_HOME', 'CODEX_HOME', 'TEMP', 'TMP', 'PATH']);
+  'COPILOT_HOME', 'CODEX_HOME', 'TEMP', 'TMP', 'PATH', 'PROGRAMDATA']);
 const ALLOWED = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'isolation', 'allowed.json'), 'utf8'))
   .filter(entry => entry.dynamicPath);
 
@@ -474,7 +474,7 @@ function loadedScripts(client, records) {
 // ---- OpenCode driver ----------------------------------------------------------------------------------------------
 
 // The OpenCode 2 plugin host, reduced to what a plugin's setup() gets (location, tool, permission, shell, session,
-// event domains; the shape of docs/CLIENT-FACTS.md, OpenCode 2): loads every plugins/*.js of the config dir, runs the
+// event domains; the shape of docs/OPENCODE-FACTS.md §5): loads every plugins/*.js of the config dir, runs the
 // steps in order, then the plugins' cleanup. Prints { registered, used } hook names and the refused steps (index and error message).
 function openCodeDriver(configDir, steps) {
   return `
@@ -589,8 +589,12 @@ function clientVariableNames() {
   return { names, prefixes: [...prefixes] };
 }
 
+// ProgramData holds OpenCode's system config folder, which its guards read: a scratch one for the install (it writes the
+// folders into clients.json) and for the hooks, so the real one is never read
+const scratchProgramData = () => ({ ProgramData: path.join(layout.home, 'ProgramData') });
+
 function isolatedEnv() {
-  const env = scratchEnv(layout, {});
+  const env = scratchEnv(layout, scratchProgramData());
   const { names, prefixes } = clientVariableNames();
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
@@ -612,7 +616,7 @@ before(() => {
   fixtures = path.join(scratch, 'fixtures');
   traceDir = path.join(scratch, 'trace');
   for (const folder of [project, fixtures, traceDir]) fs.mkdirSync(folder, { recursive: true });
-  const install = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials']);
+  const install = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials'], { extraEnv: scratchProgramData() });
   assert.equal(install.status, 0, install.output.slice(-4000));
   baseEnv = isolatedEnv();
   installed = new Map(CLIENTS.map(client => [client, readInstalledClient(client, baseEnv)]));
