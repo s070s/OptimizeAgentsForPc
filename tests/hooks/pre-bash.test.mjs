@@ -758,4 +758,12 @@ describeEachClient(ALL_CLIENTS, target => {
       checkResult(runHook('git push', { hook }), 'ask', 'git push');
     });
   });
+
+  // The refusal says where an exact PID comes from; TaskStop only where the client shows background tasks (G10G11-13)
+  test('the stop-by-name refusal names the recorded PID, and TaskStop only where the client has background tasks', () => {
+    const result = runHook(POWERSHELL ? 'Stop-Process -Name node' : 'pkill node');
+    checkResult(result, 2, '(Start-Process -PassThru).Id');
+    const hasBackgroundTasks = target.client.backgroundTasks.launched.length > 0;
+    assert.equal(result.stderr.includes('TaskStop'), hasBackgroundTasks, result.stderr);
+  });
 });

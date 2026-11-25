@@ -98,6 +98,8 @@ function bracketDepth(text) {
   return deepest;
 }
 const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')', '{', '}']);
+// A PowerShell hashtable key and its = right before a glued {: @{e={...}}, or e={...} after a ; inside @{ }.
+const HASHTABLE_KEY_START = /^(?:@\{)?[A-Za-z_]\w*=$/;
 // cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
 const NESTED_COMMAND_FLAGS = new Set(['-c', '-command', '/c', '/k', '//c', '//k']);
 const SHELL_PROGRAMS = new Set(['cmd', 'pwsh', 'powershell', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'wsl']);
@@ -368,11 +370,12 @@ const CODE_READ_CALL = /\b(?:open|openSync|fopen|file|read|readFile|readFileSync
 const CODE_PATH_READ = /\bPath\s*\(\s*(['"`])([^'"`]+)\1\s*\)\s*\.\s*(?:read_text|read_bytes|open)\b/g;
 // a mode that only writes, appends or creates: w, a, x (with b or t)
 const CODE_WRITE_MODE = /^[wax][bt]?$/;
-// Safe commands that print a file's name or item: a secret's name they hand on (into a pipe, a $( ), a variable, a
-// file, an outer command or a method call on the item) reaches a reader all the same (ls .env | xargs cat,
-// gc (gi .env), (Get-Item .env).OpenText()).
-const SECRET_NAME_PRINTERS = new Set(['ls', 'dir', 'eza', 'fd', 'realpath', 'readlink', 'cygpath', 'basename', 'get-item',
-  'gi', 'get-childitem', 'gci', 'stat', 'du', 'file']);
+// Safe commands that print the names, paths or items of what they name, one list for the secret and the guard checks:
+// a name they hand on (into a pipe, a $( ), a variable, a file, an outer command or a method call on the item) reaches
+// a reader or a writer all the same (ls .env | xargs cat, gc (gi .env), du -a <guard folder> | xargs rm).
+const NAME_PRINTERS = new Set(['ls', 'dir', 'get-childitem', 'gci', 'get-item', 'gi', 'find', 'fd', 'eza', 'tree', 'stat',
+  'du', 'file', 'realpath', 'readlink', 'resolve-path', 'rvpa', 'convert-path', 'cvpa', 'cygpath', 'dirname', 'basename',
+  'split-path', 'join-path']);
 // Name printers that list a folder: with a show-hidden flag (or in PowerShell, whose listing shows dot names) the
 // names of the secret files in it are printed too (ls -A | xargs cat).
 const FOLDER_LISTERS = new Set(['ls', 'dir', 'eza', 'get-childitem', 'gci']);
@@ -478,11 +481,26 @@ const STOP_PROCESS_COMMANDS = new Set(['stop-process', 'spps', 'kill']);
 const GET_PROCESS_COMMANDS = new Set(['get-process', 'gps']);
 // Commands that pick processes by name (or list them all) for a kill to read their PIDs from.
 const PROCESS_LOOKUP_COMMANDS = new Set(['pgrep', 'pidof', 'ps', 'tasklist']);
-// The same commands inside a quoted substitution such as kill "$(pgrep node)".
-const PROCESS_LOOKUP_TEXT = /(^|[\s;&|(`])(pgrep|pidof|ps|tasklist|get-process|gps)(?=[\s;&|)`]|$)/i;
-// PowerShell's .Kill() method on a process object: (Get-Process node).Kill()
-const KILL_METHOD = /\.kill\(/i;
+// The filters that pick a bash ps or tasklist listing's lines by name: ps -W | grep node, tasklist | findstr node.
+const PROCESS_FILTER_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'awk', 'gawk', 'sed', 'findstr', 'select-string',
+  'sls', 'where-object', '?', 'where']);
+// Get-CimInstance and Get-WmiObject list processes, by name or command line, with the Win32_Process class.
+const CIM_QUERY_COMMANDS = new Set(['get-ciminstance', 'gcim', 'get-wmiobject', 'gwmi']);
+const PROCESS_CLASS = /win32_process\b/i;
+// The .NET calls that list processes by name or all of them: [Diagnostics.Process]::GetProcessesByName('node').
+const PROCESS_LIST_CALL = /::getprocesses(?:byname)?\s*\(/i;
+// The lookups inside a quoted substitution such as kill "$(pgrep node)".
+const PROCESS_LOOKUP_TEXT = /(^|[\s;&|(`])(pgrep|pidof|ps|tasklist|get-process|gps)(?=[\s;&|)`]|$)|::getprocesses(?:byname)?\s*\(|win32_process\b/i;
+// The .Kill() method of a process object ((Get-Process node).Kill()) and .Terminate() of a WMI one.
+const KILL_METHOD = /\.(?:kill|terminate)\(/i;
+// Invoke-CimMethod -MethodName Terminate and Invoke-WmiMethod -Name Terminate end the processes they are given.
+const CIM_METHOD_COMMANDS = new Set(['invoke-cimmethod', 'icim', 'invoke-wmimethod', 'iwmi']);
+// wmic process where <filter> delete (or call terminate) ends what the filter picks; only processid=<n> is one PID.
+const WMIC_STOP = /(?:^|\s)(?:delete|call\s+terminate)(?:\s|$)/i;
+const WMIC_PID_FILTER = /^where\s+["'(]*\s*processid\s*=\s*\d+\s*["')]*\s+(?:delete|call\s+terminate)\b/i;
 const TASKKILL_NAME_FLAGS = new Set(['/im', '//im', '-im']);
+// taskkill /PID <n> stops one exact process.
+const TASKKILL_PID_FLAGS = new Set(['/pid', '//pid', '-pid']);
 // taskkill /FI "<filter>" picks by name, window title, user and so on; only "PID eq <n>" is one exact PID.
 const TASKKILL_FILTER_FLAGS = new Set(['/fi', '//fi', '-fi']);
 const TASKKILL_PID_FILTER = /^pid\s+eq\s+\d+$/i;
@@ -1737,11 +1755,13 @@ function lex(text, dialect) {
       closeGroup();
       word += char;
       inWord = true;
-    } else if (char === '{' && !inExpansion() && (!inWord || (dialect === 'powershell' && word === '.' && !wordQuoted))
+    } else if (char === '{' && !inExpansion() && (!inWord || (dialect === 'powershell' && !wordQuoted
+      && (word === '.' || HASHTABLE_KEY_START.test(word))))
       && (dialect === 'powershell' || next === undefined || /\s/.test(next))) {
       // a command group or script block: { git stash; } in bash, ForEach-Object { git stash } in PowerShell.
       // A glued { (brace expansion {a,b}, a PowerShell @{ } hashtable) stays part of the word; PowerShell's .{ } is
-      // the dot-source operator before a script block, as . { } is.
+      // the dot-source operator before a script block, as . { } is, and a hashtable key's ={ opens one
+      // (Select-Object @{n='x';e={Remove-Item $_}} runs it for each item).
       openGroup('block');
       pushOp('{');
     } else if (char === '}' && groups[groups.length - 1] === 'block') {
@@ -2921,13 +2941,13 @@ function checkInterpreterSecretReads(name, args, command) {
   }
 }
 
-// A name printer (SECRET_NAME_PRINTERS) that prints a secret file's name and hands its output on reads it: into a
+// A name printer (NAME_PRINTERS) that prints a secret file's name and hands its output on reads it: into a
 // pipe that reaches a command using the names as paths, a $( ) or backticks, a PowerShell assignment, an outer
 // command of a ( ) (gc (gi .env)), a ( ) whose item gets a method call ((Get-Item .env).Length passes), fd -x, or a
 // file (ls .env > l.txt). It prints one when its words name one, a filter after it does (ls -a | grep -x .env), or it
 // lists a folder that holds one (ls -A | xargs cat).
 function checkSecretNamesHandedOn(command, name, args, words, start, context) {
-  if (!SECRET_NAME_PRINTERS.has(name)) return;
+  if (!NAME_PRINTERS.has(name)) return;
   const { dialect } = context;
   const pipe = followNamesPipe(command, dialect);
   const namesSecret = args.some(isSecretFile) || pipe.filterNamesSecret;
@@ -3105,8 +3125,12 @@ function secretReadBlocked() {
   stop('never read secrets from the shell', 'leave secret files to me ("Steps only I can do")');
 }
 
+// Where an exact PID comes from: the client's background task id (when its transcript shows background tasks), or the
+// PID recorded when the process was started.
 function stopByNameBlocked() {
-  stop('processes are never stopped by name', 'stop by exact PID, only a process this session started');
+  const taskHint = lib.client.backgroundTasks.launched.length > 0 ? 'TaskStop <task id>, or ' : '';
+  stop('processes are never stopped by name', `stop by exact PID, only a process this session started: ${taskHint}`
+    + 'the PID recorded at its start ($!, (Start-Process -PassThru).Id)');
 }
 
 // PowerShell takes any unambiguous prefix of a parameter, and -Name:value glues the value on: -N, -Na:node, -Pr.
@@ -3158,12 +3182,20 @@ function taskkillByName(args) {
     || (TASKKILL_FILTER_FLAGS.has(arg.toLowerCase()) && !TASKKILL_PID_FILTER.test((args[index + 1] || '').trim())));
 }
 
-// pkill and killall; taskkill /IM or /FI; Stop-Process, spps and PowerShell's kill with -Name, a name in place of
-// a PID, or a quoted substitution that looks processes up ("$(pgrep node)").
+// wmic process where <filter> delete (or call terminate): by name unless the filter is one exact ProcessId.
+function wmicStopsByName(args) {
+  const processIndex = args.findIndex(arg => arg.toLowerCase() === 'process');
+  if (processIndex < 0 || !WMIC_STOP.test(args.join(' '))) return false;
+  return !WMIC_PID_FILTER.test(args.slice(processIndex + 1).join(' '));
+}
+
+// pkill and killall; taskkill /IM or /FI; wmic process ... delete; Stop-Process, spps and PowerShell's kill with
+// -Name, a name in place of a PID, or a quoted substitution that looks processes up ("$(pgrep node)").
 // bash kill takes PIDs and job specs only (-n is its signal number there); kill -l lists signal names.
 function stopsProcessByName(name, args, dialect) {
   if (name === 'pkill' || name === 'killall') return true;
   if (name === 'taskkill') return taskkillByName(args);
+  if (name === 'wmic') return wmicStopsByName(args);
   if (!STOP_PROCESS_COMMANDS.has(name)) return false;
   if (args.some(arg => SUBSTITUTION_TEXT.test(arg) && PROCESS_LOOKUP_TEXT.test(arg))) return true;
   const powershell = name !== 'kill' || dialect === 'powershell';
@@ -4182,16 +4214,15 @@ const PIPE_LINKS = new Set(['|', '|&']);
 // Commands that only read what they name and print text, not names (a guard may be their argument, their output may
 // go down a pipe), and cd, which only enters a folder.
 const GUARD_CONTENT_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'bat', 'type', 'get-content', 'gc', 'rg', 'grep',
-  'egrep', 'fgrep', 'diff', 'cmp', 'wc', 'sha256sum', 'sha1sum', 'md5sum', 'cksum', 'file', 'od', 'xxd', 'hexdump', 'strings',
-  'jq', 'yq', 'sed', 'sort', 'uniq', 'cut', 'tr', 'nl', 'tac', 'select-string', 'sls', 'get-filehash', 'test-path', 'compare-object', 'tokei', 'du', 'test', '[',
+  'egrep', 'fgrep', 'diff', 'cmp', 'wc', 'sha256sum', 'sha1sum', 'md5sum', 'cksum', 'od', 'xxd', 'hexdump', 'strings',
+  'jq', 'yq', 'sed', 'sort', 'uniq', 'cut', 'tr', 'nl', 'tac', 'select-string', 'sls', 'get-filehash', 'test-path', 'compare-object', 'tokei', 'test', '[',
   'cd', 'chdir', 'set-location', 'sl', 'pushd', 'push-location', 'measure-object', 'select-object', 'where-object',
   'sort-object', 'format-list', 'format-table', 'convertfrom-json', 'out-string']);
 // Commands that print the names (or paths) of what they name: harmless alone, but a pipe, a $( ) or a variable may
 // hand those names to a command that deletes them.
-const GUARD_NAME_PRINTERS = new Set(['ls', 'dir', 'get-childitem', 'gci', 'get-item', 'gi', 'find', 'fd', 'eza', 'tree', 'stat',
-  'realpath', 'readlink', 'resolve-path', 'rvpa', 'convert-path', 'cvpa', 'cygpath', 'dirname', 'basename', 'split-path',
-  'join-path', ...SHELL_TEXT_PRODUCERS]);
-// The flags with which a reader or name printer writes after all: sed -i, yq -i, sort -o, find -delete/-exec, fd -x.
+const GUARD_NAME_PRINTERS = new Set([...NAME_PRINTERS, ...SHELL_TEXT_PRODUCERS]);
+// The flags with which a reader or name printer writes after all: sed -i, yq -i, sort -o, find -delete/-exec, fd -x,
+// rg --pre (runs a program on each file), git diff/log/show --output, less -o/-O and --log-file.
 const GUARD_WRITE_FLAGS = new Map([
   ['sed', /^(?:-[a-zA-Z]*i|--in-place)/],
   ['yq', /^(?:-[a-zA-Z]*i|--inplace)/],
@@ -4199,7 +4230,19 @@ const GUARD_WRITE_FLAGS = new Map([
   ['perl', /^-[a-zA-Z]*i/],
   ['find', /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/],
   ['fd', /^(?:-[a-zA-Z]*[xX]|--exec|--exec-batch)/],
+  ['rg', /^--pre(?:=|$)/],
+  ['git', /^--output(?:=|$)/],
+  ['less', /^(?:-[a-zA-Z]*[oO]|--log-file|--LOG-FILE)/],
 ]);
+// xxd options that take the next word as their value: the second word left is the file xxd writes.
+const XXD_VALUE_FLAGS = new Set(['-c', '-cols', '-g', '-groupsize', '-l', '-len', '-n', '-name', '-o', '-offset', '-s', '-seek']);
+// A call on a PowerShell item that deletes, moves or writes it: $_.Delete(), $_.MoveTo('x'), $_.OpenWrite().
+const ITEM_WRITE_METHOD = /\.(?:delete|moveto|copyto|replace|encrypt|decrypt|create\w*|open\w*|appendtext|setaccesscontrol)\s*\(/i;
+// $_ and $PSItem: the pipeline item a script block gets
+const PIPELINE_ITEM = /\$(?:_|psitem)(?![\w])/i;
+// The first word of a PowerShell expression rather than a command: a variable, a group, a cast, an operator, a string
+// or a number ($_.Length -gt 10, -not $_.PSIsContainer, [IO.File]::Exists($_)).
+const EXPRESSION_START = /^[-$([!'"\d@]/;
 const GIT_READ_SUBCOMMANDS = new Set(['diff', 'show', 'log', 'status', 'blame', 'ls-files', 'ls-tree', 'cat-file', 'grep',
   'rev-parse', 'shortlog', 'describe']);
 const POWERSHELL_COPY_COMMANDS = new Set(['copy-item', 'copy', 'cpi']);
@@ -4312,14 +4355,26 @@ function ownWorkflowConfigDirIndexes(args, scriptIndex, tokens) {
   return values;
 }
 
+// The index of the file xxd writes: its second word that is no option or option value (- for the input counts); -1
+// when it has none.
+function xxdOutputIndex(args) {
+  const files = [];
+  for (let index = 0; index < args.length; index++) {
+    if (XXD_VALUE_FLAGS.has(args[index])) index++;
+    else if (!args[index].startsWith('-') || args[index] === '-') files.push(index);
+  }
+  return files.length > 1 ? files[1] : -1;
+}
+
 // How a command uses the guards it names at these argument indexes (-1: a word before the command, such as an
 // assignment it runs with): 'read', 'names' (prints their names) or 'write'. `tokens`: the resolved words of args, when
 // the caller has them.
 function guardUse(name, args, namedIndexes, dialect, tokens) {
   const writeFlag = GUARD_WRITE_FLAGS.get(name);
   if (writeFlag && args.some(arg => writeFlag.test(arg))) return 'write';
-  // uniq <input> <output> writes its second file
+  // uniq <input> <output> writes its second file, and so does xxd (xxd -r -p hex.txt <file>)
   if (name === 'uniq' && args.filter(arg => !arg.startsWith('-')).length > 1) return 'write';
+  if (name === 'xxd' && xxdOutputIndex(args) >= 0 && namedIndexes.includes(xxdOutputIndex(args))) return 'write';
   if (GUARD_CONTENT_READERS.has(name)) return 'read';
   if (GUARD_NAME_PRINTERS.has(name)) return 'names';
   if (name === 'git') return GIT_READ_SUBCOMMANDS.has(args[gitSubcommandIndex(args)]) ? 'read' : 'write';
@@ -4561,6 +4616,164 @@ function checkSedScripts(args, context, depth) {
   }
 }
 
+// awk and its variants run commands (system("cmd"), print | "cmd", "cmd" | getline) and write files (print > "f",
+// printf >> "f"); their own names for the output streams are no files.
+const AWK_COMMANDS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+const AWK_SPECIAL_FILES = new Set(['/dev/stdout', '/dev/stderr', '-']);
+// After these code characters a / starts a regular expression, not a division.
+const AWK_REGEX_FOLLOWS = /[(,{};!~&|=?:\n]/;
+
+// The indexes of the program texts awk runs: each -e/--source value (gawk), else its first word that is no option or
+// option value; none when -f names a program file.
+function awkProgramIndexes(args) {
+  const indexes = [];
+  let programGiven = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '-e' || arg === '--source') {
+      indexes.push(++index);
+      programGiven = true;
+    } else if (AWK_SYNTAX.fileFlags.has(arg) || arg.startsWith('--file=')) {
+      programGiven = true;
+      if (AWK_SYNTAX.fileFlags.has(arg)) index++;
+    } else if (arg === '--' || !arg.startsWith('-') || arg === '-') {
+      const program = arg === '--' ? index + 1 : index;
+      if (!programGiven) indexes.push(program);
+      break;
+    } else if (AWK_SYNTAX.valueFlags.has(arg)) {
+      index++;
+    }
+  }
+  return indexes.filter(index => index < args.length);
+}
+
+// The end of the awk string or regular expression literal that opens at `start` (the index of its closing character,
+// or the text's length when it is not closed).
+function awkLiteralEnd(program, start, closer) {
+  let cursor = start + 1;
+  while (cursor < program.length && program[cursor] !== closer && !(closer === '/' && program[cursor] === '\n')) {
+    cursor += program[cursor] === '\\' ? 2 : 1;
+  }
+  return Math.min(cursor, program.length);
+}
+
+// The program with the inside of every string, regular expression and comment blanked out (same length), and each
+// string's value by the index of its opening quote: the scan then finds print, system and | only in code.
+function awkMaskedProgram(program) {
+  let masked = '';
+  const strings = new Map();
+  let previousCode = '';
+  let index = 0;
+  while (index < program.length) {
+    const char = program[index];
+    const opensRegex = char === '/' && (previousCode === '' || AWK_REGEX_FOLLOWS.test(previousCode));
+    if (char === '"' || opensRegex) {
+      const end = awkLiteralEnd(program, index, char);
+      if (char === '"') strings.set(index, program.slice(index + 1, end).replace(/\\(.)/g, '$1'));
+      // an unclosed regular expression ends at the newline, which stays
+      masked += char + ' '.repeat(Math.max(0, end - index - 1)) + (end < program.length ? program[end] : '');
+      previousCode = char;
+      index = end + 1;
+    } else if (char === '#') {
+      const lineEnd = program.indexOf('\n', index);
+      const end = lineEnd < 0 ? program.length : lineEnd;
+      masked += ' '.repeat(end - index);
+      index = end;
+    } else {
+      masked += char;
+      if (!/\s/.test(char)) previousCode = char;
+      index++;
+    }
+  }
+  return { masked, strings };
+}
+
+// The end of the awk expression that starts at `start`: the first ; } newline or unmatched ) outside brackets, or one of
+// the `stops` characters there.
+function awkExpressionEnd(masked, start, stops = '') {
+  let depth = 0;
+  for (let cursor = start; cursor < masked.length; cursor++) {
+    const char = masked[cursor];
+    if (char === '(' || char === '[') depth++;
+    if ((char === ')' || char === ']') && --depth < 0) return cursor;
+    if (depth === 0 && (';}\n'.includes(char) || stops.includes(char))) return cursor;
+  }
+  return masked.length;
+}
+
+// The value of an expression that is one string literal ("rm x"), else null (a variable, a concatenation, a call).
+function awkLiteral(masked, strings, start, end) {
+  const text = masked.slice(start, end);
+  const offset = text.length - text.trimStart().length;
+  return /^" *"$/.test(text.trim()) ? strings.get(start + offset) : null;
+}
+
+// What an awk program does beyond printing: { runs, piped, writes, computed } — the command texts it runs
+// (system("...") and "..." | getline; piped: print | "...", which gets awk's output as its input), the files print and
+// printf write (> and >>), and the form whose command or file is computed (system(cmd), print > $1 ".txt"), which the
+// hook cannot read.
+function awkProgramActions(program) {
+  const { masked, strings } = awkMaskedProgram(program);
+  const actions = { runs: [], piped: [], writes: [], computed: null };
+  const take = (start, end, form, list) => {
+    const value = awkLiteral(masked, strings, start, end);
+    if (value === null || value === undefined) actions.computed = actions.computed || form;
+    else list.push(value);
+  };
+  for (const match of masked.matchAll(/\bsystem\s*\(/g)) {
+    const start = match.index + match[0].length;
+    take(start, awkExpressionEnd(masked, start), 'awk system()', actions.runs);
+  }
+  for (const match of masked.matchAll(/\bprintf?\b/g)) {
+    const statementEnd = awkExpressionEnd(masked, match.index + match[0].length);
+    const output = /(>>?|(?<!\|)\|&?)(?!\|)/.exec(awkOutsideBrackets(masked, match.index + match[0].length, statementEnd));
+    if (!output) continue;
+    const targetStart = match.index + match[0].length + output.index + output[0].length;
+    const pipes = output[1].startsWith('|');
+    take(targetStart, statementEnd, pipes ? 'awk print |' : 'awk print >', pipes ? actions.piped : actions.writes);
+  }
+  for (const match of masked.matchAll(/(?<!\|)\|&?\s*getline\b/g)) {
+    // the command is the expression right before the |: from the last ( ; { } newline , or = before it
+    const before = masked.slice(0, match.index);
+    const start = Math.max(...['(', ';', '{', '}', '\n', ',', '='].map(char => before.lastIndexOf(char))) + 1;
+    take(start, match.index, 'awk | getline', actions.runs);
+  }
+  return actions;
+}
+
+// The part of a print statement outside ( ) and [ ] (blanked inside them), where a > or | is an output redirection.
+function awkOutsideBrackets(masked, start, end) {
+  let depth = 0;
+  let text = '';
+  for (let cursor = start; cursor < end; cursor++) {
+    const char = masked[cursor];
+    if (char === '(' || char === '[') depth++;
+    text += depth === 0 ? char : ' ';
+    if (char === ')' || char === ']') depth--;
+  }
+  return text;
+}
+
+// An awk program's commands are checked like the commands of a nested shell, and the files it writes like the
+// targets of a redirect (another client's folders and the installed guards included).
+function checkAwkPrograms(args, context, depth) {
+  const options = { dotNamesHidden: context.dialect === 'posix' };
+  for (const index of awkProgramIndexes(args)) {
+    const actions = awkProgramActions(args[index]);
+    if (actions.computed) stopComputedText(actions.computed);
+    for (const file of actions.writes.filter(name => !AWK_SPECIAL_FILES.has(name))) {
+      if (foreignRootOfCandidate(file, context.pathDirectories, options)) refuseForeign(file);
+      if (foreign.guardRootIn(file) || foreign.guardRootOfWord(file, context.pathDirectories, options)) {
+        refuseGuard(file, 'its awk program writes it');
+      }
+      checkWriteTarget(file, context.cwd, context.dialect);
+    }
+    actions.runs.forEach(text => analyzeText(text, context, depth + 1, 'posix'));
+    // the command reads what awk prints, text the hook cannot see (print | "sh" runs it)
+    actions.piped.forEach(text => analyzeText(`cat | ${text}`, context, depth + 1, 'posix'));
+  }
+}
+
 // The sed script that writes an installed guard it names, else null.
 function sedWritingScript(args) {
   return [...sedScriptIndexes(args)].map(index => args[index])
@@ -4587,6 +4800,19 @@ function assignsOutput(words, start, dialect) {
   return dialect === 'powershell' && start >= 2 && POWERSHELL_ASSIGNMENT_TARGET.test(words[0]);
 }
 
+// After a reader handed guard items opens a script block (Get-ChildItem <hooks> | Where-Object { $_ | Remove-Item }),
+// the rest of the line is checked for what the items reach: the block's first command, one linked to it by a pipe (or
+// a mixed link such as } |) and one that names $_ or $PSItem may only read them, and no call may delete, move or write
+// one. An expression ($_.Length -gt 10, -not $_.PSIsContainer) only reads.
+function checkGuardItemsInBlock(command, name, args, words, start, context) {
+  const reached = ['{', '|', '|&', 'mixed'].includes(command.before) || words.some(word => PIPELINE_ITEM.test(word));
+  if (!reached) return;
+  const shown = `${words.join(' ')} (handed the guard's items)`;
+  if (words.some(word => ITEM_WRITE_METHOD.test(word) || WRITE_CODE.test(word))) refuseGuard(shown, 'it may write them');
+  const expression = name === null || EXPRESSION_START.test(words[start]) || STATEMENT_KEYWORDS.has(name);
+  if (!expression && guardUse(name, args, [-1], context.dialect) === 'write') refuseGuard(shown, `${name} may write them`);
+}
+
 // The installed guards are never written, moved, deleted or linked by a shell command, in any mode: the candidates of
 // checkForeignRoots (redirect targets, checked words, the joined path, the concatenated texts and an interpreter's
 // code) are compared with them, and a command that names one passes only when it reads it (guardUse). Names printed
@@ -4595,6 +4821,7 @@ function checkInstalledGuards(scope, command, context) {
   const { name, args, words, start, isChecked, directories, options, joinedPath, concatenation, codes } = scope;
   const fedNames = context.guardNamesFed && PIPE_LINKS.has(command.before);
   context.guardNamesFed = false;
+  if (context.guardItemsInBlock) checkGuardItemsInBlock(command, name, args, words, start, context);
   const guardOf = candidate => foreign.guardRootIn(candidate) || foreign.guardRootOfWord(candidate, directories, options);
   for (const target of command.redirectTargets) {
     if (guardOf(target)) refuseGuard(target, 'the redirect writes it');
@@ -4632,6 +4859,8 @@ function checkInstalledGuards(scope, command, context) {
     const use = name === null ? 'read' : guardUse(name, args, [-1], context.dialect);
     if (use === 'write') refuseGuard(`${name} (fed the guard's names by the pipe)`, `${name} may write what it is given`);
     if (PIPE_LINKS.has(command.after)) context.guardNamesFed = true;
+    // Where-Object { ... }, Sort-Object { ... }: the script block gets each item as $_
+    if (command.after === '{' && context.dialect === 'powershell') context.guardItemsInBlock = true;
   }
   // a plain assignment: its value is checked where a command uses it
   if (namedIndexes.length === 0 || name === null) return;
@@ -4654,6 +4883,97 @@ function checkInstalledGuards(scope, command, context) {
     || assignsOutput(words, start, context.dialect)) {
     refuseGuard(shown, `the names ${name} prints are handed on`);
   }
+}
+
+// Commands that only delete what they name: a deleted settings file turns no switch on.
+const DELETE_ONLY_COMMANDS = new Set(['rm', 'del', 'erase', 'remove-item', 'ri', 'rmdir', 'rd', 'unlink']);
+// git subcommands that leave the working file as it is: they stage, commit or delete it.
+const GIT_INDEX_SUBCOMMANDS = new Set(['add', 'stage', 'commit', 'rm']);
+const MOVE_COMMANDS = new Set(['mv', 'move-item', 'mi', 'move']);
+
+// True when a command writes the switch settings files it names at these argument indexes: as guardUse says, but a
+// delete, git add/commit/rm, and a copy or move away from it leave its content alone.
+function writesSwitchSettings(name, args, namedIndexes, context) {
+  if (DELETE_ONLY_COMMANDS.has(name)) return false;
+  if (name === 'git' && GIT_INDEX_SUBCOMMANDS.has(args[gitSubcommandIndex(args)])) return false;
+  if (MOVE_COMMANDS.has(name)) {
+    const copyName = name === 'mv' && context.dialect !== 'powershell' ? 'cp' : 'copy-item';
+    const destinations = copyDestinationIndexes(copyName, args, context.dialect);
+    return namedIndexes.some(index => destinations.has(index));
+  }
+  return guardUse(name, args, namedIndexes, context.dialect) === 'write';
+}
+
+// client.json guardSwitches: a project's settings file wins over the user's, so a shell command that writes one
+// (yq -i, sed -i, cp onto it, a redirect, interpreter code) may turn a switch on in a form checkGuardSwitches cannot
+// see in its text (yq ".disableAllHooks = true"); the edit tool checks the switch. Reading it, copying it away,
+// deleting, staging and committing it stay allowed.
+function checkSwitchSettingsWrites(scope, command, context) {
+  const switches = lib.client.guardSwitches || [];
+  if (switches.length === 0) return;
+  const refuse = text => {
+    const shown = text.length > FOREIGN_WORD_SHOWN ? `${text.slice(0, FOREIGN_WORD_SHOWN)}...` : text;
+    stop(`a shell command writes ${shown}, where ${switches.join(' or ')} switches every hook off`,
+      'the Write/Edit tool (it checks the switch)');
+  };
+  const target = command.redirectTargets.find(foreign.isSwitchSettingsFile);
+  if (target) refuse(target);
+  const { name, args, words, start, isChecked, codes } = scope;
+  if (name === null) return;
+  const code = CODE_INTERPRETERS.has(name) ? args[interpreterCodeIndex(args)] : undefined;
+  const writingCode = [...codes, ...(code === undefined ? [] : [code])]
+    .find(text => foreign.namesSwitchSettingsFile(text) && WRITE_CODE.test(text));
+  if (writingCode) refuse(writingCode);
+  const namedIndexes = [];
+  words.forEach((word, index) => {
+    if (index > start && isChecked(index) && foreign.isSwitchSettingsFile(word)) namedIndexes.push(index - start - 1);
+  });
+  if (namedIndexes.length > 0 && writesSwitchSettings(name, args, namedIndexes, context)) refuse(args[namedIndexes[0]]);
+}
+
+// Commands that move or delete whole folders, and those that copy or archive them: a folder that holds another
+// client's folder takes it along (mv ~/.config x moves OpenCode's config, tar -C ~ -czf x.tgz .config copies it), and
+// one that holds this client's config dir moves or deletes the guards in it.
+const FOLDER_MOVE_COMMANDS = new Set([...MOVE_COMMANDS, 'rename-item', 'ren', 'rni', 'rm', 'rmdir', 'rd', 'del', 'erase',
+  'remove-item', 'ri']);
+const FOLDER_COPY_COMMANDS = new Set(['cp', ...POWERSHELL_COPY_COMMANDS, 'robocopy', 'xcopy', 'rsync', 'tar', 'bsdtar',
+  'zip', '7z', 'compress-archive']);
+// robocopy and xcopy switches (/E, /MIR, /XD:x), which are no paths
+const WINDOWS_COPY_COMMANDS = new Set(['robocopy', 'xcopy']);
+const WINDOWS_SWITCH = /^\/[a-z0-9]+(?::\S*)?$/i;
+
+// The argument indexes a copy or move writes to (its destination), which may hold anything.
+function folderDestinationIndexes(name, args, dialect) {
+  if (MOVE_COMMANDS.has(name)) {
+    return copyDestinationIndexes(name === 'mv' && dialect !== 'powershell' ? 'cp' : 'copy-item', args, dialect);
+  }
+  if (name === 'cp' || POWERSHELL_COPY_COMMANDS.has(name)) return copyDestinationIndexes(name, args, dialect);
+  if (!WINDOWS_COPY_COMMANDS.has(name) && name !== 'rsync') return new Set();
+  const paths = [...args.keys()].filter(index => !args[index].startsWith('-') && !WINDOWS_SWITCH.test(args[index]));
+  if (paths.length < 2) return new Set();
+  return new Set([name === 'rsync' ? paths[paths.length - 1] : paths[1]]);
+}
+
+// A move, copy, archive or delete of a folder that holds another client's folder (the home folder only for a move or
+// delete), or of a folder above this client's config dir, is refused; its destination is not checked.
+function checkFoldersHoldingRoots(scope, context) {
+  const { name, args, start, isChecked, directories } = scope;
+  const movesOrDeletes = FOLDER_MOVE_COMMANDS.has(name);
+  if (!movesOrDeletes && !FOLDER_COPY_COMMANDS.has(name)) return;
+  const destinations = folderDestinationIndexes(name, args, context.dialect);
+  const configDir = lib.configDir();
+  args.forEach((arg, index) => {
+    const isSwitch = arg.startsWith('-') || (WINDOWS_COPY_COMMANDS.has(name) && WINDOWS_SWITCH.test(arg));
+    if (isSwitch || destinations.has(index) || !isChecked(start + 1 + index)) return;
+    const folder = foreign.directoryOf(arg, directories);
+    if (!folder) return;
+    const root = foreign.foreignRootBelow(folder, !movesOrDeletes);
+    if (root) {
+      stop(`${arg} holds ${root}, which belongs to another agent client`, 'name only the files or folders of this task inside it');
+    }
+    const aboveConfigDir = configDir && foreign.isWithin(configDir, folder) && !foreign.isWithin(folder, configDir);
+    if (movesOrDeletes && aboveConfigDir) refuseGuard(arg, `${name} moves or deletes the folder that holds the config dir`);
+  });
 }
 
 // After cd, Set-Location or pushd, relative words are resolved against the new folder and the start folder (the cd
@@ -5485,6 +5805,8 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     checkWriteTarget(resolvedRedirectTarget(command.redirectTokens[index], target, context), context.cwd, context.dialect);
   });
   checkInstalledGuards(candidates, command, context);
+  checkSwitchSettingsWrites(candidates, command, context);
+  checkFoldersHoldingRoots(candidates, context);
   // < .env feeds the secret to any command; so does xargs -a .env
   if (command.inputs.some(isSecretFile) || xargsArgFiles(words.slice(0, start)).some(isSecretFile)) secretReadBlocked();
   // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
@@ -5585,6 +5907,7 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
       if (action) analyzeText(action.value, context, depth + 1, 'posix');
     }
     if (name === 'sed') checkSedScripts(args, context, depth);
+    if (AWK_COMMANDS.has(name)) checkAwkPrograms(args, context, depth);
     // PowerShell's eval: Invoke-Expression [-Command] "<text>"
     if (INVOKE_EXPRESSION_COMMANDS.has(name)) {
       const invokeText = tokens => tokens.filter(token => !isCommandParameter(token.value))
@@ -5945,23 +6268,86 @@ function hereStringBody(word) {
   return match ? match[2] : word;
 }
 
-// pgrep, pidof, ps and tasklist pick processes by name or list them all; Get-Process too, unless it picks them by
-// -Id or -InputObject.
+// A process listing through CIM, WMI or .NET: Get-CimInstance Win32_Process (any filter, by name or command line),
+// wmic process, [Diagnostics.Process]::GetProcessesByName('node') or ::GetProcesses().
+function listsProcessesByQuery(name, args) {
+  if (CIM_QUERY_COMMANDS.has(name) && args.some(arg => PROCESS_CLASS.test(arg))) return true;
+  if (name === 'wmic' && args.some(arg => arg.toLowerCase() === 'process')) return true;
+  return PROCESS_LIST_CALL.test(name) || args.some(arg => PROCESS_LIST_CALL.test(arg));
+}
+
+// pgrep, pidof, ps and tasklist pick processes by name or list them all, and so do the CIM, WMI and .NET listings;
+// Get-Process too, unless it picks them by -Id or -InputObject.
 function looksUpProcessesByName(name, args, dialect) {
   if (GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell')) return !args.some(takesProcessValue);
-  return PROCESS_LOOKUP_COMMANDS.has(name);
+  return PROCESS_LOOKUP_COMMANDS.has(name) || listsProcessesByQuery(name, args);
 }
 
 function continuesPipeline(command) {
   return command.before === '|' || command.before === '|&';
 }
 
-// True when a command enumerates processes by name: pgrep/pidof always, Get-Process/ps (PowerShell) only with a name.
-// A bare ps, tasklist or Get-Process (no name) and a lookup by -Id are not by-name lookups.
+// True when a command enumerates processes by name: pgrep/pidof and the CIM, WMI and .NET listings always,
+// Get-Process/ps (PowerShell) only with a name. A bare ps, tasklist or Get-Process (no name) and a lookup by -Id are
+// not by-name lookups (but a bash ps or tasklist filtered by name is: checkStopsByLookup).
 function isByNameLookup(name, args, dialect) {
   if (name === 'pgrep' || name === 'pidof') return true;
   if (GET_PROCESS_COMMANDS.has(name) || (name === 'ps' && dialect === 'powershell')) return hasProcessName(args);
-  return false;
+  return listsProcessesByQuery(name, args);
+}
+
+// A bash ps or tasklist listing (PowerShell's ps is Get-Process), whose lines a filter or a $( ) hands on.
+function isProcessListing(name, dialect) {
+  return name === 'tasklist' || (name === 'ps' && dialect !== 'powershell');
+}
+
+// The words a PowerShell foreach statement loops over: foreach ($p in Get-Process node) gives Get-Process node.
+function foreachSourceWords(command, previous, dialect) {
+  const words = command.words.map(token => token.value);
+  const opensForeach = dialect === 'powershell' && command.before === '(' && previous
+    && previous.words.length === 1 && previous.words[0].value.toLowerCase() === 'foreach';
+  return opensForeach && (words[1] || '').toLowerCase() === 'in' ? words.slice(2) : null;
+}
+
+// True when a word sets the variable `name` ($id = …, $id+=…, Set-Variable id, -OutVariable id, -ov:id) or a word
+// right before it assigns ($id followed by =).
+function setsVariable(words, index, name) {
+  const word = words[index].toLowerCase();
+  if (word === name || word.endsWith(`:${name}`)) return true;
+  if (new RegExp(`^\\$${name}[-+*/%]?=`).test(word)) return true;
+  return word === `$${name}` && /^[-+*/%]?=/.test(words[index + 1] || '');
+}
+
+// The loop variables of PowerShell foreach statements over numeric literals only (foreach ($id in 35912, 31240)
+// gives id), so a Stop-Process -Id $id inside stops literal PIDs. A variable the line sets anywhere else (another
+// foreach, $id = …, Set-Variable id, -OutVariable id) is not one.
+function literalPidVariables(commands, dialect) {
+  const variables = new Set();
+  const headers = new Set();
+  commands.forEach((command, index) => {
+    const source = foreachSourceWords(command, commands[index - 1], dialect);
+    const variable = /^\$(\w+)$/.exec(command.words[0]?.value || '');
+    if (!source || !variable || source.length === 0) return;
+    headers.add(command);
+    if (source.every(word => word === ',' || NUMERIC_PIDS.test(word))) variables.add(variable[1].toLowerCase());
+  });
+  for (const name of [...variables]) {
+    const setElsewhere = commands.some(command => {
+      const words = command.words.map(token => token.value);
+      const from = headers.has(command) ? 1 : 0;
+      return words.some((word, index) => index >= from && setsVariable(words, index, name));
+    });
+    if (setElsewhere) variables.delete(name);
+  }
+  return variables;
+}
+
+// taskkill's /PID values are not plainly safe: one is no number, or a $( ) or ( ) group gives them
+// (taskkill /PID (Get-Process node).Id), unless that group reads a file.
+function isUnsafeTaskkill(command, commands, index, args, dialect) {
+  if (command.after === '$(' || command.after === '(') return !readsFileGroup(commands, index, dialect);
+  const pids = args.filter((arg, argIndex) => argIndex > 0 && TASKKILL_PID_FLAGS.has(args[argIndex - 1].toLowerCase()));
+  return pids.some(pid => !NUMERIC_PIDS.test(pid));
 }
 
 // True when a Get-Process/Stop-Process argument list names a process: a positional, or -Name/-ProcessName;
@@ -5986,39 +6372,59 @@ function readsFileGroup(commands, index, dialect) {
 }
 
 // True when a command kills processes with PIDs that are not plainly safe (not only numeric literals or a file read):
-// a variable, a .Kill() method, a ForEach-Object Kill, a stop reading a lookup group, or a bare piped stop.
-function isUnsafeKill(command, commands, index, dialect) {
+// a variable, a .Kill() method, a ForEach-Object Kill, a stop reading a lookup group, or a bare piped stop. The loop
+// variable of a foreach over literal PIDs counts as a literal (literalPids).
+function isUnsafeKill(command, commands, index, dialect, literalPids = new Set()) {
   const words = command.words.map(token => token.value);
   const start = commandStart(words, null, dialect);
   const name = commandName(words[start] || '');
   const args = words.slice(start + 1);
   if (words.some(word => KILL_METHOD.test(word))) return true;
-  if (FOREACH_COMMANDS.has(name) && args.some(arg => arg.toLowerCase() === 'kill')) return true;
+  if (FOREACH_COMMANDS.has(name) && args.some(arg => /^(?:kill|terminate)$/i.test(arg))) return true;
+  if (CIM_METHOD_COMMANDS.has(name) && args.some(arg => arg.toLowerCase() === 'terminate')) return true;
+  if (name === 'taskkill') return isUnsafeTaskkill(command, commands, index, args, dialect);
   if (!STOP_PROCESS_COMMANDS.has(name)) return false;
   if (command.after === '$(' || command.after === '(') return !readsFileGroup(commands, index, dialect);
   const targets = stopTargets(args, name !== 'kill' || dialect === 'powershell');
-  return targets.length === 0 || targets.some(target => !NUMERIC_PIDS.test(target));
+  const isLiteral = target => NUMERIC_PIDS.test(target)
+    || (target.startsWith('$') && literalPids.has(target.slice(1).toLowerCase()));
+  return targets.length === 0 || targets.some(target => !isLiteral(target));
 }
 
 // A kill fed by a process lookup stops processes by name. Two shapes block:
-// a pipeline lookup reaching a stop (pgrep node | xargs kill, Get-Process node | Stop-Process), and a by-name lookup
-// co-occurring with an unsafe kill (kill $(pgrep node), $p = Get-Process node; $p.Kill(), pids=$(pgrep node); kill $pids).
-// A kill whose PIDs are literals or a file read, and a bare listing without a name, do not count.
+// a pipeline lookup reaching a stop (pgrep node | xargs kill, Get-Process node | Stop-Process, also inside the script
+// block of a ForEach-Object or Where-Object it reaches), and a by-name lookup co-occurring with an unsafe kill
+// (kill $(pgrep node), $p = Get-Process node; $p.Kill(), pids=$(pgrep node); kill $pids, foreach ($p in Get-Process
+// node) { $p.Kill() }). A bash ps or tasklist counts as by name once a filter picks its lines (ps -W | grep node) or a
+// $( ) hands them on. A kill whose PIDs are literals or a file read, and a bare listing without a name, do not count.
 function checkStopsByLookup(commands, dialect) {
   let pipelineLooksUp = false;
   let byNameLookup = false;
   let unsafeKill = false;
+  let previous = null;
+  let previousName = null;
+  const literalPids = literalPidVariables(commands, dialect);
   commands.forEach((command, index) => {
-    const words = command.words.map(token => token.value);
+    const allWords = command.words.map(token => token.value);
+    const words = foreachSourceWords(command, previous, dialect) || allWords;
     const start = commandStart(words, null, dialect);
     const name = commandName(words[start] || '');
     const args = words.slice(start + 1);
-    const callsKillMethod = words.some(word => KILL_METHOD.test(word));
-    if (!continuesPipeline(command)) pipelineLooksUp = false;
-    if (pipelineLooksUp && (STOP_PROCESS_COMMANDS.has(name) || callsKillMethod)) stopByNameBlocked();
+    const callsKillMethod = allWords.some(word => KILL_METHOD.test(word));
+    const entersItemBlock = command.before === '{'
+      && (FOREACH_COMMANDS.has(previousName) || PROCESS_FILTER_COMMANDS.has(previousName));
+    if (!continuesPipeline(command) && !entersItemBlock) pipelineLooksUp = false;
+    const stops = STOP_PROCESS_COMMANDS.has(name) || name === 'taskkill' || CIM_METHOD_COMMANDS.has(name) || callsKillMethod;
+    if (pipelineLooksUp && stops) stopByNameBlocked();
+    const filtersListing = continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name)
+      && isProcessListing(previousName, dialect);
+    const handsOn = command.before === '$(' || (dialect === 'powershell' && command.before === '(');
+    const listingHandedOn = isProcessListing(name, dialect) && handsOn;
     if (looksUpProcessesByName(name, args, dialect)) pipelineLooksUp = true;
-    if (isByNameLookup(name, args, dialect)) byNameLookup = true;
-    if (isUnsafeKill(command, commands, index, dialect)) unsafeKill = true;
+    if (isByNameLookup(name, args, dialect) || filtersListing || listingHandedOn) byNameLookup = true;
+    if (isUnsafeKill(command, commands, index, dialect, literalPids)) unsafeKill = true;
+    previous = command;
+    previousName = name;
   });
   if (byNameLookup && unsafeKill) stopByNameBlocked();
 }
