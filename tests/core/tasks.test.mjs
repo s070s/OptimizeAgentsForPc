@@ -427,6 +427,21 @@ test("git modes work in a linked worktree and find the root from the current fol
   });
 });
 
+test("a linked worktree without its own project folder reads the main worktree's tasks", () => {
+  withTempDir((dir) => {
+    const main = makeGitRepo(path.join(dir, "main"));
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    makeProject(main);
+    assert.equal(run(main, "import", "--root", main, writeRows(dir, SAMPLE_ROWS)).code, 0);
+    const worktree = path.join(dir, "linked");
+    git(main, "worktree", "add", "-q", worktree, "-b", "side");
+    const shown = run(worktree, "show", "DM-001");
+    assert.equal(shown.code, 0, shown.out);
+    assert.match(shown.out, /DM-001/);
+    assert.equal(fs.existsSync(projectFile(worktree, "config.json")), false);
+  });
+});
+
 // ---------- schema 2.0 -> 2.1 ----------
 
 test("2.0 task files are read and written back as 2.2", () => {

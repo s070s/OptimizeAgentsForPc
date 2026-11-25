@@ -650,9 +650,19 @@ test('review-kind: a small low-risk change is self, with lines, files and the li
 
 test('review-kind: a large docs-only change is self, with the reason docs only', withRepo(({ write, kindText }) => {
   write('README.md', numberedLines(200));
-  write('docs/notes.dat', numberedLines(5));
+  write('docs/notes.md', numberedLines(5));
   assert.equal(kindText(), 'self: docs only, 206 changed lines in 2 files (limit 80)\n');
   assert.equal(JSON.parse(kindText('--json')).kind, 'self');
+}));
+
+test('review-kind: a large code file under docs/ is not a docs change', withRepo(({ write, kindText }) => {
+  write('docs/conf.py', numberedLines(200));
+  assert.match(kindText(), /^agent: 200 changed lines in 1 file/);
+}));
+
+test('review-kind: a large change in the project folder is not a docs change', withRepo(({ write, kindText }) => {
+  write('.agents/project/CONVENTIONS.md', numberedLines(100));
+  assert.match(kindText(), /^agent: 100 changed lines in 1 file/);
 }));
 
 test('review-kind: a large change in a rules folder is not a docs change', withRepo(({ write, kindText }) => {
@@ -1293,12 +1303,13 @@ test('the workflow skill names the setting count, every key with its levels, and
   const levelsByKey = skillLevelsByKey(skill);
   for (const key of keys) {
     for (const level of allowed[key]) assert.ok(levelsByKey[key]?.includes(level), `skill table row for ${key}=${level}`);
+    for (const level of levelsByKey[key]) assert.ok(allowed[key].includes(level), `skill table level ${key}=${level} is allowed`);
   }
   for (const [name, preset] of Object.entries(PRESET_VALUES)) {
     if (name === 'balanced') continue;
     const start = skill.indexOf(`\`${name}\` = `);
     assert.ok(start >= 0, `skill names preset ${name}`);
     const presetText = skill.slice(start, skill.indexOf('. ', start));
-    for (const [key, value] of Object.entries(preset)) assert.ok(presetText.includes(`${key} ${value}`), `preset ${name}: ${key} ${value}`);
+    for (const [key, value] of Object.entries(preset)) assert.match(presetText, new RegExp(`(?:= |, )${key} ${value}(?:,|$)`), `preset ${name}: ${key} ${value}`);
   }
 }));

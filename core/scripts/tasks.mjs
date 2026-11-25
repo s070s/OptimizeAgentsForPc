@@ -98,7 +98,7 @@ const LOCK_WAIT_MS = Number(process.env.TASKS_LOCK_WAIT_MS) > 0 ? Number(process
 const LOCK_STALE_MS = 60000; // a lock held longer than this, or by a dead process, is taken over
 const LOCK_POLL_MS = 50;
 const LOCK_OWNER_FILE = "owner.json";
-// Every key a row (import, split) may hold; the README "Row fields" list plus parent_id, which split sets. A key
+// Every key a row (import, split) may hold; the ROWS.md "Row fields" list plus parent_id, which split sets. A key
 // outside it is refused, because rowToTask would drop it without a word.
 const KNOWN_ROW_FIELDS = new Set([
   "id", "title", "objective", "order", "status", "depends_on", "owner_required", "human", "blocked_by", "resume_note",
@@ -361,9 +361,15 @@ function resolveRoot(options) {
     if (!fs.existsSync(root)) fail(`--root ${root} does not exist`);
     return root;
   }
-  const topLevel = runGit(process.cwd(), ["rev-parse", "--show-toplevel"]);
-  if (!topLevel) fail("not inside a git repository: pass --root <dir>");
-  return path.resolve(topLevel);
+  // One call gives the top level and the common git dir (git 2.31 and later).
+  const paths = runGit(process.cwd(), ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]);
+  if (!paths) fail("not inside a git repository: pass --root <dir>");
+  const [topLevel, commonDir] = paths.split("\n").map((line) => path.resolve(line.trim()));
+  if (fs.existsSync(path.join(topLevel, PROJECT_SUBDIR))) return topLevel;
+  // A linked worktree has no copy of an untracked or ignored project folder: use the main worktree's when it has one.
+  if (!commonDir || path.basename(commonDir) !== ".git") return topLevel;
+  const mainTop = path.dirname(commonDir);
+  return fs.existsSync(path.join(mainTop, PROJECT_SUBDIR)) ? mainTop : topLevel;
 }
 
 function projectPaths(root) {
@@ -672,7 +678,7 @@ function validateRowKeys(row, index) {
   const unknown = Object.keys(row).find((key) => !KNOWN_ROW_FIELDS.has(key));
   if (unknown === undefined) return;
   const hint = Object.hasOwn(ROW_FIELD_HINTS, unknown) ? ` (did you mean ${ROW_FIELD_HINTS[unknown]}?)` : "";
-  fail(`row ${index}: unknown field ${unknown}${hint}; the fields are listed under Row fields in the project README`);
+  fail(`row ${index}: unknown field ${unknown}${hint}; the fields are listed under Row fields in project/ROWS.md`);
 }
 
 function validateRows(rows) {

@@ -7,10 +7,11 @@
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs values
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs review-kind [--base <ref>] [--range <a>..<b>] [--json]
 // Common options: --config-dir <dir> (else env AGENTS_CONFIG_DIR) holds the user file workflow.json; --project selects the
-// project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>, which must exist).
+// project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or the main worktree's when a linked
+// worktree has no .agents/project of its own, or --root <dir>, which must exist).
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
-// lists ci and flow only when a file sets them (marked "(user)" when the user file does), so a project instruction-file
-// `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
+// lists only the keys a file sets (`workflow: defaults` when none; ci and flow marked "(user)" when the user file sets
+// them), so a project instruction-file `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
 // with its allowed values and every preset. `set` and `preset` refuse tests=tdd together with test_writing=off.
 // review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
 // an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
@@ -269,9 +270,8 @@ function findProjectRoot(parsed, gitTimeoutMs) {
     if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) throw new FailedError(`no such folder: ${parsed.root}`);
     return { root: rootPath, problem: null };
   }
-  // One call gives the top level and the common git dir (git 2.31 and later); older git answers with the top level only.
-  let result = spawnSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8', timeout: gitTimeoutMs });
-  if (!result.error && result.status !== 0) result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: gitTimeoutMs });
+  // One call gives the top level and the common git dir (git 2.31 and later).
+  const result = spawnSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8', timeout: gitTimeoutMs });
   if (result.error) return { root: null, problem: gitErrorReason(result.error) };
   if (result.status !== 0) return { root: null, problem: null };
   const [top, commonDir = null] = result.stdout.trim().split('\n').map((line) => line.trim());
@@ -762,11 +762,11 @@ function kindAndReason(review, facts) {
   return lines > limit ? ['agent', `${size}${notes}`] : ['self', `${size}, no risky path${notes}`];
 }
 
-// Documentation: a markdown or reStructuredText file (not .txt: requirements.txt and data files are no prose) or anything
-// under docs/, but not what an agent reads as its rules (rules, skills, agents, commands, instructions and prompts
+// Documentation: a markdown or reStructuredText file (not .txt: requirements.txt and data files are no prose; code under
+// docs/ is no prose either), but not what an agent reads as its rules (rules, skills, agents, commands, instructions and prompts
 // folders), which the risky list and a reviewer pass cover.
-const DOCS_PATH = /^(docs\/.*|.*\.(md|mdx|rst))$/i;
-const AGENT_STEERING_FOLDER = /(^|\/)(rules|skills|agents|commands|instructions|prompts)\//i;
+const DOCS_PATH = /\.(md|mdx|rst)$/i;
+const AGENT_STEERING_FOLDER = /(^|\/)(\.agents\/project|rules|skills|agents|commands|instructions|prompts)\//i;
 function isDocsPath(filePath) {
   const normalized = filePath.replaceAll('\\', '/');
   return DOCS_PATH.test(normalized) && !AGENT_STEERING_FOLDER.test(normalized);

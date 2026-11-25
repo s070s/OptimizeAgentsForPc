@@ -164,7 +164,7 @@ function projectMemoryLine(projectRoot) {
   try {
     if (fs.statSync(memoryFile).size > RESUME_INDEX_MAX_BYTES) return null;
     const entries = fs.readFileSync(memoryFile, 'utf8').split(/\r?\n/).filter(line => line.startsWith('- ')).length;
-    return entries === 0 ? null : `project memory: ${entries} ${entries === 1 ? 'entry' : 'entries'} in .agents/project/memory/MEMORY.md`;
+    return entries === 0 ? null : `project memory: ${entries} ${entries === 1 ? 'entry' : 'entries'} in ${memoryFile}`;
   } catch (error) {
     return null;
   }
@@ -188,9 +188,8 @@ lib.main('session-start', input => {
   const startFile = lib.startFilePath(sessionId);
   lib.touchSessionFiles(sessionId); // the start, attributed and per-repo snapshot files
   if (startFile && !fs.existsSync(startFile)) lib.writeFileAtomic(startFile, String(Math.floor(now.getTime() / 1000)));
-  // one call gives the top level and the common git dir (git 2.31 and later); older git answers with the top level only
-  let topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
-  if (topLevel.status !== 0) topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
+  // one call gives the top level and the common git dir (git 2.31 and later)
+  const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
   const [top = null, commonDirText = null] = topLevel.status === 0 ? topLevel.stdout.trim().split('\n').map(line => line.trim()) : [];
   const commonDir = commonDirText ? path.resolve(commonDirText) : null;
   if (source === 'compact') {

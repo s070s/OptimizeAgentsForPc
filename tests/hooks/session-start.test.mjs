@@ -240,7 +240,7 @@ describeEachClient(ALL_CLIENTS, target => {
     const memory = '# Project memory\n\nOne line per memory file.\n- [Build](build.md) - how to build\n- [Deploy](deploy.md) - how to deploy\n';
     const result = runSessionStart({ '.agents/project/memory/MEMORY.md': memory }, { subdirectory: 'sub' });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^project memory: 2 entries in \.agents\/project\/memory\/MEMORY\.md$/m);
+    assert.match(result.stdout, /^project memory: 2 entries in .+[\\/]\.agents[\\/]project[\\/]memory[\\/]MEMORY\.md$/m);
   });
 
   test('session-start prints no memory line for a header-only index or none (W1456-12)', () => {
