@@ -16,7 +16,8 @@
 #     Install-ClientApp       install or check the client program, after the toolkit
 #     Merge-ClientConfig      merge the native config (settings.json, opencode.json) after the tree is copied
 #     Complete-ClientInstall  after the PC files: secrets and tokens still missing, manual steps
-#   A step reads the script-scope state above plus $Inventory, $Selection, $PcProfile and $ClientOptions.
+#   A step reads the script-scope state above plus $Inventory (this client's own; $MergedInventory is every chosen
+#   client's), $Selection, $PcProfile and $ClientOptions.
 
 $OwnManifestName = 'repo-files.json'
 $RenderedMarkerName = '.rendered'
@@ -45,6 +46,8 @@ $RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.a
 $SelectionFolderName = 'OptimizeAgentsForPc'
 # Next to selection.json: every installed client's folders, which the guards of the others read (core/hooks/cc/foreign.js).
 $ClientsFileName = 'clients.json'
+# Next to selection.json: the SHA-256 of each repo client file as this PC last installed or synced it (sync.ps1).
+$SyncStateFileName = 'sync-state.json'
 
 if (-not ('OptimizeAgents.NativeMethod' -as [type])) {
     Add-Type -Namespace OptimizeAgents -Name NativeMethod -MemberDefinition @'
@@ -100,24 +103,52 @@ function Get-LongPath([string]$Path) {
     return $buffer.ToString()
 }
 
+# Written to a temp file next to the target and moved over it, so an interrupted write never leaves half a file.
 function Write-Utf8LfFile([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
-    [IO.File]::WriteAllText($Path, ($Text -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+    $temporaryPath = "$Path.tmp-$PID"
+    [IO.File]::WriteAllText($temporaryPath, ($Text -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($temporaryPath, $Path, $true)
 }
 
 function Test-SameByte([string]$PathA, [string]$PathB) {
     if (-not (Test-Path -LiteralPath $PathA) -or -not (Test-Path -LiteralPath $PathB)) { return $false }
+    if ((Get-Item -LiteralPath $PathA).Length -ne (Get-Item -LiteralPath $PathB).Length) { return $false }
     return (Get-FileHash -LiteralPath $PathA -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $PathB -Algorithm SHA256).Hash
 }
 
+# Backs a file up next to itself as <file>.bak-<timestamp>; only the newest backup of a file is kept (older ones that
+# an earlier run made are removed), so repeated installs do not pile up copies.
 function Backup-File([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    if (-not $DryRun) { Copy-Item -LiteralPath $Path -Destination "$Path.bak-$Timestamp" -Force }
+    if ($DryRun) { return }
+    Copy-Item -LiteralPath $Path -Destination "$Path.bak-$Timestamp" -Force
+    Clear-OlderBackup $Path
+}
+
+function Clear-OlderBackup([string]$Path) {
+    $newestName = "$(Split-Path -Leaf $Path).bak-$Timestamp"
+    $backupPattern = '^' + [regex]::Escape((Split-Path -Leaf $Path)) + '\.bak-\d{8}-\d{6}-\d{3}-\d+$'
+    foreach ($backup in @(Get-ChildItem -LiteralPath (Split-Path -Parent $Path) -File -Force | Where-Object { $_.Name -match $backupPattern -and $_.Name -ne $newestName })) {
+        Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Read-JsonFile([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     return ConvertFrom-JsonText (Get-Content -LiteralPath $Path -Raw)
+}
+
+# Read-JsonFile for a file this installer wrote: one that does not parse (an interrupted write) is reported with its
+# path, set aside as <file>.broken-<timestamp> (not in a dry run) and read as absent, so the run goes on.
+function Read-OwnJsonFile([string]$Path) {
+    try { return Read-JsonFile $Path }
+    catch {
+        $brokenPath = "$Path.broken-$Timestamp"
+        $Issues.Add("$Path is not valid JSON ($($_.Exception.Message)); it $(if ($DryRun) { 'would be' } else { 'was' }) set aside as $brokenPath and written anew")
+        if (-not $DryRun) { Move-Item -LiteralPath $Path -Destination $brokenPath -Force }
+        return $null
+    }
 }
 
 # JSON text as ConvertFrom-Json -AsHashtable reads it (case-sensitive ordered hashtables, object[] lists, Int64, Double,
@@ -249,6 +280,39 @@ function Get-ClientTempDir($Manifest) {
 # %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, which only the installer writes.
 function Get-ClientsFilePath {
     return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$ClientsFileName"
+}
+
+# %LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json, which install.ps1 and sync.ps1 write: for each repo file under
+# clients/<client>/files, the SHA-256 of its text as this PC last installed or synced it, so sync.ps1 can tell a repo
+# file changed since (a pull install.ps1 has not applied) from one this PC's own sync wrote. Kept on the PC, never in
+# the repo: a record committed with the files would always match them after a pull.
+function Get-SyncStatePath {
+    return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$SyncStateFileName"
+}
+
+# The record's key of a repo file: its full path in lower case (Windows paths ignore case).
+function Get-SyncStateKey([string]$Path) {
+    return [IO.Path]::GetFullPath($Path).ToLowerInvariant()
+}
+
+# The SHA-256 of a text with LF line endings (a checkout may have turned them into CRLF).
+function Get-TextHash([string]$Text) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Text -replace "`r`n", "`n"))
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+}
+
+# The recorded hashes by key; empty when there is no record or it cannot be read (sync then falls back to file times).
+function Read-SyncState {
+    $document = try { Read-JsonFile (Get-SyncStatePath) } catch { $null }
+    if ($document -isnot [System.Collections.IDictionary]) { return [ordered]@{} }
+    return $document
+}
+
+# Records repo files as this PC now has them ($Texts: path -> text); other files' records stay.
+function Save-SyncState([System.Collections.IDictionary]$Texts) {
+    $state = Read-SyncState
+    foreach ($path in @($Texts.Keys)) { $state[(Get-SyncStateKey $path)] = Get-TextHash $Texts[$path] }
+    Write-Utf8LfFile (Get-SyncStatePath) (($state | ConvertTo-Json -Depth 3) + "`n")
 }
 
 # A client.json ownedPaths entry (~/<path>, <temp>/<path>, $NAME[/<path>]) as an absolute path; '' for an unset variable.
@@ -503,18 +567,23 @@ function Read-OptionalPick($Inventory, $MenuEntries) {
     }
 }
 
-function Read-SetChoice($Inventory, $MenuEntries) {
+# $KeptNames: this PC's last choice; when there is one, Enter (or 4) keeps it and 2 is "essentials only".
+function Read-SetChoice($Inventory, $MenuEntries, [string[]]$KeptNames = @()) {
     $allNames = @(Get-AllOptionalName $Inventory)
     $installableCount = @(Get-InventoryItem $Inventory | Where-Object { $_['tier'] -eq 'optional' -and (Test-InstallableItem $_) }).Count
+    $keepText = if ($KeptNames.Count -gt 0) { ", 4 = keep this PC's last choice ($($KeptNames -join ', ')) [4]" } else { ' [2]' }
     $prompt = "Install 1 = everything ($installableCount optional items, many GB; Docker Desktop, PostgreSQL, MySQL and others ask for admin), " +
-    '2 = essentials only, 3 = essentials + groups you pick [2]'
+    "2 = essentials only, 3 = essentials + groups you pick$keepText"
     for (;;) {
-        switch ((Read-Host -Prompt $prompt).Trim()) {
+        $answer = (Read-Host -Prompt $prompt).Trim()
+        if ($answer -eq '') { $answer = if ($KeptNames.Count -gt 0) { '4' } else { '2' } }
+        switch ($answer) {
             '1' { return $allNames }
-            { $_ -in @('', '2') } { return @() }
+            '2' { return @() }
             '3' { return @(Read-OptionalPick $Inventory $MenuEntries) }
+            '4' { if ($KeptNames.Count -gt 0) { return $KeptNames } }
         }
-        $prompt = 'Answer 1, 2 or 3'
+        $prompt = "Answer 1, 2, 3$(if ($KeptNames.Count -gt 0) { ' or 4' })"
     }
 }
 
@@ -522,10 +591,6 @@ function Read-SetChoice($Inventory, $MenuEntries) {
 function Get-AllOptionalName($Inventory) {
     $entries = Get-MenuEntry $Inventory
     return @($entries | ForEach-Object { $_['name'] })
-}
-
-function Get-KnownInventoryName($Inventory) {
-    return @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] }) + @($Inventory['groups'] | ForEach-Object { $_['id'] })
 }
 
 # Names chosen: -Optional, else -Set, else the menu (interactive), else this PC's last choice, else none.
@@ -544,13 +609,13 @@ function Resolve-Selection($Inventory, $MenuEntries, $PreviousSelection, [string
         if (-not $interactive) { throw '-Set Pick needs -Optional <groups or names> or an interactive console' }
         return @(Read-OptionalPick $Inventory $MenuEntries)
     }
-    if ($interactive) { return @(Read-SetChoice $Inventory $MenuEntries) }
-    if ($PreviousSelection) {
-        # Names dropped from the inventory since the choice was recorded are ignored.
-        $knownNames = Get-KnownInventoryName $Inventory
-        return @(Get-SelectionName $PreviousSelection | Where-Object { $_ -in $knownNames })
-    }
-    return @()
+    $previousNames = @(if ($PreviousSelection) { Get-SelectionName $PreviousSelection })
+    # Names not in this run's inventory (dropped since, or another client's plugins) are ignored here; selection.json keeps them.
+    $keptNames = @(Select-KnownName $Inventory $previousNames)
+    if ($interactive) { return @(Read-SetChoice -Inventory $Inventory -MenuEntries $MenuEntries -KeptNames $keptNames) }
+    $ignoredNames = @($previousNames | Where-Object { $_ -notin $keptNames })
+    if ($ignoredNames.Count -gt 0) { Write-Information "ignored (not in this run's inventory; kept in selection.json for other clients): $($ignoredNames -join ', ')" -InformationAction Continue }
+    return $keptNames
 }
 
 # The names a recorded selection chose (older profiles kept only the expanded item names).
@@ -566,7 +631,7 @@ function Get-SelectionName($Selection) {
 # kept the choice only there, one per client); "migrated" lists the clients whose profile it took in. $ProfilePaths
 # maps each requested client to its pc-profile.json.
 function Read-PreviousSelection([string]$SelectionPath, [System.Collections.IDictionary]$ProfilePaths) {
-    $document = Read-JsonFile $SelectionPath
+    $document = Read-OwnJsonFile $SelectionPath
     $found = $document -is [System.Collections.IDictionary]
     $names = [System.Collections.Generic.List[string]]::new()
     $migrated = [System.Collections.Generic.List[string]]::new()
@@ -576,7 +641,7 @@ function Read-PreviousSelection([string]$SelectionPath, [System.Collections.IDic
     }
     foreach ($client in @($ProfilePaths.Keys)) {
         if ($migrated.Contains($client)) { continue }
-        $pcProfile = Read-JsonFile $ProfilePaths[$client]
+        $pcProfile = Read-OwnJsonFile $ProfilePaths[$client]
         if ($pcProfile -isnot [System.Collections.IDictionary] -or $pcProfile['selection'] -isnot [System.Collections.IDictionary]) { continue }
         $found = $true
         foreach ($name in @(Get-SelectionName $pcProfile['selection'])) { if (-not $names.Contains("$name")) { $names.Add("$name") } }
@@ -595,6 +660,17 @@ function Invoke-Probe([string]$Name, [scriptblock]$Probe, $Fallback) {
     }
 }
 
+# Names of the Storage CIM enum numbers, as Get-PhysicalDisk prints them (MSFT_PhysicalDisk.BusType, MediaType).
+$StorageBusTypeName = @{ 1 = 'SCSI'; 2 = 'ATAPI'; 3 = 'ATA'; 4 = '1394'; 5 = 'SSA'; 6 = 'Fibre Channel'; 7 = 'USB'; 8 = 'RAID'; 9 = 'iSCSI'; 10 = 'SAS'; 11 = 'SATA'; 12 = 'SD'; 13 = 'MMC'; 14 = 'MAX'; 15 = 'File Backed Virtual'; 16 = 'Storage Spaces'; 17 = 'NVMe'; 18 = 'SCM'; 19 = 'UFS' }
+$StorageMediaTypeName = @{ 3 = 'HDD'; 4 = 'SSD'; 5 = 'SCM' }
+
+# The name of a CIM enum value: the number looked up, or the name itself once the Storage module is loaded (CIM then
+# gives the enum's own name).
+function Get-StorageEnumName($Names, $Value) {
+    if ("$Value" -match '^\d+$') { return $Names[[int]$Value] }
+    return "$Value"
+}
+
 function Get-DriveKind($Disk) {
     if ("$($Disk.MediaType)" -eq 'HDD') { return 'HDD (slow)' }
     if ("$($Disk.BusType)" -eq 'NVMe') { return 'NVMe SSD' }
@@ -602,11 +678,15 @@ function Get-DriveKind($Disk) {
     return "$($Disk.BusType) drive"
 }
 
+# One CIM query each for the disks and the partitions: Get-PhysicalDisk and Get-Partition load the Storage module,
+# which takes over a second, the same CIM classes answer in about 0.1 s.
 function Get-DriveSummary {
-    $entries = foreach ($disk in @(Get-PhysicalDisk)) {
-        $kind = Get-DriveKind $disk
-        foreach ($partition in @(Get-Partition -DiskNumber $disk.DeviceId -ErrorAction SilentlyContinue | Where-Object DriveLetter)) {
-            "$($partition.DriveLetter): $kind"
+    $storageNamespace = 'root/Microsoft/Windows/Storage'
+    $partitions = @(Get-CimInstance -Namespace $storageNamespace -ClassName MSFT_Partition | Where-Object { $_.DriveLetter -and [int]$_.DriveLetter -ne 0 })
+    $entries = foreach ($disk in @(Get-CimInstance -Namespace $storageNamespace -ClassName MSFT_PhysicalDisk)) {
+        $kind = Get-DriveKind ([pscustomobject]@{ MediaType = Get-StorageEnumName $StorageMediaTypeName $disk.MediaType; BusType = Get-StorageEnumName $StorageBusTypeName $disk.BusType })
+        foreach ($partition in @($partitions | Where-Object { "$($_.DiskNumber)" -eq "$($disk.DeviceId)" })) {
+            "$([char][int]$partition.DriveLetter): $kind"
         }
     }
     return (@($entries) | Sort-Object) -join ', '
@@ -622,17 +702,25 @@ function Get-AntivirusName {
     return 'none detected'
 }
 
-# git.exe sits in <Git>\cmd, <Git>\bin or <Git>\mingw64\bin; bash.exe in <Git>\bin.
+# Git's own bash, found like the hooks' findGitBash does: next to the git on PATH (git --exec-path is
+# <Git>\<mingw64|ucrt64>\libexec\git-core, so a Scoop shim or another first git on PATH still leads to the real one),
+# then Git's default install folder, then bin\bash.exe one to three folders above git.exe (<Git>\cmd, <Git>\bin).
 function Get-GitBashPath {
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { return $null }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $execPath = "$(& git --exec-path 2>$null)".Trim()
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    if ($execPath) { $candidates.Add([IO.Path]::GetFullPath((Join-Path $execPath '..\..\..\bin\bash.exe'))) }
+    $programFiles = if ($env:ProgramFiles) { $env:ProgramFiles } else { 'C:\Program Files' }
+    $candidates.Add((Join-Path $programFiles 'Git\bin\bash.exe'))
     $folder = Split-Path -Parent $git.Source
     for ($level = 0; $level -lt 3; $level++) {
         $folder = Split-Path -Parent $folder
-        $candidate = Join-Path $folder 'bin\bash.exe'
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        if (-not $folder) { break }
+        $candidates.Add((Join-Path $folder 'bin\bash.exe'))
     }
-    return $null
+    return $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 
 # One slot per 3 threads, at most one per 4 GB of RAM, at least 1; RAM 0 (probe failed) leaves the threads to decide.
@@ -708,7 +796,7 @@ function Install-PcFile {
     $machineRule = $ClientManifest['install']['machineRule']
     if ($machineRule) {
         $machineRulePath = Join-Path $ConfigDir $machineRule.Replace('/', '\')
-        Install-GeneratedFile -Path $machineRulePath -Text (Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames $Selection.chosen) -Label $machineRule
+        Install-GeneratedFile -Path $machineRulePath -Text (Get-MachineRuleText -PcProfile $PcProfile -Inventory $MergedInventory -ChosenNames $Selection.chosen) -Label $machineRule
     }
     $document = [ordered]@{}
     foreach ($key in @($PcProfile.Keys)) { $document[$key] = $PcProfile[$key] }
@@ -729,26 +817,34 @@ function Install-ClientTree {
     $treeRoot = (Get-LongPath (Get-FullPath $ClientTree))
     $files = @(Get-ChildItem -LiteralPath $treeRoot -Recurse -File | Where-Object { $_.Name -notin $mergedFiles -or $_.DirectoryName -ne $treeRoot })
     $roots = Get-ClientRoot $ClientManifest $ConfigDir
-    $pathsByRoot = @{}
-    foreach ($root in $roots) { $pathsByRoot[$root.dir] = [System.Collections.Generic.List[string]]::new() }
+    # per root: relative path -> SHA-256 of the file as installed (the record repo-files.json keeps)
+    $hashesByRoot = @{}
+    foreach ($root in $roots) { $hashesByRoot[$root.dir] = [ordered]@{} }
     foreach ($file in $files) {
         $installedPath = [IO.Path]::GetRelativePath($treeRoot, $file.FullName)
         # The first root whose prefix matches; the config dir (prefix '') comes last and takes the rest.
         $root = @($roots | Where-Object { $installedPath.StartsWith($_.prefix, [StringComparison]::OrdinalIgnoreCase) })[0]
         $relativePath = $installedPath.Substring($root.prefix.Length)
-        $pathsByRoot[$root.dir].Add($relativePath)
-        Copy-TreeFile -SourcePath $file.FullName -TargetPath (Join-Path $root.dir $relativePath) -Label $installedPath
+        Copy-TreeFile -SourcePath $file.FullName -TargetPath (Join-Path $root.dir $relativePath) -Label $installedPath -Record $hashesByRoot[$root.dir] -RecordKey $relativePath
     }
     foreach ($root in $roots) {
         # A merged file (written by the client's own merge step) is never retired, even if an older record lists it.
         $keptPaths = if ($root.prefix -eq '') { $mergedFiles } else { @() }
-        Move-RetiredRepoFile -TargetDir $root.dir -RepoPaths $pathsByRoot[$root.dir] -KeepPaths $keptPaths
+        Move-RetiredRepoFile -TargetDir $root.dir -RepoHashes $hashesByRoot[$root.dir] -KeepPaths $keptPaths
     }
 }
 
-function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label) {
-    if (Test-SameByte $SourcePath $TargetPath) { $Counts.unchanged++; return }
-    $state = if (Test-Path -LiteralPath $TargetPath) { 'replaced' } else { 'created' }
+# Puts the SHA-256 of the source into $Record[$RecordKey]: it is the target's hash after the copy (the source is hashed once).
+function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label, [System.Collections.IDictionary]$Record, [string]$RecordKey) {
+    $sourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash
+    $Record[$RecordKey] = $sourceHash
+    $targetExists = Test-Path -LiteralPath $TargetPath
+    # a different length means different content: the target is hashed only when the lengths match
+    if ($targetExists -and (Get-Item -LiteralPath $SourcePath).Length -eq (Get-Item -LiteralPath $TargetPath).Length -and (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash -eq $sourceHash) {
+        $Counts.unchanged++
+        return
+    }
+    $state = if ($targetExists) { 'replaced' } else { 'created' }
     Backup-File $TargetPath
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force (Split-Path -Parent $TargetPath) | Out-Null
@@ -761,23 +857,26 @@ function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label)
 # Each target folder's repo-files.json records each repo file installed there with its hash, so a later run touches
 # only its own files. A file the repo has since removed goes too (as a backup copy), unless it was changed on this
 # PC; files that never came from the repo are never touched.
-function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths, [string[]]$KeepPaths = @()) {
+# $RepoHashes: each repo file installed in the folder (relative path) with its SHA-256 (what Copy-TreeFile recorded).
+function Move-RetiredRepoFile([string]$TargetDir, [System.Collections.IDictionary]$RepoHashes, [string[]]$KeepPaths = @()) {
     $manifestPath = Join-Path $TargetDir $OwnManifestName
-    $previous = Read-JsonFile $manifestPath
+    $previous = Read-OwnJsonFile $manifestPath
     $manifest = [ordered]@{}
-    foreach ($relativePath in $RepoPaths) {
-        $targetPath = Join-Path $TargetDir $relativePath
-        $manifest[$relativePath] = if (Test-Path -LiteralPath $targetPath) { (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash } else { '' }
-    }
+    foreach ($relativePath in $RepoHashes.Keys) { $manifest[$relativePath] = $RepoHashes[$relativePath] }
     if ($previous) {
-        foreach ($relativePath in @($previous.Keys | Where-Object { $_ -notin $RepoPaths -and $_ -notin $KeepPaths })) {
+        foreach ($relativePath in @($previous.Keys | Where-Object { $_ -notin $RepoHashes.Keys -and $_ -notin $KeepPaths })) {
             $targetPath = Join-Path $TargetDir $relativePath
             if (-not (Test-Path -LiteralPath $targetPath)) { continue }
             if ((Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash -ne $previous[$relativePath]) {
                 $ManualSteps.Add("$relativePath was removed from the repo but changed on this PC, so it stayed; delete it if unneeded")
+                # still recorded, so the notice comes back each run and uninstall -RemoveChanged finds the file
+                $manifest[$relativePath] = $previous[$relativePath]
                 continue
             }
-            if (-not $DryRun) { Move-Item -LiteralPath $targetPath -Destination "$targetPath.bak-$Timestamp" -Force }
+            if (-not $DryRun) {
+                Move-Item -LiteralPath $targetPath -Destination "$targetPath.bak-$Timestamp" -Force
+                Clear-OlderBackup $targetPath
+            }
             Write-Change 'removed (backed up)' $relativePath
         }
     }
@@ -789,22 +888,46 @@ function Move-RetiredRepoFile([string]$TargetDir, [string[]]$RepoPaths, [string[
 
 # --- JSON merge helpers
 
-# Puts this PC's config-dir path back where sync.ps1 wrote tokens (in values and in object keys).
-function ConvertFrom-PortableNode($Node) {
-    if ($Node -is [string]) {
-        return $Node.Replace($ForwardToken, $ConfigDir.Replace('\', '/')).Replace($BackslashToken, $ConfigDir.Replace('/', '\')).Replace($HomeForwardToken, $HOME.Replace('\', '/')).Replace($HomeBackslashToken, $HOME.Replace('/', '\'))
-    }
+# The text as bash reads it inside a double-quoted string: a double quote, a dollar sign or a backtick would otherwise
+# end the string or start an expansion (a config dir with a dollar sign in it would make every hook fail), and a
+# backslash before one of those or before another backslash would be taken for an escape; any other backslash stays.
+function ConvertTo-BashDoubleQuoted([string]$Text) {
+    return $Text -replace '(\\(?=[\\"$`])|["$`])', '\$1'
+}
+
+# Puts this PC's config-dir path back where sync.ps1 wrote tokens (in values and in object keys). -BashCommand: the
+# values of keys named command run in Git Bash inside double quotes (Claude Code's hooks and status line), so the
+# paths put there are escaped for that.
+function ConvertFrom-PortableNode($Node, [switch]$BashCommand) {
+    if ($Node -is [string]) { return Expand-PortableToken $Node -BashQuoted:$BashCommand }
     if ($Node -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
-        foreach ($key in @($Node.Keys)) { $copy[(ConvertFrom-PortableNode $key)] = ConvertFrom-PortableNode $Node[$key] }
+        foreach ($key in @($Node.Keys)) {
+            $isCommand = $BashCommand -and $key -eq 'command' -and $Node[$key] -is [string]
+            $copy[(ConvertFrom-PortableNode $key)] = if ($isCommand) { Expand-PortableToken $Node[$key] -BashQuoted } else { ConvertFrom-PortableNode $Node[$key] -BashCommand:$BashCommand }
+        }
         return $copy
     }
     if ($Node -is [System.Collections.IList]) {
         $list = [System.Collections.Generic.List[object]]::new()
-        foreach ($item in $Node) { $list.Add((ConvertFrom-PortableNode $item)) }
+        foreach ($item in $Node) { $list.Add((ConvertFrom-PortableNode $item -BashCommand:$BashCommand)) }
         return , $list
     }
     return $Node
+}
+
+function Expand-PortableToken([string]$Text, [switch]$BashQuoted) {
+    $configForward = $ConfigDir.Replace('\', '/')
+    $configBackward = $ConfigDir.Replace('/', '\')
+    $homeForward = $HOME.Replace('\', '/')
+    $homeBackward = $HOME.Replace('/', '\')
+    if ($BashQuoted) {
+        $configForward = ConvertTo-BashDoubleQuoted $configForward
+        $configBackward = ConvertTo-BashDoubleQuoted $configBackward
+        $homeForward = ConvertTo-BashDoubleQuoted $homeForward
+        $homeBackward = ConvertTo-BashDoubleQuoted $homeBackward
+    }
+    return $Text.Replace($ForwardToken, $configForward).Replace($BackslashToken, $configBackward).Replace($HomeForwardToken, $homeForward).Replace($HomeBackslashToken, $homeBackward)
 }
 
 function Merge-Dictionary($Existing, $Incoming) {
@@ -812,6 +935,25 @@ function Merge-Dictionary($Existing, $Incoming) {
     if ($Existing -is [System.Collections.IDictionary]) { foreach ($key in @($Existing.Keys)) { $merged[$key] = $Existing[$key] } }
     foreach ($key in @($Incoming.Keys)) { $merged[$key] = $Incoming[$key] }
     return $merged
+}
+
+# The positions of the list items a meta file (copilot.meta.json, opencode.meta.json) records as secret under a list
+# path: ListPath mcpServers.ctx.args, meta paths mcpServers.ctx.args.2 -> 2.
+function Get-SecretListIndex([string]$MetaPath, [string]$MetaKey, [string]$ListPath) {
+    $meta = Read-JsonFile $MetaPath
+    if (-not $meta -or -not $meta.Contains($MetaKey)) { return @() }
+    $pattern = '^' + [regex]::Escape($ListPath) + '\.(\d+)$'
+    return @(@($meta[$MetaKey] | Where-Object { $_ -match $pattern }) | ForEach-Object { [int]([regex]::Match($_, $pattern).Groups[1].Value) })
+}
+
+# The list a merge writes: the PC's own when sync took secret items out of it (their positions in $SecretIndex) and,
+# without them, it is the repo's list, so install keeps the PC's key; else the repo's list.
+function Resolve-SecretList($PcList, $RepoList, [int[]]$SecretIndex) {
+    if (@($SecretIndex).Count -eq 0 -or $PcList -isnot [System.Collections.IList]) { return $RepoList }
+    $rest = @(for ($index = 0; $index -lt $PcList.Count; $index++) { if ($index -notin $SecretIndex) { $PcList[$index] } })
+    $sameAsRepo = (ConvertTo-Json -InputObject $rest -Compress -Depth 50) -ceq (ConvertTo-Json -InputObject @($RepoList) -Compress -Depth 50)
+    if ($sameAsRepo) { return $PcList }
+    return $RepoList
 }
 
 function Merge-UniqueList($Existing, $Incoming) {
@@ -839,7 +981,7 @@ function Read-LiveJson([string]$Path, [string]$Label) {
     if (-not "$($live.text)".Trim()) { $live.text = ''; return $live }
     try { $live.document = ConvertFrom-JsonText $live.text -Strict }
     catch {
-        $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: merge the keys of the repo copy by hand")
+        $Issues.Add("$Label on this PC is not plain JSON (comments or a trailing comma?), so it was left alone: remove the comments or the trailing comma from $Path (a rewrite would lose them) and run install.ps1 -Clients $ClientId again")
         return $null
     }
     $live.json = $live.document | ConvertTo-Json -Depth 50
@@ -852,7 +994,14 @@ function Save-MergedJson([string]$Path, $Live, $Merged, [string]$Label) {
     if ($Live.text -and $Live.json -ceq $mergedJson) { Write-Output "unchanged: $Label"; return }
     Backup-File $Path
     if (-not $DryRun) { Write-Utf8LfFile $Path ($mergedJson + "`n") }
-    Write-Change $(if ($Live.text) { 'merged' } else { 'created' }) $Label
+    $state = if ($Live.text) { 'merged' } else { 'created' }
+    $Counts[$state]++
+    Write-Change $state $Label
+}
+
+# True when this client's part of the run changed something: a file written or merged, or a program installed.
+function Test-ClientChanged {
+    return ($Counts.created + $Counts.replaced + $Counts.merged) -gt 0 -or $script:ProgramChanged
 }
 
 # --- toolkit
@@ -864,8 +1013,24 @@ function Install-Toolkit([string]$SetupScript, [string[]]$ToolIds) {
     $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $SetupScript, '-Only', ($ToolIds -join ','))
     if ($DryRun) { $arguments += '-DryRun' }
     $PSNativeCommandUseErrorActionPreference = $false
-    & pwsh @arguments
+    # setup.ps1 ends with a "toolkit changed" line when it installed programs or changed PATH or a shell profile.
+    & pwsh @arguments | ForEach-Object {
+        if ($_ -match '^toolkit changed:') { $script:ProgramChanged = $true }
+        $_
+    }
     if ($LASTEXITCODE -ne 0) { $Issues.Add("toolkit: setup.ps1 exited with $LASTEXITCODE (see its output above)") }
     # New installs changed the registry PATH; this process keeps its old PATH unless refreshed (keeping its own entries).
     Add-RegistryPathToSession
+}
+
+# True when gh is signed in and git has a credential helper (what `gh auth login` then `gh auth setup-git` leave), so
+# the closing "steps only you can do" does not ask for it again. Tests never ask the real gh.
+function Test-GitHubLoginDone {
+    if ($env:AGENTS_INSTALL_TEST -eq '1') { return $false }
+    if (-not ((Get-Command gh -ErrorAction SilentlyContinue) -and (Get-Command git -ErrorAction SilentlyContinue))) { return $false }
+    $PSNativeCommandUseErrorActionPreference = $false
+    gh auth status 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $helpers = @(git config --get-all 'credential.helper') + @(git config --get-all 'credential.https://github.com.helper')
+    return @($helpers | Where-Object { $_ }).Count -gt 0
 }

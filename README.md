@@ -52,7 +52,7 @@ Optional features (the set-up and the hooks work without them; their tests skip 
    ```
    - `-Clients` takes `claude`, `opencode`, `copilot`, `codex` or `all`. Left out in an interactive console, a menu asks.
    - `-DryRun` lists what would be created, replaced or merged, and which live files differ. It writes nothing.
-   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console; otherwise the PC's last choice is used, else the essentials only.
+   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console (Enter keeps the PC's last choice when there is one, else it means the essentials only); otherwise the PC's last choice is used, else the essentials only.
    - `-SkipToolkit` installs only the client set-ups, no tools.
    - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (no desktop app and no CLI is checked or installed), `-SkipCli` (the desktop apps only), `-Model` and `-AgentModel` (OpenCode models; `-AgentModel` takes only agents OpenCode, the repo or the PC defines).
 
@@ -61,7 +61,7 @@ The toolkit step runs first (it brings Node, which the render needs). Then, per 
 ## Install over an existing set-up
 
 Running `install.ps1` again, or over a set-up made by hand, is safe:
-- Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`.
+- Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`; only the newest backup of a file is kept.
 - Files that exist only on the PC are never deleted. A file an earlier run installed and the repo has since removed is moved to such a backup, unless it changed on the PC.
 - Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json` and `env.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys (also inside objects), hooks, servers and text stay, and so do the line ends of its own text.
 - OpenCode permission rules: where the PC and the repo both have a rule for the same thing, the stricter one stays. `opencode-repo-rules.json` beside `opencode.json` records the repo's rules, so the next run replaces those and keeps the PC's own.
@@ -92,7 +92,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Dr
 
 ## Pulling config back: `sync.ps1`
 
-`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
+`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`, and the value after a secret-named argument such as `--api-key`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. A repo file that changed since this PC last installed or synced it (a pull not installed yet) stops the sync until you run `install.ps1` or pass `-Force`; what this PC last installed or synced is recorded in `%LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json`. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
 
 ## What you get
 

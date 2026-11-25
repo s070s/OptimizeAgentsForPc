@@ -307,3 +307,36 @@ test('install codex links codex.exe to the build-named program of winget\'s pack
   assert.match(described.output, /^linked: .*\\codex\.exe \(winget kept the build name codex-next\.exe\)\r?$/m);
   assertLinkedTo(named);
 });
+
+test('install codex replaces a block whose end marker line was edited and keeps the PC\'s text after it (I5-06)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('edited-end-marker');
+  assert.equal(installCodex(layout).status, 0);
+  const instructionsPath = path.join(layout.codex, 'AGENTS.md');
+  fs.writeFileSync(instructionsPath, `${readText(instructionsPath).replace(INSTRUCTION_END, '<!-- <<< optimize-agents (edited) -->')}\n# Mine\n`);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const instructions = readText(instructionsPath);
+  assert.ok(instructions.endsWith(`${INSTRUCTION_END}\n\n# Mine\n`), 'the block ends with the repo\'s marker, the PC\'s text follows');
+  assert.ok(!instructions.includes('(edited)'));
+  assert.equal(instructions.split(INSTRUCTION_START).length, 2, 'one block');
+});
+
+test('install codex takes the adapter handler out of an event the repo no longer defines and keeps the PC\'s own hooks (I5-07)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('retired-event');
+  assert.equal(installCodex(layout).status, 0);
+  const hooksPath = path.join(layout.codex, 'hooks.json');
+  const hooks = readJson(hooksPath);
+  const adapterGroup = hooks.hooks.PreToolUse[0];
+  hooks.hooks.Notification = [
+    { hooks: [{ type: 'command', command: 'node my-notify.mjs' }] },
+    { ...adapterGroup, hooks: [...adapterGroup.hooks, { type: 'command', command: 'node my-extra.mjs' }] },
+  ];
+  hooks.hooks.Elicitation = [adapterGroup];
+  writeJson(hooksPath, hooks);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const merged = readJson(hooksPath).hooks;
+  assert.deepEqual(merged.Notification.map(group => group.hooks.map(handler => handler.command)), [['node my-notify.mjs'], ['node my-extra.mjs']]);
+  assert.ok(!('Elicitation' in merged), 'an event with only the adapter group goes');
+  assert.match(result.output, /your own hooks of Notification moved in hooks\.json .* approve them again/);
+});

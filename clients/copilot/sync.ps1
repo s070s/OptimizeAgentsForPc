@@ -2,8 +2,8 @@
 # rebuilt from the live config. Never read: config.json (the CLI's own state: sign-in, trusted folders) and
 # permissions-config.json (this PC's saved approvals). Left out: the per-PC keys (model, effortLevel, the enabled and
 # disabled MCP server lists, each subagent's model, inline hooks) and secret-looking values. Uses sync.ps1's helpers and state:
-# $ConfigDir, ConvertTo-PortableNode, Clear-TokenValue, Get-SecretName, Read-RepoLayout, Format-LayoutJson,
-# Read-SyncInventory, ConvertTo-ExportRecord. Both files keep the repo copy's layout, so a sync that changes nothing
+# $ConfigDir, ConvertTo-PortableNode, Clear-TokenValue, Clear-IncompleteListItem, Get-SecretName, Read-RepoLayout,
+# Format-LayoutJson, Read-RepoJson, Get-PreviousMetaList, Read-SyncInventory, ConvertTo-ExportRecord. Both files keep the repo copy's layout, so a sync that changes nothing
 # leaves them byte for byte as they were.
 
 # Per-PC keys of settings.json: the model and effort follow this PC's subscription; which MCP servers run is this PC's
@@ -50,6 +50,7 @@ function Get-PortableSetting {
     }
     $secretPaths = [System.Collections.Generic.List[string]]::new()
     Clear-TokenValue -Node $settings -Path '' -Removed $secretPaths
+    Clear-IncompleteListItem $settings @($secretPaths)
     $portable = ConvertTo-PortableNode $settings
     foreach ($key in $HomeRelativeSettingKeys) {
         if ($portable.Contains($key) -and $portable[$key] -is [System.Collections.IList]) { $portable[$key] = ConvertTo-HomeRelativeList $portable[$key] }
@@ -89,6 +90,7 @@ function Get-PortableMcpConfig {
         }
     }
     Clear-TokenValue -Node $config -Path '' -Removed $secretPaths
+    Clear-IncompleteListItem $config @($secretPaths)
     $portable = ConvertTo-PortableNode $config
     $repoLayout = Read-RepoLayout 'mcp-config.json'
     $repoServers = if ($repoLayout -and $repoLayout.document['mcpServers'] -is [System.Collections.IDictionary]) { $repoLayout.document['mcpServers'] } else { $null }
@@ -104,9 +106,12 @@ function Get-ClientExport {
     $mcpConfig = Get-PortableMcpConfig
     if ($mcpConfig) { ConvertTo-ExportRecord 'mcp-config.json' $mcpConfig.text @($LiveMcpPath) $true "mcp-config.json exported ($($mcpConfig.secretPaths.Count) secret value(s) left out)" }
     else { ConvertTo-ExportRecord 'mcp-config.json' $null @() $false 'absent: mcp-config.json' }
+    # the meta file only with an export; the names of a file not exported this time stay as the repo copy has them
+    if (-not $settings -and -not $mcpConfig) { return }
+    $previous = Read-RepoJson 'copilot.meta.json'
     $meta = [ordered]@{
-        secretSettingKeys = @(if ($settings) { $settings.secretPaths })
-        secretConfigKeys  = @(if ($mcpConfig) { $mcpConfig.secretPaths })
+        secretSettingKeys = @(if ($settings) { $settings.secretPaths } else { Get-PreviousMetaList $previous 'secretSettingKeys' })
+        secretConfigKeys  = @(if ($mcpConfig) { $mcpConfig.secretPaths } else { Get-PreviousMetaList $previous 'secretConfigKeys' })
         tokens            = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' }
     }
     ConvertTo-ExportRecord 'copilot.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''

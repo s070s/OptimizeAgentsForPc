@@ -3,10 +3,11 @@
 // legacy/opencode-pc/tests/bootstrap.test.mjs). The real OpenCode config dir is never read.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INSTALL, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson, writeTree } from './helpers.mjs';
+import { INSTALL, PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson, writeTree } from './helpers.mjs';
 
 const RETIRED_REPO_FILE = 'skills/retired-example/SKILL.md';
 
@@ -256,6 +257,9 @@ test('install opencode leaves an opencode.json with comments alone and reports i
   const result = installOpenCode(layout);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /issue: opencode\.json on this PC is not plain JSON/);
+  // the remedy names the file and the rerun, not a hand merge from the repo copy (I5-05)
+  assert.ok(result.output.includes(`remove the comments or the trailing comma from ${path.join(layout.opencode, 'opencode.json')}`), result.output);
+  assert.match(result.output, /run install\.ps1 -Clients opencode again/);
   assert.equal(fs.readFileSync(path.join(layout.opencode, 'opencode.json'), 'utf8'), original);
 });
 
@@ -445,4 +449,39 @@ test('install opencode: the OpenCode step installs OpenCode Desktop (dry run), k
   const newCli = openCodeStepOutput({ 'opencode.cmd': ['echo opencode v2.0.29'] }, { desktop: true });
   assert.match(newCli, /present: opencode 2\.0\.29/);
   assert.doesNotMatch(newCli, /which rejects/);
+});
+
+// Merge-McpServer and Test-ConfigPathSet of clients/opencode/install.ps1 run on their own: a command list sync took a
+// key out of (opencode.meta.json lists its positions) stays the PC's own, and a list path counts as set.
+test('install opencode keeps the PC\'s command list with its own key, and finds list paths in the secret steps', { skip: noPwsh }, () => {
+  const treeDir = writeTree(path.join(scratchRoot, 'command-tree'), {
+    'opencode.meta.json': JSON.stringify({ secretConfigKeys: ['mcp.servers.ctx.command.3', 'mcp.servers.ctx.command.4'] }),
+  });
+  const own = { type: 'local', command: ['npx', '-y', 'pkg', '--api-key', 'KEYVALUE'] };
+  const repo = { type: 'local', command: ['npx', '-y', 'pkg'] };
+  const changedInRepo = { type: 'local', command: ['npx', '-y', 'newer-pkg'] };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'opencode', 'install.ps1')}'`,
+    `$ClientTree = '${treeDir}'`,
+    `$own = '${JSON.stringify(own)}' | ConvertFrom-Json -AsHashtable`,
+    `$repo = '${JSON.stringify(repo)}' | ConvertFrom-Json -AsHashtable`,
+    `$changedInRepo = '${JSON.stringify(changedInRepo)}' | ConvertFrom-Json -AsHashtable`,
+    '[ordered]@{',
+    "  kept = (Merge-McpServer 'ctx' $own $repo)['command']",
+    "  replaced = (Merge-McpServer 'ctx' $own $changedInRepo)['command']",
+    "  fresh = (Merge-McpServer 'ctx' $null $repo)['command']",
+    "  keySet = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = $own } } }) 'mcp.servers.ctx.command.4'",
+    "  keyMissing = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = $repo } } }) 'mcp.servers.ctx.command.4'",
+    '} | ConvertTo-Json -Depth 5 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const merged = JSON.parse(result.stdout);
+  assert.deepEqual(merged.kept, own.command, 'the PC keeps its key');
+  assert.deepEqual(merged.replaced, changedInRepo.command, 'a list the repo changed wins');
+  assert.deepEqual(merged.fresh, repo.command);
+  assert.equal(merged.keySet, true);
+  assert.equal(merged.keyMissing, false);
 });

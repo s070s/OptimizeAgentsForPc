@@ -69,11 +69,49 @@ test('sync codex keeps the PC\'s own keys and secrets out, turns paths into toke
   assert.match(result.output, /config\.toml exported \(3 secret value\(s\) left out\)/);
 });
 
-test('sync codex without a managed block writes no config.toml', { skip: noPwsh }, () => {
+test('sync codex without a managed block writes no config.toml and leaves the repo\'s codex.meta.json as it is', { skip: noPwsh }, () => {
   const scratch = newCase();
   fs.writeFileSync(path.join(scratch.codex, 'config.toml'), 'model = "x"\n');
+  const metaPath = path.join(scratch.repoFiles, 'codex.meta.json');
+  const metaText = '{ "secretConfigKeys": ["mcp_servers.svc.env"] }\n';
+  fs.writeFileSync(metaPath, metaText);
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /absent: config\.toml or its optimize-agents block/);
   assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'config.toml'), 'utf8'), fs.readFileSync(TEMPLATE_PATH, 'utf8').replace(/\r\n/g, '\n'));
+  assert.equal(fs.readFileSync(metaPath, 'utf8'), metaText, 'the names of the secrets the repo copy leaves out stay');
+});
+
+test('sync codex writes this PC\'s home as <HOME> after the config dir and temp folder, and install expands it again', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const configPath = path.join(scratch.codex, 'config.toml');
+  const homeForward = scratch.layout.home.replace(/\\/g, '/');
+  const tempForward = path.join(scratch.layout.temp, 'codex').replace(/\\/g, '/');
+  const live = fs.readFileSync(configPath, 'utf8').replace(/writable_roots = \[[^\]]*\]/, `writable_roots = ["${homeForward}/work", "${tempForward}"]`);
+  fs.writeFileSync(configPath, live);
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const exported = fs.readFileSync(path.join(scratch.repoFiles, 'config.toml'), 'utf8');
+  assert.match(exported, /writable_roots = \["<HOME>\/work", "<TEMP>"\]/);
+  assert.ok(!exported.includes(homeForward), 'no PC path reaches the repo');
+  // install from a tree holding that export restores the absolute paths
+  const tree = path.join(scratch.layout.home, 'tree');
+  const render = spawnSync(process.execPath, [path.join(REPO_DIR, 'tools', 'render.mjs'), 'codex', tree, '--config-dir', scratch.codex], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(render.status, 0, render.stderr);
+  fs.copyFileSync(path.join(scratch.repoFiles, 'config.toml'), path.join(tree, 'config.toml'));
+  const install = runInstall(scratch.layout, ['-Clients', 'codex', '-Set', 'Essentials', '-TreeDir', tree]);
+  assert.equal(install.status, 0, install.output);
+  assert.ok(fs.readFileSync(configPath, 'utf8').includes(`writable_roots = ["${homeForward}/work", "${tempForward}"]`), fs.readFileSync(configPath, 'utf8'));
+});
+
+test('sync codex names a config.toml it cannot read in one line, without a stack trace', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const configPath = path.join(scratch.codex, 'config.toml');
+  fs.writeFileSync(configPath, `${fs.readFileSync(configPath, 'utf8')}# >>> optimize-agents again\n`);
+  const result = runSync(scratch);
+  assert.notEqual(result.status, 0, result.output);
+  // pwsh wraps a long error message onto lines that start with "|"
+  const flat = result.output.replace(/\r?\n[\s|]*/g, ' ');
+  assert.match(flat, /sync\.ps1 -Client codex: config\.toml: its "# >>> optimize-agents" and "# <<< optimize-agents" lines are not one pair/);
+  assert.doesNotMatch(result.output, /at exportManagedBlock|toml-merge\.mjs:\d+/);
 });

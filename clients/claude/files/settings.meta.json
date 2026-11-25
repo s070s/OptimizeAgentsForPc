@@ -1,5 +1,7 @@
 {
   "secretEnvKeys": [],
+  "secretSettingKeys": [],
+  "secretPluginKeys": [],
   "tokens": {
     "<CFG>": "config dir with forward slashes",
     "<CFGW>": "config dir with backslashes",

@@ -9,7 +9,10 @@ mcp-config.json; each with its .meta.json; Codex: the managed block of config.to
 skills, hooks, scripts and rules are edited in the repo and installed with install.ps1 (`install.ps1 -DryRun` lists
 live files that differ).
 No secret reaches the repo: values whose name or value looks secret are left out (their names go to the client's
-.meta.json file), per-PC keys are left out, and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>, and for Claude Code, Copilot and OpenCode this PC's home dir by <HOME> and <HOMEW>.
+.meta.json file), per-PC keys are left out, and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>,
+and its home dir by <HOME> and <HOMEW> (Codex: <CFG>, <TEMP> and <HOME>).
+A repo file that changed since this PC last installed or synced it (a pull install.ps1 has not applied yet) stops the
+sync unless -Force; what this PC last installed or synced is recorded in %LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json.
 .EXAMPLE
 pwsh -NoProfile -NonInteractive -File .\sync.ps1 -Client claude -DryRun
 #>
@@ -23,7 +26,7 @@ param(
     # The repo the config is written into; default: this script's repo.
     [string]$RepoDir = $PSScriptRoot,
     [switch]$DryRun,
-    # Overwrite repo files that are newer than the live copy (changes install.ps1 has not applied yet).
+    # Overwrite repo files that changed in the repo since this PC last installed or synced them (changes install.ps1 has not applied yet).
     [switch]$Force
 )
 # 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
@@ -39,7 +42,13 @@ $RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
 
 # A value stays on this PC (only its name goes to the .meta.json file) when its name or its value looks secret.
 # Short words count only as a whole _-separated part of the name (NODE_PATH, PYTHONPATH and AUTO_CONNECT are not secrets).
-$SecretNamePattern = '(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|HEADER|COOKIE|SESSION)|(^|_)(PAT|PWD|DSN|CONN|CONNSTR|CONNECTION)(_|$)'
+# Counts and people are no secrets: TOKENS and TOKEN_LIMIT (MAX_THINKING_TOKENS, model_auto_compact_token_limit),
+# AUTHOR (GIT_AUTHOR_NAME; AUTHORIZATION still counts) and KEYBOARD.
+$SecretNamePattern = '(?i)(KEY(?!BOARD)|TOKEN(?!S|_LIMIT)|SECRET|PASSWORD|PASSWD|CRED|AUTH(?!OR(?!I[SZ]))|HEADER|COOKIE|SESSION)|(^|_)(PAT|PWD|DSN|CONN|CONNSTR|CONNECTION)(_|$)'
+# In a list (command arguments): a flag (--api-key, -token) whose next item is its value, and a name=value item
+# (--token=..., API_KEY=...); with a secret name the value is a secret whatever it looks like.
+$FlagItemPattern = '^-{1,2}([A-Za-z0-9_.-]+)$'
+$NameValueItemPattern = '^-*([A-Za-z0-9_.-]+)='
 # Matched case-sensitively; (?i) marks the patterns that ignore case.
 $SecretValuePatterns = @(
     # an Authorization value, alone or inside a header list
@@ -74,7 +83,7 @@ function Get-PathPattern([string[]]$Forms, [string]$Separator) {
 }
 $ForwardConfigDirPattern = Get-PathPattern $ConfigDirForms '/'
 $BackslashConfigDirPattern = Get-PathPattern $ConfigDirForms '\'
-# The home dir is tokenized only for the clients listed here (Codex keeps its own path handling), after
+# The home dir is tokenized here for the JSON clients (Codex passes $HomeForms to tools/toml-merge.mjs), after
 # the config dir (which usually lies inside it). A drive root as home is never replaced.
 $TokenizeHome = $Client -in @('claude', 'copilot', 'opencode')
 $HomeForms = @(@($HOME, [IO.Path]::GetFullPath($HOME)) | ForEach-Object { $_.TrimEnd('\', '/') } | Where-Object { $_.Length -gt 3 } | Select-Object -Unique)
@@ -140,21 +149,119 @@ function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List
     }
 }
 
-# A copy of a list without its string items that carry a token (a permissions.allow rule with a Bearer token); their
-# dotted paths (the index in the original list) go to $Removed, and the other items are walked as Clear-TokenValue does.
+# On/off flags (--no-auth, --use-keyring): the item after one is an ordinary argument, not its value.
+$SwitchFlagPattern = '(?i)^(no|use|enable|disable|with|without|skip)-'
+
+# True when the value of a secret-named flag or name=value item is more than a reference: {env:NAME}/{file:path}
+# hold no secret, nor do a header name before them (Authorization:) or a Bearer/Basic word.
+function Test-SecretArgumentValue([string]$Value) {
+    $rest = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
+    $rest = ($rest -replace '^[A-Za-z0-9-]+:\s*', '').Trim()
+    $rest = ($rest -replace '(?i)^(Bearer|Basic)\b', '').Trim()
+    return $rest.Length -gt 0
+}
+
+# True when the list item at $Index is a flag with a secret name (--api-key) followed by its value (a string that is no
+# flag itself and holds more than a reference).
+function Test-SecretFlag($List, [int]$Index) {
+    $flag = [regex]::Match($List[$Index], $FlagItemPattern)
+    if (-not $flag.Success -or $flag.Groups[1].Value -notmatch $SecretNamePattern -or $flag.Groups[1].Value -match $SwitchFlagPattern) { return $false }
+    $next = if ($Index + 1 -lt $List.Count) { $List[$Index + 1] } else { $null }
+    return $next -is [string] -and -not $next.StartsWith('-') -and (Test-SecretArgumentValue $next)
+}
+
+# True when a list item is name=value with a secret name (--token=..., API_KEY=...) and a value that is no reference.
+function Test-SecretNameValue([string]$Item) {
+    $nameValue = [regex]::Match($Item, $NameValueItemPattern)
+    if (-not $nameValue.Success -or $nameValue.Groups[1].Value -notmatch $SecretNamePattern -or $nameValue.Groups[1].Value -match $SwitchFlagPattern) { return $false }
+    return Test-SecretArgumentValue $Item.Substring($nameValue.Length)
+}
+
+# Stands in a list for an item that carried a token, so every later item keeps its index (the paths in $Removed and in
+# the meta files name the live positions); Clear-IncompleteListItem takes it out.
+$RemovedListItem = [object]::new()
+
+# A list with a placeholder ($RemovedListItem) for each string item that carries a token (a permissions.allow rule with
+# a Bearer token, a --token=... argument, or a secret flag and the value after it); their dotted paths go to $Removed,
+# and the other items are walked as Clear-TokenValue does. Clear-IncompleteListItem takes the placeholders out.
 function Get-TokenFreeList($List, [string]$Path, [System.Collections.Generic.List[string]]$Removed) {
     $kept = [System.Collections.Generic.List[object]]::new()
     for ($index = 0; $index -lt $List.Count; $index++) {
         $item = $List[$index]
         $itemPath = "$Path.$index"
         if ($item -is [string]) {
-            if (Test-SecretValue $item $false) { $Removed.Add($itemPath.TrimStart('.')); continue }
+            if ((Test-SecretValue $item $false) -or (Test-SecretNameValue $item)) { $Removed.Add($itemPath.TrimStart('.')); $kept.Add($RemovedListItem); continue }
+            if (Test-SecretFlag $List $index) {
+                # the flag goes with its value: alone it would take the next argument as its value on other PCs
+                $Removed.Add($itemPath.TrimStart('.'))
+                $Removed.Add("$Path.$($index + 1)".TrimStart('.'))
+                $kept.Add($RemovedListItem)
+                $kept.Add($RemovedListItem)
+                $index++
+                continue
+            }
         }
         elseif ($item -is [System.Collections.IList]) { $item = Get-TokenFreeList -List $item -Path $itemPath -Removed $Removed }
         else { Clear-TokenValue -Node $item -Path $itemPath -Removed $Removed }
         $kept.Add($item)
     }
     return , $kept
+}
+
+# The list items on a dotted path (hooks.Stop.0.hooks.1.command: the hook entry, then its handler), outermost first,
+# each with the list that holds it.
+function Get-PathListItem($Document, [string]$DottedPath) {
+    $found = [System.Collections.Generic.List[object]]::new()
+    $node = $Document
+    foreach ($part in @($DottedPath -split '\.' | Select-Object -SkipLast 1)) {
+        if ($node -is [System.Collections.IList]) {
+            $list = $node
+            $node = $list[[int]$part]
+            $found.Add([ordered]@{ list = $list; item = $node })
+        }
+        elseif ($node -is [System.Collections.IDictionary]) { $node = $node[$part] }
+        else { break }
+    }
+    return , $found
+}
+
+# A list without the given items, at every depth (reference equality: two equal hook entries are not one).
+function Get-ListWithout($List, [System.Collections.Generic.HashSet[object]]$Items) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $List) {
+        if ($Items.Contains($item)) { continue }
+        if ($item -is [System.Collections.IList]) { $item = Get-ListWithout $item $Items }
+        else { Clear-ListItem $item $Items }
+        $kept.Add($item)
+    }
+    return , [object[]]$kept.ToArray()
+}
+
+# Every list under a document without the given items.
+function Clear-ListItem($Node, [System.Collections.Generic.HashSet[object]]$Items) {
+    if ($Node -isnot [System.Collections.IDictionary]) { return }
+    foreach ($key in @($Node.Keys)) {
+        $value = $Node[$key]
+        if ($value -is [System.Collections.IList]) { $Node[$key] = Get-ListWithout $value $Items }
+        else { Clear-ListItem $value $Items }
+    }
+}
+
+# A token removed inside a list item leaves that item incomplete (a hook handler without its command, an OpenCode
+# permission rule without its resource), so the item goes too, and so does an item whose list that empties (a hook
+# entry without handlers). The PC keeps its own copy: install.ps1 keeps the PC's own values. Also takes out the
+# placeholders Get-TokenFreeList left, so it runs after every Clear-TokenValue.
+function Clear-IncompleteListItem($Document, [string[]]$SecretPaths) {
+    $incomplete = [System.Collections.Generic.HashSet[object]]::new()
+    [void]$incomplete.Add($RemovedListItem)
+    foreach ($dottedPath in $SecretPaths) {
+        $listItems = Get-PathListItem $Document $dottedPath
+        for ($index = $listItems.Count - 1; $index -ge 0; $index--) {
+            [void]$incomplete.Add($listItems[$index].item)
+            if (@($listItems[$index].list | Where-Object { -not $incomplete.Contains($_) }).Count -gt 0) { break }
+        }
+    }
+    if ($SecretPaths.Count -gt 0) { Clear-ListItem $Document $incomplete }
 }
 
 # The repo copy of a file sync rebuilds (what the last sync wrote, or a pull); $null when there is none.
@@ -302,14 +409,32 @@ function Read-SyncInventory {
     return Read-JsonFile (Join-Path $ToolkitDir 'inventory.json')
 }
 
-# An export is ahead in the repo when the repo copy differs from what sync would write and is newer than every live
-# file it is rebuilt from (pulled or edited in the repo, and not installed on this PC yet).
-function Test-RepoAheadExport($Export) {
+# The names of this PC's saved install selection (selection.json, which install.ps1 writes); none without one.
+function Read-ChosenName {
+    $selectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
+    $selection = try { Read-JsonFile $selectionPath } catch { Write-Warning "$selectionPath could not be read: $($_.Exception.Message)"; $null }
+    return @(Get-SelectionName $selection)
+}
+
+# A list of the repo's copy of a .meta.json file (parsed, or $null); none when it lacks the key.
+function Get-PreviousMetaList($Previous, [string]$Key) {
+    if ($Previous -isnot [System.Collections.IDictionary] -or -not $Previous.Contains($Key)) { return @() }
+    return @($Previous[$Key] | Where-Object { $_ })
+}
+
+# An export is ahead in the repo when the repo copy differs from what sync would write and changed since this PC last
+# installed or synced it (pulled or edited in the repo, and not installed here yet): its text differs from the one
+# sync-state.json records, whatever the live files' times (Claude rewrites its marketplace list on a refresh, Codex its
+# config.toml for trust entries). Without a record (a PC that has not installed or synced since records were kept)
+# the file times decide: the repo copy is newer than every live file it is rebuilt from.
+function Test-RepoAheadExport($Export, $SyncState) {
     if (-not $Export.checkAhead -or $null -eq $Export.text) { return $false }
     $repoPath = Join-Path $Target $Export.name
     if (-not (Test-Path -LiteralPath $repoPath)) { return $false }
     $repoText = [IO.File]::ReadAllText($repoPath) -replace "`r`n", "`n"
     if ($repoText -eq $Export.text) { return $false }
+    $stateKey = Get-SyncStateKey $repoPath
+    if ($SyncState.Contains($stateKey)) { return (Get-TextHash $repoText) -ne $SyncState[$stateKey] }
     $repoTime = (Get-Item -LiteralPath $repoPath).LastWriteTimeUtc
     $newerLive = @($Export.livePaths | Where-Object { (Test-Path -LiteralPath $_) -and (Get-Item -LiteralPath $_).LastWriteTimeUtc -ge $repoTime })
     return $newerLive.Count -eq 0
@@ -323,7 +448,7 @@ function ConvertTo-ExportRecord([string]$Name, $Text, [string[]]$LivePaths, [boo
 
 # With AGENTS_INSTALL_TEST=1 (set by every test) the real config dir is never read and this repo is written only in
 # a dry run: a test that left out -ConfigDir or -RepoDir stops here.
-Assert-ScratchHome -WriteRoots @($ConfigDir) -TempDirs @()
+Assert-ScratchHome -WriteRoots @($ConfigDir, (Get-SyncStatePath)) -TempDirs @()
 if ($env:AGENTS_INSTALL_TEST -eq '1' -and -not $DryRun -and (Test-PathInside $ExportRepoDir $RepoDir)) {
     throw "AGENTS_INSTALL_TEST=1 and this run would write into this repo ($RepoDir): give -RepoDir a scratch repo, or use -DryRun"
 }
@@ -341,17 +466,22 @@ finally {
     $stagingParent = Split-Path -Parent $ToolkitStaging
     if ((Test-Path -LiteralPath $stagingParent) -and -not (Get-ChildItem -LiteralPath $stagingParent -Force)) { Remove-Item -LiteralPath $stagingParent -Force -ErrorAction SilentlyContinue }
 }
-$repoAhead = @($exports | Where-Object { Test-RepoAheadExport $_ } | ForEach-Object { $_.name })
+$syncState = Read-SyncState
+$repoAhead = @($exports | Where-Object { Test-RepoAheadExport $_ $syncState } | ForEach-Object { $_.name })
 if ($repoAhead.Count -gt 0) {
-    $message = "$($repoAhead.Count) repo file(s) are newer than the live copy; run install.ps1 -Clients $Client first, or -Force to overwrite: $($repoAhead -join ', ')"
+    $message = "$($repoAhead.Count) repo file(s) changed in the repo since this PC last installed or synced them; run install.ps1 -Clients $Client first, or -Force to overwrite: $($repoAhead -join ', ')"
     if (-not $Force -and -not $DryRun) { throw $message }
     Write-Warning $message
 }
+$writtenTexts = [ordered]@{}
 foreach ($export in $exports) {
     if ($null -eq $export.text) { Write-Output $export.summary; continue }
-    Write-ExportFile (Join-Path $Target $export.name) $export.text
+    $exportPath = Join-Path $Target $export.name
+    Write-ExportFile $exportPath $export.text
+    $writtenTexts[$exportPath] = $export.text
     if ($export.summary) { Write-Output $export.summary }
 }
+if (-not $DryRun -and $writtenTexts.Count -gt 0) { Save-SyncState $writtenTexts }
 if (Get-Command git -ErrorAction SilentlyContinue) {
     Write-Output "--- git status (clients/$Client/files)"
     $PSNativeCommandUseErrorActionPreference = $false

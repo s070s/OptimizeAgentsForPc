@@ -243,15 +243,19 @@ function sortedEntries(directory) {
 }
 
 // Isolation the other way round: a Claude-only run touches no OpenCode folder, only Claude's config dir, its temp
-// folder, selection.json and its own staging (removed at the end). pwsh keeps its start-up cache under LOCALAPPDATA.
-test('install claude alone writes only Claude\'s folders, selection.json and clients.json, nothing of OpenCode', { skip: noPwsh }, () => {
+// folder, selection.json, clients.json, sync-state.json and its own staging (removed at the end). pwsh keeps its
+// start-up cache under LOCALAPPDATA.
+test('install claude alone writes only Claude\'s folders, selection.json, clients.json and sync-state.json, nothing of OpenCode', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'claude-only');
   const result = installClaude(layout);
   assert.equal(result.status, 0, result.output);
   assert.ok(!fs.existsSync(layout.opencode), 'the OpenCode config dir must not exist');
   assert.deepEqual(sortedEntries(layout.home), ['.claude', 'AppData', 'fake-bin', 'tmp']);
   assert.deepEqual(sortedEntries(layout.localAppData).filter(name => name !== 'Microsoft'), ['OptimizeAgentsForPc']);
-  assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['clients.json', 'selection.json']);
+  assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['clients.json', 'selection.json', 'sync-state.json']);
+  // the repo's settings.json as installed, so a later sync tells a pull from this PC's own change
+  const recorded = readJson(path.join(path.dirname(layout.selection), 'sync-state.json'));
+  assert.match(recorded[path.join(REPO_DIR, 'clients', 'claude', 'files', 'settings.json').toLowerCase()] || '', /^[0-9A-F]{64}$/);
   assert.deepEqual(sortedEntries(layout.temp), ['claude'], 'only Claude\'s temp folder; the staging folder is gone');
   assert.deepEqual(sortedEntries(path.join(layout.temp, 'claude')), ['browser-profiles']);
 });
@@ -293,4 +297,58 @@ test('install claude: the plugin step runs (dry run, fake claude)', { skip: noPw
   assert.doesNotMatch(result.output, /marketplace add \S*superpowers/, 'no chosen plugin comes from superpowers-dev');
   assert.doesNotMatch(result.output, /not recognized/);
   assert.ok(!fs.existsSync(layout.claude), 'a dry run writes nothing');
+});
+
+test('install claude shows a kept permissions.ask rule as a note on every run, never as a manual step (I5-04)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'kept-ask-rule');
+  const ownAskRule = 'Bash(foo *)';
+  writeJson(path.join(layout.claude, 'settings.json'), { permissions: { ask: [ownAskRule] } });
+  for (const run of [1, 2]) {
+    const result = installClaude(layout);
+    assert.equal(result.status, 0, `run ${run}: ${result.output}`);
+    assert.match(result.output, /note: settings\.json permissions\.ask still has "Bash\(foo \*\)"/, `run ${run}`);
+    assert.ok(!/^- .*permissions\.ask still has/m.test(result.output), `run ${run}: no manual step`);
+    assert.ok(readJson(path.join(layout.claude, 'settings.json')).permissions.ask.includes(ownAskRule), 'the rule stays');
+  }
+});
+
+test('install claude -SkipPlugins records the repo files as installed except plugins.json', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'skip-plugins-record');
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  const recorded = readJson(path.join(path.dirname(layout.selection), 'sync-state.json'));
+  const filesFolder = path.join(REPO_DIR, 'clients', 'claude', 'files');
+  assert.ok(recorded[path.join(filesFolder, 'settings.json').toLowerCase()], 'settings.json is recorded');
+  assert.ok(!(path.join(filesFolder, 'plugins.json').toLowerCase() in recorded), 'plugins.json was not applied, so it is not recorded');
+});
+
+// Install-Plugin run on its own with a fake `claude` function: a marketplace whose address holds a token (named in
+// settings.meta.json secretPluginKeys) is a manual step and its plugins wait; the other marketplace is added.
+test('install claude names a private marketplace as a manual step and skips its plugins', { skip: noPwsh }, () => {
+  const treeDir = writeTree(path.join(scratchRoot, 'private-marketplace-tree'), {
+    'plugins.json': JSON.stringify({ marketplaces: [{ name: 'market', source: 'github', repo: 'owner/market' }], plugins: [] }),
+    'settings.meta.json': JSON.stringify({ secretPluginKeys: ['marketplaces.private.url'] }),
+  });
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'claude', 'install.ps1')}'`,
+    'function claude {}',
+    'function Invoke-ClaudeJson { @() }',
+    '$DryRun = $true',
+    `$ClientTree = '${treeDir}'`,
+    "$Inventory = [ordered]@{ plugins = @([ordered]@{ id = 'tool@private' }, [ordered]@{ id = 'other@market' }) }",
+    "$Selection = [ordered]@{ pluginIds = @('tool@private', 'other@market') }",
+    '$ManualSteps = [System.Collections.Generic.List[string]]::new()',
+    '$Issues = [System.Collections.Generic.List[string]]::new()',
+    '$script:InstalledPluginList = @()',
+    '$lines = @(Install-Plugin)',
+    '[ordered]@{ lines = $lines; steps = @($ManualSteps) } | ConvertTo-Json -Depth 5 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const { lines, steps } = JSON.parse(result.stdout);
+  assert.deepEqual(steps.map(step => step.replace(/ \(.*$/, '')), ['add marketplace private by hand']);
+  assert.ok(lines.includes('dry-run: claude plugin install other@market --scope user --json'), lines.join('\n'));
+  assert.ok(!lines.some(line => line.includes('tool@private')), 'a plugin of the private marketplace waits');
 });

@@ -10,8 +10,6 @@ $CodexPackageId = 'OpenAI.Codex'
 $CodexBuildNamePattern = '^codex-(x86_64|aarch64)-pc-windows-msvc\.exe$'
 $CodexCommandFile = 'codex.exe'
 $CodexPackageDescriptionFile = 'codex-package.json'
-# winget exit codes that mean "nothing to do": already installed, no applicable update
-$WingetNothingToDoCodes = @(-1978335135, -1978335189)
 $ConfigTemplateName = 'config.toml'
 $HookTemplateName = 'codex-hooks.json'
 $HookFileName = 'hooks.json'
@@ -93,7 +91,7 @@ function Clear-CodexConfig {
     $template = Read-TreeText $ConfigTemplateName
     if ($null -ne $template) {
         $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
-        Write-Utf8LfFile $blockPath $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
+        Write-Utf8LfFile $blockPath (Expand-CodexPathToken $template)
         $arguments += $blockPath
     }
     if ($RemoveChangedValues) { $arguments += '--remove-changed' }
@@ -185,7 +183,7 @@ function Complete-ClientInstall {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Codex starts the guard hooks with node, and without it no guard runs')
     }
     $ManualSteps.Add('trust the guard hooks: start `codex`, run `/hooks` and approve the OptimizeAgentsForPc hooks (Codex skips hooks it has not been told to trust; a session whose context lacks the "guards: active" line runs unguarded); again whenever /hooks lists them as new or changed')
-    $ManualSteps.Add('quit every running codex session and start it again, so the new hooks, rules, AGENTS.md, skills and agents load')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit every running codex session and start it again, so the new hooks, rules, AGENTS.md, skills and agents load') }
     $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
 }
 
@@ -266,17 +264,10 @@ function Install-CodexApp {
         return
     }
     Assert-NotTestInstall 'the Codex CLI step'
-    $PSNativeCommandUseErrorActionPreference = $false
-    $output = & winget install -e --id $CodexPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-    if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -in $WingetNothingToDoCodes) {
-        Write-Output "done: winget install $CodexPackageId"
-        Sync-CodexCommand
-        $installed = Get-CodexWingetProgram
-        if ($installed -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexPathStep $installed.DirectoryName }
-        return
-    }
-    $text = ($output -join ' ')
-    $Issues.Add("Codex CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+    if (-not (Invoke-WingetInstall -PackageId $CodexPackageId -Name 'Codex CLI')) { return }
+    Sync-CodexCommand
+    $installed = Get-CodexWingetProgram
+    if ($installed -and -not (Get-Command codex -ErrorAction SilentlyContinue)) { Add-CodexPathStep $installed.DirectoryName }
 }
 
 # winget adds its package folder to the user PATH, which reaches only terminals opened afterwards; a folder missing
@@ -310,7 +301,14 @@ function Save-CodexText([string]$Path, [string]$Text, [string]$State, [string]$L
         New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
         [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
     }
+    $Counts[$State]++
     Write-Change $State $Label
+}
+
+# The config.toml template with sync.ps1's path tokens filled with this PC's / paths: <TEMP> (the client temp folder),
+# <CFG> (the config dir) and <HOME> (the home dir).
+function Expand-CodexPathToken([string]$Template) {
+    return $Template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir)).Replace($HomeForwardToken, (Get-ForwardPath $HOME))
 }
 
 # The inventory MCP servers this PC did not choose, as config.toml table keys the merge leaves out.
@@ -328,9 +326,8 @@ function Install-CodexConfig {
     $template = Read-TreeText $ConfigTemplateName
     if ($null -eq $template) { Write-Output "absent in repo: $ConfigTemplateName"; return }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $Issues.Add('config.toml: node is not on PATH, so it was not merged'); return }
-    $block = $template.Replace($TempToken, (Get-ForwardPath (Get-ClientTempDir $ClientManifest))).Replace($ForwardToken, (Get-ForwardPath $ConfigDir))
     $blockPath = Join-Path $StagingDir 'codex-config-block.toml'
-    Write-Utf8LfFile $blockPath $block
+    Write-Utf8LfFile $blockPath (Expand-CodexPathToken $template)
     $targetPath = Join-Path $ConfigDir $ConfigTemplateName
     $arguments = @((Join-Path $RepoDir 'tools\toml-merge.mjs'), 'merge', $targetPath, $blockPath)
     foreach ($key in Get-OmittedServerKey) { $arguments += @('--omit', $key) }
@@ -380,8 +377,38 @@ function Merge-CodexHook($Existing, $Incoming) {
         if (-not $placed) { $groups.Add($ourGroup) }
         $events[$eventName] = $groups
     }
+    # an event the repo no longer defines: the adapter's handler leaves it (its subcommand is retired), the PC's own stay
+    $movedEvents = [System.Collections.Generic.List[string]]::new()
+    foreach ($eventName in @($events.Keys | Where-Object { $_ -notin @($Incoming['hooks'].Keys) })) {
+        $groups = Select-NonAdapterGroup $events[$eventName] $movedEvents $eventName
+        if ($groups.Count -eq 0) { $events.Remove($eventName) } else { $events[$eventName] = $groups }
+    }
+    if ($movedEvents.Count -gt 0) {
+        $ManualSteps.Add("Codex: your own hooks of $(@($movedEvents | Select-Object -Unique) -join ', ') moved in $HookFileName (or lost a handler beside them): start ``codex``, run ``/hooks`` and approve them again")
+    }
     $merged['hooks'] = $events
     return $merged
+}
+
+# One event's hooks.json groups without this repo's adapter handler; a group with only it goes. $Moved gets the event
+# name when a group of the PC moved up (Codex keys its trust by position) or lost the adapter beside its own handlers.
+function Select-NonAdapterGroup($Groups, $Moved, [string]$EventName) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    $removedBefore = $false
+    foreach ($group in @($Groups | Where-Object { $null -ne $_ })) {
+        if (-not (Test-AdapterGroup $group)) {
+            if ($removedBefore) { $Moved.Add($EventName) }
+            $kept.Add($group)
+            continue
+        }
+        $others = @(@($group['hooks']) | Where-Object { -not ($_ -is [System.Collections.IDictionary] -and "$($_['command'])".Contains($AdapterName)) })
+        if ($others.Count -eq 0) { $removedBefore = $true; continue }
+        $copy = Merge-Dictionary $group ([ordered]@{})
+        $copy['hooks'] = $others
+        $kept.Add($copy)
+        $Moved.Add($EventName)
+    }
+    return , $kept
 }
 
 # hooks.json: the tree's hook template with this PC's config dir (quoted for the pwsh command line Codex runs).
@@ -463,12 +490,11 @@ function Merge-CodexInstruction([string]$Live, [string]$Block, [string]$LineEnd 
     $endCount = ([regex]::Matches($Live, [regex]::Escape($InstructionEndPrefix))).Count
     if ($startCount -eq 0 -and $endCount -eq 0) { return "$Block$LineEnd$Live" }
     $start = $Live.IndexOf($InstructionStartPrefix, [StringComparison]::Ordinal)
-    $end = $Live.IndexOf($InstructionEndMarker, [StringComparison]::Ordinal)
+    $end = $Live.IndexOf($InstructionEndPrefix, [StringComparison]::Ordinal)
     if ($startCount -ne 1 -or $endCount -ne 1 -or $end -lt $start) { return $null }
-    $after = $end + $InstructionEndMarker.Length
-    # the end marker's own line end (CRLF or LF) belongs to the block
-    if ($Live.Substring($after).StartsWith("`r`n")) { $after += 2 }
-    elseif ($after -lt $Live.Length -and $Live[$after] -eq "`n") { $after++ }
+    # the block ends with the end marker's line (hand-edited words and its CRLF or LF included)
+    $markerLineEnd = $Live.IndexOf("`n", $end)
+    $after = if ($markerLineEnd -lt 0) { $Live.Length } else { $markerLineEnd + 1 }
     return $Live.Substring(0, $start) + $Block + $Live.Substring($after)
 }
 
@@ -478,7 +504,7 @@ function Install-CodexInstruction {
     Write-Output "--- $InstructionFileName"
     $rules = Read-TreeText $InstructionFileName
     if ($null -eq $rules) { Write-Output "absent in repo: $InstructionFileName"; return }
-    $machine = Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames $Selection.chosen
+    $machine = Get-MachineRuleText -PcProfile $PcProfile -Inventory $MergedInventory -ChosenNames $Selection.chosen
     $block = "$InstructionStartMarker`n$($rules.TrimEnd())`n`n$($machine.TrimEnd())`n$InstructionEndMarker`n"
     $targetPath = Join-Path $ConfigDir $InstructionFileName
     $exists = Test-Path -LiteralPath $targetPath

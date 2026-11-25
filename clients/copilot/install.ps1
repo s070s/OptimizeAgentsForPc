@@ -113,7 +113,7 @@ function Complete-ClientInstall {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Copilot starts the guard hooks with node, and without it no guard runs')
     }
-    $ManualSteps.Add('quit every running copilot session and start it again, so the new hooks, instructions, skills and agents load')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit every running copilot session and start it again, so the new hooks, instructions, skills and agents load') }
     $ManualSteps.Add('sign in: `copilot`, then `/login` (the sign-in stays in Copilot''s own store, never in this repo)')
 }
 
@@ -130,11 +130,7 @@ function Install-CopilotApp {
         return
     }
     Assert-NotTestInstall 'the Copilot CLI step'
-    $PSNativeCommandUseErrorActionPreference = $false
-    $output = & winget install -e --id $CopilotPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-    if ($LASTEXITCODE -eq 0) { Write-Output "done: winget install $CopilotPackageId"; return }
-    $text = ($output -join ' ')
-    $Issues.Add("GitHub Copilot CLI install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+    Invoke-WingetInstall -PackageId $CopilotPackageId -Name 'GitHub Copilot CLI' | Out-Null
 }
 
 # A rendered tree's JSON file with the config-dir tokens filled in; $null when the tree lacks it (the caller says so:
@@ -153,9 +149,14 @@ function Get-InventoryServer {
 }
 
 # One server: the repo wins per key it sets (command, args, type); the PC's other keys stay, and so do its headers and
-# env entries (they hold its tokens, which sync.ps1 keeps out of the repo).
-function Merge-CopilotServer($Existing, $Incoming) {
+# env entries (they hold its tokens, which sync.ps1 keeps out of the repo), and so does its args list holding such a token.
+function Merge-CopilotServer([string]$Name, $Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing $Incoming
+    # an args list that sync took a key out of stays the PC's own, key included
+    if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains('args') -and $Incoming.Contains('args')) {
+        $secretIndex = Get-SecretListIndex (Join-Path $ClientTree 'copilot.meta.json') 'secretConfigKeys' "mcpServers.$Name.args"
+        $merged['args'] = Resolve-SecretList $Existing['args'] $Incoming['args'] $secretIndex
+    }
     foreach ($mapName in @('headers', 'env')) {
         $existingMap = if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains($mapName)) { $Existing[$mapName] } else { $null }
         if ($existingMap -isnot [System.Collections.IDictionary] -or -not $Incoming.Contains($mapName)) { continue }
@@ -179,7 +180,7 @@ function Merge-CopilotMcpConfig($Existing, $Incoming) {
         $startsDisabled = $inventoryServers.ContainsKey($name) -and $inventoryServers[$name].Contains('disabled') -and $inventoryServers[$name]['disabled']
         if (-not $servers.Contains($name) -and $startsDisabled) { $newlyDisabled.Add($name) }
         $existingServer = if ($servers.Contains($name)) { $servers[$name] } else { $null }
-        $servers[$name] = Merge-CopilotServer $existingServer $incomingServers[$name]
+        $servers[$name] = Merge-CopilotServer $name $existingServer $incomingServers[$name]
     }
     foreach ($name in @($servers.Keys)) {
         if ($inventoryServers.ContainsKey($name) -and $name -notin $Selection.mcpIds) { $servers.Remove($name) }
@@ -272,7 +273,19 @@ function Get-NodeExecutablePath {
     if ($LASTEXITCODE -ne 0) { return $null }
     $nodePath = "$output".Trim()
     if (-not $nodePath -or -not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { return $null }
-    return $nodePath.Replace('\', '/')
+    return (Resolve-NodeVersionAlias $nodePath).Replace('\', '/')
+}
+
+# mise keeps node in installs/node/<x.y.z>/ and a routine upgrade plus prune deletes that folder, while its alias folder
+# installs/node/<major>/ stays. The alias path when it holds the same node.exe, else the versioned path as it is.
+function Resolve-NodeVersionAlias([string]$NodePath) {
+    $forwardPath = $NodePath.Replace('\', '/')
+    if ($forwardPath -notmatch '^(?<root>.+/installs/node)/(?<major>\d+)\.\d+\.\d+/(?<file>[^/]+)$') { return $NodePath }
+    $aliasPath = "$($Matches['root'])/$($Matches['major'])/$($Matches['file'])"
+    if (-not (Test-Path -LiteralPath $aliasPath -PathType Leaf)) { return $NodePath }
+    $sameFile = (Get-FileHash -LiteralPath $aliasPath -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $NodePath -Algorithm SHA256).Hash
+    if ($sameFile) { return $aliasPath }
+    return $NodePath
 }
 
 # Each hook entry that starts `node` gets the node executable's full path, so Copilot does not depend on the PATH it
@@ -299,12 +312,14 @@ function Install-CopilotHook {
     Install-GeneratedFile -Path (Join-Path $ConfigDir $HookFileRelativePath) -Text $text -Label ($HookFileRelativePath.Replace('\', '/'))
 }
 
-# True when the dotted path (mcpServers.x.headers.Authorization) names a value in a parsed config.
+# True when the dotted path (mcpServers.x.headers.Authorization, mcpServers.x.args.2) names a value in a parsed config.
 function Test-ConfigPathSet($Config, [string]$DottedPath) {
     $node = $Config
     foreach ($part in $DottedPath -split '\.') {
-        if ($node -isnot [System.Collections.IDictionary] -or -not $node.Contains($part)) { return $false }
-        $node = $node[$part]
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
     }
     return $true
 }

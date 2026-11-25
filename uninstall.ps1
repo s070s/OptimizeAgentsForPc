@@ -489,11 +489,11 @@ function Save-SelectionWithout([string[]]$Names) {
     Save-RewrittenFile $SelectionPath (($document | ConvertTo-Json -Depth 5) + "`n")
 }
 
-# clients.json without the clients whose set-up went; with no set-up left, it and selection.json go too.
+# clients.json without the clients whose set-up went; with no set-up left, it, selection.json and sync-state.json go too.
 function Save-SharedState([string[]]$RemovedSetups, [bool]$AnySetupLeft, [bool]$RemoveBackups) {
     Write-Output '--- this PC'
     if (-not $AnySetupLeft) {
-        Move-PathToBin @($ClientsFilePath, $SelectionPath) $SharedFolder 'shared'
+        Move-PathToBin @($ClientsFilePath, $SelectionPath, (Get-SyncStatePath)) $SharedFolder 'shared'
     }
     elseif ($RemovedSetups.Count -gt 0 -and (Test-Path -LiteralPath $ClientsFilePath)) {
         $document = Read-JsonFile $ClientsFilePath

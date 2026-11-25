@@ -6,6 +6,26 @@ function Get-PluginName([string]$PluginId) {
     return $PluginId.Split('@')[0]
 }
 
+# The mise tool name of an inventory package (node@lts -> node, npm:repomix -> npm:repomix, npm:@scope/name@1 ->
+# npm:@scope/name): only an @ after the backend prefix and after the last / starts a version.
+function Get-MiseToolName([string]$Package) {
+    $at = $Package.LastIndexOf('@')
+    $nameStart = [Math]::Max($Package.IndexOf(':') + 1, $Package.LastIndexOf('/') + 1)
+    if ($at -gt $nameStart) { return $Package.Substring(0, $at) }
+    return $Package
+}
+
+# The group and item names this inventory knows.
+function Get-KnownInventoryName($Inventory) {
+    return @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] }) + @($Inventory['groups'] | ForEach-Object { $_['id'] })
+}
+
+# The names this inventory knows, in the order given; names dropped from it since a choice was recorded are left out.
+function Select-KnownName($Inventory, [string[]]$Names) {
+    $knownNames = Get-KnownInventoryName $Inventory
+    return @($Names | Where-Object { $_ -in $knownNames })
+}
+
 function Get-InventoryItem($Inventory) {
     return @(@($Inventory['tools']) + @($Inventory['plugins']) + @($Inventory['mcp']) | Where-Object { $null -ne $_ })
 }

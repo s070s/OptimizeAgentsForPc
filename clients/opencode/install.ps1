@@ -160,7 +160,7 @@ function Complete-ClientInstall {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): the guard plugin starts its scripts with node, and without it no guard runs')
     }
-    $ManualSteps.Add('quit OpenCode completely (the desktop app from its tray icon, and every terminal running opencode) and start it again, so the new config, plugin and skills load; OpenCode reads its config only at start')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit OpenCode completely (the desktop app from its tray icon, and every terminal running opencode) and start it again, so the new config, plugin and skills load; OpenCode reads its config only at start') }
     $ManualSteps.Add('sign in to a model provider in OpenCode Desktop (or `opencode auth login` with the 2.x CLI), then choose the model; the sign-in is stored in OpenCode''s own data folder, never in this repo')
 }
 
@@ -210,13 +210,7 @@ function Install-OpenCodeApp {
     }
     else {
         Assert-NotTestInstall 'the OpenCode Desktop step'
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = & winget install -e --id $DesktopPackageId --disable-interactivity --accept-package-agreements --accept-source-agreements 2>&1
-        if ($LASTEXITCODE -eq 0) { Write-Output "done: winget install $DesktopPackageId" }
-        else {
-            $text = ($output -join ' ')
-            $Issues.Add("OpenCode Desktop install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
-        }
+        Invoke-WingetInstall -PackageId $DesktopPackageId -Name 'OpenCode Desktop' | Out-Null
     }
     # the 2.x CLI for terminals (`opencode`), unless one is on PATH already (an OpenCode 1 one is reported below)
     if (-not $ClientOptions.SkipCli) { Install-AppPackage @(Get-ClientApp | Where-Object { $_['kind'] -eq 'cli' })[0] }
@@ -349,10 +343,16 @@ function Get-McpServerMap($Mcp) {
 }
 
 # One server: the repo wins per key it sets (type, command, url); the PC's other keys stay, and so do its environment
-# and headers entries (they hold its tokens, which sync.ps1 keeps out of the repo) and its disabled choice.
-function Merge-McpServer($Existing, $Incoming) {
+# and headers entries and a command list holding such a token (they hold its tokens, which sync.ps1 keeps out of the
+# repo) and its disabled choice.
+function Merge-McpServer([string]$Name, $Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing $Incoming
     if ($Existing -isnot [System.Collections.IDictionary]) { return $merged }
+    # a command list that sync took a key out of stays the PC's own, key included
+    if ($Existing['command'] -is [System.Collections.IList] -and $Incoming['command'] -is [System.Collections.IList]) {
+        $secretIndex = Get-SecretListIndex (Join-Path $ClientTree 'opencode.meta.json') 'secretConfigKeys' "mcp.servers.$Name.command"
+        $merged['command'] = Resolve-SecretList $Existing['command'] $Incoming['command'] $secretIndex
+    }
     foreach ($mapName in @('environment', 'headers')) {
         if ($Existing[$mapName] -isnot [System.Collections.IDictionary] -or $Incoming[$mapName] -isnot [System.Collections.IDictionary]) { continue }
         $merged[$mapName] = Merge-Dictionary $Existing[$mapName] $Incoming[$mapName]
@@ -368,7 +368,7 @@ function Merge-McpConfig($Existing, $Incoming) {
     $incomingServers = if ($Incoming -is [System.Collections.IDictionary] -and $Incoming.Contains('servers')) { $Incoming['servers'] } else { [ordered]@{} }
     $servers = Merge-Dictionary $existingServers ([ordered]@{})
     foreach ($name in @($incomingServers.Keys)) {
-        $servers[$name] = Merge-McpServer $(if ($servers.Contains($name)) { $servers[$name] }) $incomingServers[$name]
+        $servers[$name] = Merge-McpServer $name $(if ($servers.Contains($name)) { $servers[$name] }) $incomingServers[$name]
     }
     $inventoryServerIds = @($(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) | ForEach-Object { $_['id'] })
     foreach ($name in @($servers.Keys)) {
@@ -523,12 +523,14 @@ function Add-MissingSecretStep {
     }
 }
 
-# True when the dotted path (mcp.servers.github.headers.Authorization) names a value in a parsed config.
+# True when the dotted path (mcp.servers.github.headers.Authorization, mcp.servers.x.command.3) names a value in a parsed config.
 function Test-ConfigPathSet($Config, [string]$DottedPath) {
     $node = $Config
     foreach ($part in $DottedPath -split '\.') {
-        if ($node -isnot [System.Collections.IDictionary] -or -not $node.Contains($part)) { return $false }
-        $node = $node[$part]
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
     }
     return $true
 }
