@@ -470,9 +470,9 @@ function foreignRootIn(text, set = FOREIGN_SET) {
 }
 
 // A command substitution that only prints the home folder ($(cygpath -u ~), $(Resolve-Path ~), $(echo $HOME)).
-const HOME_SUBSTITUTION = /\$\((?:resolve-path|convert-path|cygpath(?: -[uwm])?|realpath|echo) ['"]?(?:~|\$home|\$env:userprofile|\$userprofile)['"]?\)/gi;
+const HOME_SUBSTITUTION = new RegExp(String.raw`\$\((?:resolve-path|convert-path|cygpath(?: -[uwm])?|realpath|echo) ['"]?(?:${spellings.HOME_SUBSTITUTION_ALTERNATION})['"]?\)`, 'gi');
 // The same substitution split into words at its spaces, as an unquoted bash $( ) is: the word that holds its end ("~)/x").
-const HOME_SUBSTITUTION_END = /(?<![\w$~])(?:~|\$home|\$env:userprofile|\$userprofile)['"]?\)(?=[\\/])/gi;
+const HOME_SUBSTITUTION_END = new RegExp(String.raw`(?<![\w$~])(?:${spellings.HOME_SUBSTITUTION_ALTERNATION})['"]?\)(?=[\\/])`, 'gi');
 
 // A text with each such substitution written as ~, so the folder it names is compared as a home path.
 function withoutHomeSubstitution(text) {

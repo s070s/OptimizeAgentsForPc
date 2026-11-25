@@ -59,6 +59,11 @@ function joinBases(prefixes, calls) {
 }
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The prefixes as a regular expression alternation (escaped, longest first so $homedrive$homepath is not cut at $home).
+const alternationOf = prefixes => [...prefixes].sort((first, second) => second.length - first.length).map(escapeRegExp).join('|');
+// Command substitution exists only in bash and PowerShell, and both print %x% literally: the cmd-only spellings are
+// not home inside $( ).
+const HOME_SUBSTITUTION_ALTERNATION = alternationOf(HOME_PREFIXES.filter(prefix => !prefix.includes('%')));
 
 // The pattern of a path join from one of `bases` through the folder names of `rest` ("x/y" -> x JOINER y), or null
 // without a rest.
@@ -77,6 +82,7 @@ module.exports = {
   TEMP_CALLS,
   TEMP_PREFIXES,
   escapeRegExp,
+  HOME_SUBSTITUTION_ALTERNATION,
   joinBases,
   joinPattern,
   variableSpellings,
