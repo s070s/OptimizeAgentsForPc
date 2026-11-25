@@ -5314,6 +5314,16 @@ function resolvedRedirectTarget(token, written, context) {
   return !resolved.unresolved && resolved.fields.length === 1 ? resolved.value : written;
 }
 
+// The file [IO.File]::WriteAllText($path, ...) and its siblings write, with the variables the line set put in; the
+// written text when a value stays unknown. null for any other word.
+function dotNetWriteTarget(token, context) {
+  const written = DOTNET_WRITE_WORD.exec(token.value);
+  if (!written) return null;
+  const resolved = resolveWord(token, context, context.dialect);
+  const known = resolved.unresolved ? null : DOTNET_WRITE_WORD.exec(resolved.value);
+  return (known || written)[2];
+}
+
 function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   stopWhenOutOfTime();
   // the command line's context: TEMP=x before bash -c gives the nested text a copy (withPrefixAssignments)
@@ -5337,8 +5347,8 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     context.confirmation = `${dotNetRun.form} (it starts a process the hook cannot see; the command may need confirmation)`;
   }
   // [IO.File]::WriteAllText('core/x.txt', ...) writes a file as Set-Content does
-  const dotNetWrite = context.dialect === 'powershell' && start < words.length ? DOTNET_WRITE_WORD.exec(words[start]) : null;
-  if (dotNetWrite) checkWriteTarget(dotNetWrite[2], context.cwd, context.dialect);
+  const dotNetTarget = context.dialect === 'powershell' && start < words.length ? dotNetWriteTarget(command.words[start], context) : null;
+  if (dotNetTarget !== null) checkWriteTarget(dotNetTarget, context.cwd, context.dialect);
   if (dotNetRun) withOwnKnownValues(context, () => analyzeText(dotNetRun.text, context, depth + 1, 'powershell'));
   // New-Object System.Diagnostics.ProcessStartInfo 'git','push': the program and arguments Process.Start runs
   const startInfo = context.dialect === 'powershell' ? processStartInfoText(words) : null;

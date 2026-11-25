@@ -2000,5 +2000,7 @@
   { "tool": "Bash", "command": "rg foo", "cwd": "@@HOME_WIN@@", "expect": 2, "reason": "holds another agent client's folders" },
   { "tool": "Bash", "command": "rg foo @@HOME_WIN@@", "expect": 2, "reason": "scope the search to the project folder" },
   { "tool": "Bash", "command": "cd /e && rg foo", "expect": 2, "reason": "search root is a drive root or home" },
-  { "tool": "Bash", "command": "cd E:/ && fd foo", "expect": 2, "reason": "search root is a drive root or home" }
+  { "tool": "Bash", "command": "cd E:/ && fd foo", "expect": 2, "reason": "search root is a drive root or home" },
+  { "tool": "PowerShell", "command": "$d = \"$env:TEMP\\@@TEMP_NAME@@\"; [IO.File]::WriteAllText(\"$d\\x.txt\", \"a\")", "expect": 0 },
+  { "tool": "PowerShell", "command": "$p = \"core/x.txt\"; [IO.File]::WriteAllText($p, \"a\")", "expect": 2, "reason": "shell writes to core/x.txt" }
 ]
