@@ -62,9 +62,6 @@
       // Number of execution attempts already made.
       "attempt_count": 0,
 
-      // Maximum permitted execution attempts.
-      "max_attempts": 3,
-
       // ISO-8601 UTC timestamp of the most recent attempt.
       // Null when execution has not started.
       "last_attempt_at": null,
@@ -467,7 +464,8 @@
       // Retry configuration.
       "retry_policy": {
 
-        // Maximum number of attempts, including the first attempt.
+        // Maximum number of attempts, including the first attempt. A limit for the agent to follow: `set doing`
+        // counts attempts in execution_history.attempt_count but does not refuse a further one.
         "max_attempts": 3,
 
         // Analyze the failure before retrying.

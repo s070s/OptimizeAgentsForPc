@@ -161,19 +161,13 @@ test('show prints every key with its source in plain text', withSandbox(({ run }
   assert.ok(lines.includes('flow=per-task (default)'));
 }));
 
-test('line is one compact line and names the project overrides', withSandbox(({ run }) => {
-  const plain = run('line').stdout;
-  assert.equal(
-    plain,
-    'workflow: clarify=normal plan=brief requirements=light tasks=list implement=on tests=scoped full_suite=auto '
-      + 'test_writing=on review=sized review_small=80 review_at=auto review_push=agent commit=auto push=ask docs=on report=brief\n',
-  );
+test('line names only the keys a file sets, and says defaults when none is set', withSandbox(({ run }) => {
+  assert.equal(run('line').stdout, 'workflow: defaults\n');
+  run('set', 'docs=off');
+  assert.equal(run('line').stdout, 'workflow: docs=off\n');
   run('set', 'tests=tdd', 'review=strict', '--project');
   const withOverrides = run('line').stdout;
-  assert.ok(withOverrides.startsWith('workflow: clarify=normal'));
-  assert.ok(withOverrides.includes(' tests=tdd '));
-  assert.ok(withOverrides.includes(' review=strict '));
-  assert.ok(withOverrides.endsWith(' (project overrides: tests, review)\n'));
+  assert.equal(withOverrides, 'workflow: tests=tdd review=strict docs=off (project overrides: tests, review)\n');
   assert.equal(withOverrides.trim().split('\n').length, 1);
 }));
 
@@ -411,6 +405,24 @@ test('a symlinked settings file whose target does not exist yet keeps its link',
   assert.deepEqual(readJson(realFile), { docs: 'off' });
 }));
 
+test('reset follows a symlinked settings file and removes its target', withSandbox(({ t, run, userFile, sandboxDir }) => {
+  const realFile = path.join(sandboxDir, 'real-workflow.json');
+  fs.writeFileSync(realFile, '{"docs":"off"}\n');
+  try {
+    fs.symlinkSync(realFile, userFile, 'file');
+  } catch (error) {
+    if (error.code === 'EPERM') {
+      t.skip(`no symbolic links here (${error.code})`);
+      return;
+    }
+    throw error;
+  }
+  assert.equal(run('reset').status, 0);
+  assert.equal(fs.existsSync(realFile), false);
+  assert.equal(fs.existsSync(`${realFile}.lock`), false);
+  assert.equal(run('line').stdout, 'workflow: defaults\n');
+}));
+
 test('a --root that does not exist is refused and not created', withSandbox(({ configDir, sandboxDir }) => {
   const missing = path.join(sandboxDir, 'nowhere');
   const result = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--project', '--config-dir', configDir, '--root', missing], { encoding: 'utf8', cwd: sandboxDir });
@@ -484,7 +496,8 @@ for (const [key, allowedValues] of Object.entries(NEW_KEY_VALUES)) {
 }
 
 test('line shows review, review_small, review_at, review_push in that order', withSandbox(({ run }) => {
-  assert.match(run('line').stdout, / review=sized review_small=80 review_at=auto review_push=agent commit=auto /);
+  assert.equal(run('set', 'review_push=off', 'review_at=end', 'review=agent', 'review_small=150').status, 0);
+  assert.match(run('line').stdout, / review=agent review_small=150 review_at=end review_push=off/);
 }));
 
 const REVIEW_ALWAYS_BAD_LISTS = {
@@ -631,8 +644,37 @@ test('review-kind: no changes is none', withRepo(({ kindText }) => {
 
 test('review-kind: a small low-risk change is self, with lines, files and the limit', withRepo(({ write, kindText }) => {
   write('a.txt', numberedLines(30));
-  write('docs/b.txt', numberedLines(4));
+  write('b.txt', numberedLines(4));
   assert.equal(kindText(), 'self: 34 changed lines in 2 files (limit 80), no risky path\n');
+}));
+
+test('review-kind: a large docs-only change is self, with the reason docs only', withRepo(({ write, kindText }) => {
+  write('README.md', numberedLines(200));
+  write('docs/notes.dat', numberedLines(5));
+  assert.equal(kindText(), 'self: docs only, 206 changed lines in 2 files (limit 80)\n');
+  assert.equal(JSON.parse(kindText('--json')).kind, 'self');
+}));
+
+test('review-kind: a large change in a rules folder is not a docs change', withRepo(({ write, kindText }) => {
+  write('docs/guide.md', numberedLines(100));
+  write('core/rules/extra.md', numberedLines(10));
+  assert.match(kindText(), /^agent: 110 changed lines in 2 files/);
+}));
+
+test('review-kind: a docs change next to a code file is judged by size', withRepo(({ write, kindText }) => {
+  write('README.md', numberedLines(100));
+  write('tool.js', 'x\n');
+  assert.equal(kindText(), 'agent: 102 changed lines in 2 files (limit 80)\n');
+}));
+
+test('review-kind: --range lists a large docs-only commit for the push review', withRepo(({ rootDir, write, commitAll, kindText }) => {
+  const first = git(rootDir, 'rev-parse', 'HEAD');
+  write('README.md', numberedLines(300));
+  const docsCommit = commitAll('docs');
+  assert.equal(kindText('--range', `${first}..HEAD`), [
+    `${docsCommit} self: docs only, 301 changed lines in 1 file (limit 80)`,
+    `push review: 1 of 1 commits had only a self-review: ${docsCommit}`,
+  ].join('\n') + '\n');
 }));
 
 test('review-kind: a large change is agent', withRepo(({ write, kindText }) => {
@@ -996,7 +1038,7 @@ test('review-kind: --range with one ref covers every commit reachable from it, t
   const root = git(context.rootDir, 'rev-parse', 'HEAD').slice(0, 7);
   const { small, large, risky } = threeCommits(context);
   assert.equal(context.kindText('--range', 'HEAD'), [
-    `${root} self: 1 changed lines in 1 file (limit 80), no risky path`,
+    `${root} self: docs only, 1 changed lines in 1 file (limit 80)`,
     `${small} self: 3 changed lines in 1 file (limit 80), no risky path`,
     `${large} agent: 100 changed lines in 1 file (limit 80)`,
     `${risky} agent: risky path hooks/guard.js (guard and hook code)`,
@@ -1137,7 +1179,7 @@ test('review-kind: --range reads a root commit and a rename against their parent
   git(rootDir, 'mv', 'old.txt', 'new.txt');
   const moved = commitAll('move');
   const lines = kindText('--range', 'HEAD').trim().split('\n');
-  assert.ok(lines[0].endsWith('self: 1 changed lines in 1 file (limit 80), no risky path'), lines[0]);
+  assert.ok(lines[0].endsWith('self: docs only, 1 changed lines in 1 file (limit 80)'), lines[0]);
   assert.equal(lines[1], `${added} self: 10 changed lines in 1 file (limit 80), no risky path`);
   assert.equal(lines[2], `${moved} self: 0 changed lines in 1 file (limit 80), no risky path`);
 }));
@@ -1184,4 +1226,79 @@ test('review-kind: a merge that resolves a conflict is judged on that file', wit
   const mergeEntry = parsed.commits.find((commit) => commit.sha === merge);
   assert.equal(mergeEntry.kind, 'agent');
   assert.deepEqual(mergeEntry.risky, [{ path: 'hooks/c.js', label: 'guard and hook code' }]);
+}));
+
+// ---- a linked worktree uses the main worktree's project folder when it has none of its own ----
+function withLinkedWorktree(testBody) {
+  return withRepo((context) => {
+    const worktreeDir = path.join(context.sandboxDir, 'linked worktree');
+    git(context.rootDir, 'worktree', 'add', '-q', worktreeDir, '-b', 'side');
+    // No --root: the script finds the repository from its working folder, as in a real session.
+    const lineIn = (workingDir) => spawnSync(process.execPath, [SCRIPT_PATH, 'line', '--config-dir', context.configDir], {
+      encoding: 'utf8',
+      cwd: workingDir,
+      env: GIT_ENV,
+    });
+    testBody({ ...context, worktreeDir, lineIn });
+  });
+}
+
+test("a linked worktree reads the main repository's untracked project settings", withLinkedWorktree(({ run, rootDir, worktreeDir, lineIn }) => {
+  assert.equal(run('set', 'tests=tdd', '--project').status, 0);
+  assert.equal(fs.existsSync(path.join(worktreeDir, '.agents')), false);
+  assert.equal(lineIn(rootDir).stdout, 'workflow: tests=tdd (project overrides: tests)\n');
+  assert.equal(lineIn(worktreeDir).stdout, 'workflow: tests=tdd (project overrides: tests)\n');
+}));
+
+test("a linked worktree's own project folder wins over the main repository's", withLinkedWorktree(({ run, worktreeDir, lineIn }) => {
+  assert.equal(run('set', 'tests=tdd', '--project').status, 0);
+  const ownFile = path.join(worktreeDir, '.agents', 'project', 'workflow.json');
+  fs.mkdirSync(path.dirname(ownFile), { recursive: true });
+  fs.writeFileSync(ownFile, '{"docs":"off"}\n');
+  assert.equal(lineIn(worktreeDir).stdout, 'workflow: docs=off (project overrides: docs)\n');
+}));
+
+test('a linked worktree of a repository without a project folder reads none', withLinkedWorktree(({ worktreeDir, lineIn }) => {
+  assert.equal(lineIn(worktreeDir).stdout, 'workflow: defaults\n');
+}));
+
+// ---- the workflow skill's level table and presets follow ALLOWED_VALUES and the presets ----
+const SKILL_PATH = path.join(path.dirname(SCRIPT_PATH), '..', 'skills', 'workflow', 'SKILL.md');
+const COUNT_WORDS = { 16: 'Sixteen', 17: 'Seventeen', 18: 'Eighteen', 19: 'Nineteen', 20: 'Twenty' };
+
+// The levels the skill's table lists per key: a key's first row names it, the rows below it have an empty key cell.
+function skillLevelsByKey(skill) {
+  const levelsByKey = {};
+  let currentKey = null;
+  for (const row of skill.split('\n').filter((line) => line.startsWith('| '))) {
+    const [keyCell, levelCell] = row.split('|').slice(1, 3).map((cell) => cell.trim());
+    if (keyCell !== '') currentKey = keyCell;
+    if (currentKey === null) continue;
+    levelsByKey[currentKey] ??= [];
+    levelsByKey[currentKey].push(...levelCell.split(',').map((level) => level.trim()));
+  }
+  return levelsByKey;
+}
+
+test('the workflow skill names the setting count, every key with its levels, and the preset values', withSandbox(({ run }) => {
+  const skill = fs.readFileSync(SKILL_PATH, 'utf8').replace(/\r\n/g, '\n');
+  // `values` prints "<key>: a|b|c (default x)" for every key.
+  const allowed = Object.fromEntries(run('values').stdout.split('\n')
+    .map((line) => line.match(/^(\w+): ([^ ]+) \(default .+\)$/))
+    .filter(Boolean)
+    .map(([, key, levels]) => [key, levels.split('|')]));
+  const keys = Object.keys(DEFAULTS);
+  assert.deepEqual(Object.keys(allowed).filter((key) => key !== 'review_always'), keys);
+  assert.ok(skill.includes(`${COUNT_WORDS[keys.length]} settings`), `the skill's count word for ${keys.length} settings`);
+  const levelsByKey = skillLevelsByKey(skill);
+  for (const key of keys) {
+    for (const level of allowed[key]) assert.ok(levelsByKey[key]?.includes(level), `skill table row for ${key}=${level}`);
+  }
+  for (const [name, preset] of Object.entries(PRESET_VALUES)) {
+    if (name === 'balanced') continue;
+    const start = skill.indexOf(`\`${name}\` = `);
+    assert.ok(start >= 0, `skill names preset ${name}`);
+    const presetText = skill.slice(start, skill.indexOf('. ', start));
+    for (const [key, value] of Object.entries(preset)) assert.ok(presetText.includes(`${key} ${value}`), `preset ${name}: ${key} ${value}`);
+  }
 }));

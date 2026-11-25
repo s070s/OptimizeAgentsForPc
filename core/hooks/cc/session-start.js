@@ -131,8 +131,18 @@ function oneLine(text) {
   return text.replace(/[\r\n]/g, ' ');
 }
 
-function resumeTaskLine(cwd) {
-  const indexFile = path.join(cwd, '.agents', 'project', 'tasks', 'index.json');
+// A linked worktree has no copy of an uncommitted, ignored or local .agents/project: when its own folder is missing,
+// the main worktree's folder (the parent of the common git dir) is used; the worktree's own folder wins when it exists.
+function projectFolderRoot(top, commonDir) {
+  if (fs.existsSync(path.join(top, '.agents', 'project'))) return top;
+  if (!commonDir || path.basename(commonDir) !== '.git') return top;
+  const mainTop = path.dirname(commonDir);
+  return fs.existsSync(path.join(mainTop, '.agents', 'project')) ? mainTop : top;
+}
+
+function resumeTaskLine(cwd, commonDir) {
+  const projectRoot = commonDir ? projectFolderRoot(cwd, commonDir) : cwd;
+  const indexFile = path.join(projectRoot, '.agents', 'project', 'tasks', 'index.json');
   try {
     if (fs.statSync(indexFile).size > RESUME_INDEX_MAX_BYTES) return null;
     const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
@@ -166,8 +176,11 @@ lib.main('session-start', input => {
   const startFile = lib.startFilePath(sessionId);
   lib.touchSessionFiles(sessionId); // the start, attributed and per-repo snapshot files
   if (startFile && !fs.existsSync(startFile)) lib.writeFileAtomic(startFile, String(Math.floor(now.getTime() / 1000)));
-  const topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
-  const top = topLevel.status === 0 ? topLevel.stdout.trim() : null;
+  // one call gives the top level and the common git dir (git 2.31 and later); older git answers with the top level only
+  let topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']);
+  if (topLevel.status !== 0) topLevel = lib.run('git', ['-C', cwd, 'rev-parse', '--show-toplevel']);
+  const [top = null, commonDirText = null] = topLevel.status === 0 ? topLevel.stdout.trim().split('\n').map(line => line.trim()) : [];
+  const commonDir = commonDirText ? path.resolve(commonDirText) : null;
   if (source === 'compact') {
     // only when there is a wip memory to read, and with its path
     const wipFile = wip.findWipFile(lib.field(input, 'transcript_path'), top ? [cwd, top] : [cwd], sessionId);
@@ -178,7 +191,7 @@ lib.main('session-start', input => {
   const workflow = workflowLine(cwd);
   if (workflow) lines.push(workflow);
   // the task index sits under the repo top (scripts/tasks.mjs), whatever folder the session was launched in
-  const resumeLine = resumeTaskLine(top || cwd);
+  const resumeLine = resumeTaskLine(top || cwd, top ? commonDir : null);
   if (resumeLine) lines.push(resumeLine);
 
   if (top) {

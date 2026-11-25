@@ -183,7 +183,8 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(lines[0], /^now \d{4}-\d\d-\d\d/);
     const workflow = lines.find(line => line.startsWith('workflow: '));
     assert.ok(workflow, result.stdout);
-    assert.match(workflow, /\bclarify=\w+ .*\breview=\w+/);
+    // No settings file here: every key is at its default.
+    assert.equal(workflow, 'workflow: defaults');
   });
 
   test('session-start shows a project override in the workflow line', () => {
@@ -202,7 +203,7 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runSessionStart({ '.agents/project/workflow.json': '{not json' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^now \d{4}-\d\d-\d\d/);
-    assert.match(result.stdout, /^workflow: clarify=\w+/m);
+    assert.match(result.stdout, /^workflow: (defaults|\w+=\w+)/m);
     assert.doesNotMatch(result.stdout, /project overrides/);
   });
 
@@ -216,6 +217,25 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /^project tasks, resume \(next task\): T-2 Second thing$/m);
   });
 
+  test("session-start in a linked worktree prints the main repository's untracked task index (W1456-01)", () => {
+    const gitIdentity = ['-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false'];
+    const git = (...args) => {
+      const result = spawnSync('git', ['-C', mainDir, ...gitIdentity, ...args], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const mainDir = fs.mkdtempSync(path.join(HOOK_TEMP, 'project-'));
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'seed');
+    const worktreeDir = `${mainDir}-linked`;
+    git('worktree', 'add', '-q', worktreeDir);
+    const index = { resume_task_id: 'T-9', resume_label: 'next task', tasks: [{ task_id: 'T-9', title: 'From main', status: 'todo' }] };
+    fs.mkdirSync(path.join(mainDir, path.dirname(TASK_INDEX)), { recursive: true });
+    fs.writeFileSync(path.join(mainDir, TASK_INDEX), JSON.stringify(index));
+    const result = runSessionStart({}, { reuse: { projectDir: worktreeDir, sessionId: `start-${path.basename(worktreeDir)}` } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^project tasks, resume \(next task\): T-9 From main$/m);
+  });
+
   test('session-start says when every project task is done', () => {
     const result = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: null, resume_label: 'all done', tasks: [] }) });
     assert.match(result.stdout, /^project tasks: all done$/m);
@@ -226,7 +246,7 @@ describeEachClient(ALL_CLIENTS, target => {
     const broken = runSessionStart({ [TASK_INDEX]: '{not json' });
     assert.equal(broken.status, 0, broken.stderr);
     assert.doesNotMatch(broken.stdout, /project tasks/);
-    assert.match(broken.stdout, /^workflow: clarify=\w+/m);
+    assert.match(broken.stdout, /^workflow: (defaults|\w+=\w+)/m);
   });
 
   test('session-start prints no task line when resume_task_id is not a string, or the index is over 1 MB', () => {
