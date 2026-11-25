@@ -47,5 +47,9 @@
   "ownedPaths": [
     "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode", "$XDG_STATE_HOME/opencode",
     "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$ProgramData/opencode"
+  ],
+  "credentialPaths": [
+    { "path": "~/.local/share/opencode/auth.json" }, { "path": "$XDG_DATA_HOME/opencode/auth.json" },
+    { "path": "~/.local/share/opencode/mcp-auth.json" }, { "path": "$XDG_DATA_HOME/opencode/mcp-auth.json" }
   ]
 }

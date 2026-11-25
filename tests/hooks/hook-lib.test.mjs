@@ -792,6 +792,15 @@ describeEachClient(ALL_CLIENTS, target => {
     ['readOnlyModes', client => { client.readOnlyModes = 'plan'; }],
     ['readOnlyModes[0]', client => { client.readOnlyModes = ['plan mode']; }],
     ['readOnlyModes[1]', client => { client.readOnlyModes = ['plan', '']; }],
+    // credentialPaths is optional; when present, { path, use? } with <config>/, ~/ or $NAME/ and no . or .. part
+    ['credentialPaths', client => { client.credentialPaths = '~/.x/auth.json'; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = ['~/.x/auth.json']; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: 'relative/auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '~/../auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '<config>/a/./auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '~/.x\\auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '<config>/' }]; }],
+    ['credentialPaths[1]', client => { client.credentialPaths = [{ path: '~/.x/auth.json' }, { path: '$X/auth.json', use: '' }]; }],
     // nativeGitStatus is optional; when present, an object of environment names, a settings key and relative files
     ['nativeGitStatus', client => { client.nativeGitStatus = 'CLAUDE_CODE_REMOTE'; }],
     ['nativeGitStatus.offWhenEnv', client => { client.nativeGitStatus = { offWhenEnv: 'CLAUDE_CODE_REMOTE' }; }],

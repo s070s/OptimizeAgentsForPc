@@ -46,6 +46,7 @@
     "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$ProgramData/opencode", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["~/.agents/skills"],
+  "credentialPaths": [{ "path": "<config>/auth.json" }, { "path": "~/.codex/auth.json" }],
   "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules", "agents/implementer.toml", "agents/reviewer.toml", "agents/searcher.toml"],
   "readOnlyModes": ["plan"]
 }

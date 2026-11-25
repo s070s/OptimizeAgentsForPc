@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
+import { credentialPathCases, fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
@@ -212,6 +212,16 @@ describeEachClient(BASH_CLIENTS, target => {
     for (const testCase of guardFileCases(TREE_DIR)) {
       test(`installed guard: ${testCase.name} -> ${testCase.expect}`, () => withHarness(async harness => {
         harness.checkResult(await harness.runHookAsync(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
+      }));
+    }
+
+    // Every credential store of this client (client.json credentialPaths) in a scratch home, config dir and variable
+    // folder, the file present (SECRETS-06).
+    for (const testCase of credentialPathCases(TREE_DIR, makeScratchTemp('pre-bash-credentials'))) {
+      fs.mkdirSync(path.dirname(testCase.file), { recursive: true });
+      fs.writeFileSync(testCase.file, '{}\n');
+      test(`credential store: ${testCase.name} -> ${testCase.expect}`, () => withHarness(async harness => {
+        harness.checkResult(await harness.runHookAsync(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
       }));
     }
 

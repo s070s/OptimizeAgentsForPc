@@ -2977,19 +2977,31 @@ function checkGit(args, context, inputUnknown = false, prefixWords = []) {
   }
 }
 
-// A file name of secrets.js's list, or a glob that could match one (cat .e*, cat ~/.ssh/id_*, cat *.pem; a catch-all
-// such as * or .* is none). A flag word with a glued value (--file=.env, -Path:.env) is judged by it.
-function isSecretFile(word) {
-  if (!word) return false;
+// The file a word may read: a flag word's glued value (--file=.env, -Path:.env), dd's if=/of= value, curl's @file;
+// null for an exclusion glob or a plain flag.
+function secretCandidateOf(word) {
+  if (!word) return null;
   // a leading ! is an exclusion glob (rg --glob '!*.pem'): a filter, never a file the command reads
-  if (word.startsWith('!')) return false;
+  if (word.startsWith('!')) return null;
   let value = word.startsWith('-') ? word.replace(/^-[^=:]*[=:]/, '') : word;
-  if (value.startsWith('-') || value.startsWith('!')) return false;
+  if (value.startsWith('-') || value.startsWith('!')) return null;
   // dd reads if=<file> and writes of=<file>
   value = value.replace(/^(if|of)=/i, '');
   // curl -d @.env, -F f=@.env and -F 'f=<.env' (httpie x=@.env) send the file's contents
-  value = value.replace(/^(?:[\w.-]*=)?[@<]/, '');
-  return lib.secrets.mayNameSecret(value);
+  return value.replace(/^(?:[\w.-]*=)?[@<]/, '');
+}
+
+// A file name of secrets.js's list, or a glob that could match one (cat .e*, cat ~/.ssh/id_*, cat *.pem; a catch-all
+// such as * or .* is none), or one of the client's credential stores by its whole path (relative to `directory`).
+function isSecretFile(word, directory) {
+  const value = secretCandidateOf(word);
+  return value !== null && value !== '' && lib.secrets.mayNameSecret(value, directory);
+}
+
+// The working directory of a command as a Windows path, or undefined when the hook cannot tell it.
+function secretDirectory(context) {
+  const cwd = context.cwd || context.inputCwd;
+  return cwd ? toWindowsPath(cwd) : undefined;
 }
 
 // The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first
@@ -3132,7 +3144,8 @@ function listsSecretFile(name, args, context) {
     } catch {
       return false;
     }
-    return entries.some(entry => (showsDotNames || !entry.startsWith('.')) && lib.secrets.isSecretPath(entry));
+    // the whole path: a credential store (auth.json) is a secret only in its own folder
+    return entries.some(entry => (showsDotNames || !entry.startsWith('.')) && lib.secrets.isSecretPath(path.join(folder, entry)));
   });
 }
 
@@ -3148,15 +3161,16 @@ function globReachesSecretFile(word, context) {
   if (!/[*?[]/.test(pattern) || /[*?[{$%]/.test(folderPart)) return false;
   const cwd = context.cwd || context.inputCwd;
   if (!cwd) return false;
+  const folder = path.resolve(toWindowsPath(cwd), toWindowsPath(folderPart));
   let entries;
   try {
-    entries = fs.readdirSync(path.resolve(toWindowsPath(cwd), toWindowsPath(folderPart)));
+    entries = fs.readdirSync(folder);
   } catch {
     return false;
   }
   const matchesDotNames = context.dialect === 'powershell' || pattern.startsWith('.');
   return entries.some(entry => (matchesDotNames || !entry.startsWith('.'))
-    && lib.secrets.globMatches(pattern, entry) && lib.secrets.isSecretPath(entry));
+    && lib.secrets.globMatches(pattern, entry) && lib.secrets.isSecretPath(path.join(folder, entry)));
 }
 
 // The flags of an rg search that choose the files it reads (hidden and ignored files, globs, types, depth, links), in
@@ -3231,13 +3245,16 @@ function checkSecretFilesSearched(command, args, context) {
   let scanned = 0;
   for (const line of result.stdout.split(/\r?\n/)) {
     if (++scanned % SEARCH_LISTING_CHECK_INTERVAL === 0) stopWhenOutOfTime();
-    if (line === '' || !lib.secrets.isSecretPath(line)) continue;
+    if (line === '' || !lib.secrets.isSecretPath(line, directory)) continue;
     stop(`never read secrets from the shell: ${line} is a secret file this search would read`, SECRET_SEARCH_HINT);
   }
 }
 
-function secretReadBlocked() {
-  stop('never read secrets from the shell', 'leave secret files to me ("Steps only I can do")');
+// `word`, when known, is the word that names the secret file: a credential store's own replacement (its client.json
+// credentialPaths `use`) is named.
+function secretReadBlocked(word, directory) {
+  const value = word === undefined ? null : secretCandidateOf(word);
+  stop('never read secrets from the shell', value ? lib.secrets.secretHint(value, directory) : lib.secrets.SECRET_HINT);
 }
 
 // Where an exact PID comes from: the client's background task id (when its transcript shows background tasks), or the
@@ -3758,9 +3775,10 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   checkCommandWords(name, args, context.dialect);
-  if (!SECRET_SAFE_COMMANDS.has(name) && secretReadCandidates(name, args)
-    .some(arg => isSecretFile(arg) || globReachesSecretFile(arg, context))) {
-    secretReadBlocked();
+  if (!SECRET_SAFE_COMMANDS.has(name)) {
+    const directory = secretDirectory(context);
+    const secretWord = secretReadCandidates(name, args).find(arg => isSecretFile(arg, directory) || globReachesSecretFile(arg, context));
+    if (secretWord !== undefined) secretReadBlocked(secretWord, directory);
   }
   if (name === 'git') checkGit(args, context, inputUnknown, prefixWords);
   // fd -x git add {}: the names come from fd's output

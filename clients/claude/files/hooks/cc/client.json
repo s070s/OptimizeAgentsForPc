@@ -64,5 +64,9 @@
   ],
   "guardFiles": ["settings.json", "agents/implementer.md", "agents/reviewer.md", "agents/searcher.md"],
   "guardSwitches": ["disableAllHooks"],
+  "credentialPaths": [
+    { "path": "<config>/.credentials.json" },
+    { "path": "~/.claude.json", "use": "claude mcp list for the MCP servers" }
+  ],
   "readOnlyModes": ["plan"]
 }
