@@ -108,6 +108,9 @@ export const ASK_HINT = 'Codex asks before an ask-first command only when it run
   + `in ${RULES_FILE_NAME} (words of letters, digits and _ . / - : = only, commands joined only by ;; no `
   + 'variables, quotes, wildcards, redirects, backslashes, wrappers, && || | or line breaks), so this form was not run. Use: that plain form on its own, so '
   + 'Codex asks the user; or ask the user in chat and let them run it';
+// A plain command no prompt rule starts like (rsync --delete, robocopy /MIR, node land.mjs): its plain form is refused
+// again, so the hint sends the agent to the user at once.
+export const NO_RULE_HINT = `no Codex prompt rule (${RULES_FILE_NAME}) covers this command in any spelling, so it was not run. Use: ask the user in chat and let them run it`;
 const SHELL_TOOLS = new Set(['bash', 'shell', 'shell_command', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell',
   'pwsh', 'write_stdin']);
 // write_stdin types its chars into a running tty session: only plain text and line breaks can be checked as a command
@@ -318,7 +321,9 @@ export function askAnswer(command, reason, prefixes) {
   if (asks.isCovered(command, prefixes)) return null;
   const spelling = asks.caseOnlyMatch(command, prefixes);
   const caseHint = spelling ? ` (Codex compares the exact letters: write \`${spelling}\`)` : '';
-  return deny(`hook pre-bash: ${reason}${caseHint}. ${ASK_HINT}.`);
+  const hasNoRule = !spelling && prefixes.length > 0 && asks.scriptCommands(command) && !asks.startsLikeRule(command, prefixes);
+  const hint = hasNoRule ? NO_RULE_HINT : ASK_HINT;
+  return deny(`hook pre-bash: ${reason}${caseHint}. ${hint}.`);
 }
 
 const UNREADABLE_EDIT = 'the Codex guard adapter found no file path in this edit (no "*** Add/Update/Delete File:" line '

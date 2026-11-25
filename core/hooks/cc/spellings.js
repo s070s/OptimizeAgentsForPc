@@ -10,13 +10,34 @@ const HOME_PREFIXES = ['~', '$home', '${home}', '$env:home', '${env:home}', '$us
 const TEMP_PREFIXES = ['/tmp', '$temp', '${temp}', '$tmp', '${tmp}', '$tmpdir', '${tmpdir}', '$env:temp', '${env:temp}',
   '$env:tmp', '${env:tmp}', '%temp%', '%tmp%', '$localappdata/temp', '${localappdata}/temp', '$env:localappdata/temp',
   '${env:localappdata}/temp', '%localappdata%/temp'];
+// A call with one name argument, in each quote style and as the shell hands it on, its inner quotes removed.
+const quotedCalls = (call, name) => [`${call}('${name}')`, `${call}("${name}")`, `${call}(${name})`];
+
+// How code reads an environment variable NAME (lower case): process.env.X and process.env['X'] (Node),
+// os.environ['X'], os.environ.get('X') and os.getenv('X') (Python), [Environment]::GetEnvironmentVariable('X').
+function codeVariableSpellings(name) {
+  return [`process.env.${name}`, ...['process.env[', 'os.environ['].flatMap(index => [`${index}'${name}']`, `${index}"${name}"]`]),
+    ...['os.environ.get', 'os.getenv', 'getenvironmentvariable'].flatMap(call => quotedCalls(call, name))];
+}
+
+// The special folders [Environment]::GetFolderPath names for a variable's folder: by its name ('ApplicationData') and
+// by the enum ([Environment+SpecialFolder]::ApplicationData).
+const SPECIAL_FOLDERS = { userprofile: 'userprofile', appdata: 'applicationdata', localappdata: 'localapplicationdata' };
+
+function folderPathSpellings(variable) {
+  const folder = SPECIAL_FOLDERS[variable];
+  if (!folder) return [];
+  return [...quotedCalls('getfolderpath', folder), `getfolderpath([environment+specialfolder]::${folder})`,
+    `getfolderpath([system.environment+specialfolder]::${folder})`];
+}
+
 // Code whose value is the folder, the base of a path join: join(homedir(), '.x'), `${tmpdir()}/x`, homedir() + '/.x',
-// Path.home() / '.x', [IO.Path]::GetTempPath() + 'x', [Environment]::GetFolderPath('UserProfile') + '\.x' (also as
-// the shell hands it on, its inner quotes removed).
-const HOME_CALLS = ['homedir()', "expanduser('~')", 'expanduser("~")', 'path.home()', 'process.env.home',
-  'process.env.userprofile', ...['getfolderpath', 'getenvironmentvariable']
-    .flatMap(call => [`${call}('userprofile')`, `${call}("userprofile")`, `${call}(userprofile)`])];
-const TEMP_CALLS = ['tmpdir()', 'gettempdir()', 'gettemppath()', 'process.env.temp', 'process.env.tmp'];
+// Path.home() / '.x', [IO.Path]::GetTempPath() + 'x', [Environment]::GetFolderPath('UserProfile') + '\.x',
+// os.environ['USERPROFILE'] + '/.x' (also as the shell hands it on, its inner quotes removed).
+const HOME_CALLS = ['homedir()', "expanduser('~')", 'expanduser("~")', 'path.home()', ...codeVariableSpellings('home'),
+  ...codeVariableSpellings('userprofile'), ...folderPathSpellings('userprofile')];
+const TEMP_CALLS = ['tmpdir()', 'gettempdir()', 'gettemppath()', ...codeVariableSpellings('temp'),
+  ...codeVariableSpellings('tmp')];
 
 // Between a join's base (or one folder name) and the next folder name: an optional closing quote, } of a template or
 // ) of a call, then a slash (also after a +), a + and a quote (GetTempPath() ends in a separator), the next argument
@@ -25,9 +46,11 @@ const JOINER = String.raw`['"\x60]?[})]*(?:\s*(?:\+\s*)?['"\x60]?\/+\s*['"\x60]?
 // A folder name ends where no name character follows (.x is not .x-old, .xy or .x.json).
 const NAME_END = String.raw`(?![\w.-])`;
 
-// The spellings of an environment variable NAME (lower case) in every shell and in Node.
+// The spellings of an environment variable NAME (lower case) in every shell and in code (Node, Python, .NET), and
+// the GetFolderPath call of its special folder ($APPDATA: GetFolderPath('ApplicationData')).
 function variableSpellings(name) {
-  return [`$${name}`, `\${${name}}`, `$env:${name}`, `\${env:${name}}`, `%${name}%`, `process.env.${name}`];
+  return [`$${name}`, `\${${name}}`, `$env:${name}`, `\${env:${name}}`, `%${name}%`, ...codeVariableSpellings(name),
+    ...folderPathSpellings(name)];
 }
 
 // The prefixes a join may start from: the $ spellings and the calls (a bare ~, /tmp or %x% is never a join base).

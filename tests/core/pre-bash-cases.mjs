@@ -105,6 +105,8 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
 }
 
 const REFUSAL = 'belongs to another agent client';
+// the special folder [Environment]::GetFolderPath gives for an app-data variable
+const SPECIAL_FOLDERS = { APPDATA: 'ApplicationData', LOCALAPPDATA: 'LocalApplicationData' };
 // a folder the $NAME entries are pointed at: it need not exist
 const SCRATCH_VALUE_DIR = path.join(os.tmpdir(), 'agents-foreign-cases');
 
@@ -118,6 +120,8 @@ export function foreignRootCases(treeDir) {
   const cases = [];
   const add = (tool, command, expect, env = {}) => cases.push({ name: `${tool} ${command} ${JSON.stringify(env)}`, tool, command, env, expect,
     ...(expect === 2 ? { reason: REFUSAL } : {}) });
+  // the folders below home that hold an entry (~/.config for ~/.config/opencode), each once
+  const parents = new Set();
   for (const entry of client.foreignRoots) {
     const homeEntry = /^~\/(.+)$/.exec(entry);
     const tempEntry = /^<temp>\/(.+)$/.exec(entry);
@@ -128,17 +132,34 @@ export function foreignRootCases(treeDir) {
       add('Bash', `cat ${toGitBashPath(home)}/${rest}/x`, 2);
       add('PowerShell', `Get-Content $HOME\\${rest.replace(/\//g, '\\')}\\x`, 2);
       add('Bash', `cat ~/${rest}-old/x`, 0);
+      // code reads the home folder from its variable: os.environ['USERPROFILE'] (Python)
+      const parts = rest.split('/').map(part => `'${part}'`).join(', ');
+      add('Bash', `python -c "open(os.path.join(os.environ['USERPROFILE'], ${parts}, 'x'))"`, 2);
+      // moving, copying or archiving the folder that holds it takes it along
+      const parent = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/')) : null;
+      if (parent && !parents.has(parent)) {
+        parents.add(parent);
+        add('Bash', `mv ~/${parent} ~/${parent}-old`, 2);
+        add('Bash', `cp -r ~/${parent} /tmp/${client.tempName}/x`, 2);
+        add('PowerShell', `Copy-Item $HOME\\${parent.replace(/\//g, '\\')} $env:TEMP\\${client.tempName}\\x -Recurse`, 2);
+      }
     } else if (tempEntry) {
       const name = tempEntry[1];
       add('Bash', `cat /tmp/${name}/x`, 2);
       add('PowerShell', `Get-Content $env:TEMP\\${name}\\x`, 2);
       add('Bash', `cat /tmp/${name}-old/x`, 0);
+      add('Bash', `python -c "open(os.environ['TEMP'] + '/${name}/x')"`, 2);
     } else if (variableEntry) {
       const [, name, rest] = variableEntry;
       const suffix = rest ? `/${rest}` : '';
       add('Bash', `cat $${name}${suffix}/x`, 2, { [name]: null });
       const value = toForwardSlashes(path.join(SCRATCH_VALUE_DIR, name.toLowerCase()));
       add('Bash', `cat ${value}${suffix}/x`, 2, { [name]: value });
+      // [Environment]::GetFolderPath names the app-data folders by their special-folder name
+      const specialFolder = SPECIAL_FOLDERS[name.toUpperCase()];
+      if (specialFolder && rest) {
+        add('PowerShell', `Get-Content ([Environment]::GetFolderPath('${specialFolder}') + '\\${rest.replace(/\//g, '\\')}\\x')`, 2);
+      }
       if (!rest) {
         const own = toForwardSlashes(path.join(SCRATCH_VALUE_DIR, 'own-config'));
         add('Bash', `cat $${name}/x`, 0, { [name]: own, [client.configDirEnv]: own });

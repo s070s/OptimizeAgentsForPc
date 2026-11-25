@@ -36,9 +36,24 @@ export function nativePatterns(item) {
   return patterns;
 }
 
-// OpenCode's "ask" rules for the shell tool, one line each, in policy order.
+// Entries pre-bash matches by command and words alone (no option, module, argument pattern, no-words or unless
+// condition) and that have an argv prefix: every spelling of them (pnpm i, bun a, npm it, python3 -m pip ...) is an
+// argv form too, built from the matcher's own data, so a hand-kept native list cannot fall behind it.
+function hasWordsOnlyMatch(entry) {
+  const hasCondition = ['options', 'module', 'argPattern', 'noArgs', 'unless', 'argNotLast'].some(key => entry[key] !== undefined);
+  return Array.isArray(entry.commands) && Array.isArray(entry.words) && !hasCondition
+    && entry.native.some(item => Array.isArray(item.argv));
+}
+
+// The native items of an entry: its own, then (for a words-only entry) one argv item per commands x words choice.
+export function nativeItems(entry) {
+  if (!hasWordsOnlyMatch(entry)) return entry.native;
+  return [...entry.native, { argv: [entry.commands, ...entry.words], bare: true }];
+}
+
+// OpenCode's "ask" rules for the shell tool, one line each, in policy order, each pattern once.
 export function openCodeShellAsks(policy = readShellPolicy()) {
-  const patterns = policy.ask.flatMap(entry => entry.native.flatMap(nativePatterns));
+  const patterns = [...new Set(policy.ask.flatMap(entry => nativeItems(entry).flatMap(nativePatterns)))];
   return patterns
     .map(pattern => `${OPENCODE_RULE_INDENT}{ "action": "shell", "resource": ${JSON.stringify(pattern)}, "effect": "ask" }`)
     .join(',\n');
@@ -52,7 +67,7 @@ export function codexPromptPrefixes(policy = readShellPolicy()) {
   const prefixes = [];
   const seen = new Set();
   for (const entry of policy.ask) {
-    for (const item of entry.native) {
+    for (const item of nativeItems(entry)) {
       if (!Array.isArray(item.argv)) continue;
       for (const words of expandArgv(item.argv)) {
         if (item.withArgs === false && words.length === 1) continue;

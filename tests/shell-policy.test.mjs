@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandArgv, nativePatterns, openCodeShellAsks, readShellPolicy } from '../tools/generators.mjs';
 
-const ENTRY_KEYS = new Set(['id', 'commands', 'words', 'options', 'noArgs', 'module', 'argPattern', 'argNotLast', 'unless', 'reason', 'native']);
+const ENTRY_KEYS = new Set(['id', 'commands', 'words', 'options', 'noArgs', 'module', 'argPattern', 'argNotLast', 'unless', 'skipBefore', 'reason', 'native']);
 const OPTION_KEYS = new Set(['exact', 'withValue', 'prefixOf', 'shortLetters', 'shortValueLetters']);
 const PLACEHOLDERS = /\{(\w+)\}/g;
 const KNOWN_PLACEHOLDERS = new Set(['command', 'word']);
@@ -49,6 +49,9 @@ function entryProblems(entry) {
   if (entry.argPattern !== undefined && !isRegExpText(entry.argPattern)) problems.push(`${where}: argPattern must be a regular expression`);
   if (entry.argNotLast !== undefined && typeof entry.argNotLast !== 'boolean') problems.push(`${where}: argNotLast must be true or false`);
   if (entry.unless !== undefined && !isStringList(entry.unless)) problems.push(`${where}: unless must list arguments`);
+  if (entry.skipBefore !== undefined && !(isStringList(entry.skipBefore) && entry.argPattern !== undefined)) {
+    problems.push(`${where}: skipBefore must list arguments and needs an argPattern`);
+  }
   if (typeof entry.reason !== 'string' || entry.reason === '') problems.push(`${where}: reason missing`);
   for (const [, name] of String(entry.reason).matchAll(PLACEHOLDERS)) {
     if (!KNOWN_PLACEHOLDERS.has(name)) problems.push(`${where}: unknown placeholder {${name}}`);
