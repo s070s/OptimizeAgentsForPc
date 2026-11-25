@@ -8,7 +8,7 @@ description: "RE: observe a target at runtime, sandboxed only."
 Scope, guardrails and evidence rules: skill `re-start`.
 
 ## Sandbox first
-- Run an unknown or untrusted target only in Windows Sandbox (Pro/Enterprise) or a VM with no shared folders and no host credentials; neither available: stop and ask.
+- Run an unknown or untrusted target only in Windows Sandbox (Pro/Enterprise) or a VM with no shared folders and no host credentials; check Windows Sandbox with `Get-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM` (absent on Windows Home); neither available: stop and ask.
 - Install the mitmproxy certificate only inside that sandbox or VM.
 - Ask before every first run of a target; say what will run and where.
 - The owner's own app in development may run on the PC as usual.

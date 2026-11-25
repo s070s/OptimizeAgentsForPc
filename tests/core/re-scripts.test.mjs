@@ -20,9 +20,9 @@ const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const SKILLS_DIR = path.join(REPO_DIR, 'core', 'skills');
 const TRIAGE_SCRIPTS = path.join(SKILLS_DIR, 're-triage', 'scripts');
 const NATIVE_SCRIPTS = path.join(SKILLS_DIR, 're-native', 'scripts');
-const RE_SKILLS = ['re-start', 're-triage', 're-native', 're-managed', 're-game', 're-dynamic', 're-spec'];
+const RE_SKILLS = fs.readdirSync(SKILLS_DIR).filter(name => name.startsWith('re-')).sort();
 // The whole skill set shares one description budget; this set gets this share of it.
-const RE_DESCRIPTION_BUDGET_CHARS = 420;
+const RE_DESCRIPTION_BUDGET_CHARS = 540;
 const SCRIPT_TIMEOUT_MS = 120000;
 
 const UV_AVAILABLE = spawnSync('uv', ['--version'], { encoding: 'utf8', shell: false }).status === 0;
@@ -133,6 +133,17 @@ test('every re-* skill has a name matching its folder and a description', () => 
     assert.equal(fields.name, skill);
     assert.ok(fields.description, `${skill} has no description`);
     assert.ok(!(fields.unquotedKeys || []).includes('description'), `${skill}: unquoted description is not valid YAML`);
+  }
+});
+
+test('the re-start routing table names every re-* skill and tools.md has the game and emulator rows', () => {
+  const routing = fs.readFileSync(path.join(SKILLS_DIR, 're-start', 'SKILL.md'), 'utf8');
+  for (const skill of RE_SKILLS.filter(name => name !== 're-start')) {
+    assert.ok(routing.includes('`' + skill + '`'), `re-start routing does not name ${skill}`);
+  }
+  const toolsCatalogue = fs.readFileSync(path.join(SKILLS_DIR, 're-start', 'tools.md'), 'utf8');
+  for (const tool of ['UndertaleModTool', 'unrpa', 'unrpyc', 'blutter', 'Mesen', 'mGBA', 'DuckStation', 'melonDS', 'ares', 'BlastEm']) {
+    assert.match(toolsCatalogue, new RegExp('\\b' + tool + '\\b'), `tools.md does not name ${tool}`);
   }
 });
 

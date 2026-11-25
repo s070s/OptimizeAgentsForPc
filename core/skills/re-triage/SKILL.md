@@ -10,7 +10,7 @@ Scope, guardrails and evidence rules: skill `re-start`. Scripts are standard-lib
 Scripts (in `{{agents:skills-dir}}/re-triage/scripts/`):
 | Script | Use |
 |---|---|
-| `check_tools.py [--task <group>] [--json] [--all]` | which tools are installed (macOS/Linux-only tools are listed on Windows only with `--all`); groups: triage, native, debug, android, ios, dotnet, java, js, wasm, dynamic, network, firmware, emulation, diffing |
+| `check_tools.py [--task <group>] [--json] [--all]` | which tools are installed (macOS/Linux-only tools are listed on Windows only with `--all`); groups: triage, native, debug, android, ios, dotnet, java, js, wasm, dynamic, network, firmware, game, emulation, diffing |
 | `triage.py <path> [--json]` | file type by magic bytes and headers, hashes, entropy, packer and installer hints, framework fingerprints, longest strings; a folder is scanned file by file |
 | `app_inspect.py <path> [--json]` | platform metadata of an app bundle, APK/IPA, PE or game folder: manifests, permissions, engine and version; exit 1 when the report holds an `error`; a folder of executables names the exe it chose and lists up to two others |
 | `extract_endpoints.py <folder or file> [--json]` | URLs, hosts, API paths and crypto use in decompiled or extracted sources; secret-shaped strings and secrets inside URLs are masked; a binary file is read as printable strings only (`file@0xOFFSET`) |
