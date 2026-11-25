@@ -122,7 +122,14 @@ test('opencode.json read rules refuse the same names as secrets.js, plain and in
   }
   assert.deepEqual(problems, []);
   // the one native extra kept on purpose (tests/opencode/modes.test.mjs): any *.env file such as docker.env
-  assert.equal(nativeEffect(rules, 'read', 'C:\proj\docker.env'), 'deny');
+  assert.equal(nativeEffect(rules, 'read', 'C:\\proj\\docker.env'), 'deny');
+  // a folder with `id_` inside its name must not open a secret file the guard refuses (the allows are name-anchored)
+  assert.equal(nativeEffect(rules, 'read', 'C:\\Users\\david_k\\proj\\.env.md'), 'deny');
+  assert.equal(secrets.isSecretPath('C:\\Users\\david_k\\proj\\.env.md', 'C:\\Users\\david_k\\proj'), true);
+  // the other native extra: `*/id_rsa*` also matches a folder name, where the guard allows the file
+  assert.equal(nativeEffect(rules, 'read', 'C:\\proj\\id_rsa_keys\\config.json'), 'deny');
+  assert.equal(secrets.isSecretPath('C:\\proj\\id_rsa_keys\\config.json', 'C:\\proj'), false);
+  assert.equal(nativeEffect(rules, 'read', 'C:\\Users\\david_k\\proj\\id_rsa.pub'), 'allow');
 });
 
 test('opencode.json shell rules allow the git clean dry runs and deny every other git clean (OXPCFG-04)', () => {
@@ -130,7 +137,11 @@ test('opencode.json shell rules allow the git clean dry runs and deny every othe
   for (const command of ['git clean -n', 'git clean -n -d', 'git clean --dry-run -d']) {
     assert.equal(nativeEffect(rules, 'shell', command), 'allow', command);
   }
-  for (const command of ['git clean', 'git clean -fd', 'git clean -d -x', 'git clean -i']) {
+  // a dry run chained with another command is not a dry run: pre-bash cannot see a clean.requireForce=false in the repo
+  // config, so the native rule is the one that must refuse the chained clean
+  const chained = ['git clean -n && git clean -dx', 'git clean -n; rm -rf x', 'git clean -n | cat', 'git clean --dry-run && git clean -dx',
+    'git clean --dry-run; git clean -dx', 'git clean --dry-run | cat'];
+  for (const command of ['git clean', 'git clean -fd', 'git clean -d -x', 'git clean -i', ...chained]) {
     assert.equal(nativeEffect(rules, 'shell', command), 'deny', command);
   }
 });

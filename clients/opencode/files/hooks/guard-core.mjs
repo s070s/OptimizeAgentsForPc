@@ -51,15 +51,18 @@ const PLAN_AGENT = 'plan';
 const CONFIG_DIR_ENV = client && client.configDirEnv;
 // Tests only: "powershell" or "bash" replaces the dialect the config files give.
 const DIALECT_ENV = 'OPENCODE_GUARDS_DIALECT';
-// The config files OpenCode reads in one folder, in the order this plugin applies them (which one wins when a folder
-// holds both is not documented: docs/OPENCODE-FACTS.md section 9).
+// The config files OpenCode reads in one folder, in the order it applies them: opencode.jsonc after opencode.json, so
+// it wins when a folder holds both (probe 2.3.0, docs/OPENCODE-FACTS.md section 11, "Config order").
 const CONFIG_FILE_NAMES = ['opencode.json', 'opencode.jsonc'];
 const PROJECT_CONFIG_FOLDER = '.opencode';
-// OPENCODE_CONFIG names a config file of its own, read after the config dir's (docs/OPENCODE-FACTS.md section 1).
+// OPENCODE_CONFIG names a config file of its own, read after the config dir's.
 const CUSTOM_CONFIG_ENV = 'OPENCODE_CONFIG';
-// OPENCODE_CONFIG_DIR names a config folder of its own; where OpenCode 2 applies it among the other files is not
-// documented (docs/CLIENT-FACTS.md), so its shell may win or lose.
+// OPENCODE_CONFIG_DIR names a config folder that takes the config dir's place (docs/OPENCODE-FACTS.md section 11,
+// "Config order").
 const CUSTOM_CONFIG_DIR_ENV = 'OPENCODE_CONFIG_DIR';
+// The system config folder, read last: %ProgramData%\opencode on Windows, /etc/opencode on Linux, the Application
+// Support folder on macOS (read from the 2.3.0 binary; the Windows one is probed, section 11).
+const SYSTEM_CONFIG_FOLDER_NAME = 'opencode';
 // The program of a configured shell: a quoted path, a path up to its .exe (it may hold spaces), or the first word.
 const SHELL_PROGRAM = /^"([^"]+)"|^'([^']+)'|^(.+?\.exe)(?=\s|$)|^(\S+)/i;
 // The shells pre-bash reads, by program name (no extension): Git Bash and sh as Bash, pwsh and Windows PowerShell.
@@ -81,7 +84,7 @@ const EDIT_TOOLS = new Set(['edit', 'write', 'patch']);
 // The permission action of the edit tools (it covers edit, write and patch: docs/OPENCODE-FACTS.md section 3).
 const EDIT_PERMISSION = 'edit';
 // The read-only file tools, as the tool names pre-read.js knows; their input goes to it as it is (only read's `path`
-// is recorded in docs/CLIENT-FACTS.md, so pre-read checks every text field).
+// is recorded in docs/OPENCODE-FACTS.md section 6, so pre-read checks every text field).
 const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['list', 'List']]);
 // OpenCode's built-in tools that touch no file by path (docs/OPENCODE-FACTS.md section 9), so no guard runs for them.
 // Every other tool (an MCP server's <server>_<tool>, another plugin's) has its input checked by pre-read.js, so a
@@ -89,8 +92,9 @@ const READ_TOOLS = new Map([['read', 'Read'], ['glob', 'Glob'], ['grep', 'Grep']
 const UNGUARDED_TOOLS = new Set(['question', 'skill', 'subagent', 'webfetch', 'websearch',
   'experimental_image_generate', 'todowrite', 'todoread', 'invalid']);
 // Tools that run code no guard reads: execute (Code Mode) runs a script whose own tool calls are not recorded to fire
-// execute.before (docs/OPENCODE-FACTS.md), so it is refused. A reading of the 2.3 binary (audit A4, 2026-11) points to
-// nested calls firing execute.before, but no live Code Mode run has shown it, so the refusal stays until a probe does.
+// execute.before (docs/OPENCODE-FACTS.md section 11, "Code Mode"), so it is refused. A reading of the 2.3 binary
+// (audit A4, 2026-11) points to nested calls firing execute.before, but no live Code Mode run has shown it, so the
+// refusal stays until a probe does.
 const CODE_TOOLS = new Set(['execute']);
 export const CODE_TOOL_REFUSAL = 'hook guard: this tool runs code that no guard can check, so it was not run. Use: the shell '
   + 'tool for commands and the edit, write or patch tools for edits';
@@ -478,16 +482,25 @@ function projectFolders(directory) {
   }
 }
 
-// The config files OpenCode reads, in its order (docs/OPENCODE-FACTS.md section 9): the config dir's, OPENCODE_CONFIG,
-// the project's from its root down to the project folder, then their .opencode/ files.
+// The system config folder (see SYSTEM_CONFIG_FOLDER_NAME).
+function systemConfigFolder(platform = process.platform) {
+  if (platform === 'darwin') return path.posix.join('/Library/Application Support', SYSTEM_CONFIG_FOLDER_NAME);
+  if (platform === 'win32') return path.join(process.env.ProgramData || 'C:\\ProgramData', SYSTEM_CONFIG_FOLDER_NAME);
+  return path.posix.join('/etc', SYSTEM_CONFIG_FOLDER_NAME);
+}
+
+// The config files OpenCode reads, in its order (docs/OPENCODE-FACTS.md section 11, "Config order"; the last one wins):
+// the config dir's (OPENCODE_CONFIG_DIR replaces it), OPENCODE_CONFIG, the project's from its root down to the project
+// folder, then their .opencode/ files, then the system config.
 export function configFiles(configDir, directory) {
   const inFolder = folder => CONFIG_FILE_NAMES.map(name => path.join(folder, name));
-  const files = [...inFolder(configDir)];
+  const files = [...inFolder(process.env[CUSTOM_CONFIG_DIR_ENV] || configDir)];
   if (process.env[CUSTOM_CONFIG_ENV]) files.push(process.env[CUSTOM_CONFIG_ENV]);
   if (directory) {
     const folders = projectFolders(directory);
     files.push(...folders.flatMap(inFolder), ...folders.flatMap(folder => inFolder(path.join(folder, PROJECT_CONFIG_FOLDER))));
   }
+  files.push(...inFolder(systemConfigFolder()));
   return files;
 }
 
@@ -497,24 +510,11 @@ export function configuredShell(configDir, directory) {
   return shellOfFiles(configFiles(configDir, directory));
 }
 
-// The `shell` the config files of OPENCODE_CONFIG_DIR set, or null when it is not set, is the config dir itself or
-// its files set no shell. Throws as configuredShell does.
-export function customConfigDirShell(configDir) {
-  const customDir = process.env[CUSTOM_CONFIG_DIR_ENV];
-  if (!customDir || isSameFolder(customDir, configDir)) return null;
-  return shellOfFiles(CONFIG_FILE_NAMES.map(name => path.join(customDir, name)));
-}
-
-// The guard dialect of the shell tool as { dialect, unsupported }: dialect null means every command is checked as both;
-// unsupported means a shell no guard reads may run the commands. When OPENCODE_CONFIG_DIR sets a shell of another
-// dialect, either may win: both dialects are checked, or every call is refused when one of them is unreadable.
+// The guard dialect of the shell tool as { dialect, unsupported }: unsupported means a shell no guard reads may run the
+// commands.
 export function configuredDialect(configDir, directory) {
-  const mainDialect = shellDialectOf(configuredShell(configDir, directory));
-  const customShell = customConfigDirShell(configDir);
-  const customDialect = customShell === null ? mainDialect : shellDialectOf(customShell);
-  if (customDialect === mainDialect) return { dialect: mainDialect, unsupported: mainDialect === null };
-  if (mainDialect === null || customDialect === null) return { dialect: null, unsupported: true };
-  return { dialect: null, unsupported: false };
+  const dialect = shellDialectOf(configuredShell(configDir, directory));
+  return { dialect, unsupported: dialect === null };
 }
 
 // The last `shell` the files set; null when none sets it. Throws when an existing file cannot be read or parsed.
@@ -636,7 +636,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   }
 
   // A session whose session.created the plugin never saw (it came before the plugin started, or after this call): its
-  // parent and agent come from OpenCode's session lookup (ctx.session.get, docs/OPENCODE-FACTS.md section 9), once per
+  // parent and agent come from OpenCode's session lookup (ctx.session.get, docs/OPENCODE-FACTS.md section 10), once per
   // session, and so on up its chain of parents. A failed lookup, or one with no answer within
   // SESSION_LOOKUP_TIMEOUT_MS, is logged and the session counts as having no parent.
   async function learnLineage(sessionId) {

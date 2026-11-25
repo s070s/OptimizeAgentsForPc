@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLIENT_FACTS = fs.readFileSync(path.join(REPO_DIR, 'docs', 'CLIENT-FACTS.md'), 'utf8');
+// the other files that cite the OpenCode facts
+const CITING_FILES = ['docs/CLIENT-FACTS.md', '.agents/project/DESIGN.md', 'README.md', 'AGENTS.md'];
 const OPENCODE_FACTS = fs.readFileSync(path.join(REPO_DIR, 'docs', 'OPENCODE-FACTS.md'), 'utf8');
 // `docs/OPENCODE-FACTS.md:56` or `DESIGN.md:24`: a reference by line number
 const LINE_REFERENCE = /(?:OPENCODE-FACTS|DESIGN)\.md:\d/g;
@@ -25,8 +27,11 @@ function sectionsByNumber(markdown) {
   return sections;
 }
 
-test('the client facts name no line of OPENCODE-FACTS.md or DESIGN.md', () => {
-  assert.deepEqual(CLIENT_FACTS.match(LINE_REFERENCE) || [], []);
+test('no doc names a line of OPENCODE-FACTS.md or DESIGN.md', () => {
+  for (const file of CITING_FILES) {
+    const text = fs.readFileSync(path.join(REPO_DIR, file), 'utf8');
+    assert.deepEqual(text.match(LINE_REFERENCE) || [], [], file);
+  }
 });
 
 test('every OPENCODE-FACTS section reference names a section that holds the row', () => {

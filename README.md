@@ -169,6 +169,7 @@ Automated checks run on every test run, against scratch homes and scratch render
 | Render, isolation, hook adapter, prompt rules for every ask, TOML merge, instruction size budget, hooks, scripts, skills | tested automatically |
 | Install, re-install, sync | tested automatically; live re-install over the existing set-up |
 | Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | verified 2026-11-17, Codex CLI 0.168.0 from winget (`codex exec`, after `/hooks` approval) |
+| Codex version installed on the development PC; Codex's own matcher against the generated prompt rules | `codex-cli 0.170.0` (`codex --version`, 2026-11-25); `codex execpolicy check` in a scratch `CODEX_HOME`: all 49 rules match their own words and the words plus one argument with `prompt`, and the upper-case spelling of each matches nothing |
 
 ## Running the tests
 

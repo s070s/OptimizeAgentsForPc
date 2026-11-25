@@ -137,7 +137,7 @@
   ],
   "global-9": [
     "- Codex agents are `config.toml` roles (`[agents.<name>]`, managed block) whose role files `{{agents:config-dir}}/agents/<name>.toml` fix the effort; spawn one with `spawn_agent` and its agent type. Model per PC: `agents.default_subagent_model` in `config.toml` outside the managed block (unset = the session's own). Cheapest pair that reliably does the job; cost: strongest > mid > cheapest.",
-    "  - Defined agents: the effort is fixed per role (searcher low, implementer medium, reviewer high); the model tier comes only from this PC's `model` line in the role file (else `agents.default_subagent_model`, else the session's own), so an unset role does not run a cheaper or stronger model than the session's; never below reviewer for final review, verification, security work, or anything before push/merge/deploy.",
+    "  - Defined agents: the effort is fixed per role (searcher low, implementer medium, reviewer high); the model tier comes only from this PC's `model` line in the role file, so roles without a model line all run the same model (`agents.default_subagent_model`, else the session's own); never below reviewer for final review, verification, security work, or anything before push/merge/deploy.",
     "  - The strongest model with the highest effort: only after the reviewer tier failed, or I ask."
   ],
   "global-10": "(effort",
