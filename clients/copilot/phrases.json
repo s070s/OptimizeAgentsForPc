@@ -13,6 +13,7 @@
   "rule-tests-background": "in the background (`mode: \"async\"`) while you continue",
   "pre-bash-hook": "pre-bash guard",
   "background-mode": "use the shell tool's own background mode (`mode: \"async\"` on the powershell tool) and wait with read_powershell",
+  "wait-hint": "run it with mode: async on the powershell tool and wait with read_powershell",
   "sweep-hook": "sweep guard",
   "agent-implementer-wait": "Wait for an async run with read_powershell, never in a sleep or polling loop; stop every process you started before reporting.",
   "global-frontmatter": [

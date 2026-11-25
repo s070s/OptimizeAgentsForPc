@@ -49,6 +49,7 @@
     "rule": "dev servers are not started from a shell",
     "use": ".claude/launch.json or preview tools"
   },
+  "waitHint": "{{agents:wait-hint}}",
   "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions" },
   "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
   "foreignRoots": [

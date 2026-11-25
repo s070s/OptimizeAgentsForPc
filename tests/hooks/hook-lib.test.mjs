@@ -738,6 +738,9 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(directoryOf('C:/../..'), 'c:/');
     assert.equal(directoryOf('C:/Users/'), 'c:/users');
     assert.equal(directoryOf('C:/Users/x/..'), 'c:/users');
+    // Git Bash's root (cd /) stays / for . and x/.., it is no empty folder
+    assert.equal(lib.foreign.directoryOf('.', ['/']), '/');
+    assert.equal(lib.foreign.directoryOf('x/..', ['/']), '/');
     assert.equal(lib.foreign.absoluteFolder('c:/').toLowerCase(), 'c:\\');
     assert.equal(lib.foreign.absoluteFolder('c:').toLowerCase(), 'c:\\');
   });
@@ -746,7 +749,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const CLIENT_FIELD_BREAKS = [
     ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
       'attributionPatterns', 'gitBashEnv', 'hookBudgetsMs', 'shellDialect', 'toolNames', 'devServerHint', 'compactNote',
-      'foreignRoots', 'ownedPaths', 'backgroundTasks'].map(name => [name, client => { delete client[name]; }]),
+      'foreignRoots', 'ownedPaths', 'backgroundTasks', 'waitHint'].map(name => [name, client => { delete client[name]; }]),
     ['backgroundTasks.launched', client => { delete client.backgroundTasks.launched; }],
     // a pattern without a capture group yields no task id
     ['backgroundTasks.finished[0]', client => { client.backgroundTasks.finished = ['task done']; }],

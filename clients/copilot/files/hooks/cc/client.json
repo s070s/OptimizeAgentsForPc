@@ -37,6 +37,7 @@
     "rule": "dev servers are not started from a shell (the shell tool waits for the process)",
     "use": "the project's build or test command, or ask the user to start the server in their own terminal"
   },
+  "waitHint": "{{agents:wait-hint}}",
   "compactNote": "Context was compacted: read wip.md in the Copilot memory folder (<config>/projects/<project slug>/memory/) before continuing.",
   "foreignRoots": [
     "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",

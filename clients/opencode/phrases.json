@@ -13,6 +13,7 @@
   "rule-tests-background": "in one foreground call whose timeout covers it (background shells are not used here)",
   "pre-bash-hook": "pre-bash guard",
   "background-mode": "background shells are not used here: run the job in the foreground with a timeout",
+  "wait-hint": "this client has no background mode: run it in the foreground with a timeout",
   "sweep-hook": "sweep guard",
   "agent-implementer-wait": "Run a long job in one foreground `heavy.mjs` call whose timeout covers it, never in a polling loop; stop every process you started before reporting.",
   "global-frontmatter": "",

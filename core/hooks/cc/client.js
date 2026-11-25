@@ -8,7 +8,7 @@ const path = require('path');
 
 const CLIENT_FILE = path.join(__dirname, 'client.json');
 const STRING_FIELDS = ['id', 'configDirEnv', 'tempName', 'instructionFile', 'localInstructionFile', 'shellDialect',
-  'compactNote'];
+  'compactNote', 'waitHint'];
 const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots',
   'ownedPaths'];
 const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint', 'backgroundTasks'];

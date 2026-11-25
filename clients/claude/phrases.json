@@ -13,6 +13,7 @@
   "rule-tests-background": "in the background while you continue",
   "pre-bash-hook": "pre-bash hook",
   "background-mode": "use the shell tool's own background mode (`run_in_background: true` on the Bash or PowerShell tool) and wait for its completion notice",
+  "wait-hint": "run it with run_in_background: true on the shell tool and wait for its completion notice",
   "sweep-hook": "sweep hook",
   "agent-implementer-wait": "Wait for a background run's completion notice, never in a sleep or polling loop; stop every background command you started before reporting.",
   "global-frontmatter": "",

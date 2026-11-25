@@ -654,7 +654,7 @@ const ANYWHERE_RULES = [
   // following a log polls it until the call's timeout: one bounded read, or the run's own completion notice. A Monitor
   // call (monitorAllowed) streams the lines it follows as events and is killed at its own timeout.
   { pattern: /\btail\b[^\n;|&]*\s(?:-(?!fo)[a-eg-zA-EG-Z]*[fF][a-zA-Z]?(?![\w-])|--follow\b)|\b(?:get-content|gc|cat|type)\b[^\n;|&]*\s-wait\b/i,
-    rule: 'following a log never ends and polls until the timeout', use: 'tail -n 20 <log> once, or wait for the run\'s completion notice',
+    rule: 'following a log never ends and polls until the timeout', use: `tail -n 20 <log> once, or ${lib.client.waitHint}`,
     monitorAllowed: true },
 ];
 
@@ -696,7 +696,8 @@ const CMD_FOR_BODY_END = /[\n"']/;
 const SLEEP_FUNCTION_DEFINITION = /(?:^|[;&|\n({])\s*(?:function\s+([\w-]+)\s*(?:\(\s*\))?|([\w-]+)\s*\(\s*\))\s*\{/gi;
 const MAX_FUNCTIONS = 16;
 const FOREGROUND_WAIT_RULE = 'a sleep-based wait loop or long sleep polls instead of waiting for the job';
-const FOREGROUND_WAIT_USE = 'wait for the job itself (its background mode and completion notice if this client has one, else the foreground with a timeout)';
+// this client's way to wait for a job (client.json waitHint, from its phrases.json wait-hint slot)
+const FOREGROUND_WAIT_USE = lib.client.waitHint;
 // a loop also polls a log or a server: only a loop that names a request tool gets the curl advice
 const LOOP_WAIT_USE = `${FOREGROUND_WAIT_USE}; read its log once with tail -n 20`;
 const SERVER_WAIT_USE = '; wait for a server with one curl --retry 30 --retry-delay 2 --retry-connrefused';
@@ -2380,9 +2381,8 @@ function checkSearchRoots(name, args, context) {
       const folders = SEARCH_GLOB_CHARACTER.test(alternative)
         ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
         : [foreign.directoryOf(alternative, context.pathDirectories)];
-      // a drive root also when it is spelled D:/. or D:/x/.., or is the working directory; the working directory of
-      // cd / comes back as the empty text (Git Bash's root, the folder of the drives)
-      if (folders.some(folder => folder === '' || (folder && DRIVE_ROOT_FOLDER.test(lib.normalizeSlashes(folder))))) {
+      // a drive root also when it is spelled D:/. or D:/x/.., or is the working directory (cd / is Git Bash's root)
+      if (folders.some(folder => folder && DRIVE_ROOT_FOLDER.test(lib.normalizeSlashes(folder)))) {
         stop('search root is a drive root or home', 'scope the search to the project folder');
       }
       for (const folder of folders.filter(Boolean)) {
