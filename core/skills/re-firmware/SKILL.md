@@ -14,7 +14,7 @@ Scope, guardrails and evidence rules: skill `re-start`. Work on a copy in `<temp
 1. binwalk (v3): `binwalk -e -C "<temp>/re/<target>/extract" <image>`. It has no Windows build: run it under WSL (`wsl binwalk ...`, image at `/mnt/c/...`).
 2. Windows without WSL: 7-Zip (`7z x -o"<out>" <image>`) opens SquashFS, cpio, gzip, XZ, ZIP and many vendor containers; for the rest cut a region at a measured offset in ImHex, then 7-Zip it.
 3. unblob only under WSL (`unblob -e <out> <image>`); it handles UBI, JFFS2 and nested containers better than 7-Zip.
-4. A vendor update file that fails everywhere: look for a header (length, checksum, XOR or AES layer) with `triage.py`; an encrypted payload needs the key from the device's own updater (read it from that binary with `re-native`), never guessed or brute-forced.
+4. A vendor update file that fails everywhere: look for a header (length, checksum, XOR or AES layer) with `triage.py`; an encrypted payload needs the key from the device's own updater (read it from that binary with `re-native`), only for firmware of a device the owner owns, never guessed or brute-forced.
 
 ## 3. Walk the file system
 Search the extracted root with `rg` and `fd`; read single files.

@@ -142,6 +142,11 @@ TOOLS = {
     "unblob":    ("firmware: robust extractor", "pip install unblob (needs extractors)"),
     "unsquashfs": ("firmware: extract SquashFS", "apt install squashfs-tools"),
     "7z":        ("firmware/archives: many formats", "toolkit group reverse-engineering (winget 7zip.7zip) / apt install p7zip-full"),
+    # game / Flutter tools (by hand)
+    "UndertaleModTool": ("game: GameMaker data.win", "by hand: github.com/UnderminersTeam/UndertaleModTool/releases (put it on PATH)", ("UndertaleModCli",)),
+    "unrpa":     ("game: Ren'Py .rpa archives", "uv run --no-project --with unrpa python -I -m unrpa / pip install unrpa"),
+    "unrpyc":    ("game: Ren'Py .rpyc scripts", "github.com/CensoredUsername/unrpyc (by hand)"),
+    "blutter":   ("flutter: Dart snapshot of libapp.so", "github.com/worawit/blutter (by hand; needs a C++ toolchain)"),
     # emulation / symbolic
     "qemu-user": ("emulation: run foreign-arch binaries", "apt install qemu-user-static",
                   tuple("qemu-%s%s" % (a, sfx) for a in ("aarch64", "arm", "mips", "mipsel")
@@ -176,6 +181,7 @@ TASKS = {
     "dynamic":   ["frida", "frida-trace", "objection", "strace", "ltrace", "dtruss"],
     "network":   ["mitmproxy", "mitmweb", "wireshark", "tshark", "grpcurl", "curl"],
     "firmware":  ["binwalk", "unblob", "unsquashfs", "7z"],
+    "game":      ["UndertaleModTool", "unrpa", "unrpyc", "blutter", "Cpp2IL"],
     "emulation": ["qemu-user", "qemu-system-arm", "pcsx2", "dosbox-x"],
     "diffing":   ["rz-diff", "radiff2", "bindiff"],
 }
