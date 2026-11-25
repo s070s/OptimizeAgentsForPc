@@ -650,19 +650,29 @@ test('compaction adds the wip note to the compaction request', async () => {
 });
 
 // The note reached only the hidden summarizer: the next request gathered the start text again with source startup,
-// which has no note, so the working model never read it.
+// which has no note, so the working model never read it. session-start.js names the wip memory only when one exists
+// (<config dir>/projects/<slug of the project folder>/memory/wip.md), so the test writes one for its run.
 test('after a compaction the session\'s next requests carry the wip note in their system prompt', async () => {
-  const guards = await newGuards();
-  const first = { sessionID: 'compacted', agent: 'build', system: [], messages: [], tools: {}, options: {} };
-  await guards.hooks['session.context'](first);
-  assert.doesNotMatch(first.system.map(part => part.text).join('\n'), /Context was compacted/);
-  await guards.hooks['session.compaction']({ sessionID: 'compacted', agent: 'compaction', system: [], messages: [], tools: {}, options: {} });
-  for (const round of [1, 2]) {
-    const request = { sessionID: 'compacted', agent: 'build', system: [], messages: [], tools: {}, options: {} };
-    await guards.hooks['session.context'](request);
-    const text = request.system.map(part => part.text).join('\n');
-    assert.match(text, /Context was compacted: read wip\.md/, `request ${round}`);
-    assert.match(text, /\$ git status -sb/, `request ${round}: the start facts too`);
+  const wipFile = path.join(configDir, 'projects', projectDir.replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'wip.md');
+  fs.mkdirSync(path.dirname(wipFile), { recursive: true });
+  fs.writeFileSync(wipFile, '# wip\n');
+  try {
+    const guards = await newGuards();
+    const first = { sessionID: 'compacted', agent: 'build', system: [], messages: [], tools: {}, options: {} };
+    await guards.hooks['session.context'](first);
+    assert.doesNotMatch(first.system.map(part => part.text).join('\n'), /Context was compacted/);
+    await guards.hooks['session.compaction']({ sessionID: 'compacted', agent: 'compaction', system: [], messages: [], tools: {}, options: {} });
+    for (const round of [1, 2]) {
+      const request = { sessionID: 'compacted', agent: 'build', system: [], messages: [], tools: {}, options: {} };
+      await guards.hooks['session.context'](request);
+      const text = request.system.map(part => part.text).join('\n');
+      assert.match(text, /Context was compacted: read wip\.md/, `request ${round}`);
+      assert.ok(text.includes(wipFile), `request ${round}: the note names ${wipFile}`);
+      assert.match(text, /\$ git status -sb/, `request ${round}: the start facts too`);
+    }
+  } finally {
+    // the Stop hook of later tests must not find a wip memory for the project folder
+    fs.rmSync(path.join(configDir, 'projects'), { recursive: true, force: true });
   }
 });
 

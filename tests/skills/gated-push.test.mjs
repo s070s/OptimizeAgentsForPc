@@ -236,7 +236,8 @@ describeEachClient(ALL_CLIENTS, target => {
     const rules = fs.readFileSync(new URL('../../core/rules/tests.md', import.meta.url), 'utf8');
     assert.match(rules, /through `heavy\.mjs --cache --gate`/);
     const e2e = fs.readFileSync(path.join(target.treeDir, 'skills', 'playwright-e2e', 'SKILL.md'), 'utf8');
-    assert.match(e2e, /heavy\.mjs --gate -- npx playwright test/);
+    // the TEMP/TMP override sits inside the job (env), so heavy.mjs keeps its own locks and logs in the real temp folder
+    assert.match(e2e, /heavy\.mjs --gate -- env TEMP="<temp>\/browser-profiles" TMP="<temp>\/browser-profiles" npx playwright test/);
     assert.match(e2e, /`PLAYWRIGHT_CORE` \(or `PLAYWRIGHT_CORE_DIR`\)/);
   });
 
