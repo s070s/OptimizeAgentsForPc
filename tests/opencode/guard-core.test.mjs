@@ -1082,6 +1082,16 @@ async function finishedRuns(folder, name, count) {
   return stubRuns(folder, name);
 }
 
+// Waits (bounded) until the stand-in script has logged the given number of starts.
+async function startedRuns(folder, name, count) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (stubRuns(folder, name).length >= count) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return stubRuns(folder, name);
+}
+
 // audit3 Z10-02, L4-01: the start ran sweep.js --report, which printed busy orphans where nobody reads them and marked
 // them seen; a plain run queues them for the next prompt note. Z1-01, L4-03: the shell call that claims the quick
 // sweep's interval starts sweep.js --orphans detached; the others start nothing.
@@ -1093,7 +1103,10 @@ test('the plugin starts a plain sweep at its start, and sweep.js --orphans for t
   try {
     const guards = await newGuards({ configDir: folder });
     await beforeCall(guards, 'shell', { command: 'git status' });
-    assert.ok(stubRuns(folder, 'sweep.js --orphans').every(run => run.end === null), 'the call waited for the orphans run');
+    // the run must have started (the call returned before its 1500 ms ended), else "not finished" would hold by default
+    const started = await startedRuns(folder, 'sweep.js --orphans', 1);
+    assert.equal(started.length, 1, 'the orphans run started');
+    assert.equal(started[0].end, null, 'the call waited for the orphans run');
     await beforeCall(guards, 'shell', { command: 'git log' });
     assert.equal((await finishedRuns(folder, 'sweep.js', 1)).length, 1, 'one plain sweep at the start');
     assert.equal((await finishedRuns(folder, 'sweep.js --orphans', 1)).length, 1, 'one orphans run for two shell calls');

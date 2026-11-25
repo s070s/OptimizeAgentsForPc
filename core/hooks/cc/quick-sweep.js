@@ -3,7 +3,7 @@
 // (sweep.js --orphans), so stale find.exe from killed commands, other agents or scripts are stopped during a long
 // session too. Deciding takes one file create or one stat, so no shell call pays a hook process for it: the Copilot and
 // Codex adapters and the OpenCode plugin call quickRunDue() in their own process and start the run themselves, and
-// Claude Code's `sweep.js --quick` hook ends in runQuickHook() before sweep.js loads lib.js (audit3 Z1-01, L4-03).
+// Claude Code's pre-bash.js calls startOrphansRunIfDue() (audit3 Z1-01, L4-03).
 // Node built-ins only at load time; paths.js (which reads client.json) loads at the first claim, so a broken client.json
 // costs only the sweep, never the caller.
 const childProcess = require('child_process');
@@ -65,24 +65,17 @@ function quickRunDue() {
   }
 }
 
-// Claude Code's PreToolUse hook `sweep.js --quick`: reads the hook input (the client writes it whatever the hook does),
-// starts the orphans-only run when due, and ends this process with exit 0, since the sweep never holds up a call.
-function runQuickHook() {
+// For pre-bash.js (Claude Code): starts the orphans-only run when this call claimed the interval. Never throws and never
+// waits for the run.
+function startOrphansRunIfDue() {
   try {
-    fs.readFileSync(0);
-  } catch {
-    // no input
-  }
-  try {
-    if (quickRunDue()) {
-      const child = childProcess.spawn(process.execPath, [SWEEP_SCRIPT, ...ORPHANS_ARGS], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.on('error', () => {});
-      child.unref();
-    }
+    if (!quickRunDue()) return;
+    const child = childProcess.spawn(process.execPath, [SWEEP_SCRIPT, ...ORPHANS_ARGS], { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
   } catch {
     // the next shell call after the interval tries again
   }
-  process.exit(0);
 }
 
-module.exports = { quickRunDue, runQuickHook };
+module.exports = { quickRunDue, startOrphansRunIfDue };

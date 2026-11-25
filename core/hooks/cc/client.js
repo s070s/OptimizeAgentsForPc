@@ -33,6 +33,11 @@ const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // readOnlyModes (optional): permission modes (the hook input's permission_mode) in which pre-edit-write refuses every
 // edit outside the client's own config dir and temp folder (Claude Code's plan mode, whose dialogs are all approved)
 const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
+// quickSweepInPreBash (optional, true or false): pre-bash.js starts the quick sweep (quick-sweep.js) itself; the clients
+// with an adapter or plugin of their own start it there instead
+// agentWaitLoopForms (optional): case-blind regular expression texts for the PowerShell wait loops an agent's shell tool
+// starts, which sweep.js may stop when orphaned; each must compile and must not match a blank command line (a form
+// matching every loop would stop the user's own)
 // nativeGitStatus (optional): the client's own context already carries the git status and the newest commits, unless
 // one of the environment variables offWhenEnv is on, or the settings key offWhenSetting (GUARD_SWITCH_ENTRY form) is
 // false in the config dir's settings.json or in a project settings file (projectSettingsFiles, relative to the repo
@@ -139,8 +144,24 @@ function invalidInnerFields(client) {
       if (!isText(item) || !READ_ONLY_MODE_ENTRY.test(item)) invalid.push(`readOnlyModes[${index}]`);
     });
   }
+  if (client.quickSweepInPreBash !== undefined && typeof client.quickSweepInPreBash !== 'boolean') invalid.push('quickSweepInPreBash');
+  if (client.agentWaitLoopForms !== undefined && !Array.isArray(client.agentWaitLoopForms)) invalid.push('agentWaitLoopForms');
+  if (Array.isArray(client.agentWaitLoopForms)) {
+    client.agentWaitLoopForms.forEach((item, index) => {
+      if (!isText(item) || !isWaitLoopForm(item)) invalid.push(`agentWaitLoopForms[${index}]`);
+    });
+  }
   invalid.push(...invalidNativeGitStatus(client.nativeGitStatus));
   return invalid;
+}
+
+// A regular expression text that compiles (case-blind) and does not match a blank command line.
+function isWaitLoopForm(text) {
+  try {
+    return !new RegExp(text, 'i').test(' ');
+  } catch {
+    return false;
+  }
 }
 
 // The invalid parts of the optional nativeGitStatus field, as nativeGitStatus or nativeGitStatus.<part>.

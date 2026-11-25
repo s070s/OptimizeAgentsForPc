@@ -34,7 +34,6 @@
     "sweep.js --report": 30000,
     "user-prompt-submit.js": 10000,
     "pre-bash.js": 10000,
-    "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
     "pre-read.js": 10000,
     "permission-request.js": 10000,
@@ -45,6 +44,7 @@
   },
   "shellDialect": "tool-name",
   "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
+  "quickSweepInPreBash": true,
   "toolNames": { "edit": "Write/Edit", "read": "Read" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell",
