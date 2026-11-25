@@ -14,8 +14,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
-import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
+import { credentialPathCases, fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
+import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp, SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
@@ -123,7 +123,8 @@ function createHarness(target, tempRoot = TEMP_ROOT) {
       assert.equal(result.stderr, '', details);
     } else {
       assert.equal(result.status, expect, details);
-      if (expect === 0) assert.notEqual(permissionDecision(result.stdout), 'ask', details);
+      // allowed means no decision at all: a plan-mode deny with exit 0 is no pass either
+      if (expect === 0) assert.ok(!['ask', 'deny'].includes(permissionDecision(result.stdout)), details);
     }
   }
 
@@ -215,6 +216,16 @@ describeEachClient(BASH_CLIENTS, target => {
       }));
     }
 
+    // Every credential store of this client (client.json credentialPaths) in a scratch home, config dir and variable
+    // folder, the file present (SECRETS-06).
+    for (const testCase of credentialPathCases(TREE_DIR, makeScratchTemp('pre-bash-credentials'))) {
+      fs.mkdirSync(path.dirname(testCase.file), { recursive: true });
+      fs.writeFileSync(testCase.file, '{}\n');
+      test(`credential store: ${testCase.name} -> ${testCase.expect}`, () => withHarness(async harness => {
+        harness.checkResult(await harness.runHookAsync(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+      }));
+    }
+
     for (const testCase of CASES) {
       const mode = testCase.mode ? ` [${testCase.mode}]` : '';
       const background = testCase.background ? ' [background]' : '';
@@ -258,6 +269,114 @@ describeEachClient(BASH_CLIENTS, target => {
     }
     checkResult(runHook(`echo x > "${os.homedir().replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
     if (process.env.APPDATA) checkResult(runHook(`echo x > "${process.env.APPDATA.replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
+  });
+
+  // dotnet run: a console project runs to its end; a web SDK, WinExe or launchSettings.json applicationUrl project, or
+  // one that cannot be read, is a server or a window (G4G5-03)
+  test('dotnet run is refused for a web, window or unreadable project and allowed for a console project', () => {
+    const scratch = makeScratchTemp('pre-bash-dotnet');
+    const projects = {
+      console: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>',
+      web: '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+      window: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType></PropertyGroup></Project>',
+      launch: '<Project Sdk="Microsoft.NET.Sdk"></Project>',
+      worker: '<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>',
+      blazor: '<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"></Project>',
+      aspire: '<Project Sdk="Microsoft.NET.Sdk"><Sdk Name="Aspire.AppHost.Sdk" Version="9.0.0" /></Project>',
+      maui: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><UseMaui>true</UseMaui></PropertyGroup></Project>',
+    };
+    for (const [name, text] of Object.entries(projects)) {
+      fs.mkdirSync(path.join(scratch, name), { recursive: true });
+      fs.writeFileSync(path.join(scratch, name, `${name}.csproj`), text);
+    }
+    fs.mkdirSync(path.join(scratch, 'launch', 'Properties'));
+    fs.writeFileSync(path.join(scratch, 'launch', 'Properties', 'launchSettings.json'), '{"profiles":{"x":{"applicationUrl":"http://localhost:5000"}}}');
+    fs.mkdirSync(path.join(scratch, 'empty'));
+    const root = scratch.replace(/\\/g, '/');
+    const REFUSAL = 'dev servers are not started from';
+    checkResult(runHook(`dotnet run --project ${root}/console -- --help`), 0);
+    checkResult(runHook(`dotnet run --project=${root}/console/console.csproj`), 0);
+    checkResult(runHook('dotnet run -c Release', { cwd: `${root}/console` }), 0);
+    checkResult(runHook(`dotnet run --project ${root}/web`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/window`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/launch`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/empty`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/missing`), 2, REFUSAL);
+    checkResult(runHook('dotnet run', { cwd: `${root}/web` }), 2, REFUSAL);
+    for (const name of ['worker', 'blazor', 'aspire', 'maui']) {
+      checkResult(runHook(`dotnet run --project ${root}/${name}`), 2, REFUSAL);
+    }
+    // -p names the project that runs, not the one in the current folder
+    checkResult(runHook(`dotnet run -p ${root}/worker`, { cwd: `${root}/console` }), 2, REFUSAL);
+    checkResult(runHook(`dotnet run -p ${root}/console`, { cwd: `${root}/worker` }), 0);
+  });
+
+  // A search or a catch-all glob that reaches a secret file on disk reads it, as the Grep tool's search would: rg lists
+  // the files its flags choose (hidden and ignored ones only with -u/--hidden), cat dir/* matches them (SECRETS-05)
+  test('rg and a catch-all glob are refused when they reach a secret file on disk', () => {
+    const scratch = makeScratchTemp('pre-bash-secret-search');
+    fs.mkdirSync(path.join(scratch, 'keys'), { recursive: true });
+    fs.mkdirSync(path.join(scratch, 'src'), { recursive: true });
+    // fake secret files: their names, not their contents, make them secret
+    fs.writeFileSync(path.join(scratch, 'keys', 'id_ed25519'), 'fake\n');
+    fs.writeFileSync(path.join(scratch, '.env'), 'FAKE=1\n');
+    fs.mkdirSync(path.join(scratch, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'app', '.env'), 'FAKE=1\n');
+    fs.writeFileSync(path.join(scratch, 'src', 'app.ts'), 'export {};\n');
+    const root = scratch.replace(/\\/g, '/');
+    const options = { cwd: root };
+    const REFUSAL = 'never read secrets from the shell';
+    checkResult(runHook('rg BEGIN keys', options), 2, 'id_ed25519 is a secret file this search would read');
+    checkResult(runHook('rg -l BEGIN', options), 2, REFUSAL);
+    checkResult(runHook('rg -uu PASSWORD app', options), 2, '.env is a secret file this search would read');
+    checkResult(runHook('rg -uu PASSWORD', options), 2, REFUSAL);
+    checkResult(runHook('rg --hidden -e PASSWORD .', options), 2, REFUSAL);
+    checkResult(runHook(`rg -n BEGIN "${root}/keys"`), 2, REFUSAL);
+    checkResult(runHook('cat keys/*', options), 2, REFUSAL);
+    checkResult(runHook('Get-Content keys/*', { ...options, tool: 'PowerShell' }), 2, REFUSAL);
+    // PowerShell's * matches the dot name .env, bash's * does not
+    checkResult(runHook('Get-Content *', { ...options, tool: 'PowerShell' }), 2, REFUSAL);
+    checkResult(runHook('cat *', options), 0);
+    // no secret file among the files read: plain rg skips the hidden .env, src and -g '*.ts' hold none
+    checkResult(runHook('rg PASSWORD src', options), 0);
+    checkResult(runHook('rg PASSWORD app', options), 0);
+    checkResult(runHook('rg -uu PASSWORD src', options), 0);
+    checkResult(runHook("rg -g '*.ts' BEGIN", options), 0);
+    checkResult(runHook('rg --files', options), 0);
+    checkResult(runHook('cat src/*', options), 0);
+    checkResult(runHook('ls keys/*', options), 0);
+    // rg searches its input, not the folder
+    checkResult(runHook('echo x | rg BEGIN', options), 0);
+  });
+
+  // The refusals name rg, fd and tokei: on a PC without them the hint says how to install them and what to use meanwhile
+  // (Z6-05, G4G5-10)
+  test('a refusal that names a missing tool says how to install it and what to use meanwhile', () => {
+    const emptyPath = makeScratchTemp('pre-bash-no-tools');
+    const withoutTools = { PATH: emptyPath };
+    const INSTALL_NOTE = 'not installed';
+    checkResult(runHook('grep -r foo .', { env: withoutTools }), 2, `Use: rg (${INSTALL_NOTE}`);
+    checkResult(runHook('grep -r foo .', { env: withoutTools }), 2, 'meanwhile git grep -n');
+    checkResult(runHook('findstr foo x.txt', { env: withoutTools }), 2, `Use: rg (${INSTALL_NOTE}`);
+    checkResult(runHook('find . -name x', { env: withoutTools }), 2, `Use: fd (${INSTALL_NOTE} → skill fresh-pc-setup; meanwhile git ls-files)`);
+    checkResult(runHook('wc -l a.txt', { env: withoutTools }), 2, `tokei (${INSTALL_NOTE}`);
+    checkResult(runHook('grep -r foo .'), 2, 'Use: rg.');
+  });
+
+  // The refusal of a sleep holds no loop or curl advice; a loop holds the tail advice, and the curl advice only when
+  // it names a request tool (G4G5-06)
+  test('the wait refusals are short for a sleep and name curl only for a loop that requests', () => {
+    const MAX_SLEEP_HINT_BYTES = 150;
+    const sleepRefusal = runHook('sleep 40');
+    // each client's own way to wait (client.json waitHint, from its phrases.json wait-hint): no other client's mechanism
+    checkResult(sleepRefusal, 2, `Use: ${target.client.waitHint}`);
+    assert.doesNotMatch(sleepRefusal.stderr, /curl|tail -n 20/);
+    const hint = sleepRefusal.stderr.slice(sleepRefusal.stderr.indexOf('Use: '));
+    assert.ok(Buffer.byteLength(hint) < MAX_SLEEP_HINT_BYTES, hint);
+    const plainLoop = runHook('while true; do sleep 1; done');
+    checkResult(plainLoop, 2, 'tail -n 20');
+    assert.doesNotMatch(plainLoop.stderr, /curl/);
+    checkResult(runHook('while ! curl -fs localhost:3000; do sleep 1; done'), 2, 'curl --retry 30');
   });
 
   // Reverse-engineering targets (core/hooks/cc/re-artifacts.js): git add, stage, update-index --add, mv and commit -a
@@ -427,6 +546,78 @@ describeEachClient(BASH_CLIENTS, target => {
       for (const name of ['barx', 'a/mb', 'clsa.dat', 'neg1.dat']) checkResult(runHook(`git add ${name}`, { cwd: repo }), 0);
     });
 
+    test('gitignore escapes of re_workspace.py in a pattern match the escaped name (F6-02)', () => {
+      const patterns = ['/My\\ Target/', '/app\\[1\\]/', 'plain\\dir/x.dat'];
+      const repo = makeRepo('escapes', { files: { 'My Target/a.txt': '1', 'app[1]/b.txt': '1', 'My Other/c.txt': '1', 'plain/dir/x.dat': '1' },
+        reFolder: true, targets: JSON.stringify({ targets: [{ name: 'e', patterns }] }) });
+      for (const name of ['My Target/a.txt', 'app[1]/b.txt', 'plain/dir/x.dat']) checkResult(runHook(`git add -f "${name}"`, { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git add -f "My Other/c.txt"', { cwd: repo }), 0);
+    });
+
+    test('a git global flag with a separate value does not hide the subcommand (F6-01)', () => {
+      const repo = makeRepo('attr', { files: { 'game.ISO': 'x', 'notes.md': 'n' }, reFolder: true });
+      checkResult(runHook('git --attr-source HEAD add -f game.ISO', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git --shallow-file x add game.ISO', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git --attr-source HEAD add notes.md', { cwd: repo }), 0);
+    });
+
+    test('a git dry run that fails is a failed listing, an unmatched name is not (F6-07)', () => {
+      const repo = makeRepo('lock', { files: SOURCES, reFolder: true });
+      const lock = path.join(repo, '.git', 'index.lock');
+      fs.writeFileSync(lock, '');
+      checkResult(runHook('git add notes.md', { cwd: repo }), 2, 'could not be checked');
+      fs.rmSync(lock);
+      checkResult(runHook('git add notes.md', { cwd: repo }), 0);
+      checkResult(runHook('git add missing.txt', { cwd: repo }), 0);
+      // a translated git prints the unmatched-name message in another language: the listing reads it in English
+      const translated = { cwd: repo, env: { LC_ALL: 'de_DE.UTF-8', LANGUAGE: 'de', LANG: 'de_DE.UTF-8' } };
+      checkResult(runHook('git add missing.txt', translated), 0);
+    });
+
+    test('a commit checks what is staged, whatever put it there (F6-08); a message after -qm is no pathspec (F6-06)', () => {
+      const repo = makeRepo('staged', { files: { ...SOURCES, 'a.iso': 'x', 'plain.txt': 'p' }, tracked: ['src/app.ts', 'plain.txt'], reFolder: true, targets: TARGETS });
+      checkResult(runHook('git commit -m x', { cwd: repo }), 0);
+      assert.equal(git(repo, 'add', '-f', 'a.iso').status, 0);
+      for (const command of ['git commit -m x', 'git commit -qm x', 'git commit --amend --no-edit']) checkResult(runHook(command, { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit --dry-run', { cwd: repo }), 0);
+      assert.equal(git(repo, 'rm', '-q', '--cached', 'a.iso').status, 0);
+      checkResult(runHook('git commit -m x', { cwd: repo }), 0);
+      // a message that looks like a pathspec: nothing is staged by it
+      fs.writeFileSync(path.join(repo, 'plain.txt'), 'changed');
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'x');
+      assert.equal(git(repo, 'add', '-f', 'tool.Exe').status, 0);
+      assert.equal(git(repo, 'commit', '-q', '-m', 'tool').status, 0);
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'changed');
+      checkResult(runHook('git commit -qm "*"', { cwd: repo }), 0);
+      checkResult(runHook('git commit -q -m x -a', { cwd: repo }), 2, REFUSAL);
+    });
+
+    test('a file with the size and SHA-256 of a target is refused under any name (F6-09)', () => {
+      const bytes = 'firmware bytes';
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+      const targets = JSON.stringify({ targets: [{ name: 'blob', sha256, size: bytes.length, patterns: [] }, { name: 'folder', sha256, patterns: [] }] });
+      const repo = makeRepo('hash', { files: { 'vendor/blob.dat2': bytes, 'vendor/other.dat2': 'x'.repeat(bytes.length), 'vendor/short.dat2': 'x', ...SOURCES },
+        reFolder: true, targets });
+      checkResult(runHook('git add vendor/blob.dat2', { cwd: repo }), 2, 'a copy of target "blob"');
+      checkResult(runHook('git add vendor/other.dat2', { cwd: repo }), 0);
+      checkResult(runHook('git add vendor/short.dat2 notes.md', { cwd: repo }), 0);
+    });
+
+    test('a git-<name> program on PATH runs before an alias of that name, so no alias lookup is needed (F6-10)', () => {
+      const repo = makeRepo('external', { files: SOURCES });
+      assert.equal(git(repo, 'config', 'alias.zzext', 'reset --hard').status, 0);
+      checkResult(runHook('git zzext', { cwd: repo }), 2, 'never discard changes you did not make');
+      // git for Windows does not run a git-<name>.cmd as a program: the alias still runs
+      const batchOnly = makeScratchTemp('pre-bash-external-cmd');
+      fs.writeFileSync(path.join(batchOnly, 'git-zzext.cmd'), '@echo off\r\n');
+      const withBatch = { cwd: repo, env: { PATH: `${batchOnly}${path.delimiter}${process.env.PATH || process.env.Path}` } };
+      checkResult(runHook('git zzext', withBatch), 2, 'never discard changes you did not make');
+      const programs = makeScratchTemp('pre-bash-external');
+      fs.writeFileSync(path.join(programs, 'git-zzext'),'#!/bin/sh\n', { mode: 0o755 });
+      const withProgram = { cwd: repo, env: { PATH: `${programs}${path.delimiter}${process.env.PATH || process.env.Path}` } };
+      checkResult(runHook('git zzext', withProgram), 0);
+    });
+
     test('an unreadable targets.json refuses only the staging commands', () => {
       for (const [name, text] of [['broken', '{ nope'], ['shape', '{"targets": 3}'], ['patterns', '{"targets":[{"name":"x","patterns":[1]}]}']]) {
         const repo = makeRepo(`bad-${name}`, { files: SOURCES, tracked: ['src/app.ts'], reFolder: true, targets: text });
@@ -500,6 +691,14 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runHook(command);
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /too large to check/);
+  });
+
+  test('a large heredoc over the size cap is pointed to the edit tool', () => {
+    const command = `cat > /tmp/${TEMP_NAME}/data.txt <<'EOF'\n${'line of data\n'.repeat(6000)}EOF`;
+    assert.ok(command.length > 64 * 1024);
+    const result = runHook(command);
+    assert.equal(result.status, 2, result.stderr);
+    assert.ok(result.stderr.includes(`${target.client.toolNames.edit} tool for large text`), result.stderr);
   });
 
   // Inputs that once hung the hook (a timed-out hook lets the command run): each must end quickly, blocked or not.
@@ -587,6 +786,61 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stderr, /too deep to check/);
   });
 
+  // audit3 Z1-01, L4-03: Claude Code claims the quick sweep inside pre-bash.js (client.json quickSweepInPreBash), so a shell call
+  // costs no second hook process; the other clients claim it in their adapter or plugin, and pre-bash.js leaves it alone.
+  // The marker file is the claim; tests run with AGENT_SWEEP_NO_CHILD=1, which claims without starting a run.
+  const MINUTE_MS = 60 * 1000;
+
+  function freshTempRoot(label) {
+    return fs.mkdtempSync(path.join(SCRATCH_BASE, `pre-bash-${label}-`));
+  }
+
+  test('the quick sweep is claimed by pre-bash only where client.json says so, once per interval', () => {
+    const tempRoot = freshTempRoot('quick');
+    const harness = createHarness(target, tempRoot);
+    const marker = path.join(tempRoot, harness.TEMP_NAME, 'sweep.last');
+    harness.checkResult(harness.runHook('echo x'), 'silent');
+    if (!target.client.quickSweepInPreBash) {
+      assert.equal(fs.existsSync(marker), false, 'this client claims the quick sweep elsewhere');
+      return;
+    }
+    assert.ok(fs.existsSync(marker), 'the first call records its run');
+    const recent = new Date(Date.now() - MINUTE_MS);
+    fs.utimesSync(marker, recent, recent);
+    harness.runHook('echo x');
+    assert.equal(fs.statSync(marker).mtimeMs, recent.getTime(), 'a call within the interval starts nothing');
+    const outdated = new Date(Date.now() - 10 * MINUTE_MS);
+    fs.utimesSync(marker, outdated, outdated);
+    harness.runHook('echo x');
+    assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
+  });
+
+  // The claiming call starts sweep.js --orphans (a stand-in that logs its arguments after a delay) and does not wait for it.
+  test('the call that claims the quick sweep starts sweep.js --orphans without waiting for it', { skip: !target.client.quickSweepInPreBash }, () => {
+    const tempRoot = freshTempRoot('quick-run');
+    const copy = path.join(tempRoot, 'hooks-copy');
+    fs.cpSync(path.dirname(HOOK), copy, { recursive: true });
+    const logFile = path.join(tempRoot, 'stub-sweep.log');
+    fs.writeFileSync(path.join(copy, 'sweep.js'),
+      "setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), 3000);\n");
+    const harness = createHarness(target, tempRoot);
+    harness.checkResult(harness.runHook('echo x', { hook: path.join(copy, 'pre-bash.js'), env: { STUB_SWEEP_LOG: logFile, AGENT_SWEEP_NO_CHILD: '' } }), 'silent');
+    assert.equal(fs.existsSync(logFile), false, 'the hook waited for the sweep');
+    const deadline = Date.now() + 30000;
+    while (!fs.existsSync(logFile) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    assert.equal(fs.readFileSync(logFile, 'utf8'), '--orphans\n');
+  });
+
+  test('a broken quick-sweep.js never refuses or delays a shell call', { skip: !target.client.quickSweepInPreBash }, () => {
+    const tempRoot = freshTempRoot('quick-broken');
+    const copy = path.join(tempRoot, 'hooks-copy');
+    fs.cpSync(path.dirname(HOOK), copy, { recursive: true });
+    fs.writeFileSync(path.join(copy, 'quick-sweep.js'), "throw new Error('boom');\n");
+    const harness = createHarness(target, tempRoot);
+    harness.checkResult(harness.runHook('echo x', { hook: path.join(copy, 'pre-bash.js') }), 'silent');
+    harness.checkResult(harness.runHook(FIND_COMMAND, { hook: path.join(copy, 'pre-bash.js') }), 2, FIND_REASON);
+  });
+
   // A copy of the hooks folder in <scratch temp>/<temp name>/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).
   function hooksWithPolicy(edit) {
     const folder = path.join(TEMP_ROOT, TEMP_NAME, `test-${crypto.randomBytes(6).toString('hex')}`);
@@ -628,6 +882,11 @@ describeEachClient(ALL_CLIENTS, target => {
       policy.ask[0].argNotLast = 'yes';
       return JSON.stringify(policy);
     }],
+    ['malformed (skipBefore is no list of words)', text => {
+      const policy = JSON.parse(text);
+      policy.ask[0].skipBefore = '--check';
+      return JSON.stringify(policy);
+    }],
   ];
   for (const [label, edit] of BROKEN_POLICIES) {
     test(`a ${label} shell-policy.json: every block still runs and every command needs confirmation`, () => {
@@ -647,5 +906,55 @@ describeEachClient(ALL_CLIENTS, target => {
       checkResult(runHook('echo x', { hook }), 'silent');
       checkResult(runHook('git push', { hook }), 'ask', 'git push');
     });
+  });
+
+  // The refusal says where an exact PID comes from; TaskStop only where the client shows background tasks (G10G11-13)
+  test('the stop-by-name refusal names the recorded PID, and TaskStop only where the client has background tasks', () => {
+    const result = runHook(POWERSHELL ? 'Stop-Process -Name node' : 'pkill node');
+    checkResult(result, 2, '(Start-Process -PassThru).Id');
+    const hasBackgroundTasks = target.client.backgroundTasks.launched.length > 0;
+    assert.equal(result.stderr.includes('TaskStop'), hasBackgroundTasks, result.stderr);
+  });
+});
+
+// Every refusal text pre-bash.js gives as a string literal (stop('...'), lib.block(HOOK, '...')) is named by a case's
+// reason, so dropping a rule leaves a case red. The literals below are covered by another test, or cannot be reached by a
+// case; each entry says where.
+describe('every refusal text of pre-bash.js has a case', () => {
+  const SOURCE = fs.readFileSync(path.join(REPO_DIR, 'core', 'hooks', 'cc', 'pre-bash.js'), 'utf8');
+  const COVERED_ELSEWHERE = new Map([
+    ['the command takes too long to check before the hook times out', 'pathological input: 16000 rg roots (this file)'],
+    ['the command chains more than', 'pathological input: 4000 dot-source words (this file)'],
+    ['the command is over', 'a command over the size cap (this file)'],
+    ['the command nests brackets more than', 'a bracket nest deeper than the cap (this file)'],
+    ['search root has too many {...} alternatives to check', 'the parse refuses a group over 64 alternatives first (case "a {...} group has more than")'],
+    ['search root glob matches too many folders near other clients', 'needs more than 500 real folders (tests/core/search-roots.test.mjs has the junction cases)'],
+    ['the files this rg search would read could not be listed in time for secret files', 'needs an rg listing that times out'],
+  ]);
+  const LITERAL = /\b(?:stop|lib\.block)\(\s*(?:HOOK,\s*)?(['"`])((?:\\.|(?!\1).)*)\1/g;
+  const MIN_CHUNK_LENGTH = 8;
+
+  // The literal's fixed text pieces (the parts between ${...}), lower case, long enough to name a rule.
+  const chunksOf = literal => literal.replace(/\\(.)/g, '$1').split(/\$\{[^}]*\}/).map(piece => piece.toLowerCase().trim())
+    .filter(piece => piece.length >= MIN_CHUNK_LENGTH);
+  const literals = [...SOURCE.matchAll(LITERAL)].map(match => match[2]);
+
+  test('the scan finds the refusal texts', () => {
+    assert.ok(literals.length > 50, `found ${literals.length}`);
+  });
+
+  test('no allowance names a text the source no longer has', () => {
+    for (const covered of COVERED_ELSEWHERE.keys()) {
+      assert.ok(literals.some(literal => literal.includes(covered)), covered);
+    }
+  });
+
+  test('every refusal text is named by a case reason or covered elsewhere', () => {
+    const reasons = loadCases().filter(entry => entry.reason).map(entry => String(entry.reason).toLowerCase());
+    const missing = literals.filter(literal => {
+      if ([...COVERED_ELSEWHERE.keys()].some(covered => literal.includes(covered))) return false;
+      return !chunksOf(literal).some(chunk => reasons.some(reason => reason.includes(chunk) || (reason.length >= MIN_CHUNK_LENGTH && chunk.includes(reason))));
+    });
+    assert.deepEqual(missing, [], 'add a case with a reason naming each of these refusal texts');
   });
 });

@@ -126,7 +126,7 @@ ROUTES = {
     "wasm": "skill re-managed (WebAssembly) — `wasm2wat`, `wasm-objdump -x`, `wasm-decompile`",
     "compressed": "Decompress a copy into a fresh dir (7z x / gzip -d / xz -d / zstd -d), then re-triage the output",
     "archive": "Extract into a fresh empty dir (7z x / tar -xf / ar x), then triage the directory",
-    "firmware": "firmware image — extract into a fresh dir (binwalk or 7z), then skill re-native on the extracted binaries",
+    "firmware": "firmware image — skill re-firmware (extract into a fresh dir: `wsl binwalk` or 7z), then skill re-native on the extracted binaries",
     "ole": "OLE2: an .msi installer (extract with `7z x` or lessmsi) or a legacy Office doc (`olevba` for macros)",
     "frameworks": "skill re-game (engines) or re-managed (app frameworks) — find the framework's code container (hint below) and use its decompiler",
     "installer": "Installer — extract a copy WITHOUT running it into a fresh dir (`7z x`, innoextract), then triage that dir",
@@ -137,7 +137,7 @@ ROUTES = {
     "zip": "ZIP container — `7z l`, then route by contents (APK -> android, IPA -> ios, JAR -> java, .asar -> electron)",
     "resource": "A data/resource file, not code. Inspect with a format-specific tool (ImHex); it may be embedded in a larger target",
     "directory": "See the per-file routing above; start with the largest executable or the app's code container",
-    "unknown": "Unknown format — skill re-start, references/file-formats.md: entropy map, magic search (`binwalk`), "
+    "unknown": "Unknown format — skill re-start, references/file-formats.md: entropy map, magic search (a short script or `wsl binwalk`), "
                "structure guessing with ImHex patterns, compare variants",
     "disc-iso": "ISO 9660 disc image — `7z l` to list, `7z x` a copy into a fresh dir (never mount or run it), triage the "
                 "extracted dir; a console disc: skill re-game, references/consoles.md",

@@ -24,12 +24,17 @@ Run every browser script below through `node {{agents:config-dir}}/scripts/heavy
 | contrast of all text | `node "$S/contrast-scan.mjs" --base <url> [--prefixes /el,/en] [--widths 390,1280] [--light-weight 300] [--color-scheme dark] [--json f]` |
 | heading outline | `node "$S/heading-outline.mjs" --base <url> [--prefixes …] [--show-all]` |
 | fonts really drawn | `node "$S/fonts-drawn.mjs" --url <url> [--url <url2>] [--shot <folder>]` |
-| closest free font to a lettering image | `node "$S/font-match.mjs" --image ref.svg --lines "Line one\|LINE TWO" [--fonts "A,B"] [--weights 300,400,700]` |
-| preview a CSS change, nothing saved | `node "$S/preview-css.mjs" --url <page> (--css "…" \| --find-variable) [--focus "main p"] [--color-scheme dark] --out <folder>` |
+| closest free font to a lettering image | `font-match.mjs` (command below) |
+| preview a CSS change, nothing saved | `preview-css.mjs` (command below) |
 | side-by-side sheet | `node "$S/compare-sheet.mjs" --item "Now=<url>" --item "Proposal=<url or png>" --out sheet.png` |
 
+```
+node "$S/font-match.mjs" --image ref.svg --lines "Line one|LINE TWO" [--fonts "A,B"] [--weights 300,400,700]
+node "$S/preview-css.mjs" --url <page> (--css "…" | --find-variable) [--focus "main p"] [--color-scheme dark] --out <folder>
+```
+
 Pages come from `<base>/sitemap.xml` (or `--sitemap <file>`, or `--paths /a,/b`); only the path of each `<loc>` is
-used, so a local build whose sitemap names the live host still scans the local build. No sitemap or no pages → exit 1
+used, so a local build whose sitemap names the live host still scans the local build (a sitemap index is followed to its child sitemaps). No sitemap or no pages → exit 1
 ("nothing was checked"), never an empty pass. A page that does not load is listed as `NOT LOADED` and the scan goes on
 (exit 1): rerun those pages before reporting. Problems found are a normal result (exit 0).
 For "check the client's site", audit a **local build served statically** (visual-safe-deploy's `serve-static.mjs`)
@@ -48,8 +53,10 @@ visit; never submit a site's forms yourself. Third-party sites ("compare with X"
 2. **Contrast:** read the grouped output — each line is one colour pair with its ratio, the rule it fails and how many
    places use it. WCAG AA: 4.5:1 normal text, 3:1 large text (≥ 24 px or ≥ 18.66 px bold). 7:1 for Light text is the
    profile's house rule, not WCAG: pass `--light-weight 300` only when the profile or the user sets it, and report
-   those lines as "passes WCAG, misses our 7:1 target". Any CSS colour is measured (oklch, color-mix). Text on photos
-   or gradients is counted as not judged, and hero text over a positioned photo is judged against the colour behind
+   those lines as "passes WCAG, misses our 7:1 target". Any CSS colour is measured (oklch, color-mix); opacity below 1
+   fades the measured colours, and each page is scrolled once first so text that fades in on scroll is measured. Text
+   on photos or gradients, and hidden or zero-size text, is counted as not judged (both numbers are in the summary),
+   and hero text over a positioned photo is judged against the colour behind
    it — check those by eye.
 3. **Headings:** one visible h1 per page, no skipped levels, no empty headings, a title and `lang` on every page.
 4. **Fonts:** `drawn=` shows the real fonts and glyph counts. A system font listed next to the web font means missing
@@ -76,9 +83,8 @@ visit; never submit a site's forms yourself. Third-party sites ("compare with X"
    `[best practice] Greek letters drawn in Arial — /el (all pages) — load the web font's Greek subset — one font in both languages`
    Every number is copied from this run's output (none written before the run). When a finding has options (two
    colours, three fonts), the recommended one comes first with why, as in owner-report.
-   **Sending files** (comparison sheet, screenshots): use the session's file-sending tool (e.g. SendUserFile); with
-   none, list each file's full absolute path (no `…`) and never write "attached", "sent" or "see the pictures" for a
-   file that was not sent (owner-report skill for a non-technical reader). Never shoot admin, inbox, booking or
+   **Sending files** (comparison sheet, screenshots): as the owner-report skill says (no sending tool: list each full
+   absolute path; never write "attached" or "sent" for a file that was not sent). Never shoot admin, inbox, booking or
    form-submission screens (personal data).
 
 `scripts/browser.mjs` is the same file in visual-safe-deploy: after editing one copy, copy it over the other and check

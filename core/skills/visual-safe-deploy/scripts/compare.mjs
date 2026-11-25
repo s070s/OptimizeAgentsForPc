@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 
 const loaded = (status) => status >= 200 && status < 400;
 const HASH_LENGTH = 8;
+const MAX_TABLE_CELLS = 4000 * 4000;
 
 // A file-name part for a page path. The short hash of the full path keeps "/a-b" and "/a/b" (same letters once the
 // symbols are replaced) in different cache and screenshot files.
@@ -23,6 +24,8 @@ export function sequenceDiff(before, after) {
   while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
   const left = before.slice(head, before.length - tail);
   const right = after.slice(head, after.length - tail);
+  // The table needs left × right cells (14,000 lines each = 843 MB): past the cap both middles count as different.
+  if (left.length * right.length > MAX_TABLE_CELLS) return { onlyBefore: left, onlyAfter: right };
   const table = Array.from({ length: left.length + 1 }, () => new Uint32Array(right.length + 1));
   for (let i = left.length - 1; i >= 0; i--) for (let j = right.length - 1; j >= 0; j--) {
     table[i][j] = left[i] === right[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);

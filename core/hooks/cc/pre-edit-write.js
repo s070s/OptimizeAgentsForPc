@@ -12,10 +12,19 @@ const lib = require('./boot').loadLib(HOOK, 'refuse');
 const foreign = lib.foreign;
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock',
   'bun.lockb', 'uv.lock', 'poetry.lock', 'pipfile.lock', 'cargo.lock', 'composer.lock', 'gemfile.lock', 'go.sum',
-  'packages.lock.json', 'flake.lock']);
-const GENERATED_SEGMENTS = new Set(['node_modules', '.next', 'coverage', 'obj']);
+  'packages.lock.json', 'flake.lock', 'deno.lock', 'pdm.lock', 'pixi.lock', 'pubspec.lock', 'podfile.lock', 'mix.lock', 'paket.lock',
+  'gradle.lockfile']);
+// coverage and obj are git-ignored where a project generates them (isGitIgnored below), and are real source folders elsewhere
+const GENERATED_SEGMENTS = new Set(['node_modules', '.next']);
 const GENERATED_NAME = /\.g\.cs$|\.Designer\.cs$|\.generated\.|\.min\.(js|css)$/i;
-const GENERATED_MARKER = /auto-generated|@generated|do not edit/i;
+// only on a comment line: a doc that mentions generated output in prose is no generated file
+const GENERATED_MARKER = /^\s*(\/\/|#|\/\*|\*|<!--|--|;|'|"""|''')[^\n]*(auto-generated|@generated|do not edit)/im;
+// the marker is looked for in the first lines, read in chunks of this size up to the maximum
+const MARKER_CHUNK_BYTES = 64 * 1024;
+const MARKER_READ_MAX_BYTES = 1024 * 1024;
+const LINE_FEED = 0x0a;
+// whole-file silencing check: a larger file is checked by its changed texts only
+const WHOLE_FILE_CHECK_MAX_BYTES = 16 * 1024 * 1024;
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -23,6 +32,16 @@ function escapeRegExp(text) {
 
 // the client's local instruction file (client.json localInstructionFile) is git-ignored on purpose
 const IGNORED_BUT_EDITABLE = new RegExp(`^(${escapeRegExp(lib.client.localInstructionFile)}|settings\\.local\\.json)$|\\.local\\.`, 'i');
+
+// A git-ignored file the agent may still edit: the ones above, and the dev-server config <settings folder>/launch.json
+// (the rules point the agent at it, and a project may ignore its whole settings folder).
+function isIgnoredButEditable(filePath, name) {
+  if (IGNORED_BUT_EDITABLE.test(name)) return true;
+  const folder = foreign.projectSettingsFolder();
+  const parent = path.basename(path.dirname(filePath));
+  return folder !== null && name.toLowerCase() === 'launch.json' && parent.toLowerCase() === folder.toLowerCase();
+}
+
 const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.vue', '.svelte', '.py', '.cs', '.rs', '.go', '.java', '.kt',
   '.ipynb']);
 // Counted per pattern, so that swapping one silencer for another is still an addition.
@@ -116,7 +135,21 @@ function changedTexts(toolInput, filePath) {
     const before = toolInput.edit_mode === 'insert' ? '' : readCellSource(filePath, toolInput.cell_id);
     pairs.push([before, toolInput.new_source]);
   }
+  // an edit that finishes a silencer whose start is already in the file (// @ts-fo -> ignore) shows only against the whole text
+  if (typeof toolInput.content !== 'string' && typeof toolInput.new_source !== 'string' && isWholeFileCheckable(filePath)) {
+    const before = readCurrentContent(filePath).replace(/\r\n/g, '\n');
+    pairs.push([before, resultingText(toolInput, before)]);
+  }
   return pairs;
+}
+
+function isWholeFileCheckable(filePath) {
+  try {
+    const stats = fs.statSync(filePath);
+    return stats.isFile() && stats.size <= WHOLE_FILE_CHECK_MAX_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 function nearestExistingDir(filePath) {
@@ -129,22 +162,11 @@ function nearestExistingDir(filePath) {
   return directory;
 }
 
-// Long-form, forward-slash, lower-case path; the existing part is resolved so 8.3 short names expand.
+// Long-form, forward-slash, lower-case path; the existing part of its folder is resolved (foreign.canonical) so 8.3
+// short names expand. The file's own name stays as given: a link at the file is not followed.
 function canonical(filePath) {
-  const directory = nearestExistingDir(filePath);
-  let resolved = filePath;
-  if (directory) {
-    try {
-      resolved = path.join(fs.realpathSync.native(directory), path.relative(directory, filePath));
-    } catch {
-      resolved = filePath;
-    }
-  }
+  const resolved = path.join(foreign.canonical(path.dirname(filePath)), path.basename(filePath));
   return lib.normalizeSlashes(resolved).toLowerCase();
-}
-
-function tempFolders() {
-  return [os.tmpdir(), process.env.TEMP, process.env.TMP].filter(Boolean);
 }
 
 // The canonical form of each folder, ending in a slash, so a path under it starts with it.
@@ -152,8 +174,9 @@ function prefixesOf(folders) {
   return folders.map(folder => canonical(path.join(folder, 'x')).replace(/x$/, ''));
 }
 
-function exemptPrefixes() {
-  return prefixesOf([lib.configDir(), ...tempFolders().map(temp => path.join(temp, lib.client.tempName, 'new'))]);
+// The client's own temp folders (foreign.tempFolders: the same list the foreign-root checks use), each with a trailing slash.
+function ownTempPrefixes() {
+  return prefixesOf(foreign.tempFolders().map(temp => path.join(temp, lib.client.tempName)));
 }
 
 // client.json readOnlyModes (optional; Claude Code's plan mode): the permission modes in which no dialog guards an
@@ -162,10 +185,6 @@ function exemptPrefixes() {
 // (Claude Code's plansDirectory setting) is not known here.
 function isReadOnlyMode(mode) {
   return (lib.client.readOnlyModes || []).includes(mode);
-}
-
-function readOnlyModeWritablePrefixes() {
-  return prefixesOf([lib.configDir(), ...tempFolders().map(temp => path.join(temp, lib.client.tempName))]);
 }
 
 // The installed guards (<config dir>/hooks/ and client.json guardFiles, foreign.guardRootOfPath) are built by
@@ -241,18 +260,67 @@ function isGitIgnored(filePath) {
   return lib.run('git', ['-C', directory, 'check-ignore', '-q', '--', relative]).status === 0;
 }
 
-function hasGeneratedMarker(filePath) {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
-  const head = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).slice(0, MARKER_LINES).join('\n');
-  return GENERATED_MARKER.test(head);
+// The first MARKER_LINES lines of the file, read in chunks until they are complete (at most MARKER_READ_MAX_BYTES, so a
+// huge file or a file without line ends is not read whole); '' when it cannot be read.
+function readHead(filePath) {
+  let descriptor;
+  try {
+    if (!fs.statSync(filePath).isFile()) return '';
+    descriptor = fs.openSync(filePath, 'r');
+    const chunks = [];
+    let position = 0;
+    let lineEnds = 0;
+    while (position < MARKER_READ_MAX_BYTES && lineEnds < MARKER_LINES) {
+      const buffer = Buffer.alloc(MARKER_CHUNK_BYTES);
+      const bytesRead = fs.readSync(descriptor, buffer, 0, MARKER_CHUNK_BYTES, position);
+      if (bytesRead === 0) break;
+      chunks.push(buffer.subarray(0, bytesRead));
+      lineEnds += buffer.subarray(0, bytesRead).filter(byte => byte === LINE_FEED).length;
+      position += bytesRead;
+    }
+    return Buffer.concat(chunks).toString('utf8').split(/\r?\n/).slice(0, MARKER_LINES).join('\n');
+  } catch {
+    return '';
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+  }
 }
 
-function isGenerated(filePath, name) {
+function hasGeneratedMarker(filePath) {
+  return GENERATED_MARKER.test(readHead(filePath));
+}
+
+// Why the file counts as not hand-written: 'generated' (folder, name or marker), 'ignored' (git-ignored only), else null.
+function generatedKind(filePath, name) {
   const segments = lib.normalizeSlashes(filePath).split('/');
-  if (segments.some(segment => GENERATED_SEGMENTS.has(segment.toLowerCase()))) return true;
-  if (GENERATED_NAME.test(name)) return true;
-  if (!IGNORED_BUT_EDITABLE.test(name) && isGitIgnored(filePath)) return true;
-  return hasGeneratedMarker(filePath);
+  if (segments.some(segment => GENERATED_SEGMENTS.has(segment.toLowerCase()))) return 'generated';
+  if (GENERATED_NAME.test(name)) return 'generated';
+  if (!isIgnoredButEditable(filePath, name) && isGitIgnored(filePath)) return 'ignored';
+  return hasGeneratedMarker(filePath) ? 'generated' : null;
+}
+
+// How the file system opens the path as written: only ~ is expanded; . and .. and a relative path are resolved
+// lexically, so a variable name or a /x/ drive form in it is just a folder name here.
+function literalPath(filePath, cwd) {
+  const homeExpanded = filePath.replace(/^~(?=[\\/]|$)/, os.homedir());
+  return path.resolve(typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd(), homeExpanded);
+}
+
+const PARENT_SEGMENT = /(^|[\\/])\.\.([\\/]|$)/;
+
+// The guards that refuse a path for where it leads: another client's folder, an installed guard, a settings file
+// that would switch the hooks off.
+function checkPlacement(reading, givenPath, toolInput) {
+  // \\?\ prefixes, 8.3 short names and junctions are resolved first
+  if (foreign.foreignRootOfPath(reading)) {
+    stop(`${givenPath} belongs to another agent client`, foreign.ownCopyHint());
+  }
+  // the same path handling: \\?\, the loopback share, 8.3 short names, trailing dots, an NTFS stream
+  if (foreign.guardRootOfPath(reading)) stop(`${givenPath} is an installed guard file`, GUARD_HINT);
+  // a project's settings file wins over the user's: a guard switch turned on there switches every guard off
+  if (foreign.isSwitchSettingsFile(reading) && addsGuardSwitch(toolInput, reading)) {
+    stop(`${givenPath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
+  }
 }
 
 lib.main(HOOK, input => {
@@ -262,28 +330,30 @@ lib.main(HOOK, input => {
   if (typeof givenPath !== 'string' || givenPath === '') return;
   // every check sees the file the client opens: ~, /c/ and variables expanded
   const filePath = clientPath(givenPath, lib.field(input, 'cwd'));
-  // \\?\ prefixes, 8.3 short names and junctions are resolved first
-  if (foreign.foreignRootOfPath(filePath)) {
-    stop(`${givenPath} belongs to another agent client`, foreign.ownCopyHint());
-  }
-  // the same path handling: \\?\, the loopback share, 8.3 short names, trailing dots, an NTFS stream
-  if (foreign.guardRootOfPath(filePath)) stop(`${givenPath} is an installed guard file`, GUARD_HINT);
-  // a project's settings file wins over the user's: a guard switch turned on there switches every guard off
-  if (foreign.isSwitchSettingsFile(filePath) && addsGuardSwitch(toolInput, filePath)) {
-    stop(`${givenPath} would switch every hook off (${lib.client.guardSwitches.join(', ')})`, 'ask me');
-  }
-  const target = canonical(filePath);
+  // The client may expand a variable or a /x/ form where the file system does not, and Windows resolves a .. after it
+  // lexically: a path like proj/$TEMP/../../.codex/x leads into another folder than the expanded reading shows. The
+  // placement guards check both readings (the second only when it differs).
+  const literal = literalPath(givenPath, lib.field(input, 'cwd'));
+  const readings = path.resolve(filePath).toLowerCase() === literal.toLowerCase() ? [filePath] : [filePath, literal];
+  for (const reading of readings) checkPlacement(reading, givenPath, toolInput);
+  // an allowance (the plan file, scratch folders) needs every reading inside it; a path without .. lies in one place
+  const targets = (PARENT_SEGMENT.test(givenPath) ? readings : [filePath]).map(canonical);
+  const configPrefixes = prefixesOf([lib.configDir()]);
+  const tempPrefixes = ownTempPrefixes();
   const mode = lib.field(input, 'permission_mode');
-  if (isReadOnlyMode(mode) && !readOnlyModeWritablePrefixes().some(prefix => target.startsWith(prefix))) {
+  const isInside = prefixes => targets.every(target => prefixes.some(prefix => target.startsWith(prefix)));
+  if (isReadOnlyMode(mode) && !isInside([...configPrefixes, ...tempPrefixes])) {
     stop(`${mode} mode is read-only: ${givenPath} is changed after the plan is approved`, 'write only the plan file until then');
   }
-  if (exemptPrefixes().some(prefix => target.startsWith(prefix))) return;
+  if (isInside([...configPrefixes, ...tempPrefixes.map(prefix => `${prefix}new/`)])) return;
 
   const name = path.basename(lib.normalizeSlashes(filePath));
   if (LOCKFILES.has(name.toLowerCase())) stop('lockfiles are generated', 'regenerate with the package manager');
   // the whole path: an 8.3 short name (ENV~1) is resolved and a trailing \ or \. dropped
-  if (lib.secrets.isSecretPath(filePath)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
-  if (isGenerated(filePath, name)) stop('generated or ignored file', 'regenerate instead');
+  if (lib.secrets.isSecretPath(filePath)) stop('secret file', lib.secrets.secretHint(filePath));
+  const kind = generatedKind(filePath, name);
+  if (kind === 'generated') stop('generated file', 'regenerate instead');
+  if (kind === 'ignored') stop('git-ignored file', 'edit the source it is built from; for a hand-written ignored file, ask me');
 
   if (!CODE_EXTENSIONS.has(path.extname(name).toLowerCase())) return;
   if (changedTexts(toolInput, filePath).some(([before, after]) => addsSilencing(before, after))) {

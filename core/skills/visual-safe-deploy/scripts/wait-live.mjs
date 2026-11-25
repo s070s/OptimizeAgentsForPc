@@ -10,8 +10,15 @@ const options = readArguments(process.argv.slice(2));
 const expected = String(options.expect ?? "").trim().toLowerCase();
 if (!options.url || !/^[0-9a-f]{7,40}$/.test(expected)) { console.error("usage: --url <version file> --expect <sha: 7-40 hex characters>"); process.exit(2); }
 const field = String(options.field ?? "commitSha");
-const intervalMs = Number(options.interval ?? 20) * 1000;
-const deadline = Date.now() + Number(options.timeout ?? 900) * 1000;
+const intervalSeconds = Number(options.interval ?? 20);
+const timeoutSeconds = Number(options.timeout ?? 900);
+// "20s" or "15m" gives NaN, which would make the wait loop fetch every millisecond and never end.
+if (!(intervalSeconds > 0 && Number.isFinite(intervalSeconds)) || !(timeoutSeconds > 0 && Number.isFinite(timeoutSeconds))) {
+  console.error("--interval and --timeout must be positive numbers of seconds (for example --interval 20 --timeout 900)");
+  process.exit(2);
+}
+const intervalMs = intervalSeconds * 1000;
+const deadline = Date.now() + timeoutSeconds * 1000;
 const FETCH_TIMEOUT_MS = 15000; // one hung request must not hang the wait (nor outlive --timeout)
 
 async function readLiveVersion() {

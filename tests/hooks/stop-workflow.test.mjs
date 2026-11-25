@@ -95,6 +95,41 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stderr, /ask me before committing the task's files/);
   });
 
+  // L123-01: the combined wip block reads the commit setting too; the wip memory sits in <config dir>/projects/<slug>/memory
+  function writeWip(repo) {
+    const memoryDir = path.join(configDir, 'projects', repo.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
+    fs.mkdirSync(memoryDir, { recursive: true });
+    fs.writeFileSync(path.join(memoryDir, 'wip.md'), '# wip\n');
+  }
+
+  test('wip memory with uncommitted changes and commit=off -> the block names the wip memory only', () => {
+    const repo = makeDirtyRepo('wip-off', { commit: 'off' });
+    writeWip(repo);
+    const result = runStop(repo, 'wf-wip-off');
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /wip memory exists/);
+    assert.doesNotMatch(result.stderr, /uncommitted/);
+  });
+
+  test('wip memory with uncommitted changes and commit=ask -> the block says to ask before committing', () => {
+    const repo = makeDirtyRepo('wip-ask', { commit: 'ask' });
+    writeWip(repo);
+    const result = runStop(repo, 'wf-wip-ask');
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /wip memory exists; uncommitted changes/);
+    assert.match(result.stderr, /ask me before committing them/);
+    assert.doesNotMatch(result.stderr, /as the workflow's commit setting says/);
+  });
+
+  test('wip memory with uncommitted changes and commit=auto -> the block names both', () => {
+    const repo = makeDirtyRepo('wip-auto', null);
+    writeWip(repo);
+    const result = runStop(repo, 'wf-wip-auto');
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /wip memory exists; uncommitted changes/);
+    assert.match(result.stderr, /commit them as the workflow's commit setting says/);
+  });
+
   test('a broken settings file behaves as today -> 2', () => {
     fs.writeFileSync(userFile(), '{not json');
     try {

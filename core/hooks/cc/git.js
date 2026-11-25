@@ -7,6 +7,9 @@ const path = require('path');
 const paths = require('./paths');
 const proc = require('./proc');
 
+// Longer than this and the hook's own time budget (session-start's 20 s) would leave no time for its other steps.
+const GIT_STATUS_TIMEOUT_MS = 10000;
+
 // Parses `git status --porcelain -z` output: NUL-separated "XY path" entries, unquoted;
 // a rename or copy is followed by one extra entry holding the old path, which is skipped.
 function parsePorcelainZ(text) {
@@ -25,12 +28,13 @@ function parsePorcelainZ(text) {
 // Dirty paths of the whole repo cwd is in (not only below cwd): status plus size and mtime, so a re-edited file
 // differs from its snapshot. -uall lists each untracked file, so an edit inside an untracked folder is seen too.
 // The paths are relative to the top level whatever the cwd, so snapshots taken in different subfolders compare.
+// null when git failed or timed out: an empty result would pass for "nothing dirty" as a snapshot or at stop.
 function dirtySignatures(cwd, topLevel) {
   // GIT_OPTIONAL_LOCKS=0: a read-only status must not take index.lock away from the user's own git commands
   const status = proc.run('git', ['-C', cwd, 'status', '--porcelain', '-z', '-uall'],
-    { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+    { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, timeout: GIT_STATUS_TIMEOUT_MS });
+  if (status.status !== 0 || status.errorCode) return null;
   const signatures = {};
-  if (status.status !== 0) return signatures;
   for (const { state, filePath } of parsePorcelainZ(status.stdout)) {
     let fileState = '';
     try {

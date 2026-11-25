@@ -3,9 +3,11 @@
 // (the decision code every client shares, unchanged), then turns their answer into what Codex understands
 // (docs/CLIENT-FACTS.md, Codex):
 //   pre-tool       PreToolUse. The shell tool (tool_name "Bash", tool_input.command = the PowerShell script) goes to
-//                  pre-bash.js as a PowerShell command (then sweep.js --quick), run from its workdir when the input
-//                  names one (after pre-read.js checked that folder); a shell other than PowerShell, an apply_patch
-//                  through the shell whose patch is not in the command, and js_repl (code no guard reads) are refused;
+//                  pre-bash.js as a PowerShell command (then the quick sweep's throttle, see preShell), run from its workdir when the input
+//                  names one (after pre-read.js checked another folder than the session's); a shell other than
+//                  PowerShell, an apply_patch through the shell whose patch is not in the command or sits in an expanding
+//                  string with $ or a backtick (apply_patch as a word of rg, grep or git log/show/commit is no call),
+//                  and js_repl (code no guard reads) are refused;
 //                  apply_patch (tool_input.command = the patch text) goes to pre-edit-write.js once per patched file;
 //                  the read tools, MCP tools and any tool this file does not know go to pre-read.js with their input as
 //                  it is (every text checked as a path; the file tools grep_files, list_dir and read_file under the
@@ -30,14 +32,20 @@
 //   post-tool      PostToolUse of apply_patch: post-edit-write.js per file, all within the hook's timeout minus a
 //                  margin; its report goes back as additionalContext, with a line for each file it had no time for.
 //   session-start  SessionStart: plain text into the context: the "guards: active" line, session-start.js and the
-//                  workflow line; a startup also starts sweep.js --report in a process of its own.
-//   prompt         UserPromptSubmit: user-prompt-submit.js's note as additionalContext.
+//                  workflow line; a startup also starts sweep.js in a process of its own.
+//   prompt         UserPromptSubmit: user-prompt-submit.js's note as additionalContext, after a compaction with
+//                  client.json's compactNote first.
+//   pre-compact    PreCompact: leaves a marker for the session's next prompt (no PreCompact answer is known to reach
+//                  the model; whether Codex fires it is not probed: docs/CLIENT-FACTS.md, Codex).
 //   stop           Stop: stop.js on a transcript made of last_assistant_message; a refusal becomes
 //                  {"decision":"block","reason":...}, which makes Codex continue the turn.
-//   session-end    SessionEnd (Codex waits at most 3 s): sweep.js in a process of its own.
+//   session-end    SessionEnd (Codex waits at most 3 s): sweep.js in a process of its own; a compaction marker no
+//                  prompt took is removed.
 // The other events fail open when they fail (exit 0, no output, a line in the hooks.log of the client's temp folder),
 // as their guard scripts do; the refusing guard scripts (pre-bash, pre-read, pre-edit-write) refuse on an internal
 // error themselves (exit 2), and verdictOf turns any other exit code into a deny. A missing or invalid hooks/cc/client.json makes the guard scripts themselves refuse.
+// hooks.json runs post-tool only for the edit tools (its matcher); pre-tool runs for every tool, so a tool this file
+// does not know is still checked.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -68,9 +76,12 @@ try {
 
 let client = null;
 let paths = null;
+// the quick sweep's throttle (hooks/cc/quick-sweep.js), claimed in this process: no shell call starts a sweep process
+let quickSweep = null;
 try {
   client = require('./cc/client.js');
   paths = require('./cc/paths.js');
+  quickSweep = require('./cc/quick-sweep.js');
 } catch {
   // the guard scripts report a missing or invalid client.json themselves (they refuse every guarded call)
 }
@@ -85,6 +96,9 @@ export const PERMISSION_REQUEST_TIMEOUT_SEC = 30;
 const EVENT_TIMEOUTS_SEC = { 'pre-tool': PRE_TOOL_TIMEOUT_SEC, 'permission-request': PERMISSION_REQUEST_TIMEOUT_SEC, 'post-tool': POST_TOOL_TIMEOUT_SEC };
 const DEADLINE_MARGIN_MS = 3000;
 const OUT_OF_TIME = "the hook event's time ran out";
+// what the model can do about a guard that did not answer: after a time-out run the call again, else tell the user
+const RETRY_HINT = 'Use: run the call again; if it repeats, split the call';
+const REINSTALL_HINT = 'Use: tell the user (a guard script is missing or broken: install.ps1 -Clients codex reinstalls it)';
 const DEFAULT_BUDGET_MS = 10000;
 const DEFAULT_MODE = 'default';
 // Codex sends Claude's permission mode names; anything else is read as the default mode. bypassPermissions is read
@@ -97,6 +111,9 @@ export const ASK_HINT = 'Codex asks before an ask-first command only when it run
   + `in ${RULES_FILE_NAME} (words of letters, digits and _ . / - : = only, commands joined only by ;; no `
   + 'variables, quotes, wildcards, redirects, backslashes, wrappers, && || | or line breaks), so this form was not run. Use: that plain form on its own, so '
   + 'Codex asks the user; or ask the user in chat and let them run it';
+// A plain command no prompt rule starts like (rsync --delete, robocopy /MIR, node land.mjs): its plain form is refused
+// again, so the hint sends the agent to the user at once.
+export const NO_RULE_HINT = `no Codex prompt rule (${RULES_FILE_NAME}) covers this command in any spelling, so it was not run. Use: ask the user in chat and let them run it`;
 const SHELL_TOOLS = new Set(['bash', 'shell', 'shell_command', 'local_shell', 'exec_command', 'unified_exec', 'container.exec', 'powershell',
   'pwsh', 'write_stdin']);
 // write_stdin types its chars into a running tty session: only plain text and line breaks can be checked as a command
@@ -105,7 +122,7 @@ const STDIN_TOOL = 'write_stdin';
 const STDIN_TEXT_FIELDS = ['chars', 'input', 'text'];
 const STDIN_KNOWN_FIELDS = new Set([...STDIN_TEXT_FIELDS, 'session_id', 'yield_time_ms', 'max_output_tokens']);
 const UNCHECKABLE_INPUT = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
-const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
+export const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
 // tools that run code no guard reads (js_repl: JavaScript in a node process with file and process access)
 const CODE_TOOLS = new Set(['js_repl']);
 // Codex's own tools that take plan or agent text and touch no file; every other tool (read_file, view_image, MCP
@@ -168,6 +185,9 @@ export function shellDirectory(toolInput, cwd) {
   const workdir = toolInput && typeof toolInput === 'object' ? firstText(toolInput.workdir) : undefined;
   return workdir ? path.resolve(cwd, workdir) : cwd;
 }
+
+// True when two paths name the same folder: Windows compares paths without regard to letter case.
+export const isSameFolder = (first, second) => path.resolve(first).toLowerCase() === path.resolve(second).toLowerCase();
 
 // True when a shell call runs PowerShell: no shell field, or a pwsh or powershell program (a path to it too).
 export function runsPowerShell(toolInput) {
@@ -278,7 +298,9 @@ export function verdictOf(result, scriptName = 'guard') {
   if (result.status !== 0 && result.status !== EXIT_BLOCK) {
     const firstStderrLine = String(result.stderr || '').split(/\r?\n/).map(line => line.trim()).find(Boolean);
     const why = firstStderrLine || result.error || `exit ${result.status}`;
-    return { kind: 'deny', reason: `hook ${scriptName.replace(/\.js$/, '')}: did not answer (${why}), so the call was not run` };
+    // status -1: not started, killed or not run for lack of time; any other status: the script failed
+    const hint = result.status === -1 ? RETRY_HINT : REINSTALL_HINT;
+    return { kind: 'deny', reason: `hook ${scriptName.replace(/\.js$/, '')}: did not answer (${why}), so the call was not run. ${hint}` };
   }
   if (result.status === EXIT_BLOCK) return { kind: 'deny', reason: result.stderr.trim() || 'refused by a guard script' };
   const decision = hookDecision(result);
@@ -302,7 +324,9 @@ export function askAnswer(command, reason, prefixes) {
   if (asks.isCovered(command, prefixes)) return null;
   const spelling = asks.caseOnlyMatch(command, prefixes);
   const caseHint = spelling ? ` (Codex compares the exact letters: write \`${spelling}\`)` : '';
-  return deny(`hook pre-bash: ${reason}${caseHint}. ${ASK_HINT}.`);
+  const hasNoRule = !spelling && prefixes.length > 0 && asks.scriptCommands(command) && !asks.startsLikeRule(command, prefixes);
+  const hint = hasNoRule ? NO_RULE_HINT : ASK_HINT;
+  return deny(`hook pre-bash: ${reason}${caseHint}. ${hint}.`);
 }
 
 const UNREADABLE_EDIT = 'the Codex guard adapter found no file path in this edit (no "*** Add/Update/Delete File:" line '
@@ -329,28 +353,112 @@ const SHELL_PATCH_NOT_INLINE = 'hook codex-adapter: this command runs apply_patc
   + 'command, so the files it changes cannot be checked, and it was not run. Use: the apply_patch tool, or the whole patch '
   + 'text ("*** Begin Patch" ... "*** End Patch") inline after apply_patch; where apply_patch is only a search word, write '
   + 'it as apply.patch, and where it is only text in a message, pass the message from a file (git commit -F <file>)';
+const EXPANDING_PATCH_REFUSAL = 'hook codex-adapter: this apply_patch text is in an expanding string (@"..."@, "..." or a '
+  + 'heredoc with an unquoted delimiter) and holds $ or a backtick, which the shell replaces before apply_patch reads it, '
+  + "so the files it changes cannot be checked, and it was not run. Use: @'...'@ (single-quoted here-string) or the "
+  + 'apply_patch tool';
 
 // apply_patch run through the shell (Codex intercepts it as a command name, and an apply_patch program can run it too);
 // a quote, bracket or separator before it counts, so wrappers such as pwsh -c 'apply_patch ...' are seen as well
 const SHELL_PATCH = /(^|[\s;&|(){}"'`])apply_?patch\b/gi;
 // apply_patch called by path (C:/x/apply_patch.bat, .\apply_patch)
 const SHELL_PATCH_PATH = /[\\/]apply_?patch(\.(exe|bat|cmd|ps1))?(?=$|[\s;|)"'`])/gi;
-// the one accepted form: the patch text starts right after apply_patch (heredoc, here-string or quoted text)
-const SHELL_PATCH_INLINE = /(^|[\s;&|(){}"'`])apply_?patch\s+(?:<<-?\s*(['"]?)\w+\2[ \t]*\r?\n|@?['"][ \t]*\r?\n?)\s*\*\*\* Begin Patch/gi;
+// the one accepted form: the patch text starts right after apply_patch (heredoc, here-string or quoted text); group 2
+// is the quote of a heredoc's delimiter, group 3 the here-string or string opener
+const SHELL_PATCH_INLINE = /(^|[\s;&|(){}"'`])apply_?patch\s+(?:<<-?\s*(['"]?)\w+\2[ \t]*\r?\n|(@?['"])[ \t]*\r?\n?)\s*\*\*\* Begin Patch/gi;
 // matchAll, not test: these patterns carry the g flag
 const countMatches = (pattern, text) => [...text.matchAll(pattern)].length;
+// the characters that start a new statement or command (a wrapper's script block or subexpression included)
+const STATEMENT_BREAK = /[;&|(){}\r\n]/;
+// commands that only search or record text and never run one of their words: apply_patch as their argument is a
+// word, not a call (rg -n apply_patch src, git commit -m "fix apply_patch"); pre-bash blocks Select-String
+const TEXT_ONLY_STATEMENT = /^(?:(?:rg|grep)(?:\.exe)?|git(?:\.exe)?\s+(?:log|show|commit))\s/i;
+// rg --pre runs a program on every file, so an rg statement with it is no text-only command
+const RUNS_PROGRAM_OPTION = /\s--pre\b/i;
+// what PowerShell (or a shell's heredoc) replaces in an expanding string: variables, subexpressions, escapes
+const EXPANSION_MARK = /[$`]/;
+const PATCH_END_LINE = '*** End Patch';
+
+// Where the statement that holds command[endIndex] starts. The text of a single-quoted string, a @'...'@ here-string
+// and a heredoc with a quoted delimiter is literal (a commit message with a line break or a bracket in it is one
+// statement); a double-quoted string breaks at the same characters as the plain text, since $( ) in it runs code.
+function statementStart(command, endIndex) {
+  let start = 0;
+  let quote = null;
+  for (let index = 0; index < endIndex; index++) {
+    const char = command[index];
+    const atLineStart = index === 0 || command[index - 1] === '\n';
+    if (quote === "'") {
+      if (char === "'") quote = null;
+    } else if (quote === "@'") {
+      if (char === "'" && command[index + 1] === '@' && atLineStart) { quote = null; index++; }
+    } else if (quote === '@"') {
+      if (char === '"' && command[index + 1] === '@' && atLineStart) { quote = null; index++; }
+      else if (STATEMENT_BREAK.test(char)) start = index + 1;
+    } else if (quote === '"') {
+      if (char === '`') index++;
+      else if (char === '"') quote = null;
+      else if (STATEMENT_BREAK.test(char)) start = index + 1;
+    } else if (char === '`') {
+      index++;
+    } else if (char === '@' && /^@['"][ \t]*\r?\n/.test(command.slice(index, index + 8))) {
+      quote = `@${command[index + 1]}`;
+      index++;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === '<') {
+      const heredoc = /^<<-?\s*'(\w+)'[ \t]*\r?\n/.exec(command.slice(index));
+      const close = heredoc ? command.indexOf(`\n${heredoc[1]}`, index + heredoc[0].length - 1) : -1;
+      if (heredoc && (close === -1 || close >= endIndex)) return start;
+      if (heredoc) index = close + heredoc[1].length;
+    } else if (STATEMENT_BREAK.test(char)) {
+      start = index + 1;
+    }
+  }
+  return start;
+}
+
+// True when an apply_patch word (a SHELL_PATCH match) is only an argument of a search or commit command: it follows a
+// space or a quote inside a statement that such a command starts.
+function isTextWord(command, match) {
+  if (!/^[\s"']$/.test(match[1])) return false;
+  const statement = command.slice(statementStart(command, match.index + match[1].length), match.index + match[1].length).trimStart();
+  return TEXT_ONLY_STATEMENT.test(statement) && !RUNS_PROGRAM_OPTION.test(statement);
+}
+
+// The apply_patch calls of a shell command: each apply_patch word in a command position and each apply_patch path.
+function shellPatchCalls(command) {
+  const calls = [...command.matchAll(SHELL_PATCH)].filter(match => !isTextWord(command, match));
+  return calls.length + countMatches(SHELL_PATCH_PATH, command);
+}
+
+// True when the inline patch is in an expanding string (@"..."@, "..." or a heredoc with an unquoted delimiter) and
+// holds $ or a backtick up to its end line: the shell replaces them before apply_patch reads the text, so the guards
+// would check other paths than the ones patched ($env:CODEX_HOME/hooks.json is a project path as written).
+function expandsPatchText(command) {
+  const [inline] = command.matchAll(SHELL_PATCH_INLINE);
+  if (!inline) return false;
+  const [, before, heredocQuote, opener] = inline;
+  const expands = opener === undefined ? heredocQuote === '' : opener.endsWith('"');
+  if (!expands) return false;
+  const start = inline.index + before.length;
+  const end = command.indexOf(PATCH_END_LINE, start);
+  return EXPANSION_MARK.test(command.slice(start, end === -1 ? command.length : end));
+}
 
 // Codex cannot ask about a patch, so a patch that deletes a file is refused: Remove-Item as a plain command makes it ask
 // where a prompt rule covers that command (a path with spaces, quotes or other characters has no such form).
 function patchDeletion(patchText, directory) {
-  const deleted = patchText === null ? null : patch.parsePatch(patchText).find(file => file.action === 'Delete');
-  if (!deleted) return null;
-  const target = path.resolve(directory, deleted.filePath).replace(/\\/g, '/');
-  const command = `Remove-Item ${target}`;
+  const deleted = patchText === null ? [] : patch.parsePatch(patchText).filter(file => file.action === 'Delete');
+  if (deleted.length === 0) return null;
+  const targets = deleted.map(file => path.resolve(directory, file.filePath).replace(/\\/g, '/'));
+  const target = targets.join(', ');
+  const command = `Remove-Item ${targets[0]}`;
   // the path must stay one word: a path with a space would split into two files to delete
   const commands = asks.scriptCommands(command);
   const isOneWord = commands !== null && commands.length === 1 && commands[0].length === 2;
-  const use = isOneWord && asks.isCovered(command, asks.installedPrefixes(CONFIG_DIR))
+  // one Remove-Item form names one file, so several deleted files go through the chat
+  const use = isOneWord && targets.length === 1 && asks.isCovered(command, asks.installedPrefixes(CONFIG_DIR))
     ? `run \`${command}\` as a plain command so Codex asks the user`
     : 'ask the user in chat to delete it (no plain Remove-Item form of this path reaches Codex\'s prompt)';
   return deny(`hook pre-edit-write: deleting ${target} needs the user's confirmation, and Codex cannot ask about a patch, so `
@@ -378,10 +486,11 @@ function checkWorkdir(directory, base) {
 // patch text in the command is refused; a patch text that only appears in another command (rg "*** Begin Patch") is
 // left to pre-bash.
 function checkShellPatch(command, base, directory) {
-  const patchCalls = countMatches(SHELL_PATCH, command) + countMatches(SHELL_PATCH_PATH, command);
+  const patchCalls = shellPatchCalls(command);
   const runsPatch = patchCalls > 0;
   // apply_patch reads one patch: it must be called once, with its patch text right after it
   if (runsPatch && (patchCalls !== 1 || countMatches(SHELL_PATCH_INLINE, command) !== 1)) return deny(SHELL_PATCH_NOT_INLINE);
+  if (runsPatch && expandsPatchText(command)) return deny(EXPANDING_PATCH_REFUSAL);
   const patchText = patch.patchTextOf(command);
   if (patchText === null) return runsPatch ? deny(SHELL_PATCH_NOT_INLINE) : null;
   const edits = patch.editPayloads(patchText, directory);
@@ -401,7 +510,7 @@ function checkShell(payload, guardBase) {
   if (command.trim() === '') return finish(hasInput(payload.tool_input) && !isStdin ? deny(UNREADABLE_SHELL) : null);
   if (isStdin && !command.endsWith('\n')) return finish(deny(PARTIAL_LINE_REFUSAL));
   const directory = shellDirectory(payload.tool_input, payload.cwd);
-  if (directory !== payload.cwd) {
+  if (!isSameFolder(directory, payload.cwd)) {
     const refusal = checkWorkdir(directory, guardBase);
     if (refusal) return finish(refusal);
   }
@@ -411,7 +520,7 @@ function checkShell(payload, guardBase) {
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: { command } };
   const verdict = verdictOf(runGuard('pre-bash.js', [], shellPayload, directory), 'pre-bash.js');
   // an edit written through the shell is still an edit (the permission hook keeps plan mode read-only)
-  const runsPatch = countMatches(SHELL_PATCH, command) + countMatches(SHELL_PATCH_PATH, command) > 0 || patch.patchTextOf(command) !== null;
+  const runsPatch = shellPatchCalls(command) > 0 || patch.patchTextOf(command) !== null;
   return { early: false, verdict, command, isStdin, shellPayload, directory, runsPatch };
 }
 
@@ -426,7 +535,8 @@ function preShell(payload, guardBase) {
     const answer = askAnswer(command, verdict.reason, prefixes);
     if (answer) return answer;
   }
-  runGuard('sweep.js', ['--quick'], shellPayload, directory);
+  // one file create or stat here; only the call that claims the interval's run starts sweep.js --orphans, detached
+  if (quickSweep && quickSweep.quickRunDue()) startDetached('sweep.js', ['--orphans']);
   return null;
 }
 
@@ -462,8 +572,14 @@ function preTool(payload) {
 // The modes in which Codex lets edits run; a mode that is unknown or missing (what /plan sends is not probed) approves none.
 const EDIT_APPROVAL_MODES = new Set(['default', 'acceptEdits', 'dontAsk', 'bypassPermissions']);
 const approvesEdits = payload => EDIT_APPROVAL_MODES.has(payload.raw_permission_mode);
-// Codex's question tool: never approved by this hook
-const USER_DECISION_TOOLS = new Set(['request_user_input']);
+// Codex's question tool (client.json questionTools), kept here too so a missing or broken client.json never makes it an
+// approved tool; compared in lower case, as toolKind reads names
+const QUESTION_TOOLS = ['request_user_input'];
+
+function userDecisionTools() {
+  const questionNames = ((client && client.questionTools) || []).map(tool => String(tool.name).toLowerCase());
+  return new Set([...questionNames, ...QUESTION_TOOLS]);
+}
 
 function isApproved(payload, base, kind) {
   if (kind === 'shell') {
@@ -478,7 +594,7 @@ function isApproved(payload, base, kind) {
   }
   if (kind === 'read') return preRead(payload, base) === null;
   // the user's own answer to a question always stays with the user
-  return kind === 'pass' && !USER_DECISION_TOOLS.has(payload.tool_name);
+  return kind === 'pass' && !userDecisionTools().has(payload.tool_name.trim().toLowerCase());
 }
 
 function permissionRequest(payload) {
@@ -524,16 +640,46 @@ function startDetached(scriptName, args) {
 // Plain text: Codex adds a SessionStart hook's stdout to the context.
 function sessionStart(payload) {
   const startText = runGuard('session-start.js', [], { session_id: payload.session_id, cwd: payload.cwd, source: payload.source }, payload.cwd).stdout.trim();
-  if (payload.source === 'startup') startDetached('sweep.js', ['--report']);
+  // a plain run, not --report: only a plain run queues what it finds for the next prompt (--report prints it where nobody reads)
+  if (payload.source === 'startup') startDetached('sweep.js', []);
   // session-start.js prints the workflow line among its lines
   return [ACTIVE_LINE, startText].filter(Boolean).join('\n');
 }
 
+// The file pre-compact leaves for the session's next prompt (the compact note goes out with it).
+function compactMarkerPath(sessionId) {
+  const safeId = String(sessionId).replace(/[^A-Za-z0-9_-]/g, '') || 'unknown';
+  return path.join(paths.TEMP_DIR, `codex-compacted-${safeId}`);
+}
+
+// PreCompact: no PreCompact answer is known to reach the model, and SessionStart is not recorded to come with source
+// "compact" on Codex, so a marker file carries client.json's compactNote to the session's next prompt, whose
+// additionalContext reaches the model.
+function preCompact(payload) {
+  if (!paths) return null;
+  paths.ensureTempDir();
+  fs.writeFileSync(compactMarkerPath(payload.session_id), `${new Date().toISOString()}\n`);
+  return null;
+}
+
+// True once after a compaction of this session: the marker is removed as it is read.
+function takeCompactMarker(sessionId) {
+  if (!paths) return false;
+  try {
+    fs.rmSync(compactMarkerPath(sessionId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function prompt(payload) {
+  const compactNote = takeCompactMarker(payload.session_id) && client ? client.compactNote : '';
   const note = runGuard('user-prompt-submit.js', [], {
     session_id: payload.session_id, cwd: payload.cwd, permission_mode: payload.permission_mode, prompt: payload.prompt,
   }, payload.cwd).stdout.trim();
-  return note ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: note } } : null;
+  const text = [compactNote, note].filter(Boolean).join('\n');
+  return text ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } } : null;
 }
 
 // The transcript lines stop.js reads (Claude's shape) for a turn that ended with this answer. Without the answer
@@ -566,12 +712,19 @@ function stop(payload) {
   }
 }
 
-function sessionEnd() {
+function sessionEnd(payload) {
+  // a session compacted and ended before another prompt leaves no marker for a later session
+  try {
+    if (paths) fs.rmSync(compactMarkerPath(payload.session_id), { force: true });
+  } catch (error) {
+    log(`session-end: ${describeError(error)}`);
+  }
   startDetached('sweep.js', []);
   return null;
 }
 
-const HANDLERS = { 'pre-tool': preTool, 'permission-request': permissionRequest, 'post-tool': postTool, 'session-start': sessionStart, prompt, stop, 'session-end': sessionEnd };
+const HANDLERS = { 'pre-tool': preTool, 'permission-request': permissionRequest, 'post-tool': postTool, 'session-start': sessionStart, prompt,
+  'pre-compact': preCompact, stop, 'session-end': sessionEnd };
 
 // The answer for one event: a text or an object to print on stdout, or null. Throws for an unknown event.
 // `startedAt` is when Codex started the hook (Date.now() milliseconds): the deadlines of pre-tool, permission-request and post-tool count from

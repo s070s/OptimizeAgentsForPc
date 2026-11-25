@@ -2,7 +2,7 @@
 // guard scripts of hooks/cc/ and what comes back. The hooks get a fake plugin context with the shape OpenCode 2 passes
 // (location, tool, permission, shell, session, event; probed against OpenCode 2.0.29, docs/OPENCODE-FACTS.md). The
 // scripts run for real, in a scratch config dir that holds a copy of hooks/ and env.json, with TEMP/TMP, the sweep (dry,
-// no child) and a temp git repo all inside a scratch folder, so the real OpenCode config dir, %TEMP%\opencode and every
+// no child, an empty process list) and a temp git repo all inside a scratch folder, so the real OpenCode config dir, %TEMP%\opencode and every
 // real process stay untouched. The tree is a scratch render of the opencode client.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,7 +37,16 @@ const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
 const WINDOWS_POWERSHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 fs.writeFileSync(path.join(configDir, 'opencode.json'), `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(SOURCE_DIR, 'opencode.json'), 'utf8')), shell: GIT_BASH }, null, 2)}\n`);
 // the child scripts and the module itself read TEMP at start: set it before the module is imported
-Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1' });
+// ProgramData holds OpenCode's system config: a scratch one, so a real %ProgramData%\opencode never changes a result
+const systemConfigParent = path.join(testDir, 'program-data');
+fs.mkdirSync(path.join(systemConfigParent, 'opencode'), { recursive: true });
+// the sweeps the plugin starts read an empty process list, so no real busy orphan is queued into a prompt note
+const sweepStateFile = path.join(testDir, 'sweep-state.json');
+const sweepMsysFile = path.join(testDir, 'sweep-msys.txt');
+fs.writeFileSync(sweepStateFile, '{"procs":[]}');
+fs.writeFileSync(sweepMsysFile, '');
+Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, ProgramData: systemConfigParent, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1',
+  AGENT_SWEEP_STATE_FILE: sweepStateFile, AGENT_SWEEP_MSYS_FILE: sweepMsysFile });
 const core = await import(pathToFileURL(path.join(configDir, 'hooks', 'guard-core.mjs')).href);
 const plugin = await import(pathToFileURL(path.join(SOURCE_DIR, 'plugins', 'guards.js')).href);
 
@@ -198,6 +207,47 @@ async function createChildSession(guards, sessionID, parentID) {
   await eventsDelivered(guards);
 }
 
+// A stand-in guard script: it reads its payload, records its start and end in calls.log next to it ({ name: script and
+// arguments, source: the payload's source, at, time }), waits delayMs, then prints stdout and exits with exitCode. With
+// copyTranscript it keeps a copy of the payload's transcript file as transcript.jsonl.
+function stubScript({ delayMs = 0, stdout = '', exitCode = 0, copyTranscript = false } = {}) {
+  return `const fs = require('fs');
+const path = require('path');
+const name = [path.basename(__filename), ...process.argv.slice(2)].join(' ');
+const record = (payload, at) => fs.appendFileSync(path.join(__dirname, 'calls.log'), JSON.stringify({ name, source: payload.source, at, time: Date.now() }) + '\\n');
+let text = '';
+process.stdin.on('data', chunk => { text += chunk; });
+process.stdin.on('end', () => {
+  const payload = JSON.parse(text || '{}');
+  record(payload, 'start');
+  if (${copyTranscript} && payload.transcript_path) fs.copyFileSync(payload.transcript_path, path.join(__dirname, 'transcript.jsonl'));
+  setTimeout(() => {
+    record(payload, 'end');
+    process.stdout.write(${JSON.stringify(stdout)});
+    process.exitCode = ${exitCode};
+  }, ${delayMs});
+});
+`;
+}
+
+// A config dir whose hooks/cc holds only the given stand-in scripts ({ 'pre-bash.js': stubScript(), ... }).
+function stubConfig(name, scripts) {
+  const folder = path.join(testDir, name);
+  fs.mkdirSync(path.join(folder, 'hooks', 'cc'), { recursive: true });
+  for (const [scriptName, body] of Object.entries(scripts)) fs.writeFileSync(path.join(folder, 'hooks', 'cc', scriptName), body);
+  return folder;
+}
+
+// The runs of one stand-in script recorded in calls.log, as { name, source, start, end } (end null while it runs).
+function stubRuns(folder, name) {
+  const file = path.join(folder, 'hooks', 'cc', 'calls.log');
+  if (!fs.existsSync(file)) return [];
+  const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.name === name);
+  const runs = entries.filter(entry => entry.at === 'start').map(entry => ({ name, source: entry.source, start: entry.time, end: null }));
+  entries.filter(entry => entry.at === 'end').forEach((entry, index) => { if (runs[index]) runs[index].end = entry.time; });
+  return runs;
+}
+
 test('plugins/guards.js default-exports an OpenCode 2 plugin definition that registers the hooks', async () => {
   assert.deepEqual(Object.keys(plugin), ['default']);
   assert.equal(typeof plugin.default.id, 'string');
@@ -330,6 +380,48 @@ test('the shell tool\'s dialect comes from the shell of the config files, the pr
   assert.deepEqual(core.parseJsonc('{ "a": "q\\" ,}" }'), { a: 'q" ,}' });
 });
 
+// OpenCode 2.3.0's order, listed by `opencode-cli debug config` (docs/OPENCODE-FACTS.md section 11, "Config order"): the
+// config dir's files (OPENCODE_CONFIG_DIR takes the dir's place), OPENCODE_CONFIG, the project's, its .opencode/ ones,
+// then the system config. The last file that sets a shell wins.
+test('config files follow OpenCode\'s order:OPENCODE_CONFIG_DIR replaces the config dir, the system config comes last', async () => {
+  const customDir = path.join(testDir, 'custom-config-dir');
+  const customFile = path.join(testDir, 'custom-config.json');
+  const systemConfig = path.join(systemConfigParent, 'opencode', 'opencode.json');
+  const project = path.join(testDir, 'order-project');
+  fs.mkdirSync(customDir, { recursive: true });
+  fs.mkdirSync(project, { recursive: true });
+  const names = files => files.map(file => path.relative(testDir, file).replaceAll('\\', '/'));
+  try {
+    assert.deepEqual(names(core.configFiles(configDir, project)), [
+      'config/opencode.json', 'config/opencode.jsonc', 'order-project/opencode.json', 'order-project/opencode.jsonc',
+      'order-project/.opencode/opencode.json', 'order-project/.opencode/opencode.jsonc',
+      'program-data/opencode/opencode.json', 'program-data/opencode/opencode.jsonc',
+    ]);
+    process.env.OPENCODE_CONFIG_DIR = customDir;
+    process.env.OPENCODE_CONFIG = customFile;
+    assert.deepEqual(names(core.configFiles(configDir, project)).slice(0, 4), [
+      'custom-config-dir/opencode.json', 'custom-config-dir/opencode.jsonc', 'custom-config.json', 'order-project/opencode.json',
+    ], 'the custom dir instead of the config dir, then the custom file');
+    delete process.env.OPENCODE_CONFIG;
+    // the config dir's own Git Bash is not read while OPENCODE_CONFIG_DIR replaces it
+    fs.writeFileSync(path.join(customDir, 'opencode.json'), JSON.stringify({ shell: WINDOWS_POWERSHELL }));
+    assert.equal(core.configuredShell(configDir, project), WINDOWS_POWERSHELL);
+    assert.deepEqual(core.configuredDialect(configDir, project), { dialect: 'PowerShell', unsupported: false });
+    // the system config wins over the project's file, as OpenCode lists it last
+    fs.writeFileSync(path.join(project, 'opencode.json'), JSON.stringify({ shell: GIT_BASH }));
+    fs.writeFileSync(systemConfig, JSON.stringify({ shell: 'cmd.exe' }));
+    assert.deepEqual(core.configuredDialect(configDir, project), { dialect: null, unsupported: true });
+    const unreadable = await newGuards({ directory: project });
+    await assert.rejects(beforeCall(unreadable, 'shell', { command: 'dir' }), /this shell's syntax is not checked/);
+    fs.rmSync(systemConfig);
+    assert.deepEqual(core.configuredDialect(configDir, project), { dialect: 'Bash', unsupported: false }, 'the project file again');
+  } finally {
+    delete process.env.OPENCODE_CONFIG_DIR;
+    delete process.env.OPENCODE_CONFIG;
+    fs.rmSync(systemConfig, { force: true });
+  }
+});
+
 // A trailing comma that a comment followed was kept, JSON.parse threw and the file was skipped: the shell dialect came
 // from the config dir's Git Bash, and Start-Process git stash ran unchecked.
 test('parseJsonc drops a trailing comma that a comment follows; such a project file sets the shell dialect', async () => {
@@ -427,7 +519,8 @@ test('a pending guard ask still becomes the guard\'s dialog, not an allow, when 
   const permission = evaluation(call.id, 'ask');
   guards.hooks['permission.evaluate'](permission);
   assert.equal(permission.effect, 'ask');
-  assert.match(permission.message, /^hook pre-bash: .*git push/);
+  assert.match(permission.message, /^hook pre-bash: .*git push.* needs your confirmation$/);
+  assert.doesNotMatch(permission.message, /Bypass/, 'OpenCode has no Bypass permissions mode');
   const later = evaluation(call.id, 'ask');
   guards.hooks['permission.evaluate'](later);
   assert.equal(later.effect, 'allow', 'the ask was used; a later ask of the call is lifted');
@@ -496,14 +589,15 @@ test('a shell, edit or read guard run that throws refuses the call',async () => 
   const shellInput = { get command() { return throwing(); } };
   const editInput = { get path() { return throwing(); }, content: 'x' };
   const readInput = { get path() { return throwing(); } };
-  await assert.rejects(beforeCall(guards, 'shell', shellInput), /hook guard: internal error \(boom\), so the call was not run/);
+  await assert.rejects(beforeCall(guards, 'shell', shellInput), /hook guard: internal error \(boom\), so the call was not run\. Use: run the call again; if it repeats, tell the user/);
   await assert.rejects(beforeCall(guards, 'write', editInput), /hook guard: internal error \(boom\), so the call was not run/);
   await assert.rejects(beforeCall(guards, 'read', readInput), /hook guard: internal error \(boom\), so the call was not run/);
 });
 
-test('failureOf refuses a timeout and a crash, and lets a missing node through', () => {
-  assert.match(core.failureOf('pre-bash.js', { status: -1, timedOut: true }), /pre-bash: did not answer \(timed out\)/);
-  assert.match(core.failureOf('pre-read.js', { status: 1 }), /did not answer \(exit 1\)/);
+test('failureOf refuses a timeout and a crash with the next step, and lets a missing node through', () => {
+  assert.match(core.failureOf('pre-bash.js', { status: -1, timedOut: true }), /pre-bash: did not answer \(timed out\), so the call was not run\. Use: run the call again; if it repeats, split the call$/);
+  assert.match(core.failureOf('pre-read.js', { status: 1 }), /did not answer \(exit 1\), so the call was not run\. Use: tell the user \(.*install\.ps1 -Clients opencode reinstalls it\)$/);
+  assert.match(core.failureOf('pre-read.js', { status: -1, spawnError: 'EACCES' }), /did not answer \(EACCES\).*Use: tell the user/);
   assert.equal(core.failureOf('pre-bash.js', { status: 0 }), null);
   assert.equal(core.failureOf('pre-bash.js', { status: 2 }), null);
   assert.equal(core.failureOf('pre-bash.js', { status: -1, spawnError: 'ENOENT' }), null);
@@ -538,7 +632,7 @@ test('a user-facing agent\'s requests carry the session-start text in the system
   assert.match(text, /^now \d{4}-\d\d-\d\dT/m, 'the session-start time line');
   assert.match(text, /\$ git status -sb/);
   assert.match(text, /\$ git log --oneline -n 10/);
-  assert.doesNotMatch(text, /session elapsed/, 'the per-prompt note is not in the system prompt');
+  assert.doesNotMatch(text, /\| elapsed /, 'the per-prompt note is not in the system prompt');
   const second = { sessionID: 'notes-session', agent: 'build', system: [{ type: 'text', text: 'base' }], messages: [], tools: {}, options: {} };
   await guards.hooks['session.context'](second);
   assert.deepEqual(second.system, first.system, 'gathered once: the provider\'s prompt cache holds');
@@ -562,7 +656,7 @@ test('a prompt note is stored in its message\'s metadata and rides on that messa
   await guards.hooks['session.prompt'](prompt);
   assert.equal(prompt.prompt.text, 'one', 'the user\'s own text is unchanged');
   const note = prompt.metadata[core.NOTE_METADATA_KEY];
-  assert.match(note, /session elapsed \(wall clock, incl\. idle\)/);
+  assert.match(note, /^now \S+ \| elapsed \d\d:\d\d:\d\d$/m);
   const messages = [
     { role: 'user', metadata: { [core.NOTE_METADATA_KEY]: note }, content: [{ type: 'text', text: 'one' }] },
     { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
@@ -580,6 +674,64 @@ test('compaction adds the wip note to the compaction request', async () => {
   await guards.hooks['session.compaction'](event);
   assert.equal(event.system.length, 1);
   assert.match(event.system[0].text, /Context was compacted: read wip\.md in the OpenCode memory folder/);
+});
+
+// The note reached only the hidden summarizer: the next request gathered the start text again with source startup,
+// which has no note, so the working model never read it. session-start.js names the wip memory only when one exists
+// (<config dir>/projects/<slug of the project folder>/memory/wip.md), so the test writes one for its run.
+test('after a compaction the session\'s next requests carry the wip note in their system prompt', async () => {
+  const wipFile = path.join(configDir, 'projects', projectDir.replace(/[^A-Za-z0-9]/g, '-'), 'memory', 'wip.md');
+  fs.mkdirSync(path.dirname(wipFile), { recursive: true });
+  fs.writeFileSync(wipFile, '# wip\n');
+  try {
+    const guards = await newGuards();
+    const first = { sessionID: 'compacted', agent: 'build', system: [], messages: [], tools: {}, options: {} };
+    await guards.hooks['session.context'](first);
+    assert.doesNotMatch(first.system.map(part => part.text).join('\n'), /Context was compacted/);
+    await guards.hooks['session.compaction']({ sessionID: 'compacted', agent: 'compaction', system: [], messages: [], tools: {}, options: {} });
+    for (const round of [1, 2]) {
+      const request = { sessionID: 'compacted', agent: 'build', system: [], messages: [], tools: {}, options: {} };
+      await guards.hooks['session.context'](request);
+      const text = request.system.map(part => part.text).join('\n');
+      assert.match(text, /Context was compacted: read wip\.md/, `request ${round}`);
+      assert.ok(text.includes(wipFile), `request ${round}: the note names ${wipFile}`);
+      assert.match(text, /\$ git status -sb/, `request ${round}: the start facts too`);
+    }
+  } finally {
+    // the Stop hook of later tests must not find a wip memory for the project folder
+    fs.rmSync(path.join(configDir, 'projects'), { recursive: true, force: true });
+  }
+});
+
+// Each compaction ran session-start.js for one constant line, a subagent's compaction too (pointing it at the user's
+// wip.md), and an empty answer (a crash, a time-out) ran it again on every request.
+test('session-start runs once per session and per compaction, a failed run is retried once, a subagent compaction runs nothing', async () => {
+  const failing = stubConfig('start-failing', { 'session-start.js': stubScript({ exitCode: 1 }) });
+  const failingGuards = await newGuards({ configDir: failing });
+  for (let round = 0; round < 3; round++) {
+    await failingGuards.hooks['session.context']({ sessionID: 'broken-start', agent: 'build', system: [], messages: [], tools: {}, options: {} });
+  }
+  assert.equal(stubRuns(failing, 'session-start.js').length, 2, 'the first run and one retry');
+  const working = stubConfig('start-working', { 'session-start.js': stubScript({ stdout: 'facts' }) });
+  const guards = await newGuards({ configDir: working });
+  const request = () => ({ sessionID: 'quiet-start', agent: 'build', system: [], messages: [], tools: {}, options: {} });
+  await guards.hooks['session.context'](request());
+  await guards.hooks['session.context'](request());
+  const compactionRequest = { sessionID: 'quiet-start', agent: 'compaction', system: [], messages: [], tools: {}, options: {} };
+  await guards.hooks['session.compaction'](compactionRequest);
+  assert.equal(compactionRequest.system.length, 1, 'the summarizer gets the note');
+  assert.deepEqual(stubRuns(working, 'session-start.js').map(run => run.source), ['startup'], 'the compaction itself runs nothing');
+  const afterCompaction = request();
+  await guards.hooks['session.context'](afterCompaction);
+  await guards.hooks['session.context'](request());
+  assert.deepEqual(stubRuns(working, 'session-start.js').map(run => run.source), ['startup', 'compact']);
+  assert.deepEqual(afterCompaction.system.map(part => part.text), ['facts']);
+  await startTurn(guards, 'compact-parent', 'build');
+  await createChildSession(guards, 'compact-child', 'compact-parent');
+  const childCompaction = { sessionID: 'compact-child', agent: 'compaction', system: [], messages: [], tools: {}, options: {} };
+  await guards.hooks['session.compaction'](childCompaction);
+  assert.deepEqual(childCompaction.system, [], 'a subagent\'s compaction gets no note');
+  assert.equal(stubRuns(working, 'session-start.js').length, 3, 'only the parent\'s start ran since');
 });
 
 test('buildTranscript keeps the last entries in the shape stop.js reads', () => {
@@ -709,9 +861,15 @@ test('a session started from a plan session is read-only: plan refusals for ask-
   await createChildSession(guards, 'plan-child', 'plan-parent');
   await createChildSession(guards, 'plan-grandchild', 'plan-child');
   await assert.rejects(beforeCall(guards, 'shell', { command: 'git push origin main' }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only: .*git push/);
-  await assert.rejects(beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only/);
+  await assert.rejects(beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only.*Use: describe the change in the plan/);
   await assert.rejects(beforeCall(guards, 'edit', { path: 'a.ts', oldString: 'a', newString: 'b' }, { sessionID: 'plan-grandchild', agent: 'explore' }), /plan mode is read-only/);
   await beforeCall(guards, 'read', { path: 'readme.md' }, { sessionID: 'plan-child', agent: 'general' });
+  // scratch files in the client's own temp folder are no change to the project (a searcher's probe script, notes)
+  const scratch = path.join(tempDir, 'opencode', 'plan-probe.mjs');
+  await beforeCall(guards, 'write', { path: scratch, content: 'x' }, { sessionID: 'plan-child', agent: 'general' });
+  await assert.rejects(beforeCall(guards, 'write', { path: path.join(tempDir, 'opencode-other', 'x.txt'), content: 'x' }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only/, 'a folder that only starts like it');
+  const mixed = `*** Begin Patch\n*** Add File: ${scratch.replace(/\\/g, '/')}\n+x\n*** Add File: ${path.join(projectDir, 'n.md').replace(/\\/g, '/')}\n+x\n*** End Patch`;
+  await assert.rejects(beforeCall(guards, 'patch', { patchText: mixed }, { sessionID: 'plan-child', agent: 'general' }), /plan mode is read-only/, 'every file of a patch must be scratch');
   // the plan agent's own edits are left to its OpenCode rules; a child of a build session edits
   await beforeCall(guards, 'write', { path: path.join(projectDir, 'notes.md'), content: 'x' }, { sessionID: 'plan-parent', agent: 'plan' });
   await startTurn(guards, 'build-parent', 'build');
@@ -862,6 +1020,18 @@ test('patch: deleting a file becomes the dialog of the call\'s edit permission; 
   await assert.rejects(guards.hooks['tool.execute.before'](noId), /deleting .* needs the user's confirmation/);
 });
 
+// The dialog named one deleted file while the approved patch deleted every one of them.
+test('patch: the deletion dialog names every deleted file', async () => {
+  const guards = await newGuards();
+  const first = path.join(projectDir, 'a.txt');
+  const second = path.join(projectDir, 'src', 'b.ts');
+  const patchText = `*** Begin Patch\n*** Delete File: ${first.replace(/\\/g, '/')}\n*** Delete File: ${second.replace(/\\/g, '/')}\n*** End Patch`;
+  const call = await beforeCall(guards, 'patch', { patchText });
+  const editCheck = evaluation(call.id, 'allow', 'edit');
+  guards.hooks['permission.evaluate'](editCheck);
+  assert.equal(editCheck.message, `hook pre-edit-write: deleting ${first}, ${second} needs the user's confirmation`);
+});
+
 // An ask kept under a missing call id never became a dialog: git push ran unasked.
 test('a shell ask of a call without a usable id is refused', async () => {
   const guards = await newGuards();
@@ -876,8 +1046,74 @@ test('the shell tool: a workdir is checked by the read guard first, then the com
   const guards = await newGuards();
   const foreignConfig = path.join(os.homedir(), '.codex').replace(/\\/g, '/');
   await assert.rejects(beforeCall(guards, 'shell', { command: 'cat auth.json', workdir: foreignConfig }), /hook pre-read: .*belongs to another agent client/);
-  await assert.rejects(beforeCall(guards, 'shell', { command: 'ls', workdir: 7 }), /workdir is no folder path/);
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'ls', workdir: 7 }), /workdir is no folder path.*Use: a folder path in workdir, or leave workdir out/);
   await beforeCall(guards, 'shell', { command: 'ls', workdir: 'sub' });
+});
+
+// A workdir that named the project folder itself ran an extra pre-read; the workdir check, pre-bash and the quick
+// sweep ran one after another (about 130 ms more per shell call than Claude Code's parallel hooks). The quick sweep is
+// claimed in the plugin's own process now (audit3 Z1-01), so a shell call starts no sweep process for it.
+test('the shell tool: the project folder as workdir runs no read check, the checks run at once, and no quick sweep process starts', async () => {
+  const slow = stubScript({ delayMs: 1500 });
+  const folder = stubConfig('parallel-shell', { 'pre-read.js': slow, 'pre-bash.js': slow, 'sweep.js': slow });
+  const guards = await newGuards({ configDir: folder });
+  for (const workdir of [projectDir, '.', `${projectDir}${path.sep}`, process.platform === 'win32' ? projectDir.toUpperCase() : projectDir]) {
+    await beforeCall(guards, 'shell', { command: 'git status', workdir });
+  }
+  assert.equal(stubRuns(folder, 'pre-read.js').length, 0, 'the project folder needs no read check');
+  assert.equal(stubRuns(folder, 'pre-bash.js').length, 4);
+  await beforeCall(guards, 'shell', { command: 'git status', workdir: 'sub' });
+  const runs = [stubRuns(folder, 'pre-read.js').at(-1), stubRuns(folder, 'pre-bash.js').at(-1)];
+  assert.ok(runs.every(run => run && run.end !== null), 'each ran to its end before the call went on');
+  const lastStart = Math.max(...runs.map(run => run.start));
+  const firstEnd = Math.min(...runs.map(run => run.end));
+  assert.ok(lastStart < firstEnd, `the workdir check and pre-bash overlap (${JSON.stringify(runs)})`);
+  assert.deepEqual(stubRuns(folder, 'sweep.js --quick'), [], 'no shell call starts a quick sweep process');
+});
+
+// Waits until the stand-in script has the given number of finished runs (it is started detached, so nobody awaits it).
+async function finishedRuns(folder, name, count) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const runs = stubRuns(folder, name);
+    if (runs.filter(run => run.end !== null).length >= count) return runs;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return stubRuns(folder, name);
+}
+
+// Waits (bounded) until the stand-in script has logged the given number of starts.
+async function startedRuns(folder, name, count) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (stubRuns(folder, name).length >= count) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return stubRuns(folder, name);
+}
+
+// audit3 Z10-02, L4-01: the start ran sweep.js --report, which printed busy orphans where nobody reads them and marked
+// them seen; a plain run queues them for the next prompt note. Z1-01, L4-03: the shell call that claims the quick
+// sweep's interval starts sweep.js --orphans detached; the others start nothing.
+test('the plugin starts a plain sweep at its start, and sweep.js --orphans for the shell call that claims the quick sweep', async () => {
+  const folder = stubConfig('detached-sweeps', { 'pre-bash.js': stubScript(), 'sweep.js': stubScript({ delayMs: 1500 }) });
+  fs.rmSync(path.join(tempDir, 'opencode', 'sweep.last'), { force: true });
+  const noChild = process.env.AGENT_SWEEP_NO_CHILD;
+  process.env.AGENT_SWEEP_NO_CHILD = '';
+  try {
+    const guards = await newGuards({ configDir: folder });
+    await beforeCall(guards, 'shell', { command: 'git status' });
+    // the run must have started (the call returned before its 1500 ms ended), else "not finished" would hold by default
+    const started = await startedRuns(folder, 'sweep.js --orphans', 1);
+    assert.equal(started.length, 1, 'the orphans run started');
+    assert.equal(started[0].end, null, 'the call waited for the orphans run');
+    await beforeCall(guards, 'shell', { command: 'git log' });
+    assert.equal((await finishedRuns(folder, 'sweep.js', 1)).length, 1, 'one plain sweep at the start');
+    assert.equal((await finishedRuns(folder, 'sweep.js --orphans', 1)).length, 1, 'one orphans run for two shell calls');
+    assert.deepEqual(stubRuns(folder, 'sweep.js --report'), []);
+  } finally {
+    process.env.AGENT_SWEEP_NO_CHILD = noChild;
+  }
 });
 
 // background: true was not passed on, so a long sleep in a background shell was refused as a wait loop.
@@ -949,6 +1185,63 @@ test('a missing node turns the guards off visibly: one note in the system prompt
   const request = { sessionID: 'no-node', agent: 'build', system: [], messages: [], tools: {}, options: {} };
   await guards.hooks['session.context'](request);
   assert.match(request.system.map(part => part.text).join('\n'), /guards inactive: node was not found on PATH/);
+});
+
+// With node missing no guard ran, and the native ask rules of opencode.json (git push *, rm *) were lifted to allow
+// too: the command ran with no dialog.
+test('a missing node keeps OpenCode\'s own asks as dialogs, since no guard ran', async () => {
+  const guards = await newGuards({ nodeCommand: 'node-that-does-not-exist' });
+  for (const command of ['git push origin main', 'rm -rf build']) {
+    const call = await beforeCall(guards, 'shell', { command });
+    const permission = evaluation(call.id, 'ask');
+    guards.hooks['permission.evaluate'](permission);
+    assert.equal(permission.effect, 'ask', command);
+  }
+  const allowed = evaluation('no-node-allowed', 'allow');
+  guards.hooks['permission.evaluate'](allowed);
+  assert.equal(allowed.effect, 'allow', 'an allow rule stays an allow');
+});
+
+// An ask whose call id the permission evaluation never named vanished without a trace when the call ended.
+test('a guard ask that never reached a permission evaluation is logged when its call ends', async () => {
+  const guards = await newGuards();
+  const call = await beforeCall(guards, 'shell', { command: 'git push origin main' });
+  const sizeBefore = hookLogSize();
+  await guards.hooks['tool.execute.after']({ tool: 'shell', sessionID: 's1', id: call.id, input: call.input, status: 'completed', result: { content: [] } });
+  const appended = fs.readFileSync(HOOK_LOG_FILE).subarray(sizeBefore).toString('utf8');
+  assert.match(appended, /opencode-guards: guard ask of a shell call never reached a permission evaluation/);
+  assert.doesNotMatch(appended, /git push/, 'the log names no command');
+  const used = await beforeCall(guards, 'shell', { command: 'git push origin main' });
+  guards.hooks['permission.evaluate'](evaluation(used.id));
+  const sizeAfterUse = hookLogSize();
+  await guards.hooks['tool.execute.after']({ tool: 'shell', sessionID: 's1', id: used.id, input: used.input, status: 'completed', result: { content: [] } });
+  assert.doesNotMatch(fs.readFileSync(HOOK_LOG_FILE).subarray(sizeAfterUse).toString('utf8'), /never reached/);
+});
+
+// The session lookup had no time limit: one that never answered held the session's calls forever.
+test('a session lookup that never answers lets the call go on after its time limit, once per session', async () => {
+  const guards = await newGuards();
+  let lookups = 0;
+  guards.ctx.session.get = () => { lookups += 1; return new Promise(() => {}); };
+  const started = Date.now();
+  await beforeCall(guards, 'shell', { command: 'git status' }, { sessionID: 'stalled-lookup' });
+  assert.ok(Date.now() - started < 8000, 'the call went on after the lookup\'s time limit');
+  await beforeCall(guards, 'read', { path: 'readme.md' }, { sessionID: 'stalled-lookup' });
+  assert.equal(lookups, 1, 'the failed lookup is not repeated');
+  assert.match(fs.readFileSync(HOOK_LOG_FILE, 'utf8'), /session stalled-lookup: lookup failed: .*no answer in 2000 ms/);
+});
+
+// Every tool call's whole input stayed in memory, in subagent sessions too, though the stop check reads only names.
+test('the stop check\'s transcript holds tool names, not their input', async () => {
+  const folder = stubConfig('transcript-check', { 'pre-edit-write.js': stubScript(), 'stop.js': stubScript({ copyTranscript: true }) });
+  const guards = await newGuards({ configDir: folder });
+  await startTurn(guards, 'slim-transcript', 'build');
+  await beforeCall(guards, 'write', { path: 'big.txt', content: 'x'.repeat(100000) }, { sessionID: 'slim-transcript' });
+  await beforeCall(guards, 'question', { questions: [{ question: 'go?' }] }, { sessionID: 'slim-transcript' });
+  await finishTurn(guards, 'slim-transcript', 'Done.');
+  const lines = fs.readFileSync(path.join(folder, 'hooks', 'cc', 'transcript.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const toolBlocks = lines.map(line => line.message.content[0]).filter(block => block.type === 'tool_use');
+  assert.deepEqual(toolBlocks, [{ type: 'tool_use', name: 'write', input: {} }, { type: 'tool_use', name: 'question', input: {} }]);
 });
 
 // A missing client.json once made the plugin fail to load: OpenCode then ran with no guard and no note.

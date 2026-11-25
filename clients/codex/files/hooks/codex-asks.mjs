@@ -98,3 +98,11 @@ export function caseOnlyMatch(script, prefixes) {
   }
   return null;
 }
+
+// True when a command of the plain script starts like a prompt rule in its first word and, where the rule has a second
+// word, in that word too (git worktree remove x --force and the rule git worktree remove --force): the plain form of
+// the command may then reach a rule. False for a script that is no chain of plain words, and for a command no rule starts.
+export function startsLikeRule(script, prefixes) {
+  const commands = scriptCommands(script) || [];
+  return commands.some(words => prefixes.some(prefix => prefix[0] === words[0] && (prefix.length < 2 || prefix[1] === words[1])));
+}

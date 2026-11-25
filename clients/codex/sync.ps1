@@ -2,9 +2,9 @@
 # Only the managed block of config.toml comes back (the tables install.ps1 owns, through tools/toml-merge.mjs export):
 # the PC's own keys outside it, auth.json (the sign-in), sessions, hooks.json (a repo template) and the trust entries
 # Codex writes are never read into the repo. Secret-looking keys and values are left out (their dotted paths go to
-# codex.meta.json), this PC's config dir and temp folder become <CFG> and <TEMP>. Uses sync.ps1's state:
-# $ConfigDir, $ConfigDirForms, $Target, $ToolkitStaging, $SecretNamePattern, $SecretValuePatterns, $LongWordPattern,
-# ConvertTo-ExportRecord.
+# codex.meta.json), this PC's config dir, temp folder and home dir become <CFG>, <TEMP> and <HOME>. Uses sync.ps1's
+# state: $ConfigDir, $ConfigDirForms, $HomeForms, $Target, $ToolkitStaging, $SecretNamePattern, $SecretValuePatterns,
+# $LongWordPattern, ConvertTo-ExportRecord.
 
 $LiveCodexConfigPath = Join-Path $ConfigDir 'config.toml'
 $CodexTempToken = '<TEMP>'
@@ -16,13 +16,15 @@ function ConvertTo-ScriptPattern([string]$Pattern) {
     return $Pattern
 }
 
-# The [pc path, token] pairs export replaces: the config dir (each spelling sync.ps1 knows) and this client's temp
-# folder. toml-merge.mjs matches each as a whole path in any letter case and slash form (/, \ and a TOML string's \\)
-# and writes the token, which install.ps1 fills with the / form.
+# The [pc path, token] pairs export replaces, in this order: the config dir (each spelling sync.ps1 knows), this
+# client's temp folder, then the home dir that usually holds both (a drive root as home is never replaced).
+# toml-merge.mjs matches each as a whole path in any letter case and slash form (/, \ and a TOML string's \\) and writes
+# the token, which install.ps1 fills with the / form.
 function Get-CodexPathToken {
     $pairs = [System.Collections.Generic.List[object]]::new()
     foreach ($form in $ConfigDirForms) { $pairs.Add(@($form, $ForwardToken)) }
     $pairs.Add(@((Get-ClientTempDir $ClientManifest), $CodexTempToken))
+    foreach ($form in $HomeForms) { $pairs.Add(@($form, $HomeForwardToken)) }
     return , $pairs
 }
 
@@ -40,8 +42,14 @@ function Get-PortableCodexConfig {
     Write-Utf8LfFile $specPath ($spec | ConvertTo-Json -Depth 10)
     $PSNativeCommandUseErrorActionPreference = $false
     $output = & node (Join-Path $RepoDir 'tools\toml-merge.mjs') 'export' $LiveCodexConfigPath (Join-Path $Target 'config.toml') $specPath 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "config.toml: toml-merge.mjs export failed: $(($output | ForEach-Object { "$_" }) -join ' ')" }
-    $result = ($output -join "`n") | ConvertFrom-Json -AsHashtable
+    $outputText = ($output | ForEach-Object { "$_" }) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        # a file it cannot read gives one { error } line; anything else is shown as it came
+        $failure = try { ($outputText | ConvertFrom-Json -AsHashtable)['error'] } catch { $null }
+        if (-not $failure) { $failure = "toml-merge.mjs export failed: $($outputText -replace "`n", ' ')" }
+        throw "sync.ps1 -Client codex: $failure"
+    }
+    $result = $outputText | ConvertFrom-Json -AsHashtable
     return [ordered]@{ text = $result['text']; secretPaths = @(@($result['secretPaths']) | Where-Object { $_ } | Sort-Object -Unique) }
 }
 
@@ -50,11 +58,15 @@ function Get-ClientExport {
     # (no managed block) is the summary of the absent record instead of a printed line
     $config = Get-PortableCodexConfig
     if ($config -and $null -eq $config.text) { $config = $null }
-    if ($config) { ConvertTo-ExportRecord 'config.toml' $config.text @($LiveCodexConfigPath) $true "config.toml exported ($($config.secretPaths.Count) secret value(s) left out)" }
-    else { ConvertTo-ExportRecord 'config.toml' $null @() $false 'absent: config.toml or its optimize-agents block' }
+    # without an export the repo's codex.meta.json stays as it is: its secret names are still the repo copy's
+    if (-not $config) {
+        ConvertTo-ExportRecord 'config.toml' $null @() $false 'absent: config.toml or its optimize-agents block'
+        return
+    }
+    ConvertTo-ExportRecord 'config.toml' $config.text @($LiveCodexConfigPath) $true "config.toml exported ($($config.secretPaths.Count) secret value(s) left out)"
     $meta = [ordered]@{
-        secretConfigKeys = @(if ($config) { $config.secretPaths })
-        tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $CodexTempToken = 'the client temp folder with forward slashes' }
+        secretConfigKeys = @($config.secretPaths)
+        tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $CodexTempToken = 'the client temp folder with forward slashes'; $HomeForwardToken = 'home dir with forward slashes' }
     }
     ConvertTo-ExportRecord 'codex.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
 }

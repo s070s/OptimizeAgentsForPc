@@ -3,41 +3,41 @@
 Applies to: tech-neutral; rules name the tech where specific (Python 3.12+ with `unittest.mock` and pytest, Jest, xUnit.net, .NET 8+ `TimeProvider`, Playwright). Related: [performance](performance.md), [concurrency](concurrency.md), [reliability and observability](reliability-observability.md), [security](security.md), [Python](../software/python.md), [C# and .NET](../software/csharp-dotnet.md), [TypeScript and JavaScript](../software/typescript-javascript.md)
 
 ## Correctness
-- Give every test its own state; a test must pass alone, in any order and in parallel, so it cannot depend on another test's data. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- xUnit.net creates a new test-class instance per test: put per-test setup in the constructor and cleanup in `Dispose`; share expensive state only through class or collection fixtures. [xUnit shared context](https://xunit.net/docs/shared-context)
-- A shared fixture is shared mutable state across tests; treat it as read-only or reset it, or tests influence each other. [xUnit shared context](https://xunit.net/docs/shared-context)
-- Use a unique temporary directory per test (`tmp_path` in pytest) and never write to fixed paths; parallel runs and reruns collide otherwise. [pytest tmp_path](https://docs.pytest.org/en/stable/how-to/tmp_path.html)
-- Do not point `--basetemp` at a folder you need; pytest clears it before each run. [pytest tmp_path](https://docs.pytest.org/en/stable/how-to/tmp_path.html)
-- Inject the clock instead of reading the system clock: .NET `TimeProvider` (`FakeTimeProvider` for tests), or an injected function in other stacks. [.NET TimeProvider](https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview)
-- Use fake timers for timer-driven code (Jest `useFakeTimers`, `advanceTimersByTime`) instead of sleeping real time; restore with `useRealTimers()` afterwards. [Jest timer mocks](https://jestjs.io/docs/timer-mocks)
-- `runAllTimers()` throws after 100,000 timers with recursive timers; use `runOnlyPendingTimers()` or `advanceTimersByTime()` for those. [Jest timer mocks](https://jestjs.io/docs/timer-mocks)
-- Seed random generators for reproducibility and log the seed on failure; the same seed reproduces `random()` across Python versions, but other methods (`randrange`, `shuffle`, `gauss`) may change between versions; not reliable with threads. [Python random](https://docs.python.org/3/library/random.html)
-- Use your own `random.Random(seed)` instance per test, not the module-level functions, which share one hidden generator. [Python random](https://docs.python.org/3/library/random.html)
-- Do not use a seeded generator to produce secrets in code under test; `random` is not for security. [Python random](https://docs.python.org/3/library/random.html)
-- Patch a name where the code under test looks it up (`b.SomeClass` when `b` does `from a import SomeClass`), not where it is defined; otherwise the real object is used. [unittest.mock](https://docs.python.org/3/library/unittest.mock.html)
-- Create test doubles with `autospec`/`spec`: a call with the wrong arguments raises `TypeError` and a missing attribute `AttributeError`, so a double cannot drift from the real API. [unittest.mock](https://docs.python.org/3/library/unittest.mock.html)
-- Isolate the unit from the network: serve canned responses (Playwright `route`/network API) rather than calling third-party sites. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- Test only what you control; a test that depends on an external service fails when that service does. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- Wait on conditions, never on fixed sleeps: use auto-waiting locators and web-first assertions that retry until the condition holds. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- Do not assert on a one-time snapshot of an async state (`expect(await locator.isVisible())`); it checks once and does not wait. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- Locate UI elements by user-facing attributes (role, text, label), not CSS or XPath structure that breaks on DOM changes. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- Await every coroutine in async tests; an un-awaited coroutine never runs and the test passes without testing anything. [asyncio development](https://docs.python.org/3/library/asyncio-dev.html)
-- Use `patch.object(SomeClass, "attr")` instead of a dotted string when you hold the class; it accepts the same `autospec`/`spec` arguments as `patch()`. [unittest.mock](https://docs.python.org/3/library/unittest.mock.html)
-- Make deadlines injectable (a timeout parameter or a fake clock or loop time) so tests do not wait for real deadlines. [asyncio tasks](https://docs.python.org/3/library/asyncio-task.html)
-- Fake `CancellationTokenSource(TimeSpan, TimeProvider)` and `Task.Delay(TimeSpan, TimeProvider)` with a fake provider to test timeouts quickly. [.NET TimeProvider](https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview)
+- Give every test its own state; a test must pass alone, in any order and in parallel, so it cannot depend on another test's data. [Playwright best practices][playwright-best-practices]
+- xUnit.net creates a new test-class instance per test: put per-test setup in the constructor and cleanup in `Dispose`; share expensive state only through class or collection fixtures. [xUnit shared context][xunit-shared-context]
+- A shared fixture is shared mutable state across tests; treat it as read-only or reset it, or tests influence each other. [xUnit shared context][xunit-shared-context]
+- Use a unique temporary directory per test (`tmp_path` in pytest) and never write to fixed paths; parallel runs and reruns collide otherwise. [pytest tmp_path][pytest-tmp-path]
+- Do not point `--basetemp` at a folder you need; pytest clears it before each run. [pytest tmp_path][pytest-tmp-path]
+- Inject the clock instead of reading the system clock: .NET `TimeProvider` (`FakeTimeProvider` for tests), or an injected function in other stacks. [.NET TimeProvider][net-timeprovider]
+- Use fake timers for timer-driven code (Jest `useFakeTimers`, `advanceTimersByTime`) instead of sleeping real time; restore with `useRealTimers()` afterwards. [Jest timer mocks][jest-timer-mocks]
+- `runAllTimers()` throws after 100,000 timers with recursive timers; use `runOnlyPendingTimers()` or `advanceTimersByTime()` for those. [Jest timer mocks][jest-timer-mocks]
+- Seed random generators for reproducibility and log the seed on failure; the same seed reproduces `random()` across Python versions, but other methods (`randrange`, `shuffle`, `gauss`) may change between versions; not reliable with threads. [Python random][python-random]
+- Use your own `random.Random(seed)` instance per test, not the module-level functions, which share one hidden generator. [Python random][python-random]
+- Do not use a seeded generator to produce secrets in code under test; `random` is not for security. [Python random][python-random]
+- Patch a name where the code under test looks it up (`b.SomeClass` when `b` does `from a import SomeClass`), not where it is defined; otherwise the real object is used. [unittest.mock][unittest-mock]
+- Create test doubles with `autospec`/`spec`: a call with the wrong arguments raises `TypeError` and a missing attribute `AttributeError`, so a double cannot drift from the real API. [unittest.mock][unittest-mock]
+- Isolate the unit from the network: serve canned responses (Playwright `route`/network API) rather than calling third-party sites. [Playwright best practices][playwright-best-practices]
+- Test only what you control; a test that depends on an external service fails when that service does. [Playwright best practices][playwright-best-practices]
+- Wait on conditions, never on fixed sleeps: use auto-waiting locators and web-first assertions that retry until the condition holds. [Playwright best practices][playwright-best-practices]
+- Do not assert on a one-time snapshot of an async state (`expect(await locator.isVisible())`); it checks once and does not wait. [Playwright best practices][playwright-best-practices]
+- Locate UI elements by user-facing attributes (role, text, label), not CSS or XPath structure that breaks on DOM changes. [Playwright best practices][playwright-best-practices]
+- Await every coroutine in async tests; an un-awaited coroutine never runs and the test passes without testing anything. [asyncio development][asyncio-development]
+- Use `patch.object(SomeClass, "attr")` instead of a dotted string when you hold the class; it accepts the same `autospec`/`spec` arguments as `patch()`. [unittest.mock][unittest-mock]
+- Make deadlines injectable (a timeout parameter or a fake clock or loop time) so tests do not wait for real deadlines. [asyncio tasks][asyncio-tasks]
+- Fake `CancellationTokenSource(TimeSpan, TimeProvider)` and `Task.Delay(TimeSpan, TimeProvider)` with a fake provider to test timeouts quickly. [.NET TimeProvider][net-timeprovider]
 
 ## Performance
-- Keep unit tests free of real sleeps, network and disk where a fake does the job; fake timers advance instantly. [Jest timer mocks](https://jestjs.io/docs/timer-mocks)
-- Use `FakeTimeProvider` to advance `Task.Delay`, `WaitAsync` and timers without waiting. [.NET TimeProvider](https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview)
-- Share expensive setup through fixtures with a defined scope (class or collection) rather than rebuilding it in every test. [xUnit shared context](https://xunit.net/docs/shared-context)
-- Run independent tests in parallel only when each has its own state and temp directory; with pytest-xdist each worker gets its own `basetemp`. [pytest tmp_path](https://docs.pytest.org/en/stable/how-to/tmp_path.html)
+- Keep unit tests free of real sleeps, network and disk where a fake does the job; fake timers advance instantly. [Jest timer mocks][jest-timer-mocks]
+- Use `FakeTimeProvider` to advance `Task.Delay`, `WaitAsync` and timers without waiting. [.NET TimeProvider][net-timeprovider]
+- Share expensive setup through fixtures with a defined scope (class or collection) rather than rebuilding it in every test. [xUnit shared context][xunit-shared-context]
+- Run independent tests in parallel only when each has its own state and temp directory; with pytest-xdist each worker gets its own `basetemp`. [pytest tmp_path][pytest-tmp-path]
 - Time-based assertions (`elapsed < 100 ms`) are flaky under load; assert counts of calls, queries or allocations instead, and benchmark separately, see [performance](performance.md).
 - Use `timeit.repeat` and take the minimum when a test must compare timings. [timeit](https://docs.python.org/3/library/timeit.html)
 
 ## Security
-- Tests use temporary or mock secrets only; real keys, tokens or personal data in fixtures or snapshots end up in logs and history (CWE-532). [CWE-532](https://cwe.mitre.org/data/definitions/532.html)
+- Tests use temporary or mock secrets only; real keys, tokens or personal data in fixtures or snapshots end up in logs and history (CWE-532). [CWE-532][cwe-532]
 - Test authorization failure paths, not only the allowed path: another user's data, expired token, missing permission. See [security](security.md).
-- Check that logs from a failing test contain no secrets or personal data (CWE-532). [CWE-532](https://cwe.mitre.org/data/definitions/532.html)
+- Check that logs from a failing test contain no secrets or personal data (CWE-532). [CWE-532][cwe-532]
 - Do not disable TLS or certificate validation in code just to make tests pass; use a test certificate or fake the client. See [security](security.md).
 - Keep test-only switches (fake clock, seeded random) out of production configuration paths. See [security](security.md).
 
@@ -73,22 +73,35 @@ Applies to: tech-neutral; rules name the tech where specific (Python 3.12+ with 
 | Running on developer time zone | `TZ=UTC` plus an explicit second zone case | Same result everywhere |
 
 ## Edge cases
-- Functional: test DST start (a skipped hour) and end (a repeated hour), leap day, year and month end, and midnight in both UTC and local days. [Python zoneinfo](https://docs.python.org/3/library/zoneinfo.html)
+- Functional: test DST start (a skipped hour) and end (a repeated hour), leap day, year and month end, and midnight in both UTC and local days. [Python zoneinfo][python-zoneinfo]
 - Functional: aware versus naive datetimes behave differently in comparison; test code with both inputs if it accepts either. [Python datetime](https://docs.python.org/3/library/datetime.html)
-- Functional: run time-zone-sensitive tests in at least UTC and one zone with DST; Windows needs the `tzdata` package for `ZoneInfo`. [Python zoneinfo](https://docs.python.org/3/library/zoneinfo.html)
+- Functional: run time-zone-sensitive tests in at least UTC and one zone with DST; Windows needs the `tzdata` package for `ZoneInfo`. [Python zoneinfo][python-zoneinfo]
 - Functional: test money with exact decimals (`Decimal('0.1') * 3`), not floats, and assert exact equality. [Python decimal](https://docs.python.org/3/library/decimal.html)
 - Functional: JavaScript integers above 2^53 - 1 lose precision; include one in id tests. [MDN Number](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number)
 - Functional: test idempotency by delivering the same message or request twice and asserting a single side effect. [Amazon SQS standard queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html)
-- Functional: test cancellation and timeout paths: cancel mid-operation, assert cleanup ran and `TimeoutError`/`OperationCanceledException` is surfaced correctly. [asyncio tasks](https://docs.python.org/3/library/asyncio-task.html)
-- Non-functional: a surviving mutant (a code change no test catches) shows a missing or weak test; use mutation testing to check test strength rather than line coverage alone. [Stryker](https://stryker-mutator.io/docs/)
-- Non-functional: browser tests need isolated storage, cookies and data per test. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- UX/UI: user-facing locators (role, text) test what users perceive and survive DOM restructuring. [Playwright best practices](https://playwright.dev/docs/best-practices)
-- Architecture: design for testability: pass the clock, random source, HTTP client and file system in as dependencies, so tests can replace them. [.NET TimeProvider](https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview)
+- Functional: test cancellation and timeout paths: cancel mid-operation, assert cleanup ran and `TimeoutError`/`OperationCanceledException` is surfaced correctly. [asyncio tasks][asyncio-tasks]
+- Non-functional: a surviving mutant (a code change no test catches) shows a missing or weak test; use mutation testing to check test strength rather than line coverage alone. [Stryker][stryker]
+- Non-functional: browser tests need isolated storage, cookies and data per test. [Playwright best practices][playwright-best-practices]
+- UX/UI: user-facing locators (role, text) test what users perceive and survive DOM restructuring. [Playwright best practices][playwright-best-practices]
+- Architecture: design for testability: pass the clock, random source, HTTP client and file system in as dependencies, so tests can replace them. [.NET TimeProvider][net-timeprovider]
 
 ## Verify
 - Run the suite repeatedly, in random order and in parallel, to expose order dependence and races; a failure only then is a real defect in the test or code.
 - Run the suite with `TZ=UTC` and with a DST zone set in the environment; compare results.
-- Python: pytest `-W error` (it reports finalizer warnings as `PytestUnraisableExceptionWarning`) turns never-awaited coroutines and deprecated calls into failures; `asyncio.run(..., debug=True)` for async code. [asyncio development](https://docs.python.org/3/library/asyncio-dev.html)
-- Mutation testing: Stryker (JavaScript/TypeScript, .NET) and the language's equivalent; investigate survivors. [Stryker](https://stryker-mutator.io/docs/)
+- Python: pytest `-W error` (it reports finalizer warnings as `PytestUnraisableExceptionWarning`) turns never-awaited coroutines and deprecated calls into failures; `asyncio.run(..., debug=True)` for async code. [asyncio development][asyncio-development]
+- Mutation testing: Stryker (JavaScript/TypeScript, .NET) and the language's equivalent; investigate survivors. [Stryker][stryker]
 - Coverage tools report which lines ran, not whether assertions are meaningful; pair with mutation testing.
 - Search tests for `sleep(`, `Thread.Sleep`, `waitForTimeout`, skipped or focused tests (`.only`, `skip`) and fixed dates before merging.
+
+[playwright-best-practices]: https://playwright.dev/docs/best-practices
+[xunit-shared-context]: https://xunit.net/docs/shared-context
+[pytest-tmp-path]: https://docs.pytest.org/en/stable/how-to/tmp_path.html
+[net-timeprovider]: https://learn.microsoft.com/en-us/dotnet/standard/datetime/timeprovider-overview
+[jest-timer-mocks]: https://jestjs.io/docs/timer-mocks
+[python-random]: https://docs.python.org/3/library/random.html
+[unittest-mock]: https://docs.python.org/3/library/unittest.mock.html
+[asyncio-development]: https://docs.python.org/3/library/asyncio-dev.html
+[asyncio-tasks]: https://docs.python.org/3/library/asyncio-task.html
+[cwe-532]: https://cwe.mitre.org/data/definitions/532.html
+[python-zoneinfo]: https://docs.python.org/3/library/zoneinfo.html
+[stryker]: https://stryker-mutator.io/docs/

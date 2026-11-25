@@ -661,10 +661,13 @@ describeEachClient(ALL_CLIENTS, target => {
   fullTest('a gate that exits 0 and leaves a background program holding its pipes ends with the shell, not after the timeout', () => {
     const fixture = makeFixture();
     const startedAt = Date.now();
-    const { status, json } = land(fixture, ['--no-push', '--gate', 'sleep 20 & true', '--timeout', '0.2']);
+    // The background program runs far longer than a landing takes even on a loaded PC, so the check does not hang on
+    // the PC's speed: a landing that waited for it would take at least BACKGROUND_SECONDS.
+    const BACKGROUND_SECONDS = 60;
+    const { status, json } = land(fixture, ['--no-push', '--gate', `sleep ${BACKGROUND_SECONDS} & true`, '--timeout', '0.2']);
     assert.equal(status, 0, JSON.stringify(json));
     assert.equal(json.gateExit, 0);
-    assert.ok(Date.now() - startedAt < 10000, 'the landing waited for the background program');
+    assert.ok(Date.now() - startedAt < (BACKGROUND_SECONDS / 2) * 1000, 'the landing waited for the background program');
   });
 
   // R234-04

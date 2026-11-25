@@ -1,7 +1,7 @@
 'use strict';
 // The git guard for reverse-engineering targets (pre-bash, through checkGit): in a repo that has .agents/project/re/,
-// git add, git stage, git update-index --add, git mv and git commit -a refuse a path that matches a pattern of
-// .agents/project/re/targets.json ({"targets":[{"name","sha256","patterns":["glob",...]}]}) or the built-in list
+// git add, git stage, git update-index --add, git mv, git commit -a and a commit of what is staged refuse a path that
+// matches a pattern of .agents/project/re/targets.json ({"targets":[{"name","sha256","size","patterns":["glob",...]}]}) or the built-in list
 // below (disc and ROM images, firmware images, app packages and binaries, Ghidra projects). A repo without that
 // folder is never touched: it costs one existence check per folder level up to the repo root. Kept apart from
 // secrets.js so targets.json stays readable. Node built-ins only; the caller passes the function that runs git.
@@ -9,10 +9,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const RE_FOLDER = ['.agents', 'project', 're'];
 const TARGETS_FILE = 'targets.json';
 const LISTING_TIMEOUT_MS = 8000;
+const FATAL_STATUS = 128;
+const SHA256_TEXT = /^[0-9a-f]{64}$/i;
+const HASH_CHUNK_BYTES = 1 << 20;
 const ARTIFACT_HINT = 'keep targets in <temp>/re/<target>/ and ignored, never in a commit';
 
 // .md (Mega Drive) is left out of the built-in list: every Markdown file would match. Name such ROMs in targets.json.
@@ -33,16 +37,25 @@ function toPosix(text) {
   return text.replace(/\\/g, '/');
 }
 
+// The characters a gitignore pattern escapes with a backslash (re_workspace.py writes them so): the backslash makes
+// the next one a plain character. Any other backslash is a Windows path separator.
+const ESCAPABLE = ' []*?!#\\';
+const ESCAPE_MARK = '\u0000';
+
 // A gitignore-style glob as a regular expression: ** any depth, * and ? inside one name; with no / it matches a name
 // at any depth. A path under a matching folder matches too (the caller tests every leading folder).
 function globToRegExp(glob) {
-  const normalized = toPosix(glob.trim()).replace(/\/+$/, '');
+  // an escaped character becomes ESCAPE_MARK + the character, so the separator rewrite leaves it alone
+  const marked = glob.trim().replace(/\\(.)/g, (whole, next) => (ESCAPABLE.includes(next) ? ESCAPE_MARK + next : whole));
+  const normalized = toPosix(marked).replace(/\/+$/, '');
   const anchored = normalized.includes('/');
   const body = normalized.replace(/^\//, '');
   let source = '';
   for (let index = 0; index < body.length; index++) {
     const char = body[index];
-    if (char === '*' && body[index + 1] === '*') {
+    if (char === ESCAPE_MARK && index + 1 < body.length) {
+      source += body[++index].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    } else if (char === '*' && body[index + 1] === '*') {
       // **/ is any folders (or none); a ** that ends the glob or stands in a name is any run
       const folders = body[index + 2] === '/' && (index === 0 || body[index - 1] === '/');
       source += folders ? '(?:.*/)?' : '.*';
@@ -85,7 +98,7 @@ function isDirectory(candidate) {
   }
 }
 
-// { targets: [{ name, matchers }] } from targets.json (none when the file is absent); { error } when it cannot be read.
+// { targets: [{ name, matchers, sha256, size }] } from targets.json (none when the file is absent); { error } when it cannot be read.
 function readTargets(root) {
   const file = path.join(root, ...RE_FOLDER, TARGETS_FILE);
   let text;
@@ -101,7 +114,13 @@ function readTargets(root) {
       if (!target || typeof target !== 'object') throw new Error('a target is not an object');
       const patterns = target.patterns === undefined ? [] : target.patterns;
       if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string')) throw new Error('"patterns" is not a list of text');
-      return { name: typeof target.name === 'string' ? target.name : '(unnamed)', matchers: patterns.filter(Boolean).map(globToRegExp) };
+      return {
+        name: typeof target.name === 'string' ? target.name : '(unnamed)',
+        matchers: patterns.filter(Boolean).map(globToRegExp),
+        // a file target with both: a listed file of this size and hash is a copy of it, whatever its name
+        sha256: typeof target.sha256 === 'string' && SHA256_TEXT.test(target.sha256) ? target.sha256.toLowerCase() : null,
+        size: Number.isSafeInteger(target.size) && target.size >= 0 ? target.size : null,
+      };
     });
     return { targets };
   } catch (error) {
@@ -124,6 +143,41 @@ function matchedBy(relativePath, targets) {
     if (target.matchers.some(matcher => prefixes.some(prefix => matcher.test(prefix)))) return `target "${target.name}"`;
   }
   return null;
+}
+
+// The SHA-256 of a file, read in chunks; null when it cannot be read.
+function hashOfFile(file) {
+  let handle;
+  try {
+    handle = fs.openSync(file, 'r');
+    const hash = crypto.createHash('sha256');
+    const chunk = Buffer.alloc(HASH_CHUNK_BYTES);
+    for (let count = fs.readSync(handle, chunk, 0, chunk.length, null); count > 0; count = fs.readSync(handle, chunk, 0, chunk.length, null)) {
+      hash.update(chunk.subarray(0, count));
+    }
+    return hash.digest('hex');
+  } catch {
+    return null;
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
+  }
+}
+
+// The target whose bytes the file holds (same size, then same SHA-256), or null. Only a file whose size equals a
+// target's size is hashed, so a listing of many files costs one stat each.
+function copyOfTarget(absolute, targets) {
+  const sized = targets.filter(target => target.sha256 !== null && target.size !== null);
+  if (sized.length === 0) return null;
+  let stats;
+  try {
+    stats = fs.statSync(absolute);
+  } catch {
+    return null;
+  }
+  const sameSize = stats.isFile() ? sized.filter(target => target.size === stats.size) : [];
+  if (sameSize.length === 0) return null;
+  const hash = hashOfFile(absolute);
+  return sameSize.find(target => target.sha256 === hash) || null;
 }
 
 // The folder the git command works in: the folder the hook follows, moved by each -C of the global flags.
@@ -185,7 +239,7 @@ function isFlag(word, longFlag, minimumLength) {
 // Never -c, --config-env or --exec-path: a one-off config such as core.fsmonitor would run code inside the hook.
 const PATHSPEC_GLOBAL_FLAGS = new Set(['--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs']);
 const PLACE_FLAGS = new Set(['-C', '--git-dir', '--work-tree']);
-const VALUE_GLOBAL_FLAGS = new Set(['-c', '--config-env', '--namespace', '--super-prefix']);
+const VALUE_GLOBAL_FLAGS = new Set(['-c', '--config-env', '--namespace', '--super-prefix', '--attr-source', '--shallow-file']);
 function safeGlobalArgs(globalArgs, toPath) {
   const kept = [];
   for (let index = 0; index < globalArgs.length; index++) {
@@ -205,12 +259,18 @@ function safeGlobalArgs(globalArgs, toPath) {
   return kept;
 }
 
+// git's messages in English whatever the user's language: gitLines reads the text "did not match any file"
+const ENGLISH_GIT_ENV = { LC_ALL: 'C', LANGUAGE: 'C' };
+
 // The text lines of a git run; null when git did not run (time out, no git).
 function gitLines(call, args) {
   const config = ['-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false'];
   const result = call.run('git', [...safeGlobalArgs(call.globalArgs, call.toPath), ...config, ...args],
-    { cwd: call.folder, timeout: LISTING_TIMEOUT_MS, env: call.gitEnv && Object.keys(call.gitEnv).length > 0 ? { ...process.env, ...call.gitEnv } : undefined });
+    { cwd: call.folder, timeout: LISTING_TIMEOUT_MS, env: { ...process.env, ...call.gitEnv, ...ENGLISH_GIT_ENV } });
   if (result.status === null || result.status < 0) return null;
+  // a dry run that died (index.lock held, another fatal error) lists nothing, which is not "nothing staged"; an
+  // unmatched pathspec is no failure here, the real command fails on it too
+  if (result.status >= FATAL_STATUS && !/did not match any file/.test(result.stderr)) return null;
   return result.stdout.split(/\r?\n/).filter(Boolean);
 }
 
@@ -331,15 +391,36 @@ function pathsOfCommitFromFile(call) {
   return pathsOfCommit(call, [...pathspecs, ...filePathspecs]);
 }
 
+// What a commit takes from the index, whatever put it there (git apply --cached, restore --staged --source, read-tree):
+// the files the index adds or renames against HEAD.
+function pathsOfStaged(call) {
+  const lines = gitLines(call, ['diff', '--cached', '--name-only', '--no-relative', '--diff-filter=AR']);
+  return lines === null ? null : { fromGit: lines, fromWords: [] };
+}
+
+// A commit: what is staged already, plus what -a or its paths would stage.
+function pathsOfCommitCall(call) {
+  const staged = pathsOfStaged(call);
+  if (staged === null) return null;
+  const takes = pathsOfCommitTakes(call);
+  if (takes === null) return null;
+  return { fromGit: [...staged.fromGit, ...takes.fromGit], fromWords: [...staged.fromWords, ...takes.fromWords] };
+}
+
+function pathsOfCommitTakes(call) {
+  // commit: -a stages every changed tracked file; commit <paths> takes those paths as they are
+  if (call.commitAll) return pathsOfCommit(call, []);
+  if (pathspecFile(call.rest).present) return pathsOfCommitFromFile(call);
+  if (call.commitPathspecs.length > 0) return pathsOfCommit(call, call.commitPathspecs);
+  return { fromGit: [], fromWords: [] };
+}
+
 // The paths the git call would stage or name, or null when they could not be listed.
 function pathsOf(call) {
   if (call.subcommand === 'add' || call.subcommand === 'stage') return pathsOfAdd(call);
   if (call.subcommand === 'mv') return pathsOfMove(call);
   if (call.subcommand === 'update-index') return pathsOfUpdateIndex(call);
-  // commit: -a stages every changed tracked file; commit <paths> takes those paths as they are
-  if (call.commitAll) return pathsOfCommit(call, []);
-  if (pathspecFile(call.rest).present) return pathsOfCommitFromFile(call);
-  return pathsOfCommit(call, call.commitPathspecs);
+  return pathsOfCommitCall(call);
 }
 
 const GUARDED_SUBCOMMANDS = new Set(['add', 'stage', 'mv', 'update-index', 'commit']);
@@ -353,7 +434,7 @@ function stages(call) {
     // value letter (-am "--dry-run") is such a value too
     const words = call.flagWords || call.rest;
     if (words.some((word, index) => isFlag(word, '--dry-run', 5) && !/^-[A-Za-z]*[mFCcutS]$/.test(words[index - 1] || ''))) return false;
-    return call.commitAll || call.commitPathspecs.length > 0 || pathspecFile(call.rest).present;
+    return true;
   }
   if (call.subcommand === 'add' || call.subcommand === 'stage' || call.subcommand === 'mv') {
     if (beforeDashes.some(word => isFlag(word, '--dry-run', 5) || /^-[A-Za-z]*n[A-Za-z]*$/.test(word))) return false;
@@ -375,7 +456,11 @@ function check(call) {
   const places = explicitPlaces(call, toPath);
   const top = reTopOf(places, folder);
   if (top === null) return null;
-  const { targets, error } = readTargets(top);
+  const read = readTargets(top);
+  // a commit of what is staged already still meets the built-in list when targets.json is unreadable
+  const plainCommit = call.subcommand === 'commit' && !call.commitAll && call.commitPathspecs.length === 0 && !pathspecFile(call.rest).present;
+  const targets = read.targets || [];
+  const error = plainCommit ? null : read.error;
   if (error) {
     return { rule: `git ${call.subcommand} is refused while ${error}`, hint: 'fix the file, then retry' };
   }
@@ -391,6 +476,8 @@ function check(call) {
     if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) continue;
     const reason = matchedBy(relative, targets);
     if (reason) return { rule: `${what} would stage ${relative}, ${reason} of .agents/project/re/`, hint: ARTIFACT_HINT };
+    const copy = copyOfTarget(absolute, targets);
+    if (copy) return { rule: `${what} would stage ${relative}, a copy of target "${copy.name}" (same size and SHA-256) of .agents/project/re/`, hint: ARTIFACT_HINT };
   }
   return null;
 }

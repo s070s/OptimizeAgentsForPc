@@ -67,7 +67,7 @@ $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.jso
 $ClientsFilePath = Get-ClientsFilePath
 $SharedFolder = Split-Path -Parent $ClientsFilePath
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\uninstall-$Timestamp"
-$script:ClientOptions = [ordered]@{ SkipPlugins = $true; SkipApp = $true; SkipCli = $true; Model = ''; AgentModel = @() }
+$script:ClientOptions = [ordered]@{ SkipPlugins = $true; SkipApp = $true; SkipCli = $true; Model = ''; AgentModel = @(); CodexAgentModel = @() }
 $script:Selection = [ordered]@{ chosen = @(); optional = @(); toolIds = @(); pluginIds = @(); mcpIds = @() }
 $PcProfile = $null
 $script:RemovalSucceeded = $false
@@ -489,11 +489,11 @@ function Save-SelectionWithout([string[]]$Names) {
     Save-RewrittenFile $SelectionPath (($document | ConvertTo-Json -Depth 5) + "`n")
 }
 
-# clients.json without the clients whose set-up went; with no set-up left, it and selection.json go too.
+# clients.json without the clients whose set-up went; with no set-up left, it, selection.json and sync-state.json go too.
 function Save-SharedState([string[]]$RemovedSetups, [bool]$AnySetupLeft, [bool]$RemoveBackups) {
     Write-Output '--- this PC'
     if (-not $AnySetupLeft) {
-        Move-PathToBin @($ClientsFilePath, $SelectionPath) $SharedFolder 'shared'
+        Move-PathToBin @($ClientsFilePath, $SelectionPath, (Get-SyncStatePath)) $SharedFolder 'shared'
     }
     elseif ($RemovedSetups.Count -gt 0 -and (Test-Path -LiteralPath $ClientsFilePath)) {
         $document = Read-JsonFile $ClientsFilePath

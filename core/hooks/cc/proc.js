@@ -3,7 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const childProcess = require('child_process');
-const { MessageChannel, Worker, receiveMessageOnPort } = require('worker_threads');
 const client = require('./client');
 const paths = require('./paths');
 
@@ -25,6 +24,17 @@ let deadlineMs = Infinity;
 function startTimeBudget(budgetMs) {
   const processStartMs = Date.now() - process.uptime() * 1000;
   deadlineMs = processStartMs + budgetMs - BUDGET_MARGIN_MS;
+}
+
+// An adapter that runs the hook as a child (Codex, Copilot) kills it at its own deadline, which can come before the
+// table's budget (the later files of one edit event); it names that moment, in epoch milliseconds, in this variable,
+// and the hook ends its children before it, so none is left running when the adapter kills the hook.
+const ADAPTER_DEADLINE_VARIABLE = 'AGENT_HOOK_DEADLINE_MS';
+
+function limitToAdapterDeadline() {
+  const adapterDeadlineMs = Number(process.env[ADAPTER_DEADLINE_VARIABLE]);
+  if (!Number.isFinite(adapterDeadlineMs) || adapterDeadlineMs <= 0) return;
+  deadlineMs = Math.min(deadlineMs, adapterDeadlineMs - BUDGET_MARGIN_MS);
 }
 
 function remainingMs() {
@@ -67,16 +77,30 @@ function writeErr(text) {
 // hooks.log is renamed to hooks.log.1 (replacing the old one) once it is over this size
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
+// The log is first renamed to a name only this process uses, and its size is checked there: a hook that saw the old size
+// while another hook had already rotated would otherwise rename the new, small log over the archive.
 function rotateLog() {
   try {
     if (fs.statSync(paths.LOG_FILE).size <= MAX_LOG_BYTES) return;
   } catch {
     return; // no log yet
   }
+  const claimedFile = `${paths.LOG_FILE}.${process.pid}.rotating`;
   try {
-    fs.renameSync(paths.LOG_FILE, `${paths.LOG_FILE}.1`);
+    fs.renameSync(paths.LOG_FILE, claimedFile);
   } catch {
-    // another hook rotated it first; the append below goes on
+    return; // another hook rotated it first; the append below goes on
+  }
+  try {
+    if (fs.statSync(claimedFile).size > MAX_LOG_BYTES) {
+      fs.renameSync(claimedFile, `${paths.LOG_FILE}.1`);
+      return;
+    }
+    // the log was already rotated: this is the new one, so its lines go back
+    fs.appendFileSync(paths.LOG_FILE, fs.readFileSync(claimedFile));
+    fs.rmSync(claimedFile, { force: true });
+  } catch {
+    // logging must never break a hook
   }
 }
 
@@ -98,6 +122,7 @@ function block(hookName, rule, replacement) {
 // cmd expands %NAME% even inside quotes; a % outside them, escaped with ^, reaches the program as a plain %
 // ("100"^%"" is 100%), and the % never pairs with another into a variable name.
 function quoteForCmd(argument) {
+  if (argument === '') return '""'; // an empty argument would vanish from the command line and shift the ones after it
   if (!/[\s"&|<>^()%]/.test(argument)) return argument;
   // backslashes before the closing quote are doubled, or the program reads the last one as an escaped quote
   const withDoubledTrailingBackslashes = argument.replace(/(\\+)$/, '$1$1');
@@ -136,18 +161,24 @@ function shellRunner() {
     Atomics.store(cells, CELLS.STATE, state);
     Atomics.notify(cells, CELLS.STATE);
   };
+  let isFinished = false;
   const finish = result => {
+    if (isFinished) return;
+    isFinished = true;
     port.postMessage(result);
     port.close();
     setState(STATES.DONE);
   };
+  // run()'s main thread cannot see a worker's 'error' event while it waits, so a throw here would leave it waiting for
+  // the whole timeout
+  process.on('uncaughtException', () => finish({ status: null, stdout: '', stderr: '', error: { code: 'ERR_RUNNER' } }));
   if (Atomics.compareExchange(cells, CELLS.STATE, STATES.WAITING, STATES.SPAWNING) !== STATES.WAITING) {
     port.close();
     return; // run()'s timeout came first
   }
   let child;
   try {
-    child = spawn(commandLine, { ...shellOptions, shell: true, stdio: 'pipe' });
+    child = spawn(commandLine, { ...shellOptions, stdio: 'pipe' });
   } catch (error) {
     finish({ status: null, stdout: '', stderr: '', error: { code: error.code || 'ERR_SPAWN' } });
     return;
@@ -201,6 +232,7 @@ function endProcessTree(pid) {
 }
 
 function takeRunnerResult(port) {
+  const { receiveMessageOnPort } = require('worker_threads');
   const received = receiveMessageOnPort(port);
   return received ? received.message : { status: null, stdout: '', stderr: '', error: { code: 'ERR_RUNNER' } };
 }
@@ -221,11 +253,15 @@ function endShellTree(cells, port, errorCode) {
 // Runs a shell command line in a worker thread (see RUNNER_STATES) within spawnOptions.timeout; returns a
 // spawnSync-shaped result.
 function runShellInWorker(commandLine, spawnOptions) {
+  const { MessageChannel, Worker } = require('worker_threads'); // only .cmd runs need it, so the other hooks skip the load
   const deadlineMs = Date.now() + spawnOptions.timeout;
   const shared = new SharedArrayBuffer(Object.keys(RUNNER_CELLS).length * Int32Array.BYTES_PER_ELEMENT);
   const cells = new Int32Array(shared);
   const { port1, port2 } = new MessageChannel();
-  const shellOptions = { cwd: spawnOptions.cwd, env: { ...spawnOptions.env }, windowsHide: true };
+  // the shell is named here: a worker's process.env is case-sensitive, so node would not find ComSpec there and would
+  // start whichever cmd.exe comes first on PATH
+  const shell = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+  const shellOptions = { cwd: spawnOptions.cwd, env: { ...spawnOptions.env }, windowsHide: true, shell };
   const worker = new Worker(`(${shellRunner})()`, {
     eval: true,
     workerData: { shared, port: port2, commandLine, shellOptions, maxBytes: spawnOptions.maxBuffer, STATES: RUNNER_STATES, CELLS: RUNNER_CELLS },
@@ -261,7 +297,7 @@ function run(command, args, options = {}) {
     windowsHide: true,
   };
   const isBatchFile = /\.(cmd|bat)$/i.test(command);
-  if (!isBatchFile) return toRunResult(childProcess.spawnSync(command, args, spawnOptions));
+  if (!isBatchFile) return toRunResult(childProcess.spawnSync(command === 'git' ? realGitCommand() : command, args, spawnOptions));
   const commandLine = [command, ...args].map(quoteForCmd).join(' ');
   if (process.platform !== 'win32') return toRunResult(childProcess.spawnSync(commandLine, { ...spawnOptions, shell: true }));
   return toRunResult(runShellInWorker(commandLine, spawnOptions));
@@ -277,21 +313,67 @@ function toRunResult(result) {
   };
 }
 
+// Git for Windows puts a small git.exe in <git>\cmd (and <git>\bin) that starts the real one from <git>\<mingw64|ucrt64|clangarm64>\bin
+// as its child; spawnSync's timeout ends only the wrapper, and the real git (with whatever it started) keeps running.
+const GIT_TOOL_FOLDERS = ['mingw64', 'ucrt64', 'clangarm64'];
+let realGitLookup = null; // { pathText, command } for the PATH it was found with
+
+// The git to run: the real git.exe behind Git's cmd\git.exe wrapper, else plain 'git'.
+function realGitCommand() {
+  if (process.platform !== 'win32') return 'git';
+  const pathText = process.env.PATH || process.env.Path || '';
+  if (!realGitLookup || realGitLookup.pathText !== pathText) realGitLookup = { pathText, command: findRealGit() };
+  return realGitLookup.command;
+}
+
+// <git>\cmd\git.exe and <git>\bin\git.exe are the same wrapper; <git>\bin is told from the real <git>\mingw64\bin by the
+// <git>\usr\bin folder next to it.
+function isGitWrapper(gitExe) {
+  const folderName = path.basename(path.dirname(gitExe)).toLowerCase();
+  if (folderName === 'cmd') return true;
+  return folderName === 'bin' && fs.existsSync(path.join(path.dirname(path.dirname(gitExe)), 'usr', 'bin'));
+}
+
+function findRealGit() {
+  const found = resolveCommand('git');
+  if (!found || !isGitWrapper(found)) return 'git';
+  const gitRoot = path.dirname(path.dirname(found));
+  const candidates = GIT_TOOL_FOLDERS.map(folder => path.join(gitRoot, folder, 'bin', 'git.exe'));
+  return candidates.find(candidate => fs.existsSync(candidate)) || 'git';
+}
+
+// On Windows only these programs start: a script without an extension (or an x.js) earlier on PATH would win over a
+// later x.exe and then fail to start.
+const WINDOWS_PROGRAM_EXTENSIONS = ['.com', '.exe', '.bat', '.cmd'];
+
+// A Store app execution alias (WindowsApps\pwsh.exe) is a reparse point that statSync refuses with EACCES or UNKNOWN,
+// though it starts fine.
+function isProgramFile(candidate) {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch (error) {
+    if (error.code !== 'EACCES' && error.code !== 'UNKNOWN') return false;
+  }
+  try {
+    return !fs.lstatSync(candidate).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 // Finds an executable on PATH the way a shell would; null when it does not resolve.
 function resolveCommand(name) {
   const pathText = process.env.PATH || process.env.Path || '';
   const directories = pathText.split(path.delimiter).filter(Boolean);
-  const extensions = process.platform === 'win32'
-    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map(extension => extension.toLowerCase()).concat([''])
-    : [''];
+  let extensions = [''];
+  if (process.platform === 'win32') {
+    const hasProgramExtension = WINDOWS_PROGRAM_EXTENSIONS.includes(path.extname(name).toLowerCase());
+    extensions = hasProgramExtension ? [...WINDOWS_PROGRAM_EXTENSIONS, ''] : WINDOWS_PROGRAM_EXTENSIONS;
+  }
   for (const directory of directories) {
     for (const extension of extensions) {
       const candidate = path.join(directory, name + extension);
-      try {
-        if (fs.statSync(candidate).isFile()) return candidate;
-      } catch {
-        // not here
-      }
+      if (isProgramFile(candidate)) return candidate;
     }
   }
   return null;
@@ -323,19 +405,36 @@ function findGitBash() {
   return [besideGit, defaultPath].find(candidate => candidate && fs.existsSync(candidate)) || null;
 }
 
+// A module that cannot be found or parsed: the install is partial, and rephrasing the command cannot help.
+function isBrokenInstall(error) {
+  return Boolean(error) && (error.code === 'MODULE_NOT_FOUND' || error instanceof SyntaxError);
+}
+
+// The note on busy orphaned processes for the session-start line (sweep.js) and the prompt note
+// (user-prompt-submit.js): the first few reports; every one is in hooks.log already.
+const REPORTED_IN_LINE = 3;
+
+function formatBusyReports(reports) {
+  const more = reports.length > REPORTED_IN_LINE ? `; ${reports.length - REPORTED_IN_LINE} more in hooks.log` : '';
+  return `${paths.BUSY_ORPHANS_NOTE}: ${reports.slice(0, REPORTED_IN_LINE).join('; ')}${more}`;
+}
+
 // Runs a hook body; any error is logged. The hook then exits 0 (fail open), or, with `failClosed` (the guards that
 // refuse a call), refuses with exit 2 so that a crash never lets the call through.
 function main(hookName, handler, options = {}) {
   try {
     const budgetMs = HOOK_TIME_BUDGETS_MS[budgetKey(process.argv)];
     if (budgetMs) startTimeBudget(budgetMs);
-    paths.ensureTempDir();
+    limitToAdapterDeadline();
     handler(readInput());
     process.exit(0);
   } catch (error) {
     log(hookName, `error: ${error && error.stack ? error.stack.split('\n').slice(0, 2).join(' | ') : error}`);
     if (options.failClosed) {
       try {
+        if (isBrokenInstall(error)) {
+          block(hookName, `hooks folder incomplete or unusable (${error.message}), so the guard refuses this to stay safe`, 'reinstall this client');
+        }
         block(hookName, 'the guard hit an internal error, so it refuses this to stay safe', 'rephrase or split the command');
       } catch {
         process.exit(2); // a block() that throws (a closed stderr) must still refuse, never end in exit 1
@@ -351,6 +450,7 @@ module.exports = {
   describeRunFailure,
   field,
   findGitBash,
+  formatBusyReports,
   log,
   main,
   quoteForCmd,

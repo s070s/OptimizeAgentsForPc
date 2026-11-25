@@ -117,7 +117,8 @@
       "id": "npm-install",
       "commands": ["npm"],
       "words": [["install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci",
-        "clean-install", "ic", "install-clean", "isntall-clean", "install-test", "it", "install-ci-test", "cit"]],
+        "clean-install", "ic", "install-clean", "isntall-clean", "install-test", "it", "install-ci-test", "cit",
+        "update", "up", "upgrade", "udpate"]],
       "reason": "npm {word}",
       "native": [
         { "argv": ["npm", "install"], "bare": true },
@@ -131,7 +132,7 @@
     {
       "id": "pnpm-install",
       "commands": ["pnpm"],
-      "words": [["add", "install", "i"]],
+      "words": [["add", "install", "i", "update", "up", "upgrade"]],
       "reason": "pnpm {word}",
       "native": [
         { "argv": ["pnpm", "install"], "bare": true },
@@ -150,7 +151,7 @@
     {
       "id": "yarn-install",
       "commands": ["yarn"],
-      "words": [["add", "install"]],
+      "words": [["add", "install", "upgrade", "up"]],
       "reason": "yarn {word}",
       "native": [
         { "argv": ["yarn", "install"], "bare": true, "withArgs": false },
@@ -160,7 +161,7 @@
     {
       "id": "bun-install",
       "commands": ["bun"],
-      "words": [["add", "a", "install", "i"]],
+      "words": [["add", "a", "install", "i", "update"]],
       "reason": "bun {word}",
       "native": [
         { "argv": ["bun", "install"], "bare": true },
@@ -182,7 +183,7 @@
       "module": { "names": ["pip", "pip3"], "then": "install" },
       "reason": "{command} -m pip install",
       "native": [
-        { "argv": ["python", "-m", "pip", "install"] },
+        { "argv": [["python", "python3", "py"], "-m", "pip", "install"] },
         { "glob": "* -m pip install*" }
       ]
     },
@@ -209,7 +210,7 @@
       "commands": ["rm", "unlink"],
       "reason": "{command}",
       "native": [
-        { "argv": ["rm"] }
+        { "argv": [["rm", "unlink"]] }
       ]
     },
     {
@@ -297,6 +298,7 @@
       "id": "gh-api-merge",
       "commands": ["gh"],
       "words": [["api"]],
+      "options": { "withValue": ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"], "shortLetters": "XfF" },
       "argPattern": "(^|/)pulls/[^/]+/merge/?(\\?|$)|(^|/)merges/?(\\?|$)|mergePullRequest|enablePullRequestAutoMerge",
       "reason": "gh api merge",
       "native": [
@@ -352,7 +354,7 @@
     {
       "id": "robocopy-mirror",
       "commands": ["robocopy"],
-      "argPattern": "^//?(mir|purge|mov|move)$",
+      "argPattern": "^(//?|-)(mir|purge|mov|move)$",
       "reason": "robocopy /MIR, /PURGE or /MOVE (deletes files)",
       "native": [
         { "glob": "robocopy * /MIR*" },
@@ -366,7 +368,13 @@
         { "glob": "robocopy * //PURGE*" },
         { "glob": "robocopy * //purge*" },
         { "glob": "robocopy * //MOV*" },
-        { "glob": "robocopy * //mov*" }
+        { "glob": "robocopy * //mov*" },
+        { "glob": "robocopy * -MIR*" },
+        { "glob": "robocopy * -mir*" },
+        { "glob": "robocopy * -PURGE*" },
+        { "glob": "robocopy * -purge*" },
+        { "glob": "robocopy * -MOV*" },
+        { "glob": "robocopy * -mov*" }
       ]
     },
     {
@@ -374,6 +382,7 @@
       "commands": ["node"],
       "argPattern": "(^|[\\\\/])land\\.mjs$",
       "unless": ["--no-push"],
+      "skipBefore": ["--check", "-c"],
       "reason": "land.mjs (pushes the branch)",
       "native": [
         { "glob": "node *land.mjs*" }
@@ -384,9 +393,237 @@
       "commands": ["node"],
       "argPattern": "(^|[\\\\/])gated-push\\.mjs$",
       "unless": ["--dry-run"],
+      "skipBefore": ["--check", "-c"],
       "reason": "gated-push.mjs (pushes the branch)",
       "native": [
         { "glob": "node *gated-push.mjs*" }
+      ]
+    },
+    {
+      "id": "uv-sync",
+      "commands": ["uv"],
+      "words": [["sync"]],
+      "reason": "uv sync",
+      "native": [
+        { "argv": ["uv", "sync"], "bare": true }
+      ]
+    },
+    {
+      "id": "uv-pip-sync",
+      "commands": ["uv"],
+      "words": [["pip"], ["sync"]],
+      "reason": "uv pip sync",
+      "native": [
+        { "argv": ["uv", "pip", "sync"] }
+      ]
+    },
+    {
+      "id": "uv-tool-install",
+      "commands": ["uv"],
+      "words": [["tool"], ["install"]],
+      "reason": "uv tool install",
+      "native": [
+        { "argv": ["uv", "tool", "install"] }
+      ]
+    },
+    {
+      "id": "uv-publish",
+      "commands": ["uv"],
+      "words": [["publish"]],
+      "reason": "uv publish",
+      "native": [
+        { "argv": ["uv", "publish"], "bare": true }
+      ]
+    },
+    {
+      "id": "pipx-install",
+      "commands": ["pipx"],
+      "words": [["install", "inject", "upgrade", "upgrade-all"]],
+      "reason": "pipx {word}",
+      "native": [
+        { "argv": ["pipx", ["install", "inject", "upgrade", "upgrade-all"]] }
+      ]
+    },
+    {
+      "id": "system-installer",
+      "commands": ["winget", "scoop", "choco"],
+      "words": [["install", "add", "upgrade", "update"]],
+      "reason": "{command} {word}",
+      "native": [
+        { "argv": [["winget", "scoop", "choco"], ["install", "add", "upgrade", "update"]] }
+      ]
+    },
+    {
+      "id": "cargo-install",
+      "commands": ["cargo"],
+      "words": [["add", "install", "publish"]],
+      "reason": "cargo {word}",
+      "native": [
+        { "argv": ["cargo", ["add", "install", "publish"]] }
+      ]
+    },
+    {
+      "id": "dotnet-add-package",
+      "commands": ["dotnet"],
+      "words": [["add"], ["package"]],
+      "reason": "dotnet add package",
+      "native": [
+        { "argv": ["dotnet", "add", "package"] }
+      ]
+    },
+    {
+      "id": "dotnet-tool-install",
+      "commands": ["dotnet"],
+      "words": [["tool"], ["install"]],
+      "reason": "dotnet tool install",
+      "native": [
+        { "argv": ["dotnet", "tool", "install"] }
+      ]
+    },
+    {
+      "id": "dotnet-nuget-push",
+      "commands": ["dotnet"],
+      "words": [["nuget"], ["push"]],
+      "reason": "dotnet nuget push",
+      "native": [
+        { "argv": ["dotnet", "nuget", "push"] }
+      ]
+    },
+    {
+      "id": "go-install",
+      "commands": ["go"],
+      "words": [["install", "get"]],
+      "reason": "go {word}",
+      "native": [
+        { "argv": ["go", ["install", "get"]] }
+      ]
+    },
+    {
+      "id": "gem-install",
+      "commands": ["gem"],
+      "words": [["install"]],
+      "reason": "gem install",
+      "native": [
+        { "argv": ["gem", "install"] }
+      ]
+    },
+    {
+      "id": "powershell-module-install",
+      "commands": ["install-module", "install-psresource", "install-script", "install-package"],
+      "reason": "{command}",
+      "native": [
+        { "argv": [["Install-Module", "Install-PSResource", "Install-Script", "Install-Package"]] }
+      ]
+    },
+    {
+      "id": "twine-upload",
+      "commands": ["twine"],
+      "words": [["upload"]],
+      "reason": "twine upload",
+      "native": [
+        { "argv": ["twine", "upload"] }
+      ]
+    },
+    {
+      "id": "docker-push",
+      "commands": ["docker"],
+      "words": [["push"]],
+      "reason": "docker push",
+      "native": [
+        { "argv": ["docker", "push"] }
+      ]
+    },
+    {
+      "id": "npm-unpublish",
+      "commands": ["npm"],
+      "words": [["unpublish"]],
+      "reason": "npm unpublish",
+      "native": [
+        { "argv": ["npm", "unpublish"], "bare": true }
+      ]
+    },
+    {
+      "id": "deploy-cli",
+      "commands": ["vercel", "netlify", "firebase"],
+      "words": [["deploy"]],
+      "reason": "{command} deploy",
+      "native": [
+        { "argv": [["vercel", "netlify", "firebase"], "deploy"], "bare": true }
+      ]
+    },
+    {
+      "id": "vercel-bare",
+      "commands": ["vercel"],
+      "noArgs": true,
+      "reason": "vercel (deploys the project)",
+      "native": [
+        { "argv": ["vercel"], "bare": true, "withArgs": false }
+      ]
+    },
+    {
+      "id": "butler-push",
+      "commands": ["butler"],
+      "words": [["push"]],
+      "reason": "butler push",
+      "native": [
+        { "argv": ["butler", "push"] }
+      ]
+    },
+    {
+      "id": "gh-repo-delete",
+      "commands": ["gh"],
+      "words": [["repo"], ["delete"]],
+      "reason": "gh repo delete",
+      "native": [
+        { "argv": ["gh", "repo", "delete"], "bare": true }
+      ]
+    },
+    {
+      "id": "gh-release-delete",
+      "commands": ["gh"],
+      "words": [["release"], ["delete"]],
+      "reason": "gh release delete",
+      "native": [
+        { "argv": ["gh", "release", "delete"] }
+      ]
+    },
+    {
+      "id": "gh-pr-close",
+      "commands": ["gh"],
+      "words": [["pr"], ["close"]],
+      "reason": "gh pr close",
+      "native": [
+        { "argv": ["gh", "pr", "close"] }
+      ]
+    },
+    {
+      "id": "gh-api-write",
+      "commands": ["gh"],
+      "words": [["api"]],
+      "options": { "withValue": ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"], "shortLetters": "XfF" },
+      "reason": "gh api (writes: -X, -f, -F or --input)",
+      "native": [
+        { "argv": ["gh", "api", ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"]] },
+        { "glob": "gh api *-X *" },
+        { "glob": "gh api *--method*" },
+        { "glob": "gh api * -f *" },
+        { "glob": "gh api * -F *" },
+        { "glob": "gh api *--field*" },
+        { "glob": "gh api *--raw-field*" },
+        { "glob": "gh api *--input*" }
+      ]
+    },
+    {
+      "id": "git-config-global",
+      "commands": ["git"],
+      "words": [["config"]],
+      "options": { "exact": ["--global", "--system"] },
+      "unless": ["--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope"],
+      "reason": "git config --global (changes the global config)",
+      "native": [
+        { "argv": ["git", "config", ["--global", "--system"]] },
+        { "glob": "git config *--global*" },
+        { "glob": "git config *--system*" }
       ]
     }
   ]

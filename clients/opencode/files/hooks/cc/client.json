@@ -19,10 +19,8 @@
   "gitBashEnv": ["AGENT_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"],
   "hookBudgetsMs": {
     "session-start.js": 20000,
-    "sweep.js --report": 30000,
     "user-prompt-submit.js": 10000,
     "pre-bash.js": 10000,
-    "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
     "pre-read.js": 10000,
     "post-edit-write.js": 60000,
@@ -31,11 +29,13 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "tool-name",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
   "toolNames": { "edit": "write/edit", "read": "read" },
   "devServerHint": {
     "rule": "dev servers are not started from the shell tool, in the foreground (it waits for the process and never returns) or with background: true",
     "use": "the project's build or test command, or ask the user to start the server in their own terminal"
   },
+  "waitHint": "{{agents:wait-hint}}",
   "compactNote": "Context was compacted: read wip.md in the OpenCode memory folder (<config>/projects/<project slug>/memory/) before continuing.",
   "foreignRoots": [
     "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.copilot", "$COPILOT_HOME", "$LOCALAPPDATA/copilot",
@@ -46,6 +46,10 @@
   "guardFiles": ["opencode.json", "opencode.jsonc", "opencode-repo-rules.json", "env.json", "plugins/", "agents/implementer.md", "agents/reviewer.md", "agents/searcher.md"],
   "ownedPaths": [
     "~/.local/share/opencode", "$XDG_DATA_HOME/opencode", "~/.local/state/opencode", "$XDG_STATE_HOME/opencode",
-    "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG"
+    "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$ProgramData/opencode"
+  ],
+  "credentialPaths": [
+    { "path": "~/.local/share/opencode/auth.json" }, { "path": "$XDG_DATA_HOME/opencode/auth.json" },
+    { "path": "~/.local/share/opencode/mcp-auth.json" }, { "path": "$XDG_DATA_HOME/opencode/mcp-auth.json" }
   ]
 }

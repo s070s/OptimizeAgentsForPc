@@ -11,14 +11,14 @@ One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.2); 
 
 ## Plan tasks
 1. Read `REQUIREMENTS.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, `STACK.md` and `config.json` in `.agents/project/`. No folder yet → skill project-init first.
-2. Cut the work by the cut rule in `{{agents:config-dir}}/project/README.md` (Cutting tasks).
-3. Write the rows as one JSON array in a scratch file outside the repo: `id` (`<prefix>-001`, prefix from `config.json`), `title` (imperative), `objective`, `order`, `depends_on`, requirements with the IDs from `REQUIREMENTS.md`, `ac`, `files`, `commands`, `guidance`, `source_ref` (for example `REQUIREMENTS.md FR-003`). All row fields: `{{agents:config-dir}}/project/README.md` (Row fields).
+2. Cut the work by the cut rule in `{{agents:config-dir}}/project/ROWS.md` (Cutting tasks).
+3. Write the rows as one JSON array in a scratch file outside the repo: `id` (`<prefix>-001`, prefix from `config.json`), `title` (imperative), `objective`, `order`, `depends_on`, requirements with the IDs from `REQUIREMENTS.md`, `ac`, `files`, `commands`, `guidance`, `source_ref` (for example `REQUIREMENTS.md FR-003`). All row fields: `{{agents:config-dir}}/project/ROWS.md` (Row fields).
 4. Validation commands must exist in the repo (a package script, task or file that is there); `config.json` `validation_commands` are added to every task.
 5. `T requirements` (the file itself must be sound), then `T import <rows.json>` (it refuses to overwrite; `--force` only to replace your own fresh import), then `T check`. One more task later: `T add <id> --title … --objective …`.
 
 ## Work a task
 - Resume: `T next` (the resume task), then `T show <id>` for its title, objective, dependencies, files, criteria and commands; read `tasks/<id>.json` only when more is needed.
-- Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>` (refused while a dependency is open; `--force` overrides).
+- Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>` (refused while a dependency is open, `--force` overrides; refused once `retry_policy.max_attempts` attempts are used, `--retry` allows one more; a repeated `doing` is no new attempt).
 - Done: after its commit, `T set <id> done --commit <sha> --result AC-001=pass:"<evidence>"`, one `--result` per acceptance criterion (a failing one: `fail:"<evidence>"`; then the task is not done).
 - Stuck: `T set <id> blocked --error "<what failed>" --note "<how to resume>"`; owner needed: `T set <id> blocked_owner --reason "<why only the owner>" --action "<what the owner does>" --resume "<when work resumes>"` (all three required unless the file has them).
 - Too big: skill task-decompose, then `T split <id> <rows.json>`.

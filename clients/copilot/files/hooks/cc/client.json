@@ -23,7 +23,6 @@
     "sweep.js --report": 30000,
     "user-prompt-submit.js": 10000,
     "pre-bash.js": 10000,
-    "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
     "pre-read.js": 10000,
     "post-edit-write.js": 60000,
@@ -32,11 +31,13 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "powershell",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
   "toolNames": { "edit": "edit/create", "read": "view" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell (the shell tool waits for the process)",
     "use": "the project's build or test command, or ask the user to start the server in their own terminal"
   },
+  "waitHint": "{{agents:wait-hint}}",
   "compactNote": "Context was compacted: read wip.md in the Copilot memory folder (<config>/projects/<project slug>/memory/) before continuing.",
   "foreignRoots": [
     "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",
@@ -44,8 +45,8 @@
     "$XDG_STATE_HOME/opencode", "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "~/.codex", "$CODEX_HOME",
     "~/.agents/skills", "<temp>/claude", "<temp>/opencode", "<temp>/codex",
     "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
-    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
+    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$ProgramData/opencode", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME"],
-  "guardFiles": ["settings.json"]
+  "guardFiles": ["settings.json", "mcp-config.json", "agents/implementer.agent.md", "agents/reviewer.agent.md", "agents/searcher.agent.md"]
 }

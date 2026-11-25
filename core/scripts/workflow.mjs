@@ -7,10 +7,11 @@
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs values
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs review-kind [--base <ref>] [--range <a>..<b>] [--json]
 // Common options: --config-dir <dir> (else env AGENTS_CONFIG_DIR) holds the user file workflow.json; --project selects the
-// project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or --root <dir>, which must exist).
+// project file <root>/.agents/project/workflow.json (root = git top-level of the cwd, or the main worktree's when a linked
+// worktree has no .agents/project of its own, or --root <dir>, which must exist).
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
-// lists ci and flow only when a file sets them (marked "(user)" when the user file does), so a project instruction-file
-// `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
+// lists only the keys a file sets (`workflow: defaults` when none; ci and flow marked "(user)" when the user file sets
+// them), so a project instruction-file `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
 // with its allowed values and every preset. `set` and `preset` refuse tests=tdd together with test_writing=off.
 // review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
 // an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
@@ -29,6 +30,7 @@ const RENAME_RETRY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
 // About 2 s of waiting: longer than a writer holds the lock (its rename retries included).
 const LOCK_ATTEMPTS = 40;
 const LOCK_RETRY_DELAY_MS = 50;
+const RESET_REMOVE_RETRIES = 5;
 // A lock older than this was left by a killed writer and is taken over.
 const STALE_LOCK_MS = 10000;
 const GIT_TIMEOUT_MS = 30000;
@@ -268,20 +270,33 @@ function findProjectRoot(parsed, gitTimeoutMs) {
     if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) throw new FailedError(`no such folder: ${parsed.root}`);
     return { root: rootPath, problem: null };
   }
-  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: gitTimeoutMs });
+  // One call gives the top level and the common git dir (git 2.31 and later).
+  const result = spawnSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8', timeout: gitTimeoutMs });
   if (result.error) return { root: null, problem: gitErrorReason(result.error) };
   if (result.status !== 0) return { root: null, problem: null };
-  return { root: path.resolve(result.stdout.trim()), problem: null };
+  const [top, commonDir = null] = result.stdout.trim().split('\n').map((line) => line.trim());
+  return { root: path.resolve(top), commonDir: commonDir && path.resolve(commonDir), problem: null };
+}
+
+// A linked worktree has no copy of an uncommitted, ignored or local .agents/project, so when its own folder is missing
+// the main worktree's folder is used (the parent of the common git dir). The worktree's own folder wins when it exists.
+function projectFolderRoot(top, commonDir) {
+  if (fs.existsSync(path.join(top, '.agents', 'project'))) return top;
+  if (!commonDir || path.basename(commonDir) !== '.git') return top;
+  const mainTop = path.dirname(commonDir);
+  return fs.existsSync(path.join(mainTop, '.agents', 'project')) ? mainTop : top;
 }
 
 // Returns { filePath, problem }; filePath is null when there is no project root (an error when `required`).
 function projectFileLookup(parsed, required, gitTimeoutMs = GIT_TIMEOUT_MS) {
-  const { root, problem } = findProjectRoot(parsed, gitTimeoutMs);
+  const { root, commonDir, problem } = findProjectRoot(parsed, gitTimeoutMs);
   if (!root && required) {
     const reason = problem ?? 'run inside a git repository';
     throw new FailedError(`no project root: ${reason} or pass --root <dir>`);
   }
-  return { filePath: root ? path.join(root, PROJECT_SETTINGS_SUBPATH) : null, problem, root };
+  // An explicit --root is used as given; git's top level may be a linked worktree without the folder.
+  const folderRoot = root && !parsed.root ? projectFolderRoot(root, commonDir) : root;
+  return { filePath: folderRoot ? path.join(folderRoot, PROJECT_SETTINGS_SUBPATH) : null, problem, root };
 }
 
 // Reads one settings file; keeps only valid pairs and warns on stderr about the rest (unless quiet), adding the keys it
@@ -417,6 +432,13 @@ function checkCombination(parsed, changes, newTarget) {
   }
 }
 
+// Takes over a stale lock only while it is still the one that was seen: a waiter that lost the race finds a fresh lock
+// (another mtime) and leaves it alone.
+function removeLockIfUnchanged(lockPath, seenMtimeMs) {
+  const currentStat = fs.statSync(lockPath, { throwIfNoEntry: false });
+  if (currentStat && currentStat.mtimeMs === seenMtimeMs) fs.rmSync(lockPath, { force: true });
+}
+
 // Exclusive lock file next to the settings file, so two concurrent writes cannot lose each other's change.
 function acquireLock(lockPath) {
   for (let attempt = 1; ; attempt += 1) {
@@ -427,7 +449,7 @@ function acquireLock(lockPath) {
       if (error.code !== 'EEXIST') throw error;
       const lockStat = fs.statSync(lockPath, { throwIfNoEntry: false });
       if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-        fs.rmSync(lockPath, { force: true });
+        removeLockIfUnchanged(lockPath, lockStat.mtimeMs);
         continue;
       }
       if (attempt >= LOCK_ATTEMPTS) throw new FailedError(`settings file is locked (${lockPath}); remove it if no workflow command is running`);
@@ -455,23 +477,30 @@ function linkTargetPath(filePath) {
   return path.resolve(path.dirname(filePath), fs.readlinkSync(filePath));
 }
 
+// Runs the operation while holding the settings file's lock.
+function withLock(realPath, operation) {
+  const lockPath = `${realPath}.lock`;
+  acquireLock(lockPath);
+  try {
+    return operation();
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+  }
+}
+
 function applyChanges(parsed, changes) {
   const filePath = targetFilePath(parsed);
   return failureOnFileError(filePath, () => {
     const realPath = linkTargetPath(filePath);
     fs.mkdirSync(path.dirname(realPath), { recursive: true });
-    const lockPath = `${realPath}.lock`;
-    acquireLock(lockPath);
-    try {
+    return withLock(realPath, () => {
       const newSettings = { ...readSettingsFileStrict(realPath), ...changes };
       // An undefined change removes the key.
       for (const key of Object.keys(changes)) if (changes[key] === undefined) delete newSettings[key];
       checkCombination(parsed, changes, newSettings);
       writeSettingsFile(realPath, newSettings);
-    } finally {
-      fs.rmSync(lockPath, { force: true });
-    }
-    return filePath;
+      return filePath;
+    });
   });
 }
 
@@ -492,10 +521,10 @@ function showCommand(parsed) {
 function lineCommand(parsed) {
   checkCommandShape(parsed, 1);
   const { values, sources, ignored, projectProblem } = effectiveSettings(parsed, LINE_GIT_TIMEOUT_MS);
-  // ci and flow appear only when a file sets them: a default must not beat the project's own instruction-file
-  // Settings line, and a hook can tell by their absence. From the user file they carry "(user)": the project's own
-  // Settings line may still override those.
-  const shownKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) || sources[key] !== 'default');
+  // Only the keys a file sets appear; every other key is at its default, which the rules and the workflow skill state.
+  // For ci and flow this also keeps a default from beating the project's own instruction-file Settings line, and a hook
+  // can tell by their absence. From the user file they carry "(user)": the project's own Settings line may still override those.
+  const shownKeys = KEYS.filter((key) => sources[key] !== 'default');
   const pairText = (key) => {
     const userMarker = PROJECT_ONLY_KEYS.includes(key) && sources[key] === 'user' ? '(user)' : '';
     return `${key}=${values[key]}${userMarker}`;
@@ -504,7 +533,8 @@ function lineCommand(parsed) {
   let suffix = overridden.length > 0 ? ` (project overrides: ${overridden.join(', ')})` : '';
   if (ignored.length > 0) suffix += ` (ignored: ${ignored.map(([label, keys]) => `${label}: ${keys.join(', ')}`).join('; ')})`;
   if (projectProblem) suffix += ` (project file not read: ${projectProblem})`;
-  return `workflow: ${shownKeys.map(pairText).join(' ')}${suffix}\n`;
+  const pairs = shownKeys.length > 0 ? shownKeys.map(pairText).join(' ') : 'defaults';
+  return `workflow: ${pairs}${suffix}\n`;
 }
 
 function valuesCommand(parsed) {
@@ -568,8 +598,13 @@ function setCommand(parsed) {
 function resetCommand(parsed) {
   checkCommandShape(parsed, 1);
   const filePath = targetFilePath(parsed);
+  // Like a write, a reset follows a symlink to its target and holds the lock, so it cannot race a `set`.
   const existed = fs.existsSync(filePath);
-  failureOnFileError(filePath, () => fs.rmSync(filePath, { force: true }));
+  failureOnFileError(filePath, () => {
+    const realPath = linkTargetPath(filePath);
+    if (!fs.existsSync(path.dirname(realPath))) return;
+    withLock(realPath, () => fs.rmSync(realPath, { force: true, maxRetries: RESET_REMOVE_RETRIES, retryDelay: LOCK_RETRY_DELAY_MS }));
+  });
   return existed ? `removed ${filePath}\n` : `nothing to reset (${filePath} does not exist)\n`;
 }
 
@@ -710,7 +745,7 @@ function mergeChanges(top, sha, parents) {
 }
 
 function kindAndReason(review, facts) {
-  const { lines, files, limit, risky, binaryPaths, unreadPaths } = facts;
+  const { lines, files, limit, risky, binaryPaths, unreadPaths, docsOnly } = facts;
   if (files === 0) return ['none', 'no changes'];
   if (review === 'off' || review === 'self') return [review, `review=${review}`];
   if (review !== 'sized') return ['agent', `review=${review}`];
@@ -722,7 +757,26 @@ function kindAndReason(review, facts) {
     return ['agent', `risky path ${risky[0].path} (${risky[0].label})${more}${notes}`];
   }
   const size = `${lines} changed lines in ${files} file${files === 1 ? '' : 's'} (limit ${limit})`;
+  // The owner's rule: a docs-only change gets a self-review whatever its size.
+  if (docsOnly) return ['self', `docs only, ${size}`];
   return lines > limit ? ['agent', `${size}${notes}`] : ['self', `${size}, no risky path${notes}`];
+}
+
+// Documentation: a markdown or reStructuredText file (not .txt: requirements.txt and data files are no prose; code under
+// docs/ is no prose either), but not what an agent reads as its rules (rules, skills, agents, commands, instructions and prompts
+// folders), which the risky list and a reviewer pass cover.
+const DOCS_PATH = /\.(md|mdx|rst)$/i;
+const AGENT_STEERING_FOLDER = /(^|\/)(\.agents\/project|rules|skills|agents|commands|instructions|prompts)\//i;
+function isDocsPath(filePath) {
+  const normalized = filePath.replaceAll('\\', '/');
+  return DOCS_PATH.test(normalized) && !AGENT_STEERING_FOLDER.test(normalized);
+}
+
+// True when every changed file (a rename: old and new path) is documentation, none is binary or unread, and none is risky.
+function isDocsOnly(changes, risky) {
+  if (changes.length === 0 || risky.length > 0) return false;
+  return changes.every((change) => !change.binary && !change.unread
+    && isDocsPath(change.path) && (change.oldPath === null || isDocsPath(change.oldPath)));
 }
 
 // A rename is risky when its old or its new path is; the entry names the path that matched.
@@ -737,11 +791,13 @@ function riskyEntry(change, projectMatchers) {
 // The review one diff gets: { kind, reason, lines, files, limit, risky }.
 function decideReview(values, reviewAlways, changes) {
   const projectMatchers = (reviewAlways ?? []).map(globToRegExp);
+  const risky = changes.map((change) => riskyEntry(change, projectMatchers)).filter((entry) => entry !== null);
   const facts = {
     lines: changes.reduce((sum, change) => sum + change.added + change.deleted, 0),
     files: changes.length,
     limit: values.review === 'sized' ? Number(values.review_small) : null,
-    risky: changes.map((change) => riskyEntry(change, projectMatchers)).filter((entry) => entry !== null),
+    risky,
+    docsOnly: isDocsOnly(changes, risky),
     binaryPaths: changes.filter((change) => change.binary).map((change) => change.path),
     unreadPaths: changes.filter((change) => change.unread).map((change) => change.path),
   };

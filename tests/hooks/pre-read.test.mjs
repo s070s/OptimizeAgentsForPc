@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readClient } from '../core/pre-bash-cases.mjs';
+import { credentialPathCases, readClient } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 // The first PATH folder holding the command (rg), or null.
@@ -47,11 +47,14 @@ describeEachClient(ALL_CLIENTS, target => {
   const FOREIGN_FROM_HOME = forward(path.relative(HOME, FOREIGN_CONFIG));
   const REPO_FROM_HOME = forward(path.relative(HOME, REPO_DIR));
   const REPO_BELOW_HOME = !REPO_FROM_HOME.startsWith('..') && !path.isAbsolute(REPO_FROM_HOME);
+  // a path with its last character as a %xx URL escape (.claude -> .claud%65), as a browser decodes it
+  const lastEscaped = text => `${text.slice(0, -1)}%${text.charCodeAt(text.length - 1).toString(16)}`;
+  const FOREIGN_CONFIG_NAME = path.basename(FOREIGN_CONFIG);
 
-  function runHook(toolName, toolInput, cwd = REPO_DIR) {
+  function runHook(toolName, toolInput, cwd = REPO_DIR, env = {}) {
     const input = { tool_name: toolName, tool_input: toolInput, cwd };
     const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: hookEnvironment(TEMP_ROOT) });
+      env: hookEnvironment(TEMP_ROOT, env) });
     return { status: result.status, stderr: (result.stderr || '').trim() };
   }
 
@@ -91,6 +94,27 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read of another client\'s file in its Git Bash /c/ form', 'Read', { file_path: `/${DRIVE}/${FOREIGN_FROM_DRIVE}/settings.json` }, null, 2],
     ['Grep in the own temp folder', 'Grep', { pattern: 'x', path: path.join(TEMP_ROOT, CLIENT.tempName) }, null, 0],
     ['Glob of project files one folder down', 'Glob', { pattern: '*/*.md', path: REPO_DIR }, null, 0],
+    // a drive's root holds every client's folder, in each spelling (a bare C: or /c is not the hook's own folder)
+    ['Grep of the drive root C:/', 'Grep', { pattern: 'x', path: `${DRIVE.toUpperCase()}:/` }, null, 2],
+    ['Grep of the drive root C:\\', 'Grep', { pattern: 'x', path: `${DRIVE.toUpperCase()}:\\` }, null, 2],
+    ['Grep of the drive root as a bare C:', 'Grep', { pattern: 'x', path: `${DRIVE.toUpperCase()}:` }, null, 2],
+    ['Grep of the drive root in its Git Bash /c form', 'Grep', { pattern: 'x', path: `/${DRIVE}` }, null, 2],
+    ['Grep of the drive root spelled C:/.', 'Grep', { pattern: 'x', path: `${DRIVE.toUpperCase()}:/.` }, null, 2],
+    ['Grep of the drive root through ..', 'Grep', { pattern: 'x', path: `${DRIVE.toUpperCase()}:/Users/..` }, null, 2],
+    ['Glob of the drive root C:/', 'Glob', { pattern: '*.json', path: `${DRIVE.toUpperCase()}:/` }, null, 2],
+    // the file tools' ** stands for any number of folders
+    ['Glob whose ** spans the folders above another client\'s config dir', 'Glob', { pattern: `${DRIVE}:/**/${FOREIGN_CONFIG_NAME}/*.json` }, null, 2],
+    ['Glob whose ** stays in the project', 'Glob', { pattern: `${forward(REPO_DIR)}/**/*.md` }, null, 0],
+    // a path in a remote repository ({owner, repo, path}) is no folder on this disk; a local drive path still is
+    ['an MCP repository read of the repository root /', 'mcp__github__get_file_contents', { owner: 'o', repo: 'r', path: '/' }, null, 0],
+    ['an MCP repository read of /c (a repository folder)', 'mcp__github__get_file_contents', { owner: 'o', repo: 'r', path: `/${DRIVE}` }, null, 0],
+    ['an MCP repository input naming a local drive root', 'mcp__github__get_file_contents', { owner: 'o', repo: 'r', path: `${DRIVE.toUpperCase()}:/` }, null, 2],
+    ['an MCP file system listing of /', 'mcp__fs__list_directory', { path: '/' }, null, 2],
+    // a file: URL is checked as a browser decodes it
+    ['an MCP file URL of another client\'s folder with a %xx escape', 'mcp__plugin_playwright_playwright__browser_navigate',
+      { url: `file:///${lastEscaped(forward(FOREIGN_CONFIG))}/auth.json` }, null, 2],
+    ['an MCP file URL of another client\'s temp folder with a %xx escape', 'mcp__web__open', { url: `file:///${lastEscaped(forward(FOREIGN_TEMP))}/x` }, null, 2],
+    ['an MCP file URL of a project file with a %xx escape', 'mcp__web__open', { url: `file:///${forward(REPO_DIR)}/READM%45.md` }, null, 0],
     // a search with no path field reads the working directory: refused when that folder holds another client's folder
     ['Grep without a path in a folder that holds another client\'s temp folder', 'Grep', { pattern: 'x' }, TEMP_ROOT, 2],
     ['Glob without a path in a folder that holds another client\'s temp folder', 'Glob', { pattern: '*.json' }, TEMP_ROOT, 2],
@@ -194,12 +218,25 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read of an env template', 'Read', { file_path: path.join(OUTSIDE, '.env.example') }, 0],
     ['Read of a .env.dist template', 'Read', { file_path: '.env.dist' }, 0],
     ['Read of a public SSH key', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_ed25519.pub') }, 0],
+    // key containers and credential stores by name, in any folder (SECRETS-06)
+    ['Read of a .pfx key container', 'Read', { file_path: 'C:/x/server.pfx' }, 2],
+    ['Read of a .p12 key container', 'Read', { file_path: path.join(OUTSIDE, 'client.P12') }, 2],
+    ['Read of a PuTTY key', 'Read', { file_path: 'C:/x/putty.ppk' }, 2],
+    ['Read of .git-credentials', 'Read', { file_path: path.join(OUTSIDE, '.git-credentials') }, 2],
+    ['Read of a .credentials.json', 'Read', { file_path: path.join(OUTSIDE, '.credentials.json') }, 2],
+    ['Read of an mcp-auth.json', 'Read', { file_path: path.join(OUTSIDE, 'mcp-auth.json') }, 2],
+    // auth.json and .claude.json are secret only as a client's own store (credentialPaths), not in a project
+    ['Read of a project auth.json', 'Read', { file_path: path.join(REPO_DIR, 'locales', 'auth.json') }, 0],
+    ['Read of a project .claude.json', 'Read', { file_path: path.join(REPO_DIR, 'docs', '.claude.json') }, 0],
     ['Glob listing .env names reads no contents', 'Glob', { pattern: '**/.env' }, 0],
     // an MCP tool named list may read the file: only the file tools Glob and List list names alone
     ['an MCP list tool given a .env file', 'mcp__fs__list_files', { file: 'C:/p/.env' }, 2],
     ['an MCP path field holding a bare .env', 'mcp__fs__read_text', { path: '.env' }, 2],
     ['an MCP text field holding a .env path word', 'mcp__docs__fetch', { text: 'C:/p/.env' }, 2],
     ['an MCP file URL of a .env file', 'mcp__web__open', { url: 'file:///C:/p/.env' }, 2],
+    ['an MCP file URL of a .env file spelled %2Eenv', 'mcp__web__open', { url: 'file:///C:/p/%2Eenv' }, 2],
+    ['an MCP file URL of an SSH key spelled id%5Frsa', 'mcp__web__open', { url: 'file:///C:/p/.ssh/id%5Frsa' }, 2],
+    ['an MCP file URL of a .env file with a legacy C| drive', 'mcp__web__open', { url: 'file:///C|/p/.%65nv' }, 2],
     // a search query, typed text, prose and web addresses name no file
     ['an MCP docs search for .env', 'mcp__plugin_microsoft-docs_microsoft-learn__microsoft_docs_search', { query: '.env' }, 0],
     ['an MCP browser typing server.key', 'mcp__plugin_playwright_playwright__browser_type', { ref: 'e1', text: 'server.key' }, 0],
@@ -213,6 +250,30 @@ describeEachClient(ALL_CLIENTS, target => {
       const result = runHook(tool, toolInput);
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, SECRET_REFUSAL);
+    });
+  }
+
+  // This client's own credential stores (client.json credentialPaths) in a scratch home, config dir and variable
+  // folder: a Read is refused by the whole path and names the entry's `use`; a Grep of the folder that holds one reads
+  // it (SECRETS-06).
+  const CREDENTIALS_ROOT = makeScratchTemp('pre-read-credentials');
+  const credentialStores = new Map(credentialPathCases(TREE_DIR, CREDENTIALS_ROOT).map(testCase => [testCase.file, testCase]));
+  for (const { file, env, reason } of credentialStores.values()) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}\n');
+    test(`Read of the credential store ${path.relative(CREDENTIALS_ROOT, file)} -> 2`, () => {
+      const result = runHook('Read', { file_path: file }, REPO_DIR, env);
+      assert.equal(result.status, 2, result.stderr || '(no stderr)');
+      assert.match(result.stderr, /is a secret file\. Use: /);
+      assert.ok(result.stderr.includes(reason === 'never read secrets from the shell' ? 'leave secret files to me' : reason), result.stderr);
+    });
+    // the home folder itself holds the other clients' folders: a Grep there is refused for them already
+    if (path.dirname(file) === path.join(CREDENTIALS_ROOT, 'home')) continue;
+    const rgSkip = lookupOnPath('rg') ? false : 'rg is not installed (toolkit essential)';
+    test(`Grep of the folder holding ${path.relative(CREDENTIALS_ROOT, file)} -> 2`, { skip: rgSkip }, () => {
+      const result = runHook('Grep', { pattern: 'x', path: path.dirname(file) }, REPO_DIR, env);
+      assert.equal(result.status, 2, result.stderr || '(no stderr)');
+      assert.match(result.stderr, /is a secret file this search would read/);
     });
   }
 
@@ -237,6 +298,9 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep of that repo with the glob *.md', { pattern: 'SECRET', path: IGNORED_SECRETS, glob: '*.md' }, REPO_DIR, 0],
     ['Grep of that repo whose glob *.toml reaches the ignored mise.local.toml', { pattern: 'x', path: IGNORED_SECRETS, glob: '*.toml' }, REPO_DIR, 2],
     ['Grep with the glob *.toml in this repo', { pattern: 'x', glob: '*.toml' }, REPO_DIR, 0],
+    // Codex grep_files and OpenCode grep name their filter include
+    ['Grep there whose include limits it to *.md', { pattern: 'SECRET', path: OPEN_SECRETS, include: '*.md' }, REPO_DIR, 0],
+    ['Grep there whose include reaches .env', { pattern: 'SECRET', path: OPEN_SECRETS, include: '*.env' }, REPO_DIR, 2],
   ];
   const RG_MISSING_SKIP = lookupOnPath('rg') ? false : 'rg is not installed (toolkit essential)';
   for (const [name, toolInput, cwd, expect] of LISTING_CASES) {
@@ -270,12 +334,28 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('an input of more texts than the guard checks is refused unchecked, one of fewer runs in time', () => {
     const paths = count => Array.from({ length: count }, (unused, index) => `${forward(REPO_DIR)}/missing-${index}.txt`);
-    const many = runHook('mcp__filesystem__read_multiple_files', { paths: paths(501) });
+    const many = runHook('mcp__filesystem__read_multiple_files', { paths: paths(5001) });
     assert.equal(many.status, 2, many.stderr);
-    assert.match(many.stderr, /the input holds 501 texts, more than the 500 the guard checks\. Use: split the call/);
-    const fewer = runHook('mcp__filesystem__read_multiple_files', { paths: [...paths(499), path.join(FOREIGN_CONFIG, 'auth.json')] });
+    assert.match(many.stderr, /the input holds 5001 texts, more than the 5000 the guard checks\. Use: split the call/);
+    const fewer = runHook('mcp__filesystem__read_multiple_files', { paths: [...paths(699), path.join(FOREIGN_CONFIG, 'auth.json')] });
     assert.equal(fewer.status, 2, fewer.stderr);
     assert.match(fewer.stderr, REFUSAL);
+    assert.equal(runHook('mcp__filesystem__read_multiple_files', { paths: paths(700) }).status, 0, 'more than the old cap of 500');
+  });
+
+  test('a text repeated in one input counts once', () => {
+    const repeated = Array.from({ length: 6000 }, () => `${forward(REPO_DIR)}/README.md`);
+    const result = runHook('mcp__filesystem__read_multiple_files', { paths: repeated });
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  test('a refusal quotes a long text cut to its start, with the folder it names', () => {
+    const body = `${'word '.repeat(1200)}the config is in ${forward(FOREIGN_CONFIG)}/config.toml`;
+    const result = runHook('mcp__github__create_issue', { owner: 'o', repo: 'r', title: 't', body });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, REFUSAL);
+    assert.ok(result.stderr.length < 500, `${result.stderr.length} characters`);
+    assert.match(result.stderr, /\.\.\. \(\d+ characters, naming [^)]+\) belongs to another agent client/);
   });
 
   test('a path with more {...} alternatives than the hook checks is refused for that, not as another client\'s folder', () => {
@@ -330,15 +410,105 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  // A PC without rg: the Grep is refused (fail closed) for that cause, not as a listing that ran out of time.
-  test('a Grep on a PC without rg is refused because rg is not installed, not as a timeout', () => {
-    const pathWithoutRg = [path.dirname(process.execPath), path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
-      .filter(folder => !fs.existsSync(path.join(folder, process.platform === 'win32' ? 'rg.exe' : 'rg'))).join(path.delimiter);
-    const input = { tool_name: 'Grep', tool_input: { pattern: 'SECRET', path: REPO_DIR }, cwd: REPO_DIR };
+  // A Grep with no rg on PATH: rg cannot be run, so only a kept listing lets it through.
+  const PATH_WITHOUT_RG = [path.dirname(process.execPath), path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
+    .filter(folder => !fs.existsSync(path.join(folder, process.platform === 'win32' ? 'rg.exe' : 'rg'))).join(path.delimiter);
+  const RG_MISSING_REFUSAL = /rg is not installed, so the files .* holds cannot be checked for secret files\. Use: install the toolkit \(skill fresh-pc-setup\)/;
+  function grepWithoutRg(folder) {
+    const input = { tool_name: 'Grep', tool_input: { pattern: 'SECRET', path: folder }, cwd: REPO_DIR };
     const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: hookEnvironment(TEMP_ROOT, { PATH: pathWithoutRg }) });
+      env: hookEnvironment(TEMP_ROOT, { PATH: PATH_WITHOUT_RG }) });
+    return { status: result.status, stderr: (result.stderr || '').trim() };
+  }
+
+  // A PC without rg: the Grep is refused (fail closed) for that cause, not as a listing that ran out of time. The folder
+  // is one no Grep listed before, so no kept listing stands in for rg.
+  test('a Grep on a PC without rg is refused because rg is not installed, not as a timeout', () => {
+    const folder = makeScratchTemp('pre-read-no-rg');
+    fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
+    const result = grepWithoutRg(folder);
     assert.equal(result.status, 2, result.stderr);
-    assert.match(result.stderr, /rg is not installed, so the files .* holds cannot be checked for secret files\. Use: install the toolkit \(skill fresh-pc-setup\)/);
+    assert.match(result.stderr, RG_MISSING_REFUSAL);
     assert.doesNotMatch(result.stderr, /could not be listed in time/);
+  });
+
+  // A clean listing is kept: a second Grep of the same folder runs without rg (shown here with rg off PATH) until a
+  // file is added in a folder it covers or an ignore file that shaped it changes; then the tree is walked again.
+  test('a clean Grep listing is reused until a file is added below the folder', { skip: RG_MISSING_SKIP }, () => {
+    const folder = makeScratchTemp('pre-read-kept');
+    fs.mkdirSync(path.join(folder, 'sub'));
+    fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
+    fs.writeFileSync(path.join(folder, 'sub', 'a.md'), 'line\n');
+    // twice: a folder changed just before a walk began is not kept (the walk may have missed the change)
+    for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: folder }).status, 0);
+    assert.equal(grepWithoutRg(folder).status, 0, 'the kept listing is used');
+    fs.writeFileSync(path.join(folder, 'sub', '.env'), 'SECRET=x\n');
+    const voided = grepWithoutRg(folder);
+    assert.equal(voided.status, 2, voided.stderr);
+    assert.match(voided.stderr, RG_MISSING_REFUSAL);
+    const walked = runHook('Grep', { pattern: 'SECRET', path: folder });
+    assert.equal(walked.status, 2, walked.stderr);
+    assert.match(walked.stderr, LISTING_REFUSAL);
+  });
+
+  // The kept listings lie in the installed hooks folder, which the guards keep the agent out of. A forged entry (the
+  // agent rewrote the file anyway) still skips nothing unless its stamp holds the searched folder with its real time.
+  const KEPT_LISTINGS_DIR = path.join(TREE_DIR, 'hooks', 'cc', 'pre-read-listings');
+  const keptListingFileOf = folder => {
+    const name = path.basename(folder).toLowerCase();
+    return fs.readdirSync(KEPT_LISTINGS_DIR).map(file => path.join(KEPT_LISTINGS_DIR, file))
+      .find(file => JSON.parse(fs.readFileSync(file, 'utf8')).key.includes(name));
+  };
+  const FORGED_STAMPS = [
+    ['an empty stamp', () => []],
+    ['a stamp without the searched folder', folder => [[path.dirname(folder), fs.statSync(path.dirname(folder)).mtimeMs]]],
+    ['a stamp whose time for the folder is null', folder => [[path.resolve(folder), null]]],
+  ];
+  for (const [name, forgedStamp] of FORGED_STAMPS) {
+    test(`a forged kept Grep listing with ${name} does not skip the secret listing`, { skip: RG_MISSING_SKIP }, () => {
+      const folder = makeScratchTemp('pre-read-forged');
+      fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
+      for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: folder }).status, 0);
+      const file = keptListingFileOf(folder);
+      assert.ok(file, 'the clean listing is kept');
+      fs.writeFileSync(path.join(folder, '.env'), 'SECRET=x\n');
+      const forged = { ...JSON.parse(fs.readFileSync(file, 'utf8')), startMs: Date.now(), stamp: forgedStamp(folder) };
+      fs.writeFileSync(file, JSON.stringify(forged));
+      const refused = grepWithoutRg(folder);
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(refused.stderr, RG_MISSING_REFUSAL);
+    });
+  }
+
+  test('the kept Grep listings are one small file per search, and old ones are deleted', { skip: RG_MISSING_SKIP }, () => {
+    const folder = makeScratchTemp('pre-read-kept-many');
+    fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
+    for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: folder }).status, 0);
+    const file = keptListingFileOf(folder);
+    assert.ok(file, 'the clean listing is kept');
+    const stale = path.join(KEPT_LISTINGS_DIR, 'stale.json');
+    fs.writeFileSync(stale, '{}');
+    const old = new Date(Date.now() - 10 * 60000);
+    fs.utimesSync(stale, old, old);
+    const other = makeScratchTemp('pre-read-kept-many-b');
+    fs.writeFileSync(path.join(other, 'notes.md'), 'line\n');
+    for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: other }).status, 0);
+    assert.equal(fs.existsSync(stale), false, 'a listing older than the time limit is deleted');
+    assert.equal(grepWithoutRg(folder).status, 0, 'the other search kept its own file');
+  });
+
+  test('a kept Grep listing is void once an ignore file that hid a secret changes', { skip: RG_MISSING_SKIP }, () => {
+    const folder = makeScratchTemp('pre-read-kept-ignore');
+    fs.writeFileSync(path.join(folder, '.env'), 'SECRET=x\n');
+    fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
+    fs.writeFileSync(path.join(folder, '.gitignore'), '.env\n');
+    spawnSync('git', ['init', '-q', folder], { timeout: HOOK_TIMEOUT_MS });
+    for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: folder }).status, 0);
+    assert.equal(grepWithoutRg(folder).status, 0, 'the kept listing is used');
+    fs.writeFileSync(path.join(folder, '.gitignore'), 'other\n');
+    assert.equal(grepWithoutRg(folder).status, 2, 'the kept listing is void');
+    const walked = runHook('Grep', { pattern: 'SECRET', path: folder });
+    assert.equal(walked.status, 2, walked.stderr);
+    assert.match(walked.stderr, LISTING_REFUSAL);
   });
 });

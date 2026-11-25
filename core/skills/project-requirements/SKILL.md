@@ -9,7 +9,7 @@ Turns a request into testable requirements in `.agents/project/REQUIREMENTS.md`,
 
 ## Gather
 - Read the request, the existing docs (README, specs, issues) and the code paths it touches (current behaviour).
-- Clarifying questions: one batch, only where the answer changes a requirement. Everything else becomes a stated assumption.
+- Clarifying questions follow the `clarify` key of the workflow line: `off` asks nothing, `blockers` only when blocked; otherwise one batch, only where the answer changes a requirement. Everything else becomes a stated assumption.
 
 ## REQUIREMENTS.md
 1. **Context:** goal, users, in scope, out of scope.

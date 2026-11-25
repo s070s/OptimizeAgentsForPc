@@ -214,6 +214,35 @@ test("set moves the resume point and keeps done fields in sync", () => {
   });
 });
 
+test("set doing is refused once retry_policy.max_attempts attempts are used, and --retry allows one more; a doing re-run is no attempt (LT1)", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    run(root, "import", "--root", root, writeRows(dir, SAMPLE_ROWS));
+    const taskPath = projectFile(root, "tasks", "DM-001.json");
+    const task = readJsonFile(taskPath);
+    const maxAttempts = task.execution.failure_handling.retry_policy.max_attempts;
+    for (let repeat = 1; repeat <= maxAttempts + 1; repeat += 1) {
+      assert.equal(run(root, "set", "--root", root, "DM-001", "doing").code, 0, `doing repeat ${repeat}`);
+    }
+    assert.equal(readJsonFile(taskPath).tracking.execution_history.attempt_count, 1, "doing, doing, ... is one attempt");
+    for (let attempt = 2; attempt <= maxAttempts; attempt += 1) {
+      assert.equal(run(root, "set", "--root", root, "DM-001", "blocked", "--error", "failed").code, 0);
+      assert.equal(run(root, "set", "--root", root, "DM-001", "doing").code, 0, `attempt ${attempt}`);
+    }
+    assert.equal(run(root, "set", "--root", root, "DM-001", "blocked", "--error", "failed").code, 0);
+    const refused = run(root, "set", "--root", root, "DM-001", "doing");
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, new RegExp(`${maxAttempts} attempts used, max_attempts is ${maxAttempts}`));
+    assert.match(refused.out, /blocked_owner|blocked/);
+    assert.equal(readJsonFile(taskPath).tracking.execution_history.attempt_count, maxAttempts);
+    const forceOnly = run(root, "set", "--root", root, "DM-001", "doing", "--force");
+    assert.equal(forceOnly.code, 1, "--force does not skip the attempt limit");
+    const forced = run(root, "set", "--root", root, "DM-001", "doing", "--retry");
+    assert.equal(forced.code, 0, forced.out);
+    assert.equal(readJsonFile(taskPath).tracking.execution_history.attempt_count, maxAttempts + 1);
+  });
+});
+
 test("set back to todo clears the completion data", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
@@ -424,6 +453,21 @@ test("git modes work in a linked worktree and find the root from the current fol
     assert.ok(fs.readFileSync(path.join(worktree, ".gitignore"), "utf8").includes(IGNORE_PATTERN));
     assert.ok(isIgnored(worktree));
     assert.equal(run(worktree, "check").code, 0);
+  });
+});
+
+test("a linked worktree without its own project folder reads the main worktree's tasks", () => {
+  withTempDir((dir) => {
+    const main = makeGitRepo(path.join(dir, "main"));
+    git(main, "commit", "-q", "--allow-empty", "-m", "first");
+    makeProject(main);
+    assert.equal(run(main, "import", "--root", main, writeRows(dir, SAMPLE_ROWS)).code, 0);
+    const worktree = path.join(dir, "linked");
+    git(main, "worktree", "add", "-q", worktree, "-b", "side");
+    const shown = run(worktree, "show", "DM-001");
+    assert.equal(shown.code, 0, shown.out);
+    assert.match(shown.out, /DM-001/);
+    assert.equal(fs.existsSync(projectFile(worktree, "config.json")), false);
   });
 });
 
@@ -1668,8 +1712,8 @@ test("import and split refuse a row key that would be dropped silently, and writ
   });
 });
 
-test("every field of the README's Row fields list is accepted as a row key", () => {
-  const readme = fs.readFileSync(path.join(REPO, "core", "project", "README.md"), "utf8");
+test("every field of the ROWS.md Row fields list is accepted as a row key", () => {
+  const readme = fs.readFileSync(path.join(REPO, "core", "project", "ROWS.md"), "utf8");
   const section = readme.split("## Row fields")[1].split("## Commands")[0];
   const names = new Set();
   for (const bullet of section.split("\n").filter((line) => line.startsWith("- "))) {

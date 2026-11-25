@@ -11,6 +11,8 @@ import { fileHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoo
 const INSTRUCTION_START = '<!-- >>> optimize-agents';
 const INSTRUCTION_END = '<!-- <<< optimize-agents -->';
 const CODEX_INSTRUCTION_LIMIT = 32768;
+// left for the PC's own text and a project's AGENTS.md, as in tests/codex/budget.test.mjs
+const HEADROOM_BYTES = 8192;
 
 let scratchRoot;
 
@@ -64,7 +66,7 @@ test('install codex writes the managed config.toml block, the hook group and the
   assert.match(role.developer_instructions, /\S/);
 
   const hooks = readJson(path.join(layout.codex, 'hooks.json'));
-  assert.deepEqual(Object.keys(hooks.hooks).sort(), ['PermissionRequest', 'PostToolUse', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(hooks.hooks).sort(), ['PermissionRequest', 'PostToolUse', 'PreCompact', 'PreToolUse', 'SessionEnd', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   const command = hooks.hooks.PreToolUse[0].hooks[0].command;
   assert.ok(command.startsWith(`node '${forward(layout.codex)}/hooks/codex-adapter.mjs' pre-tool; if (-not $?) {`), command);
   assert.ok(hooks.hooks.SessionEnd[0].hooks[0].timeout <= 3, 'Codex waits at most 3 s at session end');
@@ -74,7 +76,8 @@ test('install codex writes the managed config.toml block, the hook group and the
   assert.ok(instructions.trimEnd().endsWith(INSTRUCTION_END));
   assert.match(instructions, /^# This PC$/m, 'machine rules inline');
   assert.match(instructions, /Heavy slots: \d+ /);
-  assert.ok(Buffer.byteLength(instructions) <= CODEX_INSTRUCTION_LIMIT, `${Buffer.byteLength(instructions)} bytes`);
+  const installedBytes = Buffer.byteLength(instructions);
+  assert.ok(installedBytes <= CODEX_INSTRUCTION_LIMIT - HEADROOM_BYTES, `the installed block is ${installedBytes} of ${CODEX_INSTRUCTION_LIMIT - HEADROOM_BYTES} bytes`);
   assert.match(readText(path.join(layout.codex, 'rules', 'optimize-agents.rules')), /^prefix_rule\(pattern = \["git","push"\], decision = "prompt"/m);
 });
 
@@ -146,10 +149,10 @@ test('install codex says which guard hooks Codex has no trust entry for, and fin
   const layout = newCodexHome('trust-state');
   const first = installCodex(layout);
   assert.equal(first.status, 0, first.output);
-  assert.match(first.output, /not trusted yet: the guard hooks of SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, Stop, SessionEnd/);
+  assert.match(first.output, /not trusted yet: the guard hooks of SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, PreCompact, Stop, SessionEnd/);
   const configPath = path.join(layout.codex, 'config.toml');
   const hooksPath = path.join(layout.codex, 'hooks.json').replace(/\\/g, '\\\\');
-  const events = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'permission_request', 'post_tool_use', 'stop', 'session_end'];
+  const events = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'permission_request', 'post_tool_use', 'pre_compact', 'stop', 'session_end'];
   const trust = events.map(event => `[hooks.state."${hooksPath}:${event}:0:0"]\ntrusted_hash = "sha256:x"\n`).join('\n');
   fs.writeFileSync(configPath, `${readText(configPath)}\n${trust}`);
   const second = installCodex(layout);
@@ -204,6 +207,66 @@ test('install codex keeps the PC\'s inline agents table and leaves the repo\'s a
   const config = parseToml(readText(path.join(layout.codex, 'config.toml'))).data;
   assert.deepEqual({ ...config.agents }, { max_threads: 4n });
   assert.ok('playwright' in config.mcp_servers, 'the other block tables are written');
+});
+
+test('install codex keeps the model line of a PC\'s role file when it rewrites the file (Z12-03)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('role-model');
+  assert.equal(installCodex(layout).status, 0);
+  const rolePath = path.join(layout.codex, 'agents', 'searcher.toml');
+  assert.match(readText(rolePath), /\S/);
+  assert.doesNotMatch(readText(rolePath), /^model = /m);
+  fs.writeFileSync(rolePath, `model = "x"\n${readText(rolePath)}`);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const role = parseToml(readText(rolePath)).data;
+  assert.equal(role.model, 'x');
+  assert.equal(role.model_reasoning_effort, 'low');
+  assert.match(result.output, /kept: the model line of agents\/searcher\.toml/);
+  assert.match(result.output, /agents\/implementer\.toml, agents\/reviewer\.toml/);
+  const again = installCodex(layout);
+  assert.equal(parseToml(readText(rolePath)).data.model, 'x', again.output);
+});
+
+// OXPCFG-05: the role files fixed only the effort, so every role ran the session's model.
+test('install codex -CodexAgentModel writes model = "<id>" into the role files, replaces a model line already there, and keeps the others', { skip: noPwsh }, () => {
+  const layout = newCodexHome('agent-model');
+  const first = installCodex(layout, ['-CodexAgentModel', 'searcher=gpt-small,reviewer=gpt-big']);
+  assert.equal(first.status, 0, first.output);
+  const roleOf = name => parseToml(readText(path.join(layout.codex, 'agents', `${name}.toml`))).data;
+  assert.equal(roleOf('searcher').model, 'gpt-small');
+  assert.equal(roleOf('searcher').model_reasoning_effort, 'low');
+  assert.equal(roleOf('reviewer').model, 'gpt-big');
+  assert.equal(roleOf('implementer').model, undefined);
+  assert.match(first.output, /set: the model line of agents\/searcher\.toml/);
+  assert.match(first.output, /-CodexAgentModel <role>=<model id>/);
+  // without the option the next install keeps the lines; a new value replaces the old one (one line, not two)
+  const again = installCodex(layout);
+  assert.equal(again.status, 0, again.output);
+  assert.equal(roleOf('searcher').model, 'gpt-small');
+  const changed = installCodex(layout, ['-CodexAgentModel', 'searcher=gpt-other']);
+  assert.equal(changed.status, 0, changed.output);
+  assert.equal(roleOf('searcher').model, 'gpt-other');
+  assert.equal(readText(path.join(layout.codex, 'agents', 'searcher.toml')).match(/^model = /gm).length, 1);
+  assert.equal(roleOf('reviewer').model, 'gpt-big');
+});
+
+test('install codex -CodexAgentModel refuses an unknown role and a model id that could break the TOML, before writing anything', { skip: noPwsh }, () => {
+  const layout = newCodexHome('agent-model-bad');
+  const typo = installCodex(layout, ['-CodexAgentModel', 'reviwer=gpt-big']);
+  assert.notEqual(typo.status, 0);
+  assert.match(typo.output, /-CodexAgentModel names role 'reviwer'/);
+  const quote = installCodex(layout, ['-CodexAgentModel', 'searcher=x"y']);
+  assert.notEqual(quote.status, 0);
+  assert.match(quote.output, /must be a model id/);
+  assert.ok(!fs.existsSync(path.join(layout.codex, 'agents')), 'nothing was written');
+});
+
+// -AgentModel is the OpenCode option (provider/model#variant): Codex ignores it, so one command can install both clients.
+test('install codex ignores -AgentModel (the OpenCode option) and writes no model line', { skip: noPwsh }, () => {
+  const layout = newCodexHome('agent-model-opencode-value');
+  const result = installCodex(layout, ['-AgentModel', 'searcher=anthropic/x#high,build=p/m']);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(parseToml(readText(path.join(layout.codex, 'agents', 'searcher.toml'))).data.model, undefined);
 });
 
 test('install codex -DryRun writes nothing in a fresh home or over an existing set-up', { skip: noPwsh }, () => {
@@ -306,4 +369,37 @@ test('install codex links codex.exe to the build-named program of winget\'s pack
   assert.equal(described.status, 0, described.output);
   assert.match(described.output, /^linked: .*\\codex\.exe \(winget kept the build name codex-next\.exe\)\r?$/m);
   assertLinkedTo(named);
+});
+
+test('install codex replaces a block whose end marker line was edited and keeps the PC\'s text after it (I5-06)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('edited-end-marker');
+  assert.equal(installCodex(layout).status, 0);
+  const instructionsPath = path.join(layout.codex, 'AGENTS.md');
+  fs.writeFileSync(instructionsPath, `${readText(instructionsPath).replace(INSTRUCTION_END, '<!-- <<< optimize-agents (edited) -->')}\n# Mine\n`);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const instructions = readText(instructionsPath);
+  assert.ok(instructions.endsWith(`${INSTRUCTION_END}\n\n# Mine\n`), 'the block ends with the repo\'s marker, the PC\'s text follows');
+  assert.ok(!instructions.includes('(edited)'));
+  assert.equal(instructions.split(INSTRUCTION_START).length, 2, 'one block');
+});
+
+test('install codex takes the adapter handler out of an event the repo no longer defines and keeps the PC\'s own hooks (I5-07)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('retired-event');
+  assert.equal(installCodex(layout).status, 0);
+  const hooksPath = path.join(layout.codex, 'hooks.json');
+  const hooks = readJson(hooksPath);
+  const adapterGroup = hooks.hooks.PreToolUse[0];
+  hooks.hooks.Notification = [
+    { hooks: [{ type: 'command', command: 'node my-notify.mjs' }] },
+    { ...adapterGroup, hooks: [...adapterGroup.hooks, { type: 'command', command: 'node my-extra.mjs' }] },
+  ];
+  hooks.hooks.Elicitation = [adapterGroup];
+  writeJson(hooksPath, hooks);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const merged = readJson(hooksPath).hooks;
+  assert.deepEqual(merged.Notification.map(group => group.hooks.map(handler => handler.command)), [['node my-notify.mjs'], ['node my-extra.mjs']]);
+  assert.ok(!('Elicitation' in merged), 'an event with only the adapter group goes');
+  assert.match(result.output, /your own hooks of Notification moved in hooks\.json .* approve them again/);
 });

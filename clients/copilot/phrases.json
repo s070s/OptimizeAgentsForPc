@@ -13,6 +13,7 @@
   "rule-tests-background": "in the background (`mode: \"async\"`) while you continue",
   "pre-bash-hook": "pre-bash guard",
   "background-mode": "use the shell tool's own background mode (`mode: \"async\"` on the powershell tool) and wait with read_powershell",
+  "wait-hint": "run it with mode: async on the powershell tool and wait with read_powershell",
   "sweep-hook": "sweep guard",
   "agent-implementer-wait": "Wait for an async run with read_powershell, never in a sleep or polling loop; stop every process you started before reporting.",
   "global-frontmatter": [
@@ -24,19 +25,19 @@
   ],
   "agent-implementer-frontmatter": [
     "name: implementer",
-    "description: \"Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates.\"",
+    "description: \"Mid model (set per PC), medium effort: routine implementation, tests, refactors with a clear plan, doc updates.\"",
     "tools: [\"read\", \"search\", \"edit\", \"shell\"]",
     "# model and effort are per PC: settings.json subagents.agents.implementer (model, effortLevel) or /subagents"
   ],
   "agent-reviewer-frontmatter": [
     "name: reviewer",
-    "description: \"Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work.\"",
+    "description: \"Strongest model (set per PC), high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work.\"",
     "tools: [\"read\", \"search\", \"shell\"]",
     "# model and effort are per PC: settings.json subagents.agents.reviewer (model, effortLevel) or /subagents"
   ],
   "agent-searcher-frontmatter": [
     "name: searcher",
-    "description: \"Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing).\"",
+    "description: \"Cheapest model (set per PC), low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing).\"",
     "tools: [\"read\", \"search\"]",
     "# model and effort are per PC: settings.json subagents.agents.searcher (model, effortLevel) or /subagents"
   ],
@@ -126,7 +127,8 @@
   "global-1": [
     "- How asking works here: Copilot cannot show a hook's question, so for the ask-first commands (push, branch deletes, `gh pr merge`, `mise use`, installs, `rm`, `Remove-Item` and its aliases, the push runs of land.mjs and gated-push.mjs, forced `git rm` and worktree removal, and content-clearing commands (full list: `{{agents:config-dir}}/hooks/cc/shell-policy.json`), in any form, wrapped ones such as `pwsh -Command \"…\"` or `xargs rm` included) the {{agents:pre-bash-hook}} refuses the call and names the command: ask me in chat (the `ask_user` tool, else a plain message), batched with every other ask-first item; after my yes I run that command myself (a lone `$` at the Copilot prompt opens a shell), or I tell you how to go on. For every other ask-first item ask the same way and act on my answer. Every other shell command runs without asking.",
     "- Bypass: I say \"bypass\", or start Copilot with `--allow-all`/`--yolo` and say so: every ask-first item counts as approved: do it, name it under Changes (the guard still refuses the ask-first commands: name them for me to run). No mode approves paid services or safety rules (passwords, payments, account creation, CAPTCHAs). Questions about what I want (Clarify) are not ask-first items.",
-    "- Plan: Copilot's plan mode (`--plan`, Shift+Tab): the guards approve every call they accept without a prompt, never the question or the plan approval, and refuse the ask-first commands; its own edit limits are unverified: in it, edit no project file until I approve the plan."
+    "- Plan: Copilot's plan mode (`--plan`, Shift+Tab): the guards approve a shell or read call they accept without a prompt, never an edit, the question or the plan approval, and refuse the ask-first commands; its own edit limits are unverified: in it, edit no project file until I approve the plan.",
+    "- Hooks: the session start prints a `global rules:` line. None in the context → the guard hooks did not run (Node moved? `install.ps1 -Clients copilot`): say so first."
   ],
   "global-2": [
     "1. Orient (code task inside a git repo only; once per project per session; other tasks skip) → {{agents:instruction-file}} is loaded already: read `wip.md` (Copilot memory folder, see step 5) and the files the task needs; navigate code with `rg` and ast-grep (skill find-and-search). The session-start guard already put `git status -sb`, `git log --oneline -n 10`, the time, the project's resume task (`.agents/project/tasks`, skill project-tasks), the project's task list (`just --list` / `mise tasks`), the `workflow:` line and this PC's `rules/machine.md` into the context: do not repeat them to orient (`git status -sb` again only where Git requires it).",

@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { matcherMatches } from '../support/hook-matcher.mjs';
 import { renderClients } from '../support/rendered-clients.mjs';
+import { readFrontmatter } from '../support/tree-files.mjs';
 
 const TREE_DIR = renderClients(['claude'])[0].treeDir;
 const SETTINGS = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'settings.json'), 'utf8'));
@@ -154,6 +155,27 @@ test('every agent() call in item-pipeline.js sets model and effort, review and i
   assert.match(reference, /Agent call:[^\n]*both `model` and `effort`/);
 });
 
+// The Agents rule: a defined agent fixes its model and effort, and the read-only agents get no tool that writes.
+const AGENT_SETTINGS = {
+  implementer: { model: 'sonnet', effort: 'medium', writes: true },
+  reviewer: { model: 'opus', effort: 'high', writes: false },
+  searcher: { model: 'haiku', effort: 'low', writes: false },
+};
+const WRITE_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'];
+
+test('the defined agents fix their model and effort, and the reviewer and searcher have no tool that writes', () => {
+  for (const [name, expected] of Object.entries(AGENT_SETTINGS)) {
+    const fields = readFrontmatter(path.join(TREE_DIR, 'agents', `${name}.md`));
+    assert.ok(fields, `${name}.md has frontmatter`);
+    assert.equal(fields.name, name);
+    assert.equal(fields.model, expected.model, `${name} model`);
+    assert.equal(fields.effort, expected.effort, `${name} effort`);
+    const tools = fields.tools.split(',').map(tool => tool.trim());
+    const writing = tools.filter(tool => WRITE_TOOLS.includes(tool));
+    assert.equal(writing.length > 0, expected.writes, `${name} write tools: ${writing.join(', ') || '(none)'}`);
+  }
+});
+
 // CLCFG-13: the legacy `:*` spelling of a prefix rule is not used any more; `x *` is the one spelling.
 test('settings.json spells every prefix rule with ` *`, never with the legacy `:*`', () => {
   const rules = [...SETTINGS.permissions.allow, ...SETTINGS.permissions.deny];
@@ -180,6 +202,15 @@ test('settings.json deny rules refuse a Read of the other .env.<name> files secr
     assert.ok(denies(name), name);
   }
   for (const name of ['.env.example', '.env.sample', '.env.template']) assert.ok(!denies(name), name);
+});
+
+// SECRETS-06: the Read deny backstop names the key containers and credential stores secrets.js refuses by name.
+test('settings.json deny rules refuse a Read of key containers and credential stores, not of a project auth.json', () => {
+  const denies = name => SETTINGS.permissions.deny.some(rule => ruleMatches(rule.replace('**/', '*/'), 'Read', `C:/p/${name}`));
+  for (const name of ['server.pfx', 'client.p12', 'putty.ppk', '.git-credentials', '.credentials.json', 'mcp-auth.json']) {
+    assert.ok(denies(name), name);
+  }
+  for (const name of ['auth.json', 'credentials.json', 'pfx.md']) assert.ok(!denies(name), name);
 });
 
 // CLCFG-02..06: the Workflow template.

@@ -164,7 +164,8 @@ describeEachClient(ALL_CLIENTS, target => {
     writeState([]);
     const result = runHook(SWEEP, ['--report']);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /profiles deleted 1, still locked 0 \(restart Windows frees them\), 1 old in %TEMP% itself left alone \(no known owner\)/);
+    assert.match(result.stdout, /profiles deleted 1, 1 old in %TEMP% itself left alone \(no known owner\)/);
+    assert.doesNotMatch(result.stdout, /still locked/, 'a zero count is not shown');
     assert.deepEqual([ownStale, ownPersistent, tempRootStale].map(folder => fs.existsSync(folder)), [false, true, true]);
     fs.rmSync(tempRootStale, { recursive: true, force: true });
   });
@@ -237,6 +238,13 @@ describeEachClient(ALL_CLIENTS, target => {
       processInfo(514, MISSING_PARENT, 'bash.exe', age, { p: 'C:\\Windows\\System32\\bash.exe', c: 'bash -c "while true; do sync; sleep 600; done"' }),
       processInfo(515, MISSING_PARENT, 'pwsh.exe', age, { ...pwshPath, c: 'pwsh -WindowStyle Hidden -Command "while ($true) { Sync; Start-Sleep 300 }"' }),
       processInfo(516, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "rg -n \'while.*sleep\' src"' }),
+      // the forms pre-bash knows too: the wait as a loop condition, behind a path, command, a parenthesis, a .NET sleep
+      processInfo(520, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "while sleep 5; do grep -q done log && break; done"' }),
+      processInfo(521, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "until grep -q done log; do /usr/bin/sleep 5; done"' }),
+      processInfo(522, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "until grep -q done log; do command sleep 5; done"' }),
+      processInfo(523, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: 'bash -c "until grep -q done log; do (sleep 5); done"' }),
+      processInfo(524, MISSING_PARENT, 'pwsh.exe', age, { ...pwshPath,
+        c: 'pwsh -NoProfile -NonInteractive -Command "while (-not (Test-Path done.txt)) { [Threading.Thread]::Sleep(5000) }"' }),
       processInfo(300, 1, 'claude.exe', 90 * MINUTE_MS),
       // the agent client exited: its Bash tool's launcher, the shell under it and that shell's sleep (seen 2026-11-18)
       processInfo(500, MISSING_PARENT, 'bash.exe', age, { ...gitLauncher, c: loop }),
@@ -270,7 +278,7 @@ describeEachClient(ALL_CLIENTS, target => {
     ]);
     const result = runHook(SWEEP, ['--orphans']);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(stoppedIds(result.stdout), [500, 501, 502, 503, 508, 512, 513]);
+    assert.deepEqual(stoppedIds(result.stdout), [500, 501, 502, 503, 508, 512, 513, 520, 521, 522, 523, 524]);
     const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8'));
     assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [515]);
   });
@@ -402,7 +410,10 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('sweep: the 7-day cleanup keeps the files of a session that is still in use', () => {
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
-    const names = ['session-live.start', 'session-live.snapshot', 'session-gone.start', 'session-gone.snapshot'];
+    // the live session's per-repo snapshot is kept by a prompt too (L123-05); another session whose id starts with
+    // 'live-' is not this session's
+    const names = ['session-live.start', 'session-gone.start', 'session-live-0123456789ab.snapshot', 'session-gone-0123456789ab.snapshot',
+      'session-live-other-0123456789ab.snapshot'];
     for (const name of names) {
       fs.writeFileSync(clientTempFile(name), name.endsWith('.start') ? '1700000000' : '{}');
       fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
@@ -412,8 +423,19 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(prompt.status, 0, prompt.stderr);
     const end = runHook(SWEEP, []);
     assert.equal(end.status, 0, end.stderr);
-    assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, true, false, false]);
+    assert.deepEqual(names.map(name => fs.existsSync(clientTempFile(name))), [true, false, true, false, false]);
     assert.equal(fs.readFileSync(clientTempFile('session-live.start'), 'utf8'), '1700000000', 'the start time itself is kept');
+  });
+
+  test('sweep: the 7-day cleanup deletes the hooks.log.<pid>.rotating a killed rotation left, not the log', () => {
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+    for (const name of ['hooks.log.123.rotating', 'hooks.log.456.rotating']) fs.writeFileSync(clientTempFile(name), 'x');
+    fs.utimesSync(clientTempFile('hooks.log.123.rotating'), eightDaysAgo, eightDaysAgo);
+    writeState([]);
+    const end = runHook(SWEEP, []);
+    assert.equal(end.status, 0, end.stderr);
+    assert.equal(fs.existsSync(clientTempFile('hooks.log.123.rotating')), false, 'the old one is deleted');
+    assert.equal(fs.existsSync(clientTempFile('hooks.log.456.rotating')), true, 'a fresh one (a rotation in progress) stays');
   });
 
   test('sweep: the 7-day cleanup deletes the temp files a killed save of the busy-orphan files left, not those files', () => {
@@ -440,6 +462,131 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.doesNotMatch(prompt.stdout, /busy orphaned/);
     assert.ok(!fs.existsSync(clientTempFile('busy-orphans.json')));
     assert.ok(!fs.existsSync(clientTempFile('busy-orphans.seen')));
+  });
+
+  test('prompt: shows the first three queued reports and counts the rest, and leaves no file of its own behind', () => {
+    const reports = Array.from({ length: 20 }, (unused, index) => `${900 + index} busy.exe 90 % of a core (C:\\Games\\busy.exe)`);
+    fs.writeFileSync(clientTempFile('busy-orphans.json'), JSON.stringify(reports));
+    const prompt = runHook(USER_PROMPT_SUBMIT, []);
+    assert.equal(prompt.status, 0, prompt.stderr);
+    assert.match(prompt.stdout, /900 busy\.exe.*; 901 busy\.exe.*; 902 busy\.exe[^;]*; 17 more in hooks\.log/);
+    assert.doesNotMatch(prompt.stdout, /903 busy\.exe/);
+    assert.ok(prompt.stdout.length < 700, `${prompt.stdout.length} characters`);
+    assert.deepEqual(fs.readdirSync(path.join(testDir, target.tempName)).filter(name => name.startsWith('busy-orphans')), []);
+    assert.equal(runHook(USER_PROMPT_SUBMIT, []).stdout.includes('busy orphaned'), false, 'shown once');
+  });
+
+  test('sweep: a busy orphan is marked as reported only after its report is queued', () => {
+    resetReports();
+    const age = 5 * MINUTE_MS;
+    writeState([processInfo(204, MISSING_PARENT, 'game.exe', age, { p: 'C:\\Games\\game.exe', ...busyFor(age) })]);
+    // a folder in the queue file's place makes saving the queue fail
+    fs.mkdirSync(clientTempFile('busy-orphans.json'));
+    const failed = runHook(SWEEP, ['--orphans']);
+    assert.equal(failed.status, 0, failed.stderr);
+    assert.ok(!fs.existsSync(clientTempFile('busy-orphans.seen')), 'the failed run marked nothing as reported');
+    fs.rmdirSync(clientTempFile('busy-orphans.json'));
+    const retry = runHook(SWEEP, ['--orphans']);
+    assert.equal(retry.status, 0, retry.stderr);
+    const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8'));
+    assert.deepEqual(queued.map(entry => Number(entry.split(' ')[0])), [204]);
+    assert.match(fs.readFileSync(clientTempFile('busy-orphans.seen'), 'utf8'), /^204:/);
+  });
+
+  test('sweep: the load line holds load and free RAM, and a count, the restart hint or the heavy slots only when they matter', () => {
+    const configDir = path.join(testDir, 'config');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.rmSync(path.join(configDir, 'pc-profile.json'), { force: true });
+    const withEnvironment = { ...testEnvironment(), [target.configDirEnv]: configDir };
+    writeState([]);
+    const withoutProfile = spawnSync(process.execPath, [SWEEP, '--report'], { input: '{}', env: withEnvironment, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(withoutProfile.status, 0, withoutProfile.stderr);
+    assert.match(withoutProfile.stdout, /^load: cpu (\d+|\?) % \| free RAM \d+\.\d GB \| heavy slots 1 \(no pc-profile\.json: run install\.ps1\)\n$/);
+    fs.writeFileSync(path.join(configDir, 'pc-profile.json'), JSON.stringify({ heavySlots: 2 }));
+    const withProfile = spawnSync(process.execPath, [SWEEP, '--report'], { input: '{}', env: withEnvironment, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(withProfile.status, 0, withProfile.stderr);
+    assert.match(withProfile.stdout, /^load: cpu (\d+|\?) % \| free RAM \d+\.\d GB\n$/);
+  });
+
+  // the real effect is the next test; this one pins the query's text, so the WMI queries a bare run never reads stay out
+  test('sweep: the process query sets UTF-8 output first and asks WMI for processes only', () => {
+    const source = fs.readFileSync(SWEEP, 'utf8');
+    assert.ok(/const PROCESS_QUERY = \[\s*UTF8_OUTPUT,/.test(source), 'the query starts with the encoding line');
+    assert.ok(source.includes("const UTF8_OUTPUT = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)'"));
+    assert.doesNotMatch(source, /Win32_Processor|Win32_OperatingSystem/);
+  });
+
+  test('sweep: an own test run is found and stopped when this PC\'s user folder holds non-ASCII letters', { skip: process.platform !== 'win32' }, async () => {
+    resetReports();
+    const greekTemp = path.join(testDir, 'Γιώργος');
+    const ownTestFile = path.join(greekTemp, target.tempName, 'test-abc', 'x.test.mjs');
+    fs.mkdirSync(path.join(greekTemp, target.tempName), { recursive: true });
+    // the parent exits at once, so the child is an orphan of a test folder of this client
+    // (waited for by its exit event: spawnSync would wait for the child's handles too)
+    const spawner = spawn(process.execPath, ['-e', `
+      const { spawn } = require('child_process');
+      const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', process.argv[1]], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref();
+      console.log(child.pid);
+    `, ownTestFile], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let spawnerOutput = '';
+    spawner.stdout.on('data', chunk => { spawnerOutput += chunk; });
+    await new Promise(resolve => spawner.on('exit', resolve));
+    const childPid = Number(spawnerOutput.trim());
+    try {
+      const environment = { ...testEnvironment(), TEMP: greekTemp, TMP: greekTemp };
+      delete environment.AGENT_SWEEP_STATE_FILE;
+      const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: environment, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(stoppedIds(result.stdout).includes(childPid), `${childPid} not in: ${result.stdout}`);
+    } finally {
+      try {
+        process.kill(childPid);
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  test('sweep: Git installs outside Program Files (Scoop, PortableGit) count: their wait-loop shells and busy tools are stopped', () => {
+    resetReports();
+    const age = 30 * MINUTE_MS;
+    const scoopBin = path.join(testDir, 'scoop', 'apps', 'git', 'current', 'usr', 'bin');
+    fs.mkdirSync(scoopBin, { recursive: true });
+    fs.writeFileSync(path.join(scoopBin, 'bash.exe'), '');
+    const loop = 'bash -c "until grep -q done log; do sleep 5; done"';
+    writeState([
+      processInfo(540, MISSING_PARENT, 'bash.exe', age, { p: path.join(scoopBin, 'bash.exe'), c: loop }),
+      processInfo(541, MISSING_PARENT, 'grep.exe', age, { p: path.join(scoopBin, 'grep.exe'), c: 'grep -r x', ...busyFor(age) }),
+      // another folder that merely ends alike is the user's
+      processInfo(542, MISSING_PARENT, 'bash.exe', age, { p: 'C:\\Elsewhere\\bin\\bash.exe', c: loop }),
+    ], [
+      [70, 540, DEAD_LEADER, DEAD_LEADER],
+      [71, 541, DEAD_LEADER, DEAD_LEADER],
+    ]);
+    // the PC profile names the Git Bash install (a profile wins over the environment)
+    const configDir = path.join(testDir, 'config-scoop');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'pc-profile.json'), JSON.stringify({ gitBash: path.join(scoopBin, 'bash.exe') }));
+    const result = spawnSync(process.execPath, [SWEEP, '--orphans'], { input: '{}', env: { ...testEnvironment(), [target.configDirEnv]: configDir }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(stoppedIds(result.stdout), [540, 541]);
+  });
+
+  test('sweep: the 7-day cleanup deletes old compaction markers and transcript stand-ins of any client, and keeps fresh ones', () => {
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+    const old = ['copilot-compacted-abc-1', 'copilot-transcript-abc-1.jsonl', 'codex-transcript-abc-1-4242.jsonl', 'opencode-transcript-abc_1.jsonl'];
+    const fresh = ['copilot-compacted-new', 'codex-transcript-new-1.jsonl', 'notes-transcript.txt'];
+    for (const name of [...old, ...fresh]) {
+      fs.writeFileSync(clientTempFile(name), 'x');
+      if (old.includes(name) || name === 'notes-transcript.txt') fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
+    }
+    writeState([]);
+    const end = runHook(SWEEP, []);
+    assert.equal(end.status, 0, end.stderr);
+    assert.deepEqual(old.map(name => fs.existsSync(clientTempFile(name))), [false, false, false, false]);
+    assert.deepEqual(fresh.map(name => fs.existsSync(clientTempFile(name))), [true, true, true], 'fresh files and other names stay');
+    for (const name of fresh) fs.rmSync(clientTempFile(name), { force: true });
   });
 
   function startTime(pid) {
@@ -494,6 +641,11 @@ describeEachClient(ALL_CLIENTS, target => {
       ['curl -u "user:pass hunter20" https://a.test', 'hunter20'],
       ['curl --user \'user:pass hunter21\' https://a.test', 'hunter21'],
       ['curl -H "Cookie: a=1; session=hunter19" https://a.test', 'hunter19'],
+      ['curl -d {"password":"hunter22"} https://a.test', 'hunter22'],
+      ['curl -d {\\"api_key\\":\\"hunter23\\"} https://a.test', 'hunter23'],
+      ['pwsh -Command $env:PGPASSWORD = "hunter24"; psql', 'hunter24'],
+      ['pwsh -Command ConvertTo-SecureString "Hunter25!" -AsPlainText -Force', 'Hunter25!'],
+      ['aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
     ];
     // none of these has a secret: they must stay as they are
     const normals = [
@@ -504,6 +656,10 @@ describeEachClient(ALL_CLIENTS, target => {
       'echo monkey: banana',
       'node login.js -p 3000',
       'playwright test --login -p 8080',
+      // long paths and URLs hold slashes and digits but are no key
+      'node /usr/local/lib/node_modules/some-package-with-a-long-name2/bin/run.js',
+      'node C:/Users/someone/projects/application-number-1/src/index.js',
+      'curl https://example.test/downloads/release-2026-11-24/archive.zip',
     ];
     writeState([
       ...secretForms.map(([commandLine], index) => processInfo(710 + index, MISSING_PARENT, 'form.exe', age, { p: 'C:\Tools\form.exe', c: commandLine, ...busyFor(age) })),
@@ -613,22 +769,66 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(fs.existsSync(clientTempFile('session-new.attributed')));
   });
 
-  test('sweep: --quick starts at most one run per interval', () => {
-    writeState([]);
+  // The Copilot and Codex adapters and the OpenCode plugin claim in their own process and start the run themselves.
+  test('sweep: quickRunDue() is true for one call per interval, and false under AGENT_SWEEP_NO_CHILD', () => {
+    const quickSweep = path.join(target.treeDir, 'hooks', 'cc', 'quick-sweep.js');
     const marker = clientTempFile('sweep.last');
+    const due = changes => spawnSync(process.execPath, ['-e', 'process.stdout.write(String(require(process.argv[1]).quickRunDue()))', quickSweep],
+      { env: { ...testEnvironment(), ...changes }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS }).stdout;
     fs.rmSync(marker, { force: true });
-    const first = runHook(SWEEP, ['--quick']);
-    assert.equal(first.status, 0, first.stderr);
-    assert.equal(first.stdout, '');
-    assert.ok(fs.existsSync(marker), 'the first call records its run');
-    const recent = new Date(Date.now() - MINUTE_MS);
-    fs.utimesSync(marker, recent, recent);
-    runHook(SWEEP, ['--quick']);
-    assert.equal(fs.statSync(marker).mtimeMs, recent.getTime(), 'a call within the interval starts nothing');
-    const outdated = new Date(Date.now() - 10 * MINUTE_MS);
-    fs.utimesSync(marker, outdated, outdated);
-    runHook(SWEEP, ['--quick']);
-    assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
+    assert.equal(due({ AGENT_SWEEP_NO_CHILD: '' }), 'true');
+    assert.equal(due({ AGENT_SWEEP_NO_CHILD: '' }), 'false', 'a second call within the interval');
+    fs.rmSync(marker, { force: true });
+    assert.equal(due({}), 'false', 'tests start no detached run');
+    assert.ok(fs.existsSync(marker), 'the claim is recorded all the same');
+  });
+
+  // audit3 K1-05: only the forms a client's client.json names are stopped. Codex's own tool shell form is not recorded
+  // (docs/CLIENT-FACTS.md, Codex "Shell on Windows"), so `pwsh.exe -Command '<script>'` is reported there too.
+  test('sweep: an orphaned PowerShell wait loop is stopped only in a form its client.json names', () => {
+    resetReports();
+    const age = 30 * MINUTE_MS;
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+    const loop = 'while (-not (Test-Path done.txt)) { Start-Sleep -Seconds 5 }';
+    writeState([
+      processInfo(601, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${loop}"` }),
+      processInfo(602, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -Command '${loop}'` }),
+      // the user's own forms: typed in PowerShell (double quotes), in cmd (bare pwsh), with -NoProfile first
+      processInfo(603, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -Command "${loop}"` }),
+      processInfo(604, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `pwsh -Command '${loop}'` }),
+      processInfo(605, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `pwsh.exe -NoProfile -Command '${loop}'` }),
+    ]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const stopped = [601];
+    assert.deepEqual(stoppedIds(result.stdout), stopped);
+    const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8')).map(entry => Number(entry.split(' ')[0]));
+    assert.deepEqual(queued.sort(), [602, 603, 604, 605].filter(id => !stopped.includes(id)), 'the others are reported');
+  });
+
+  // audit3 LIVE-11: the tests keep their scratch folders in one parent that tools/run-tests.mjs cleans (tests/tools/run-tests.test.mjs),
+  // so the production sweep deletes no folder by a test's name.
+  test('sweep: the 7-day cleanup deletes no folder, whatever its name', () => {
+    writeState([]);
+    const old = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+    const folders = ['hook-lib-temp-Ab12Cd', 'pre-bash-temp-N6nv7v', 'test-run-1234-Ab12Cd'];
+    for (const name of folders) {
+      fs.mkdirSync(clientTempFile(name), { recursive: true });
+      fs.utimesSync(clientTempFile(name), old, old);
+    }
+    const end = runHook(SWEEP, []);
+    assert.equal(end.status, 0, end.stderr);
+    assert.deepEqual(folders.filter(name => !fs.existsSync(clientTempFile(name))), []);
+  });
+
+  // audit3 L4-08: the switches the tests set still work (a test file run without --test must stay dry), but a run that
+  // sees one says so, so one left set in a client's environment is not silent.
+  test('sweep: a run with test switches set names them in hooks.log', () => {
+    writeState([]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const lines = fs.readFileSync(clientTempFile('hooks.log'), 'utf8').split('\n').filter(line => line.includes('test switches set'));
+    assert.match(lines.at(-1), /sweep: test switches set: AGENT_SWEEP_STATE_FILE, AGENT_SWEEP_MSYS_FILE, AGENT_SWEEP_DRY, AGENT_SWEEP_NO_CHILD /);
   });
 
   // The process query (pwsh, then powershell.exe) can fail or run out of time on a loaded PC: the sweep then does nothing,

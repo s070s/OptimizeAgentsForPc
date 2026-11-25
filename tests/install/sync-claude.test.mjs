@@ -61,12 +61,15 @@ const SECRET_ENV = {
   ID_THING: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxIn0', 'c2lnbmF0dXJl'].join('.'),
   BUILD_VALUE: 'f3a9'.repeat(10),
   DB_CONN: 'server=db;user=app',
+  PROXY_AUTHORIZATION: 'plain-by-name-too',
 };
-// Harmless names that contain a short secret word (PAT, CONN) and a long dotted id must stay.
+// Harmless names that contain a short secret word (PAT, CONN) or a secret word inside another (TOKENS, AUTHOR,
+// KEYBOARD), and a long dotted id, must stay.
 const PLAIN_ENV = {
   CI: 'true', PAGER: 'cat', NODE_OPTIONS: '--max-old-space-size=4096', HOME_HINT: 'C:/Users/someone/projects',
   NODE_PATH: 'C:/node/lib', PYTHONPATH: 'C:/py/lib', CLAUDE_CODE_AUTO_CONNECT_IDE: 'false',
   MODEL_ID: 'global.anthropic.claude-opus-4-5-20251101-v1',
+  MAX_THINKING_TOKENS: '32000', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000', GIT_AUTHOR_NAME: 'Someone', KEYBOARD_LAYOUT: 'de',
 };
 
 test('sync claude: leaves out env values whose name or value looks secret and records their names', { skip: noPwsh }, () => {
@@ -233,7 +236,7 @@ for (const name of ['settings.json', 'plugins.json']) {
     const refused = runSync(scratch);
     assert.notEqual(refused.status, 0, refused.output);
     // pwsh wraps a long error message onto lines that start with "|"
-    assert.match(refused.output, new RegExp(`newer than the live copy.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
+    assert.match(refused.output, new RegExp(`changed in the repo since this PC last.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
     assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
     const dryRun = runSync(scratch, ['-DryRun']);
     assert.equal(dryRun.status, 0, dryRun.output);
@@ -244,6 +247,47 @@ for (const name of ['settings.json', 'plugins.json']) {
     assert.notEqual(fs.readFileSync(repoPath, 'utf8'), repoText);
   });
 }
+
+// The record of what this PC last synced decides, not the file times: Claude rewrites its own files (a marketplace
+// refresh) after a pull, and a sync must still not overwrite the pulled repo copy.
+test('sync claude: refuses a repo file changed since this PC last synced it, even when a live file is newer, and syncs this PC\'s own change', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const livePath = path.join(scratch.configDir, 'settings.json');
+  writeLiveSettings(scratch, { env: { CI: 'true' } });
+  const first = runSync(scratch);
+  assert.equal(first.status, 0, first.output);
+  const repoPath = path.join(scratch.repoFiles, 'settings.json');
+  const pulled = '{ "env": { "CI": "pulled" } }\n';
+  fs.writeFileSync(repoPath, pulled);
+  setModifiedTime(repoPath, 2 * HOUR_MS);
+  const refused = runSync(scratch);
+  assert.notEqual(refused.status, 0, refused.output);
+  assert.match(refused.output, /changed in the repo since this PC last.*overwrite:[\s|]*settings\.json/s);
+  assert.equal(fs.readFileSync(repoPath, 'utf8'), pulled);
+  const forced = runSync(scratch, ['-Force']);
+  assert.equal(forced.status, 0, forced.output);
+  // a change made on this PC afterwards syncs without -Force, though the repo copy is newer than the live file
+  writeLiveSettings(scratch, { env: { CI: 'false' } });
+  setModifiedTime(livePath, 3 * HOUR_MS);
+  const own = runSync(scratch);
+  assert.equal(own.status, 0, own.output);
+  assert.equal(readJson(repoPath).env.CI, 'false');
+});
+
+test('sync claude: leaves a marketplace whose address holds a token out of plugins.json and names it in settings.meta.json', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const token = `ghp${'_'}${'g'.repeat(36)}`;
+  const privateMarketplace = { name: 'private', source: 'git', url: `https://x-access-token:${token}@github.com/org/plugins.git` };
+  fs.writeFileSync(path.join(scratch.layout.bin, 'marketplaces.txt'), `${JSON.stringify([...FAKE_MARKETPLACES, privateMarketplace], null, 2)}\n`);
+  writeLiveSettings(scratch, {});
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const pluginsText = fs.readFileSync(path.join(scratch.repoFiles, 'plugins.json'), 'utf8');
+  assert.ok(!pluginsText.includes(token), 'the token reached the repo');
+  assert.deepEqual(JSON.parse(pluginsText).marketplaces.map(marketplace => marketplace.name), ['market']);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.meta.json')).secretPluginKeys, ['marketplaces.private.url']);
+  assert.match(result.output, /plugins\.json exported \(1 marketplace\(s\), 1 plugin\(s\), 1 secret value\(s\) left out\)/);
+});
 
 const SECRET_FILES = ['.env', '.env.local', '.envrc', 'mise.local.toml', 'server.pem', 'signing.key', 'id_rsa',
   'id_rsa.pub', 'credentials.json', 'settings.local.json', '.venv/lib/site.py'];
@@ -284,15 +328,34 @@ function writeLeanPcCase(scratch, repoSettings, repoPlugins) {
   }
 }
 
-test('sync claude: keeps the repo\'s enabledPlugins entries for inventory plugins this PC did not install, in the repo\'s order', { skip: noPwsh }, () => {
+// This PC's saved install selection (selection.json names plugins by the part before @).
+function writeSelection(scratch, chosen) {
+  writeJson(scratch.layout.selection, { chosen, optional: chosen, migrated: ['claude'] });
+}
+
+test('sync claude: keeps the repo\'s enabledPlugins entries for plugins this PC did not install, in the repo\'s order, unless this PC chose one and removed it', { skip: noPwsh }, () => {
   const scratch = newCase();
-  writeLeanPcCase(scratch, { enabledPlugins: { 'tool-b@market': true, 'tool-a@market': true, 'gone@elsewhere': true } }, { plugins: [] });
+  writeLeanPcCase(scratch, { enabledPlugins: { 'tool-b@market': true, 'tool-a@market': true, 'gone@elsewhere': true, 'kept@elsewhere': true } }, { plugins: [] });
+  writeSelection(scratch, ['gone']);
   writeLiveSettings(scratch, { enabledPlugins: { 'new@elsewhere': true, 'tool-a@market': false } });
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   const settings = readJson(path.join(scratch.repoFiles, 'settings.json'));
   assert.deepEqual(Object.entries(settings.enabledPlugins),
-    [['tool-b@market', true], ['tool-a@market', false], ['new@elsewhere', true]]);
+    [['tool-b@market', true], ['tool-a@market', false], ['kept@elsewhere', true], ['new@elsewhere', true]]);
+});
+
+// A plugin another PC added outside the inventory (install.ps1 offers it from plugins.json) stays in the repo copy on
+// a PC that never chose it; a PC that chose it and removed it takes it out.
+test('sync claude: keeps a repo plugin outside the inventory that this PC never chose, drops one this PC chose and removed', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const plugin = id => ({ id, scope: 'user', enabled: true });
+  writeLeanPcCase(scratch, {}, { plugins: [plugin('gone@elsewhere'), plugin('kept@elsewhere')] });
+  writeSelection(scratch, ['gone']);
+  writeLiveSettings(scratch, {});
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'plugins.json')).plugins.map(entry => entry.id), ['kept@elsewhere', 'tool-a@market']);
 });
 
 test('sync claude: keeps the repo\'s order of permission rules and adds new ones at the end', { skip: noPwsh }, () => {
@@ -321,6 +384,7 @@ test('sync claude: without a live inventory the repo\'s own (rendered) inventory
   const kept = { id: 'superpowers@claude-plugins-official', scope: 'user', enabled: false };
   writeJson(path.join(scratch.repoFiles, 'plugins.json'), { plugins: [kept, { id: 'gone@elsewhere', scope: 'user', enabled: true }] });
   setModifiedTime(path.join(scratch.repoFiles, 'plugins.json'), 2 * HOUR_MS);
+  writeSelection(scratch, ['gone']);
   writeLiveSettings(scratch, {});
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);

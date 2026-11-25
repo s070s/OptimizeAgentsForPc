@@ -5,7 +5,9 @@
   "tempName": "codex",
   "instructionFile": "AGENTS.md",
   "localInstructionFile": "AGENTS.local.md",
-  "questionTools": [],
+  "questionTools": [
+    { "name": "request_user_input" }
+  ],
   "attributionPatterns": [
     "Co-Authored-By:.*(Claude|Anthropic|anthropic\\.com|Codex|OpenAI|openai\\.com)",
     "Generated with \\[?(Claude Code|Codex|OpenAI Codex)",
@@ -20,7 +22,6 @@
     "sweep.js --report": 30000,
     "user-prompt-submit.js": 10000,
     "pre-bash.js": 10000,
-    "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
     "pre-read.js": 10000,
     "post-edit-write.js": 60000,
@@ -29,11 +30,13 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "powershell",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
   "toolNames": { "edit": "apply_patch", "read": "Get-Content or rg shell" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell (the shell tool waits for the process)",
     "use": "the project's build or test command, or ask the user to start the server in their own terminal"
   },
+  "waitHint": "{{agents:wait-hint}}",
   "compactNote": "Context was compacted: read wip.md in the Codex memory folder (<config>/projects/<project slug>/memory/) before continuing.",
   "foreignRoots": [
     "~/.claude", "$CLAUDE_CONFIG_DIR", "~/.claude.json", "~/.config/opencode", "$XDG_CONFIG_HOME/opencode",
@@ -41,8 +44,10 @@
     "$XDG_STATE_HOME/opencode", "~/.cache/opencode", "$XDG_CACHE_HOME/opencode", "~/.copilot", "$COPILOT_HOME",
     "$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME", "<temp>/claude", "<temp>/opencode", "<temp>/copilot",
     "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
-    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
+    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$ProgramData/opencode", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["~/.agents/skills"],
-  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules"]
+  "credentialPaths": [{ "path": "<config>/auth.json" }, { "path": "~/.codex/auth.json" }],
+  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules", "agents/implementer.toml", "agents/reviewer.toml", "agents/searcher.toml"],
+  "readOnlyModes": ["plan"]
 }

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expandTestFiles, pickConcurrency, pickTestTimeout } from '../../tools/run-tests.mjs';
+import { DEFAULT_TEST_GLOB, expandTestFiles, pickConcurrency, pickTestTimeout, removeDeadScratchParents } from '../../tools/run-tests.mjs';
 import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const GB = 1024 ** 3;
@@ -88,4 +88,40 @@ test('a test that never ends fails with its name after AGENTS_TEST_TIMEOUT_MS in
   const run = runRunner([hanging], { AGENTS_TEST_TIMEOUT_MS: '2000' });
   assert.notEqual(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout + run.stderr, /timed out after 2000ms/);
+});
+
+const TEST_FILE_EXTENSIONS = /\.(?:[cm]?js|ts)$/;
+const TEST_LOOKING_NAME = /\.(?:test|spec)\.[cm]?[jt]s$/;
+const REPO_ROOT = path.join(path.dirname(RUNNER), '..');
+
+// FEEDBACK.md item 4: a test file the default glob misses is never run, and nothing shows it.
+test('every tracked test file under tests/ is matched by the runner\'s default glob', () => {
+  const listing = spawnSync('git', ['-C', REPO_ROOT, 'ls-files', '-z', 'tests'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+  assert.equal(listing.status, 0, listing.stderr);
+  const tracked = listing.stdout.split('\0').filter(file => TEST_FILE_EXTENSIONS.test(file));
+  const matched = new Set(expandTestFiles([DEFAULT_TEST_GLOB], REPO_ROOT).files.map(file => path.relative(REPO_ROOT, file).split(path.sep).join('/')));
+  const texts = new Map(tracked.map(file => [file, fs.readFileSync(path.join(REPO_ROOT, file), 'utf8')]));
+  const missed = tracked.filter(file => {
+    if (matched.has(file)) return false;
+    if (TEST_LOOKING_NAME.test(file)) return true;
+    // a file that imports node:test but is no test file must be a helper some other file loads
+    if (!texts.get(file).includes('node:test')) return false;
+    const importedName = `/${path.posix.basename(file)}'`;
+    return ![...texts].some(([other, text]) => other !== file && text.includes(importedName));
+  });
+  assert.deepEqual(missed, [], 'these files use the test names or node:test but the runner never runs them: rename to *.test.mjs');
+});
+
+// audit3 LIVE-11: a killed test run leaves one parent folder, test-run-<pid>-XXXXXX, which the next run removes
+test('the start of a run removes the scratch parents of dead processes, and only those', () => {
+  const base = path.join(scratch, 'parents');
+  const dead = 2 ** 22 - 1; // above any pid this PC hands out
+  const names = { dead: `test-run-${dead}-Ab12Cd`, alive: `test-run-${process.pid}-Ab12Cd`, other: 'test-run-notapid-Ab12Cd', foreign: 'hook-lib-temp-Ab12Cd' };
+  for (const name of Object.values(names)) {
+    fs.mkdirSync(path.join(base, name, 'inner'), { recursive: true });
+    fs.writeFileSync(path.join(base, name, 'inner', 'file.txt'), 'x');
+  }
+  assert.deepEqual(removeDeadScratchParents(base), [names.dead]);
+  assert.deepEqual(fs.readdirSync(base).sort(), [names.alive, names.foreign, names.other].sort());
+  assert.deepEqual(removeDeadScratchParents(path.join(scratch, 'missing')), []);
 });

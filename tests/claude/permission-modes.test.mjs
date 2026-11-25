@@ -14,7 +14,7 @@ const HOOK_DIR = path.join(TREE_DIR, 'hooks', 'cc');
 const PERMISSION_REQUEST = path.join(HOOK_DIR, 'permission-request.js');
 const USER_PROMPT_SUBMIT = path.join(HOOK_DIR, 'user-prompt-submit.js');
 const HOOK_TIMEOUT_MS = 10000;
-const BYPASS_LINE = /^mode bypassPermissions: ask-first items are approved$/m;
+const BYPASS_LINE = /^mode bypassPermissions$/m;
 
 let testDir;
 

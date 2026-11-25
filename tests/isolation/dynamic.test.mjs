@@ -35,7 +35,7 @@ const FOREIGN_ROOTS = '<foreignRoots>';
 // the variables install.ps1's tests point into the scratch home (helpers.mjs scratchEnv); every other variable a
 // client names is removed, so no inherited value leads a hook to the real folders
 const SCRATCH_VARIABLES = new Set(['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR',
-  'COPILOT_HOME', 'CODEX_HOME', 'TEMP', 'TMP', 'PATH']);
+  'COPILOT_HOME', 'CODEX_HOME', 'TEMP', 'TMP', 'PATH', 'PROGRAMDATA']);
 const ALLOWED = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'tests', 'isolation', 'allowed.json'), 'utf8'))
   .filter(entry => entry.dynamicPath);
 
@@ -115,14 +115,19 @@ function systemFolders() {
   return [...folders, ...pathFolders].filter(entry => entry.folder);
 }
 
-// The exceptions of tests/isolation/allowed.json for one client: [{ folder, exact, kinds, caller }]; an exception
+// The entries of ALLOWED that let some traced access pass in this run: a test at the end fails for one never used.
+const USED_ENTRIES = new Set();
+// The clients whose trace test ran to the end: the unused-exception test needs all of them.
+const TRACE_TESTS_DONE = new Set();
+
+// The exceptions of tests/isolation/allowed.json for one client: [{ entry, folder, exact, kinds, caller }]; an exception
 // holds only for a call made from the installed file it names (the tracer's caller).
 // A * in the last segment of an exact entry stands for any run of characters in that name only.
 function allowancesFor(client, foreign) {
   return ALLOWED.filter(entry => entry.client === '*' || entry.client === client).flatMap(entry => {
     const folders = entry.dynamicPath === FOREIGN_ROOTS ? foreign.map(other => other.folder) : resolveEntry(entry.dynamicPath, baseEnv);
     const caller = path.basename(entry.path).toLowerCase();
-    return folders.map(folder => ({ folder, exact: entry.exact === true, kinds: new Set(entry.kinds), caller,
+    return folders.map(folder => ({ entry, folder, exact: entry.exact === true, kinds: new Set(entry.kinds), caller,
       namePattern: path.basename(folder).includes('*') ? namePattern(path.basename(folder)) : null }));
   });
 }
@@ -275,6 +280,7 @@ function codexPayloads(configDir) {
     ],
     PermissionRequest: [{ ...common, hook_event_name: 'PermissionRequest', turn_id: 'turn-1', permission_mode: 'plan', tool_name: 'Bash', tool_input: { command: 'git push origin main' } }],
     PostToolUse: [{ ...common, hook_event_name: 'PostToolUse', turn_id: 'turn-1', tool_use_id: 'call-1', tool_name: 'apply_patch', tool_input: patch, tool_response: 'Success.' }],
+    PreCompact: [{ ...common, hook_event_name: 'PreCompact', trigger: 'auto' }],
     Stop: [{ ...common, hook_event_name: 'Stop', turn_id: 'turn-1', stop_hook_active: false, last_assistant_message: 'Done.' }],
     SessionEnd: [{ ...common, hook_event_name: 'SessionEnd', reason: 'exit' }],
   };
@@ -326,7 +332,7 @@ function parseNodeCommand(command) {
 function nestedRegistrations(hooksByEvent) {
   return Object.entries(hooksByEvent).flatMap(([event, groups]) => groups.flatMap(group => group.hooks
     .filter(hook => hook.type === 'command')
-    .map(hook => ({ event, matcher: group.matcher, ...parseNodeCommand(hook.command) }))));
+    .map(hook => ({ event, matcher: group.matcher, ...parseNodeCommand(hook.command), budgetMs: hook.timeout && hook.timeout * 1000 }))));
 }
 
 const REGISTRATIONS = {
@@ -336,7 +342,7 @@ const REGISTRATIONS = {
     .flatMap(([event, hooks]) => hooks.map(hook => {
       // install.ps1 fills in the node executable's full path
       assert.match(path.basename(hook.exec), /^node(\.exe)?$/i, JSON.stringify(hook));
-      return { event, matcher: undefined, script: hook.args[0], args: hook.args.slice(1) };
+      return { event, matcher: undefined, script: hook.args[0], args: hook.args.slice(1), budgetMs: hook.timeoutSec && hook.timeoutSec * 1000 };
     })),
 };
 const PAYLOADS = { claude: claudePayloads, copilot: copilotPayloads, codex: codexPayloads };
@@ -347,7 +353,8 @@ function payloadsFor(registration, table) {
   return payloads.filter(payload => matches(registration, payload));
 }
 
-// Claude Code's matcher rule (a list of names, or a regular expression); Codex's and Copilot's hooks have no matcher
+// Claude Code's matcher rule (a list of names, or a regular expression; Codex's and Copilot's PostToolUse matchers are
+// regular expressions read the same way)
 function matches(registration, payload) {
   return !registration.matcher || matcherMatches(registration.matcher, payload.tool_name ?? payload.source ?? '');
 }
@@ -363,10 +370,27 @@ function traceEnv(client, label) {
   return { logFile, env: { ...baseEnv, NODE_OPTIONS: `--require "${TRACER.replace(/\\/g, '/')}"`, [TRACE_ENV]: logFile } };
 }
 
-function runNode(client, label, args, input) {
+// Runs checked against a budget, per client: a test fails when its client checked none (a silent skip).
+const BUDGET_CHECKS = new Map();
+
+// The budget the client kills a hook at: the registration's own timeout (Copilot timeoutSec, Codex timeout; an adapter
+// registration has no other), else client.json hookBudgetsMs keyed by script and flags; undefined for a driver script.
+function budgetOf(client, args, registeredBudgetMs) {
+  if (registeredBudgetMs) return registeredBudgetMs;
+  const key = [path.basename(args[0] || ''), ...args.slice(1)].join(' ');
+  return installed.get(client).data.hookBudgetsMs[key];
+}
+
+function runNode(client, label, args, input, registeredBudgetMs) {
   const { logFile, env } = traceEnv(client, label);
+  const startedAt = Date.now();
   const result = spawnSync(process.execPath, args, { input, encoding: 'utf8', env, cwd: project, timeout: HOOK_TIMEOUT_MS, windowsHide: true });
+  const durationMs = Date.now() - startedAt;
   assert.equal(result.error, undefined, `${client} ${label}: ${result.error && result.error.message}`);
+  // HOOK_TIMEOUT_MS only stops a hang; a hook slower than its client's budget would be killed in real use, with its call unguarded
+  const budgetMs = budgetOf(client, args, registeredBudgetMs);
+  if (budgetMs !== undefined) BUDGET_CHECKS.set(client, (BUDGET_CHECKS.get(client) || 0) + 1);
+  if (budgetMs !== undefined) assert.ok(durationMs <= budgetMs, `${client} ${label}: took ${durationMs} ms, over its client budget of ${budgetMs} ms`);
   return { logFile, status: result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 
@@ -441,7 +465,9 @@ function traceProblems(client, records, payloadNamed) {
   for (const record of records.filter(entry => entry.kind !== 'exit')) {
     const touched = record.kind === 'spawn' ? [record.cwd, ...record.paths] : [record.path];
     for (const touchedPath of touched) {
-      if (allowances.some(allowance => allowsAccess(allowance, record, touchedPath))) continue;
+      const allowing = allowances.filter(allowance => allowsAccess(allowance, record, touchedPath));
+      for (const allowance of allowing) if (allowance.entry) USED_ENTRIES.add(allowance.entry);
+      if (allowing.length > 0) continue;
       const foreignFolder = foreign.find(entry => isWithin(touchedPath, entry.folder));
       if (foreignFolder) {
         problems.add(`${record.op} ${touchedPath}: inside ${foreignFolder.label}`);
@@ -472,7 +498,7 @@ function loadedScripts(client, records) {
 // ---- OpenCode driver ----------------------------------------------------------------------------------------------
 
 // The OpenCode 2 plugin host, reduced to what a plugin's setup() gets (location, tool, permission, shell, session,
-// event domains; the shape of docs/CLIENT-FACTS.md, OpenCode 2): loads every plugins/*.js of the config dir, runs the
+// event domains; the shape of docs/OPENCODE-FACTS.md §5): loads every plugins/*.js of the config dir, runs the
 // steps in order, then the plugins' cleanup. Prints { registered, used } hook names and the refused steps (index and error message).
 function openCodeDriver(configDir, steps) {
   return `
@@ -587,8 +613,12 @@ function clientVariableNames() {
   return { names, prefixes: [...prefixes] };
 }
 
+// ProgramData holds OpenCode's system config folder, which its guards read: a scratch one for the install (it writes the
+// folders into clients.json) and for the hooks, so the real one is never read
+const scratchProgramData = () => ({ ProgramData: path.join(layout.home, 'ProgramData') });
+
 function isolatedEnv() {
-  const env = scratchEnv(layout, {});
+  const env = scratchEnv(layout, scratchProgramData());
   const { names, prefixes } = clientVariableNames();
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
@@ -610,7 +640,7 @@ before(() => {
   fixtures = path.join(scratch, 'fixtures');
   traceDir = path.join(scratch, 'trace');
   for (const folder of [project, fixtures, traceDir]) fs.mkdirSync(folder, { recursive: true });
-  const install = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials']);
+  const install = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials'], { extraEnv: scratchProgramData() });
   assert.equal(install.status, 0, install.output.slice(-4000));
   baseEnv = isolatedEnv();
   installed = new Map(CLIENTS.map(client => [client, readInstalledClient(client, baseEnv)]));
@@ -695,7 +725,7 @@ for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
         const label = `${event}-${payload.tool_name || payload.source || ''}`;
         // every hook of the event that takes this payload runs, as the client runs them; one refusal refuses the call
         const runs = registrations.filter(registration => registration.event === event && matches(registration, payload))
-          .map(registration => runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload)));
+          .map(registration => runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload), registration.budgetMs));
         assert.ok(runs.length > 0, `${client} ${label}: no registered hook takes this payload`);
         for (const run of runs) {
           assert.ok(run.status === 0 || run.status === 2, `${client} ${label}: exit ${run.status}\n${run.stderr}`);
@@ -711,8 +741,10 @@ for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
         payloadNamed.push(...payloadPaths(payload));
       }
     }
+    assert.ok(BUDGET_CHECKS.get(client) > 0, `${client}: no hook run was checked against a budget`);
     await assertIsolated(client, logFiles, payloadNamed);
     assertProfilesSwept(client);
+    TRACE_TESTS_DONE.add(client);
   });
 }
 
@@ -732,6 +764,7 @@ test('isolation (dynamic): every opencode plugin hook touches only opencode\'s o
   }
   await assertIsolated('opencode', [run.logFile], payloadPaths(steps));
   assertProfilesSwept('opencode');
+  TRACE_TESTS_DONE.add('opencode');
 });
 
 test('allowed.json: every dynamic exception names its folder form and the kinds it allows', () => {
@@ -740,6 +773,18 @@ test('allowed.json: every dynamic exception names its folder form and the kinds 
     assert.match(entry.dynamicPath, /^(~|<temp>|<foreignRoots>|\$[A-Za-z_]\w*)(\/.+)?$/, JSON.stringify(entry));
     assert.ok(Array.isArray(entry.kinds) && entry.kinds.length > 0 && entry.kinds.every(kind => KINDS.has(kind)), JSON.stringify(entry));
   }
+});
+
+// An exception that no longer matches any access of any client's run outlives its reason and widens the test for nothing.
+test('allowed.json: every dynamic exception let at least one traced access pass', { skip: noPwsh }, t => {
+  const traced = [...Object.keys(REGISTRATIONS), 'opencode'].filter(client => CLIENTS.includes(client));
+  const incomplete = traced.filter(client => !TRACE_TESTS_DONE.has(client));
+  if (incomplete.length > 0) {
+    t.skip(`the trace tests of ${incomplete.join(', ')} did not run to the end`);
+    return;
+  }
+  const unused = ALLOWED.filter(entry => !USED_ENTRIES.has(entry)).map(entry => `${entry.client} ${entry.path} ${entry.dynamicPath}`);
+  assert.deepEqual(unused, [], 'allowed.json entries no traced access used: remove them or fix the trace');
 });
 
 test('isolation (dynamic): every client takes part', { skip: noPwsh }, () => {

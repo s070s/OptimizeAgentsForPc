@@ -6,7 +6,7 @@
 //   # <<< optimize-agents          (end marker)
 // and everything outside the markers is the PC's own and stays byte for byte. Zero dependencies: a TOML 1.0 parser
 // (validation, data and statement positions) is part of this file. Usage (JSON result on stdout, exit 0 unless the
-// arguments are wrong):
+// arguments are wrong (2) or export cannot read the file (1, with { error })):
 //   node tools/toml-merge.mjs merge <live config.toml> <block template> [--omit <table key>]...
 //       -> { state: created|merged|unchanged|refused, text, notes[], kept[] }; the file is not written
 //   node tools/toml-merge.mjs export <live config.toml> <repo template> <spec.json>
@@ -32,8 +32,12 @@ export const END_MARKER = '# <<< optimize-agents';
 export const OWNED_PREFIX = '# owned: ';
 const REPO_KEYS_PREFIX = '# repo-keys: ';
 const START_LINE = `${START_MARKER}: written by install.ps1 (OptimizeAgentsForPc), which rewrites everything up to the end marker; keep your own keys outside it`;
+// Ends the start line when merge put a blank line above the block (the PC's text had none there), so remove takes that
+// blank line out again and gives back the PC's text as it was.
+const ADDED_BLANK_NOTE = ' (and the blank line above)';
 const BOM = '﻿';
 const USAGE_EXIT_CODE = 2;
+const EXPORT_FAILED_EXIT_CODE = 1;
 
 export class TomlError extends Error {
   constructor(message, line, column) {
@@ -52,7 +56,8 @@ export class TomlDateTime {
 
 // --- parser
 
-// table kinds: implicit (named on the way to a [header]), explicit ([header]), dotted (by a dotted key), inline ({ })
+// table kinds: implicit (named on the way to a [header]), explicit ([header]), dotted (by a dotted key), inline ({ }),
+// inline-dotted (by a dotted key inside { }, so a dotted key never extends a { } value written whole)
 const TABLE_KINDS = new WeakMap();
 // arrays of tables ([[header]]); every other array is static
 const TABLE_ARRAYS = new WeakSet();
@@ -72,6 +77,11 @@ const ESCAPES = { b: '\b', t: '\t', n: '\n', f: '\f', r: '\r', '"': '"', '\\': '
 const MAX_CODE_POINT = 0x10ffff;
 const SURROGATES = [0xd800, 0xdfff];
 const MAX_QUOTE_RUN = 5;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const FEBRUARY = 2;
+
+const isLeapYear = year => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+const daysInMonth = (year, month) => (month === FEBRUARY && isLeapYear(year) ? 29 : DAYS_IN_MONTH[month - 1]);
 
 function newTable(kind) {
   const table = Object.create(null);
@@ -323,10 +333,11 @@ class Parser {
   isDateTime(token) {
     const date = DATE_TIME.exec(token);
     if (date) {
-      const [, , month, day, hour, minute, second, offsetHour, offsetMinute] = date.map(Number);
+      const [, year, month, day, hour, minute, second, offsetHour, offsetMinute] = date.map(Number);
       const timeOk = date[4] === undefined || (hour < 24 && minute < 60 && second <= 60);
       const offsetOk = date[7] === undefined || (offsetHour < 24 && offsetMinute < 60);
-      return month >= 1 && month <= 12 && day >= 1 && day <= 31 && timeOk && offsetOk;
+      const monthOk = month >= 1 && month <= 12;
+      return monthOk && day >= 1 && day <= daysInMonth(year, month) && timeOk && offsetOk;
     }
     const time = LOCAL_TIME.exec(token);
     return Boolean(time) && Number(time[1]) < 24 && Number(time[2]) < 60 && Number(time[3]) <= 60;
@@ -444,7 +455,7 @@ class Parser {
       const key = this.parseKey();
       this.expect('=');
       this.skipSpaces();
-      this.assign(table, key, this.parseValue(), 'inline', at);
+      this.assign(table, key, this.parseValue(), 'inline-dotted', at);
       this.skipSpaces();
       if (this.peek() === ',') { this.pos++; this.skipSpaces(); continue; }
       if (this.peek() === '}') { this.pos++; return table; }
@@ -517,7 +528,8 @@ function findBlock(statements) {
       throw new Refusal(`the "${REPO_KEYS_PREFIX.trim()}" line after "${OWNED_PREFIX.trim()}" is unreadable`);
     }
   }
-  return { start: starts[0].start, end: ends[0].end, bodyStart: (repoKeysLine || ownedLine).end, bodyEnd: ends[0].start, owned, repoKeys };
+  const addedBlank = starts[0].text.endsWith(ADDED_BLANK_NOTE);
+  return { start: starts[0].start, end: ends[0].end, bodyStart: (repoKeysLine || ownedLine).end, bodyEnd: ends[0].start, owned, repoKeys, addedBlank };
 }
 
 // A value at a key path of parsed data: { found, value, blocked } (blocked: a non-table or an inline table, which no
@@ -545,12 +557,12 @@ function mergeData(base, addition) {
 
 const ensureNewline = text => (text === '' || text.endsWith('\n') ? text : `${text}\n`);
 
-function blockText(blockSections) {
+function blockText(blockSections, addedBlank = false) {
   const owned = blockSections.map(section => section.key);
   const body = ensureNewline(blockSections.map(section => section.text).join('')).replace(/\n+$/, '\n');
   // the key names the repo wrote per table, so a later install can tell a key the repo dropped from one the PC added
   const repoKeys = Object.fromEntries(blockSections.map(section => [keyId(section.key), section.repoKeys || repoKeyNames(section)]));
-  return `${START_LINE}\n${OWNED_PREFIX}${JSON.stringify(owned)}\n${REPO_KEYS_PREFIX}${JSON.stringify(repoKeys)}\n${body}${END_MARKER}\n`;
+  return `${START_LINE}${addedBlank ? ADDED_BLANK_NOTE : ''}\n${OWNED_PREFIX}${JSON.stringify(owned)}\n${REPO_KEYS_PREFIX}${JSON.stringify(repoKeys)}\n${body}${END_MARKER}\n`;
 }
 
 // Where a new block goes in a file without markers: before the first header and the comment lines right above it.
@@ -593,18 +605,33 @@ const linesOf = text => (text.match(/[^\n]*\n|[^\n]+$/g) || []).map(line => {
 });
 
 // For each result line the index of the same original line, in order (a longest common subsequence); -1 for a new line.
+// The unchanged lines before and after the block match one to one, so only the part between them is compared in full
+// (a table of every line pair would cost seconds and hundreds of MB on a config with thousands of trust entries).
 function matchLines(resultLines, originalLines) {
-  const lengths = Array.from({ length: resultLines.length + 1 }, () => new Uint32Array(originalLines.length + 1));
-  for (let row = resultLines.length - 1; row >= 0; row--) {
-    for (let column = originalLines.length - 1; column >= 0; column--) {
-      lengths[row][column] = resultLines[row] === originalLines[column]
+  const matches = new Array(resultLines.length).fill(-1);
+  let prefix = 0;
+  while (prefix < resultLines.length && prefix < originalLines.length && resultLines[prefix] === originalLines[prefix]) {
+    matches[prefix] = prefix;
+    prefix++;
+  }
+  let suffix = 0;
+  while (suffix < resultLines.length - prefix && suffix < originalLines.length - prefix
+    && resultLines[resultLines.length - 1 - suffix] === originalLines[originalLines.length - 1 - suffix]) {
+    matches[resultLines.length - 1 - suffix] = originalLines.length - 1 - suffix;
+    suffix++;
+  }
+  const middleResult = resultLines.slice(prefix, resultLines.length - suffix);
+  const middleOriginal = originalLines.slice(prefix, originalLines.length - suffix);
+  const lengths = Array.from({ length: middleResult.length + 1 }, () => new Uint32Array(middleOriginal.length + 1));
+  for (let row = middleResult.length - 1; row >= 0; row--) {
+    for (let column = middleOriginal.length - 1; column >= 0; column--) {
+      lengths[row][column] = middleResult[row] === middleOriginal[column]
         ? lengths[row + 1][column + 1] + 1
         : Math.max(lengths[row + 1][column], lengths[row][column + 1]);
     }
   }
-  const matches = new Array(resultLines.length).fill(-1);
-  for (let row = 0, column = 0; row < resultLines.length && column < originalLines.length;) {
-    if (resultLines[row] === originalLines[column]) matches[row++] = column++;
+  for (let row = 0, column = 0; row < middleResult.length && column < middleOriginal.length;) {
+    if (middleResult[row] === middleOriginal[column]) matches[prefix + row++] = prefix + column++;
     else if (lengths[row + 1][column] >= lengths[row][column + 1]) row++;
     else column++;
   }
@@ -617,6 +644,9 @@ function restoreLineEndings(text, layout) {
   const majority = layout.crlf ? '\r\n' : '\n';
   const original = linesOf(layout.raw);
   const result = linesOf(text);
+  // a file with one kind of line ending gives every line that ending: no line needs matching
+  const originalEndings = new Set(original.filter(line => line.ending !== '').map(line => line.ending));
+  if (originalEndings.size <= 1) return `${layout.hasBom ? BOM : ''}${result.map(line => (line.ending === '' ? line.text : line.text + majority)).join('')}`;
   const matches = matchLines(result.map(line => line.text), original.map(line => line.text));
   let inBlock = false;
   const restored = result.map((line, index) => {
@@ -723,8 +753,10 @@ function mergeText(liveText, blockTemplate, omit) {
   const finalSections = chosen
     .filter(section => !keptKeys.some(prefix => startsWithKey(section.key, prefix)))
     .map(section => (oldBlockSections.has(keyId(section.key)) ? carryPcEdits(section, oldBlockSections.get(keyId(section.key)), liveText, notes, block?.repoKeys?.[keyId(section.key)]) : section));
-  const newBlock = finalSections.length > 0 ? blockText(finalSections) : '';
-  const separator = before !== '' && !before.endsWith('\n\n') && newBlock !== '' ? '\n' : '';
+  const separator = before !== '' && !before.endsWith('\n\n') && finalSections.length > 0 ? '\n' : '';
+  // a blank line an earlier merge added stays recorded, so a re-install leaves the start line as it was
+  const addedBlank = separator !== '' || (Boolean(block?.addedBlank) && before.endsWith('\n\n'));
+  const newBlock = finalSections.length > 0 ? blockText(finalSections, addedBlank) : '';
   const text = `${ensureNewline(before)}${separator}${newBlock}${moved !== '' ? ensureNewline(moved) : ''}${after}`;
   verify(text, userData, finalSections);
   return { text, kept, notes };
@@ -841,7 +873,9 @@ function removeText(liveText, blockTemplate, removeChanged) {
   const pcText = [...rests.map(result => result.rest), keptSections.length > 0 ? blockText(keptSections) : '']
     .filter(rest => rest !== '')
     .join('\n');
-  const before = liveText.slice(0, block.start) + keptPreamble;
+  // the blank line merge added above the block goes with it
+  const beforeBlock = liveText.slice(0, block.start);
+  const before = (block.addedBlank && beforeBlock.endsWith('\n\n') ? beforeBlock.slice(0, -1) : beforeBlock) + keptPreamble;
   const moved = foreign.map(section => section.text).join('');
   const head = `${before}${moved !== '' ? ensureNewline(moved) : ''}`;
   // the blank line merge put after the block is not doubled
@@ -886,8 +920,14 @@ export function removeManagedBlock(rawLive, { blockTemplate = '', removeChanged 
 
 // A pattern of the export spec: a regular expression text, or { source, flags }.
 const toRegExp = pattern => (typeof pattern === 'string' ? new RegExp(pattern) : new RegExp(pattern.source, pattern.flags || ''));
-const INNER_KEY = /([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=/g;
 const QUOTED_TEXT = /"((?:[^"\\]|\\.)*)"|'([^']*)'/g;
+// Keys whose values name environment variables (bearer_token_env_var = "MS_TOKEN", env_vars = [...],
+// env_http_headers = { Authorization = "MY_VAR" }): like {env:NAME} on the other clients they hold no secret, so their
+// names are not tested (a real token pasted there is still caught by its value).
+const NAMES_ONLY_KEY = /(^|_)env_var$|^env_vars$|^env_http_headers$/i;
+// In an argument list: a flag (--api-key, -token) whose next item is its value, and a name=value item (--token=...).
+const FLAG_ITEM = /^-{1,2}([A-Za-z0-9_.-]+)$/;
+const NAME_VALUE_ITEM = /^-*([A-Za-z0-9_.-]+)=/;
 // Tables whose values are a name -> value map (environment variables, HTTP headers): a long random word there is a
 // token, as sync.ps1 treats env and header maps.
 const MAP_TABLE = /^(env|http_headers|headers)$/i;
@@ -897,15 +937,59 @@ const WHOLE_PATH_END = '(?=$|[\\\\/\\s"\'`;,|()<>\\[\\]{}*?:])';
 // The texts inside quotes of a TOML value.
 const quotedTexts = value => [...value.matchAll(QUOTED_TEXT)].map(match => match[1] ?? match[2]);
 
-// A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }) or its value looks secret; a value of
-// a map table, or of an inline table, is secret as one long random word too
-// (secrets: { namePattern, valuePatterns[], longWordPattern? }).
+// The keys of the tables inside a parsed value, at any depth (env = { TOKEN = "..." }); none for a plain value.
+function innerKeyNames(value) {
+  if (Array.isArray(value)) return value.flatMap(innerKeyNames);
+  if (!isTable(value)) return [];
+  return Object.keys(value).flatMap(name => [name, ...innerKeyNames(value[name])]);
+}
+
+// On/off flags (--no-auth, --use-keyring): the item after one is an ordinary argument, not its value.
+const SWITCH_FLAG = /^(no|use|enable|disable|with|without|skip)-/i;
+// {env:NAME} and {file:path} only name where a value comes from; they hold no secret themselves.
+const REFERENCE = /\{(env|file):[^}]*\}/g;
+
+// True when the value of a secret-named argument is more than a reference, a header name before it (Authorization:)
+// or a Bearer/Basic word.
+function isSecretArgumentValue(value) {
+  const rest = value.replace(REFERENCE, '').trim().replace(/^[A-Za-z0-9-]+:\s*/, '').trim().replace(/^(Bearer|Basic)/i, '').trim();
+  return rest.length > 0;
+}
+
+// True when an argument list of the value, at any depth, passes a secret: a flag with a secret name followed by its
+// value (["--api-key", "..."]) or a name=value item with a secret name (["--token=..."]); not an on/off flag
+// (--no-auth) and not a value that is only a reference.
+function hasSecretArgument(value, namePattern) {
+  if (isTable(value)) return Object.values(value).some(item => hasSecretArgument(item, namePattern));
+  if (!Array.isArray(value)) return false;
+  return value.some((item, index) => {
+    if (typeof item !== 'string') return hasSecretArgument(item, namePattern);
+    const nameValue = NAME_VALUE_ITEM.exec(item);
+    if (nameValue) return namePattern.test(nameValue[1]) && !SWITCH_FLAG.test(nameValue[1]) && isSecretArgumentValue(item.slice(nameValue[0].length));
+    const flag = FLAG_ITEM.exec(item);
+    const next = value[index + 1];
+    return Boolean(flag) && namePattern.test(flag[1]) && !SWITCH_FLAG.test(flag[1]) && typeof next === 'string' && !next.startsWith('-') && isSecretArgumentValue(next);
+  });
+}
+
+// A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }), an argument of a list in it or its
+// value looks secret; a value of a map table, or of an inline table, is secret as one long random word too
+// (secrets: { namePattern, valuePatterns[], longWordPattern? }). Keys that name environment variables are tested by
+// value only.
 function isSecretPair(statementText, key, secrets, sectionKey) {
   const namePattern = toRegExp(secrets.namePattern);
   const value = statementText.slice(statementText.indexOf('=') + 1);
-  const innerNames = [...value.matchAll(INNER_KEY)].map(match => match[1].replace(/^["']|["']$/g, ''));
-  if ([...key, ...innerNames].some(name => namePattern.test(name))) return true;
-  if (secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value))) return true;
+  // a {env:NAME}/{file:path} reference holds no secret: each text sees the patterns without it, as sync.ps1 does
+  // (per quoted text, so the closing quote does not stand after "Bearer")
+  const texts = quotedTexts(value).length > 0 ? quotedTexts(value) : [value];
+  const withoutReferences = texts.map(text => text.replace(REFERENCE, '').trim());
+  if (secrets.valuePatterns.some(pattern => withoutReferences.some(text => toRegExp(pattern).test(text)))) return true;
+  if ([...sectionKey, ...key].some(segment => NAMES_ONLY_KEY.test(segment))) return false;
+  // the value as TOML, so names come from its tables' keys and never from the text of a string
+  let parsedValue = parseToml(ensureNewline(statementText)).data;
+  for (const segment of key) parsedValue = parsedValue[segment];
+  if ([...key, ...innerKeyNames(parsedValue)].some(name => namePattern.test(name))) return true;
+  if (hasSecretArgument(parsedValue, namePattern)) return true;
   if (!secrets.longWordPattern) return false;
   // the table holding the value: the section, or the table a dotted key names inside it (env.OTHER = "...")
   const parentName = String([...sectionKey, ...key.slice(0, -1)].at(-1) || '');
@@ -926,17 +1010,42 @@ function pathPatterns(spec) {
   });
 }
 
-// A live section with secret pairs removed and this PC's paths turned back into tokens; secret paths are collected.
-function portableSection(section, spec, secretPaths) {
+// The text of a section's pair with the given key id; null when the section has none.
+function pairTextOf(section, id) {
+  const pair = pairsOf(section).find(statement => keyId(statement.key) === id);
+  if (!pair) return null;
+  const sectionStart = section.statements[0].start;
+  return ensureNewline(section.text.slice(pair.start - sectionStart, pair.end - sectionStart));
+}
+
+// A live section with secret pairs removed, a value that is this PC's own switch (an MCP server's `enabled`) as the
+// template has it, and this PC's paths turned back into tokens; secret paths are collected.
+function portableSection(section, spec, secretPaths, templateSection) {
   let text = section.text;
-  const pairs = section.statements.filter(statement => statement.kind === 'pair');
+  const pairs = pairsOf(section);
   const sectionStart = section.statements.length > 0 ? section.statements[0].start : 0;
+  if (templateSection) {
+    // a switch this PC took out (Codex then turns the server on) goes back in as the template has it, after the last
+    // pair, which the loop below never moves
+    const liveIds = new Set(pairs.map(pair => keyId(pair.key)));
+    const missing = pairsOf(templateSection).filter(pair => keepsPcValue(section.key, pair.key) && !liveIds.has(keyId(pair.key)));
+    const lastStatement = pairs.at(-1) || section.statements[0];
+    const insertAt = lastStatement ? lastStatement.end - sectionStart : text.length;
+    const added = missing.map(pair => pairTextOf(templateSection, keyId(pair.key))).join('');
+    text = text.slice(0, insertAt) + added + text.slice(insertAt);
+  }
   for (const pair of [...pairs].reverse()) {
     const start = pair.start - sectionStart;
-    const pairText = text.slice(start, pair.end - sectionStart);
+    const end = pair.end - sectionStart;
+    const pairText = text.slice(start, end);
+    const templatePairText = templateSection && keepsPcValue(section.key, pair.key) ? pairTextOf(templateSection, keyId(pair.key)) : null;
+    if (templatePairText !== null) {
+      text = text.slice(0, start) + templatePairText + text.slice(end);
+      continue;
+    }
     if (!isSecretPair(pairText, pair.key, spec.secrets, section.key)) continue;
     secretPaths.push([...section.key, ...pair.key].join('.'));
-    text = text.slice(0, start) + text.slice(pair.end - sectionStart);
+    text = text.slice(0, start) + text.slice(end);
   }
   for (const { pattern, token } of pathPatterns(spec)) text = text.replace(pattern, () => token);
   return text;
@@ -959,7 +1068,7 @@ export function exportManagedBlock(rawLive, rawTemplate, spec) {
   const pieces = templateTables.map(section => {
     const liveSection = liveById.get(keyId(section.key));
     liveById.delete(keyId(section.key));
-    return liveSection ? portableSection(liveSection, spec, secretPaths) : section.text;
+    return liveSection ? portableSection(liveSection, spec, secretPaths, section) : section.text;
   });
   for (const section of liveById.values()) pieces.push(portableSection(section, spec, secretPaths));
   const body = pieces.map(ensureNewline).join('');
@@ -992,7 +1101,14 @@ function main(args) {
   }
   if (command === 'export' && rest.length === 3) {
     const spec = JSON.parse(readText(rest[2]).replace(/^﻿/, ''));
-    return print(exportManagedBlock(readText(rest[0]), readText(rest[1]), spec));
+    try {
+      return print(exportManagedBlock(readText(rest[0]), readText(rest[1]), spec));
+    } catch (error) {
+      if (!(error instanceof TomlError) && !(error instanceof Refusal)) throw error;
+      // one line naming the problem instead of a stack trace
+      print({ error: `config.toml: ${error.message}` });
+      return EXPORT_FAILED_EXIT_CODE;
+    }
   }
   if (command === 'check' && rest.length === 1) {
     try {

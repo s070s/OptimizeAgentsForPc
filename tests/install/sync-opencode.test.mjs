@@ -105,6 +105,52 @@ test('sync opencode: leaves secrets out of mcp headers and environment, keeps {e
     'mcp.servers.local.environment.LONG', 'mcp.servers.local.environment.MY_SECRET']);
 });
 
+// A rule without its resource would match every shell command on the PCs that install the repo copy.
+test('sync opencode: leaves a permission rule whose resource holds a token out whole, and a secret flag with its value', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const key = `ctx7sk-${'1a2b'.repeat(8)}`;
+  writeLive(scratch, 'opencode.json', {
+    permissions: [
+      { action: 'shell', resource: `curl -H "Authorization: Bearer ${'x'.repeat(12)}" *`, effect: 'allow' },
+      { action: 'shell', resource: 'ls *', effect: 'allow' },
+    ],
+    mcp: { servers: { ctx: { type: 'local', command: ['npx', '-y', '@upstash/context7-mcp', '--api-key', key] } } },
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const text = fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8');
+  assert.ok(!text.includes(key) && !text.includes('Bearer'), 'a secret reached the repo');
+  const config = JSON.parse(text);
+  assert.deepEqual(config.permissions, [{ action: 'shell', resource: 'ls *', effect: 'allow' }]);
+  assert.deepEqual(config.mcp.servers.ctx.command, ['npx', '-y', '@upstash/context7-mcp']);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretConfigKeys,
+    ['mcp.servers.ctx.command.3', 'mcp.servers.ctx.command.4', 'permissions.0.resource']);
+});
+
+test('sync opencode keeps a header argument that holds only an {env:} reference, and the argument after an on/off flag', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const commands = {
+    remote: ['npx', 'mcp-remote', 'https://example.test/mcp', '--header', 'Authorization: Bearer {env:TOKEN}'],
+    local: ['srv', '--no-auth', 'C:/data', '--use-keyring', 'serve', '--token={env:TOKEN}'],
+  };
+  writeLive(scratch, 'opencode.json', { mcp: { servers: { remote: { type: 'local', command: commands.remote }, local: { type: 'local', command: commands.local } } } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const config = readJson(path.join(scratch.repoFiles, 'opencode.json'));
+  assert.deepEqual(config.mcp.servers.remote.command, commands.remote);
+  assert.deepEqual(config.mcp.servers.local.command, commands.local);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretConfigKeys, []);
+});
+
+test('sync opencode keeps the repo\'s secret env names when this PC has no env.json', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  writeJson(path.join(scratch.repoFiles, 'opencode.meta.json'), { secretEnvKeys: ['MY_API_KEY'], secretConfigKeys: [] });
+  writeLive(scratch, 'opencode.json', { update: 'notify' });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretEnvKeys, ['MY_API_KEY']);
+});
+
 test('sync opencode: leaves out the per-PC keys (model, providers, shell, each agent\'s model and variant) and keeps the rest', { skip: noPwsh }, () => {
   const scratch = newCase();
   writeLive(scratch, 'opencode.json', {
@@ -188,7 +234,7 @@ for (const name of ['opencode.json', 'env.json']) {
     const refused = runSync(scratch);
     assert.notEqual(refused.status, 0, refused.output);
     // pwsh wraps a long error message onto lines that start with "|"
-    assert.match(refused.output, new RegExp(`newer than the live copy.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
+    assert.match(refused.output, new RegExp(`changed in the repo since this PC last.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
     assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
     const dryRun = runSync(scratch, ['-DryRun']);
     assert.equal(dryRun.status, 0, dryRun.output);

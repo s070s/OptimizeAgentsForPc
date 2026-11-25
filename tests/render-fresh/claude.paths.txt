@@ -17,6 +17,7 @@ hooks/cc/pre-bash.js
 hooks/cc/pre-edit-write.js
 hooks/cc/pre-read.js
 hooks/cc/proc.js
+hooks/cc/quick-sweep.js
 hooks/cc/re-artifacts.js
 hooks/cc/secrets.js
 hooks/cc/session-start.js
@@ -26,8 +27,11 @@ hooks/cc/stop.js
 hooks/cc/sweep.js
 hooks/cc/timefmt.js
 hooks/cc/user-prompt-submit.js
+hooks/cc/waitloop.js
+hooks/cc/wip.js
 plugins.json
 project/README.md
+project/ROWS.md
 project/task-template.jsonc
 rules/csharp.md
 rules/justfile.md

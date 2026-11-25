@@ -26,7 +26,7 @@ const links = fonts.flatMap((font) => weights.map((weight) => `<link rel="styles
 
 // Runs inside the page: builds the reference ink masks, then scores every family+weight against them.
 async function rankInPage({ fonts, weights, lines, imageUrl, pick }) {
-  const HEIGHT = 120; const DRAW_SIZE = 200; const MERGE_GAP = 0.03; // accents closer than 3% of the height join their line
+  const FONT_LOAD_BATCH = 16; const HEIGHT = 120; const DRAW_SIZE = 200; const MERGE_GAP = 0.03; // accents closer than 3% of the height join their line
   const inkTest = (context, width, height) => { const d = context.getImageData(0, 0, width, height).data; return (x, y) => d[(y * width + x) * 4 + 3] > 100; };
   const inkBox = (isInk, width, height, top = 0, bottom = height) => { let left = width, upper = height, right = -1, lower = -1; for (let y = top; y < bottom; y++) for (let x = 0; x < width; x++) if (isInk(x, y)) { left = Math.min(left, x); right = Math.max(right, x); upper = Math.min(upper, y); lower = Math.max(lower, y); } return { x: left, y: upper, w: right - left + 1, h: lower - upper + 1 }; };
   const toBits = (canvas, box, aspect) => { const c = document.createElement("canvas"); c.width = Math.round(HEIGHT * aspect); c.height = HEIGHT; const x = c.getContext("2d"); x.drawImage(canvas, box.x, box.y, box.w, box.h, 0, 0, c.width, c.height); const d = x.getImageData(0, 0, c.width, c.height).data; const bits = new Uint8Array(c.width * c.height); for (let i = 0; i < bits.length; i++) bits[i] = d[i * 4 + 3] > 100 ? 1 : 0; return bits; };
@@ -55,8 +55,12 @@ async function rankInPage({ fonts, weights, lines, imageUrl, pick }) {
   const measure = document.createElement("canvas").getContext("2d");
   const covers = (family, weight, text) => { const width = (fallback) => { measure.font = `${weight} 40px "${family}", ${fallback}`; return measure.measureText(text).width; }; return Math.abs(width("monospace") - width("serif")) < 0.5; };
   const results = []; const uncovered = [];
-  for (const family of fonts) for (const weight of weights) {
-    await document.fonts.load(`${weight} 20px "${family}"`, lines.join(""));
+  // Every font file is fetched on demand: start the loads in batches (not one round trip after the other), then score.
+  const combinations = fonts.flatMap((family) => weights.map((weight) => ({ family, weight })));
+  for (let start = 0; start < combinations.length; start += FONT_LOAD_BATCH) {
+    await Promise.all(combinations.slice(start, start + FONT_LOAD_BATCH).map(({ family, weight }) => document.fonts.load(`${weight} 20px "${family}"`, lines.join(""))));
+  }
+  for (const { family, weight } of combinations) {
     const loaded = [...document.fonts].some((face) => face.family.replace(/"/g, "") === family && String(face.weight) === String(weight) && face.status === "loaded");
     if (!loaded) continue; // this weight does not exist for the family
     if (!covers(family, weight, lines.join(""))) { uncovered.push(`${family} ${weight}`); continue; }

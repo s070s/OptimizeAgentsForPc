@@ -14,7 +14,7 @@
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "permission-request"], "timeoutSec": 30 }
     ],
     "PostToolUse": [
-      { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "post-tool"], "timeoutSec": 75 }
+      { "type": "command", "matcher": "^(?:[Ee][Dd][Ii][Tt]|[Cc][Rr][Ee][Aa][Tt][Ee]|[Ww][Rr][Ii][Tt][Ee]|[Mm][Uu][Ll][Tt][Ii][Ee][Dd][Ii][Tt]|[Ss][Tt][Rr]_[Rr][Ee][Pp][Ll][Aa][Cc][Ee]|[Ss][Tt][Rr]_[Rr][Ee][Pp][Ll][Aa][Cc][Ee]_[Ee][Dd][Ii][Tt][Oo][Rr]|[Aa][Pp][Pp][Ll][Yy]_[Pp][Aa][Tt][Cc][Hh]|[Nn][Oo][Tt][Ee][Bb][Oo][Oo][Kk][Ee][Dd][Ii][Tt])$", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "post-tool"], "timeoutSec": 75 }
     ],
     "preCompact": [
       { "type": "command", "exec": "node", "args": ["<CFG>/hooks/copilot-adapter.mjs", "pre-compact"], "timeoutSec": 15 }

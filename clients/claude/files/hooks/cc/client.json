@@ -34,7 +34,6 @@
     "sweep.js --report": 30000,
     "user-prompt-submit.js": 10000,
     "pre-bash.js": 10000,
-    "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
     "pre-read.js": 10000,
     "permission-request.js": 10000,
@@ -44,18 +43,22 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "tool-name",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
+  "quickSweepInPreBash": true,
   "toolNames": { "edit": "Write/Edit", "read": "Read" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell",
     "use": ".claude/launch.json or preview tools"
   },
+  "waitHint": "{{agents:wait-hint}}",
+  "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions" },
   "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
   "foreignRoots": [
     "~/.config/opencode", "$XDG_CONFIG_HOME/opencode", "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode",
     "$XDG_DATA_HOME/opencode", "~/.local/state/opencode", "$XDG_STATE_HOME/opencode", "~/.cache/opencode",
     "$XDG_CACHE_HOME/opencode", "~/.copilot", "$COPILOT_HOME", "$LOCALAPPDATA/copilot", "$COPILOT_CACHE_HOME",
     "~/.codex", "$CODEX_HOME", "~/.agents/skills", "<temp>/opencode", "<temp>/copilot", "<temp>/codex",
-    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG"
+    "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$ProgramData/opencode"
   ],
   "ownedPaths": [
     "~/.claude.json", "$APPDATA/Claude", "$LOCALAPPDATA/claude-cli-nodejs", "~/.local/share/claude", "~/.local/state/claude",
@@ -63,5 +66,10 @@
   ],
   "guardFiles": ["settings.json", "agents/implementer.md", "agents/reviewer.md", "agents/searcher.md"],
   "guardSwitches": ["disableAllHooks"],
+  "credentialPaths": [
+    { "path": "<config>/.credentials.json" },
+    { "path": "~/.claude.json", "use": "claude mcp list for the MCP servers" },
+    { "path": "<config>/.claude.json", "use": "claude mcp list for the MCP servers" }
+  ],
   "readOnlyModes": ["plan"]
 }

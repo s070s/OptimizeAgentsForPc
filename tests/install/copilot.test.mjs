@@ -3,9 +3,10 @@
 // second-run no-op and the dry run. The real ~/.copilot is never read or written.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
+import { PWSH_ARGS, REPO_DIR, SCRIPT_TIMEOUT_MS, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson, writeTree } from './helpers.mjs';
 
 const ADAPTER_RELATIVE = 'hooks/copilot-adapter.mjs';
 // The PC's own Copilot files that the install must leave alone, byte for byte.
@@ -33,6 +34,8 @@ test('install copilot installs the tree, the merged settings.json and mcp-config
   const layout = newHome(scratchRoot, 'fresh');
   const result = installCopilot(layout);
   assert.equal(result.status, 0, result.output);
+  // Z12-04: no subagent has a model on a fresh PC, so the steps name all three
+  assert.match(result.output, /set a model for the subagents searcher, implementer, reviewer /);
   for (const relative of ['instructions/optimize-agents.instructions.md', 'instructions/tests.instructions.md', 'agents/reviewer.agent.md',
     ADAPTER_RELATIVE, 'hooks/cc/pre-bash.js', 'hooks/cc/client.json', 'hooks/cc/shell-policy.json', 'hooks/optimize-agents.json',
     'skills/finish-checklist/SKILL.md', 'scripts/heavy.mjs', 'scripts/workflow.mjs', 'rules/machine.md', 'pc-profile.json', 'repo-files.json',
@@ -137,6 +140,8 @@ test('install copilot over an existing set-up: the dry run changes nothing, the 
 
     const first = installCopilot(layout);
     assert.equal(first.status, 0, first.output);
+    // the PC's reviewer model is kept, so only the other two subagents are named
+    assert.match(first.output, /set a model for the subagents searcher, implementer [(]/);
     const settings = readJson(copilotFile(layout, 'settings.json'));
     assert.equal(settings.myOwnKey, 'kept');
     assert.equal(settings.model, 'some-model', 'the PC\'s model stays');
@@ -212,4 +217,68 @@ test('install copilot reports a settings.json that is not plain JSON and leaves 
   assert.match(result.output, /issue: settings\.json on this PC is not plain JSON/);
   assert.equal(fs.readFileSync(copilotFile(layout, 'settings.json'), 'utf8'), text);
   assert.deepEqual(Object.keys(fileHashes(layout.copilot)).filter(name => name.startsWith('settings.json.bak-')), []);
+});
+
+function installWithMiseNode(layout, versionedFolder) {
+  const pathValue = `${versionedFolder};${layout.bin};${process.env.PATH || process.env.Path || ''}`;
+  return runInstall(layout, ['-Clients', 'copilot', '-Set', 'Essentials'], { extraEnv: { PATH: pathValue } });
+}
+
+test('install copilot writes the major-version alias of a mise node path into the hooks (I5-01)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'mise-node-alias');
+  const nodeFolder = path.join(layout.home, 'mise', 'installs', 'node');
+  const versionedFolder = path.join(nodeFolder, '24.22.3');
+  fs.mkdirSync(versionedFolder, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(versionedFolder, 'node.exe'));
+  fs.symlinkSync(versionedFolder, path.join(nodeFolder, '24'), 'junction');
+  const result = installWithMiseNode(layout, versionedFolder);
+  assert.equal(result.status, 0, result.output);
+  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  assert.equal(hooks.hooks.PreToolUse[0].exec.toLowerCase(), path.join(nodeFolder, '24', 'node.exe').replace(/\\/g, '/').toLowerCase());
+});
+
+test('install copilot keeps the versioned mise node path when no alias folder holds the same node.exe (I5-01)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'mise-node-no-alias');
+  const versionedFolder = path.join(layout.home, 'mise', 'installs', 'node', '24.22.3');
+  fs.mkdirSync(versionedFolder, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(versionedFolder, 'node.exe'));
+  const result = installWithMiseNode(layout, versionedFolder);
+  assert.equal(result.status, 0, result.output);
+  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  assert.equal(hooks.hooks.PreToolUse[0].exec.toLowerCase(), path.join(versionedFolder, 'node.exe').replace(/\\/g, '/').toLowerCase());
+});
+
+// Merge-CopilotServer and Test-ConfigPathSet of clients/copilot/install.ps1 run on their own: an args list sync took
+// a key out of (copilot.meta.json lists its positions) stays the PC's own, and a list path counts as set.
+test('install copilot keeps the PC\'s args list with its own key, and finds list paths in the secret steps', { skip: noPwsh }, () => {
+  const treeDir = writeTree(path.join(scratchRoot, 'args-tree'), {
+    'copilot.meta.json': JSON.stringify({ secretConfigKeys: ['mcpServers.ctx.args.2', 'mcpServers.ctx.args.3'] }),
+  });
+  const own = { type: 'local', command: 'npx', args: ['-y', 'pkg', '--api-key', 'KEYVALUE', '--headless'] };
+  const repo = { type: 'local', command: 'npx', args: ['-y', 'pkg', '--headless'] };
+  const changedInRepo = { type: 'local', command: 'npx', args: ['-y', 'newer-pkg', '--headless'] };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'copilot', 'install.ps1')}'`,
+    `$ClientTree = '${treeDir}'`,
+    `$own = '${JSON.stringify(own)}' | ConvertFrom-Json -AsHashtable`,
+    `$repo = '${JSON.stringify(repo)}' | ConvertFrom-Json -AsHashtable`,
+    `$changedInRepo = '${JSON.stringify(changedInRepo)}' | ConvertFrom-Json -AsHashtable`,
+    '[ordered]@{',
+    "  kept = (Merge-CopilotServer 'ctx' $own $repo)['args']",
+    "  replaced = (Merge-CopilotServer 'ctx' $own $changedInRepo)['args']",
+    "  fresh = (Merge-CopilotServer 'ctx' $null $repo)['args']",
+    "  keySet = Test-ConfigPathSet ([ordered]@{ mcpServers = [ordered]@{ ctx = $own } }) 'mcpServers.ctx.args.3'",
+    "  keyMissing = Test-ConfigPathSet ([ordered]@{ mcpServers = [ordered]@{ ctx = $repo } }) 'mcpServers.ctx.args.3'",
+    '} | ConvertTo-Json -Depth 5 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const merged = JSON.parse(result.stdout);
+  assert.deepEqual(merged.kept, own.args, 'the PC keeps its key');
+  assert.deepEqual(merged.replaced, changedInRepo.args, 'a list the repo changed wins');
+  assert.deepEqual(merged.fresh, repo.args);
+  assert.equal(merged.keySet, true);
+  assert.equal(merged.keyMissing, false);
 });

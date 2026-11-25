@@ -9,7 +9,7 @@ Turns a request into `.agents/project/SPEC.md`: what is built and how it behaves
 
 ## Gather
 1. Read the request, `STACK.md`, `CONVENTIONS.md`, `ARCHITECTURE.md`, the existing docs and the code the feature touches. No `.agents/project/` yet → skill project-init first.
-2. Ask once, in one batch, only what changes the spec (users, scope limits, data that must be kept, platforms, integrations, targets). Everything else becomes an assumption `A-###` with your chosen default.
+2. Questions follow the `clarify` key of the workflow line (`off` asks nothing, `blockers` only when blocked); otherwise ask once, in one batch, only what changes the spec (users, scope limits, data that must be kept, platforms, integrations, targets). Everything else becomes an assumption `A-###` with your chosen default.
 
 ## SPEC.md
 1. **Goal** - the problem in two sentences, who has it, what success looks like (measurable where possible).

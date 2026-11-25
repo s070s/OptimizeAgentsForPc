@@ -14,7 +14,8 @@ export const REPO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 export const INSTALL = path.join(REPO_DIR, 'install.ps1');
 export const SYNC = path.join(REPO_DIR, 'sync.ps1');
 export const PWSH_ARGS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
-export const SCRIPT_TIMEOUT_MS = 5 * 60 * 1000;
+// Only a hang guard: an uninstall of all four clients took over 6 minutes on a loaded 6-core PC (2026-11-25).
+export const SCRIPT_TIMEOUT_MS = 10 * 60 * 1000;
 const ANSI_CODES = /\x1b\[[0-9;]*m/g;
 // claude: `plugin ... list --json` answers with empty JSON lists; opencode: a 2.x version.
 const FAKE_PROGRAMS = {
@@ -78,6 +79,8 @@ export function scratchEnv(layout, extra = {}) {
     TMP: layout.temp,
     AGENTS_INSTALL_TEST: '1',
     PATH: `${layout.bin};${process.env.PATH || process.env.Path || ''}`,
+    // the machine rules list the optional tools found here, not on the host's PATH (installer/common.ps1)
+    AGENTS_OPTIONAL_TOOL_PATH: layout.bin,
     ...extra,
   };
 }
@@ -141,3 +144,30 @@ export function writeTree(directory, files) {
 export function quotePwsh(text) {
   return `'${text.replace(/'/g, "''")}'`;
 }
+
+// A stand-in program in the scratch home's fake-bin folder (first on PATH): a .cmd file with the given batch lines.
+export function writeFakeProgram(layout, name, lines) {
+  fs.writeFileSync(path.join(layout.bin, `${name}.cmd`), ['@echo off', ...lines, ''].join('\r\n'));
+}
+
+// A fake winget that logs its arguments to %FAKE_LOG%, writes the packages of %FAKE_WINGET_PACKAGES% (JSON objects,
+// comma-separated) for `export`, and answers `install` with %FAKE_WINGET_INSTALL_EXIT% and %FAKE_WINGET_INSTALL_TEXT%,
+// `list` with %FAKE_WINGET_LIST_EXIT%; %FAKE_WINGET_EXPORT_FAIL%=1 makes `export` fail without writing a file.
+export function writeFakeWinget(layout) {
+  writeFakeProgram(layout, 'winget', [
+    'echo winget %* >> "%FAKE_LOG%"',
+    'if /i "%1"=="export" goto export',
+    'if /i "%1"=="install" goto install',
+    'if /i "%1"=="list" exit /b %FAKE_WINGET_LIST_EXIT%',
+    'exit /b 0',
+    ':export',
+    'if "%FAKE_WINGET_EXPORT_FAIL%"=="1" (echo export broke& exit /b 1)',
+    '> "%~3" echo {"Sources":[{"Packages":[%FAKE_WINGET_PACKAGES%]}]}',
+    'exit /b 0',
+    ':install',
+    'echo %FAKE_WINGET_INSTALL_TEXT%',
+    'exit /b %FAKE_WINGET_INSTALL_EXIT%',
+  ]);
+}
+
+export const wingetPackages = ids => ids.map(id => `{"PackageIdentifier":"${id}"}`).join(',');

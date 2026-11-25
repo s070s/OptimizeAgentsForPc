@@ -148,6 +148,50 @@ syncBuiltinESMExports();
     }
   });
 
+  test('remove-folder.mjs unlinks a link in a nested folder and deletes the rest of a deep folder', () => {
+    const target = makeFolder('rf-target-nested');
+    fs.writeFileSync(path.join(target, 'keep.txt'), 'keep');
+    const folder = makeFolder('rf-nested');
+    fs.mkdirSync(path.join(folder, 'a', 'b'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'a', 'b', 'file.txt'), 'x');
+    makeLink(target, path.join(folder, 'a', 'b', 'nested-link'));
+    const result = runRemoveFolder(folder);
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /1 link\(s\) unlinked first/);
+    assert.ok(!fs.existsSync(folder), 'the folder is still there');
+    assert.equal(fs.readFileSync(path.join(target, 'keep.txt'), 'utf8'), 'keep', 'the link target lost its files');
+  });
+
+  // The system folders come from the environment. Node itself cannot start with a wrong SystemRoot, so a preload sets
+  // the variable inside the script's process, pointing it at a scratch folder (nothing real is at risk).
+  function systemFolderPreload(variable, folder) {
+    const preload = path.join(testDir, `system-folder-${crypto.randomBytes(4).toString('hex')}.mjs`);
+    fs.writeFileSync(preload, `process.env[${JSON.stringify(variable)}] = ${JSON.stringify(folder)};\n`);
+    return preload;
+  }
+
+  const SYSTEM_FOLDER_VARIABLES = [['SystemRoot', 'Windows'], ['ProgramFiles', 'Program Files'], ['ProgramFiles(x86)', 'Program Files (x86)'], ['ProgramData', 'ProgramData']];
+  for (const [variable, folderName] of SYSTEM_FOLDER_VARIABLES) {
+    test(`remove-folder.mjs refuses the folder ${variable} names, and a folder above it, but not a folder inside it`, () => {
+      // Not directly under the test's cwd, so the cwd refusal cannot be what refuses the folder above it.
+      const system = makeFolder(path.join(`rf-system-${folderName.replace(/\W+/g, '-')}`, 'system'));
+      const inside = path.join(system, 'old-program');
+      const preload = systemFolderPreload(variable, system);
+      fs.mkdirSync(inside);
+      fs.writeFileSync(path.join(system, 'keep.txt'), 'keep');
+      const refused = runRemoveFolder(system, preload);
+      assert.equal(refused.code, 1, refused.output);
+      assert.match(refused.output, /refused .*folder or a folder above it/);
+      assert.ok(fs.existsSync(path.join(system, 'keep.txt')), 'the system folder lost its files');
+      const above = runRemoveFolder(path.dirname(system), preload);
+      assert.equal(above.code, 1, above.output);
+      assert.match(above.output, /refused .*folder or a folder above it/);
+      const allowed = runRemoveFolder(inside, preload);
+      assert.equal(allowed.code, 0, allowed.output);
+      assert.ok(!fs.existsSync(inside), 'a folder inside the system folder may go');
+    });
+  }
+
   // ---- edit-keep-eol.mjs ----
 
   function runEditKeepEol(file, find, replace, extra = []) {
@@ -172,6 +216,26 @@ syncBuiltinESMExports();
     const all = runEditKeepEol(file, 'x', 'y', ['--all']);
     assert.equal(all.code, 0, all.output);
     assert.equal(fs.readFileSync(file, 'utf8'), 'y\ny\n');
+  });
+
+  test('edit-keep-eol.mjs edits a valid UTF-8 file that holds U+FFFD, and leaves no temp file', () => {
+    const folder = makeFolder('eol-fffd');
+    const file = path.join(folder, 'fffd.txt');
+    fs.writeFileSync(file, 'the replacement character \uFFFD is U+FFFD\r\nnext\r\n');
+    const result = runEditKeepEol(file, 'next', 'done');
+    assert.equal(result.code, 0, result.output);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'the replacement character \uFFFD is U+FFFD\r\ndone\r\n');
+    assert.deepEqual(fs.readdirSync(folder), ['fffd.txt']);
+  });
+
+  test('edit-keep-eol.mjs still refuses a Windows-1253 file and leaves it unchanged', () => {
+    const file = path.join(testDir, 'eol-1253.txt');
+    const greek = Buffer.from([0xe1, 0xe2, 0xe3, 0x20, 0x61, 0x0a]); // "abg a" in Windows-1253: not valid UTF-8
+    fs.writeFileSync(file, greek);
+    const result = runEditKeepEol(file, 'a', 'z');
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /not valid UTF-8/);
+    assert.deepEqual(fs.readFileSync(file), greek);
   });
 
   test('edit-keep-eol.mjs refuses a file with mixed line endings', () => {

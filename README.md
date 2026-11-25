@@ -52,16 +52,16 @@ Optional features (the set-up and the hooks work without them; their tests skip 
    ```
    - `-Clients` takes `claude`, `opencode`, `copilot`, `codex` or `all`. Left out in an interactive console, a menu asks.
    - `-DryRun` lists what would be created, replaced or merged, and which live files differ. It writes nothing.
-   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console; otherwise the PC's last choice is used, else the essentials only.
+   - `-Set All|Essentials|Pick` and `-Optional <names>` choose the toolkit without the menu. Without them a menu asks in an interactive console (Enter keeps the PC's last choice when there is one, else it means the essentials only); otherwise the PC's last choice is used, else the essentials only.
    - `-SkipToolkit` installs only the client set-ups, no tools.
-   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (no desktop app and no CLI is checked or installed), `-SkipCli` (the desktop apps only), `-Model` and `-AgentModel` (OpenCode models; `-AgentModel` takes only agents OpenCode, the repo or the PC defines).
+   - Client options: `-SkipPlugins` (Claude Code plugins), `-SkipApp` (no desktop app and no CLI is checked or installed), `-SkipCli` (the desktop apps only), `-Model` (OpenCode's model) `-AgentModel` (OpenCode: the model of single agents, `searcher=provider/model`, only agents OpenCode, the repo or the PC defines) and `-CodexAgentModel` (Codex: `searcher=model-id`, only `searcher`, `implementer` and `reviewer`, written as `model = "<id>"` into `agents/<role>.toml`, where a model line already there is kept when the option is left out).
 
 The toolkit step runs first (it brings Node, which the render needs). Then, per client: its desktop app and its CLI, each installed with winget unless it is already there (Claude: `Anthropic.Claude` and `Anthropic.ClaudeCode`; Codex: the ChatGPT app `OpenAI.ChatGPT`, which holds the Codex app, and `OpenAI.Codex`; Copilot: `GitHub.CopilotApp` and `GitHub.Copilot`; OpenCode: `Anomaly.OpenCode.Desktop` and `Anomaly.OpenCode`). Where winget gives Codex no `codex` command, the script links `codex.exe` to it, so run it again after each `winget upgrade OpenAI.Codex`. Then the tree, the merged native config and the per-PC files (`pc-profile.json`, `rules/machine.md`). At the end the script lists the steps only you can do.
 
 ## Install over an existing set-up
 
 Running `install.ps1` again, or over a set-up made by hand, is safe:
-- Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`.
+- Identical files are skipped. A file that would change is first backed up next to itself as `<file>.bak-<timestamp>`; only the newest backup of a file is kept.
 - Files that exist only on the PC are never deleted. A file an earlier run installed and the repo has since removed is moved to such a backup, unless it changed on the PC.
 - Native config is merged, not replaced: Claude `settings.json`; OpenCode `opencode.json` and `env.json`; Copilot `settings.json` and `mcp-config.json`; Codex `config.toml` and `AGENTS.md` (one marked block each) and its `hooks.json` group. The PC's own keys (also inside objects), hooks, servers and text stay, and so do the line ends of its own text.
 - OpenCode permission rules: where the PC and the repo both have a rule for the same thing, the stricter one stays. `opencode-repo-rules.json` beside `opencode.json` records the repo's rules, so the next run replaces those and keeps the PC's own.
@@ -92,11 +92,11 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Dr
 
 ## Pulling config back: `sync.ps1`
 
-`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
+`pwsh -NoProfile -File .\sync.ps1 -Client <client> [-DryRun]` copies one client's live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, not only in `env`, and the value after a secret-named argument such as `--api-key`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. A repo file that changed since this PC last installed or synced it (a pull not installed yet) stops the sync until you run `install.ps1` or pass `-Force`; what this PC last installed or synced is recorded in `%LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json`. Skills, hooks, scripts and rules are edited in the repo and installed, never synced back.
 
 ## What you get
 
-- `/workflow` (Codex: `$workflow`): shows or sets how much the agent asks, plans, tests, reviews, commits and pushes, including how big a change needs a `reviewer` pass instead of a self-review (`review=sized`, `review_small`), a review of the unpushed commits before a push (`review_push`), and when the full test suite and the review run (for example `/workflow set tests=scoped full_suite=push`: scoped tests while working, the full suite before every push). Presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo.
+- `/workflow` (Codex: `$workflow`): shows or sets how much the agent asks, plans, tests, reviews, commits and pushes, including how big a change needs a `reviewer` pass instead of a self-review (`review=sized`, `review_small`), a review of the unpushed commits before a push (`review_push`), and when the full test suite and the review run (for example `/workflow set tests=scoped full_suite=push`: scoped tests while working, the full suite before every push). A change that touches only documentation (`.md`, `.mdx`, `.rst` outside the `.agents/project`, rules, skills, agents, commands, instructions and prompts folders) stays a self-review whatever its size. Presets `strict`, `balanced`, `fast`, `prototype`; `--project` for one repo.
 - Project set-up skills, writing into the project's `.agents/project/` folder, which `project-init` makes `tracked` (committed), `ignored` (via `.gitignore`) or `local` (via `.git/info/exclude`):
   - `project-init`: `AGENTS.md`, a one-line `CLAUDE.md`, `STACK.md` and the folder.
   - `project-conventions`: the repo's conventions and architecture from its code.
@@ -169,6 +169,7 @@ Automated checks run on every test run, against scratch homes and scratch render
 | Render, isolation, hook adapter, prompt rules for every ask, TOML merge, instruction size budget, hooks, scripts, skills | tested automatically |
 | Install, re-install, sync | tested automatically; live re-install over the existing set-up |
 | Live: guard refusal reaches the model, session-start note arrives, stop check continues the turn | verified 2026-11-17, Codex CLI 0.168.0 from winget (`codex exec`, after `/hooks` approval) |
+| Codex version installed on the development PC; Codex's own matcher against the generated prompt rules | `codex-cli 0.170.0` (`codex --version`, 2026-11-25); `codex execpolicy check` in a scratch `CODEX_HOME`: all 49 rules match their own words and the words plus one argument with `prompt`, and the upper-case spelling of each matches nothing |
 
 ## Running the tests
 
@@ -182,4 +183,4 @@ The script runs `node --test` with as many test files at once as the free RAM ho
 
 On a PC with this set-up installed, run it through the client's `heavy.mjs`, so it waits for a free heavy slot: `node <config dir>/scripts/heavy.mjs --cache -- node tools/run-tests.mjs`. Tests never touch the real config dirs: they use scratch renders and scratch homes under `%TEMP%\claude` (or `AGENTS_TEST_SCRATCH_DIR`).
 
-After a change to `core/hooks/cc/pre-bash.js`, also run `node tools/replay-pre-bash.mjs`: it replays this PC's Claude Code shell commands through the committed and the working-tree hook and lists every changed verdict.
+After a change to `core/hooks/cc/pre-bash.js`, also run `node tools/replay-pre-bash.mjs [--base <ref>] --strict`, and once more with `--mode plan` and with `--mode bypassPermissions`: it replays this PC's Claude Code shell commands, each in its recorded folder, through the committed and the working-tree hook and lists every changed verdict, including "changed rules" (blocked by both for another reason). Exit 1 = new blocks, timeouts or errors; exit 2 = bad arguments or a failing base; exit 3 = new allows (with `--strict`).

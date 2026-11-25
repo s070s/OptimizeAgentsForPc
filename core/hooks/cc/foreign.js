@@ -37,11 +37,15 @@ const AFTER_BOUNDARY = /[\w.-]/;
 // Variable references in a word: ${env:NAME}, $env:NAME, ${NAME}, $NAME, %NAME%.
 const VARIABLE_REFERENCE = /\$\{env:([a-z_]\w*)\}|\$env:([a-z_]\w*)|\$\{([a-z_]\w*)\}|\$([a-z_]\w*)|%([a-z_]\w*)%/gi;
 const GLOB_CHARACTER = /[*?[]/;
+// A glob segment that stands for any number of folders, where the caller's glob syntax has one (options.globStar)
+const GLOB_STAR = '**';
 // An 8.3 short name (CLAUDE~1, CONFIG~1, CLAUDE~1.JSO): up to 6 characters of the long name, ~ and a number.
 const SHORT_NAME = /^([^~.\s]{1,6})~\d+(?:\.[^.]{0,3})?$/;
 const SHORT_NAME_IN_PATH = /~\d/;
 const DRIVE_PATH = /^[a-z]:\//;
 const DRIVE_ROOT = /^[a-z]:$/;
+// the length of a drive's root with its slash (c:/)
+const DRIVE_ROOT_LENGTH = 3;
 const GIT_BASH_ROOT = '/';
 const ASSIGNMENT_WORD = /^[A-Za-z_]\w*=/;
 const MAY_NAME_A_ROOT = /[/\\$%~(]/;
@@ -311,6 +315,7 @@ function preparedRoot(root, exact = false) {
     joinName: root.rest ? comparable(root.rest).split('/').filter(Boolean).pop() : null,
     lastNames,
     segments: root.absolutes.map(segmentsOf),
+    canonicalAbsolutes: null,
     canonicalSegments: null,
     absolutes: root.absolutes,
   };
@@ -414,9 +419,16 @@ function rootNames(set) {
   return set.names;
 }
 
-// The segments of a root's folders with their existing part resolved, worked out once and only when a check needs them.
+// A root's folders with their existing part resolved, worked out once per root and only when a check needs them: the
+// segments, the folder list and the folder texts below are all built from it, so each root costs one set of disk lookups.
+function canonicalAbsolutesOf(root) {
+  if (!root.canonicalAbsolutes) root.canonicalAbsolutes = unique(root.absolutes.map(canonical));
+  return root.canonicalAbsolutes;
+}
+
+// The segments of a root's folders with their existing part resolved.
 function canonicalSegmentsOf(root) {
-  if (!root.canonicalSegments) root.canonicalSegments = unique(root.absolutes.map(canonical)).map(segmentsOf);
+  if (!root.canonicalSegments) root.canonicalSegments = canonicalAbsolutesOf(root).map(segmentsOf);
   return root.canonicalSegments;
 }
 
@@ -486,27 +498,41 @@ function foreignRootInText(text, set) {
 // PowerShell, cmd and the Glob and Grep tools match them like any other name.
 const DOT_NAMES_HIDDEN = { dotNamesHidden: true };
 
+// Where the [abc] or [!abc] class that starts at `index` ends, or -1 when it is not closed. As in POSIX a ] right after
+// the [ or [! is a member of the class (the [] of to_entries[]|[.key] is not an empty class).
+function globClassEnd(pattern, index) {
+  const first = pattern[index + 1] === '!' ? index + 2 : index + 1;
+  return pattern.indexOf(']', first + 1);
+}
+
+// A glob class body as the inside of a JavaScript class: a leading ! negates, every other character is a plain member
+// (an unescaped | or ] in it must not end or split the regular expression).
+function globClassSource(body) {
+  const negated = body.startsWith('!');
+  const members = (negated ? body.slice(1) : body).replace(/[\\\]\[^]/g, '\\$&');
+  return `[${negated ? '^' : ''}${members}]`;
+}
+
 // A glob segment (*, ?, [abc], [!abc]) against one folder name.
 function globMatches(pattern, name, options) {
   if (options.dotNamesHidden && name.startsWith('.') && !pattern.startsWith('.')) return false;
   let source = '';
   for (let index = 0; index < pattern.length; index++) {
     const character = pattern[index];
-    const classEnd = character === '[' ? pattern.indexOf(']', index + 2) : -1;
+    const classEnd = character === '[' ? globClassEnd(pattern, index) : -1;
     if (character === '*') {
       source += '.*';
     } else if (character === '?') {
       source += '.';
     } else if (classEnd > 0) {
-      const body = pattern.slice(index + 1, classEnd).replace(/^!/, '^').replace(/\\/g, '\\\\');
-      source += `[${body}]`;
+      source += globClassSource(pattern.slice(index + 1, classEnd));
       index = classEnd;
     } else {
       source += spellings.escapeRegExp(character);
     }
   }
   try {
-    return new RegExp(`^${source}$`).test(name);
+    return new RegExp(`^(?:${source})$`).test(name);
   } catch {
     return false;
   }
@@ -527,8 +553,26 @@ function segmentMatches(segment, name, options) {
 
 // A path's segments lie in the root's (an exact root: are the root's).
 function startsWithSegments(candidate, rootSegments, options, exact = false) {
+  if (options.globStar && candidate.includes(GLOB_STAR)) return globStarMatches(candidate, 0, rootSegments, 0, options, exact, new Set());
   if (candidate.length < rootSegments.length || (exact && candidate.length !== rootSegments.length)) return false;
   return rootSegments.every((name, index) => segmentMatches(candidate[index], name, options));
+}
+
+// The same for a glob whose ** segment stands for zero or more folders (the file tools' C:/**/.client/*.json reaches
+// C:/Users/x/.client), from candidate segment `at` and root segment `rootAt` on. `failed` holds the positions already
+// tried, so many ** segments cost no more than one pass per pair.
+function globStarMatches(candidate, at, rootSegments, rootAt, options, exact, failed) {
+  if (rootAt === rootSegments.length) return !exact || candidate.slice(at).every(segment => segment === GLOB_STAR);
+  if (at === candidate.length) return false;
+  const key = `${at}/${rootAt}`;
+  if (failed.has(key)) return false;
+  const matches = candidate[at] === GLOB_STAR
+    ? globStarMatches(candidate, at + 1, rootSegments, rootAt, options, exact, failed)
+      || globStarMatches(candidate, at, rootSegments, rootAt + 1, options, exact, failed)
+    : segmentMatches(candidate[at], rootSegments[rootAt], options)
+      && globStarMatches(candidate, at + 1, rootSegments, rootAt + 1, options, exact, failed);
+  if (!matches) failed.add(key);
+  return matches;
 }
 
 // The entry of the root an absolute path (c:/x/y, already comparable and normalized) lies in, else null.
@@ -680,15 +724,23 @@ function rootOfValue(value, directories, options, set) {
 
 // A root's folders as written and resolved, worked out once (a tool input of many paths checks each against them).
 function folderAbsolutesOf(root) {
-  if (!root.folderAbsolutes) root.folderAbsolutes = unique([...root.absolutes, ...root.absolutes.map(canonical)]);
+  if (!root.folderAbsolutes) root.folderAbsolutes = unique([...root.absolutes, ...canonicalAbsolutesOf(root)]);
   return root.folderAbsolutes;
+}
+
+// A folder as directoryOf gives it (c:/x, c:/ for a drive's root, / for Git Bash's root) as an absolute path on disk.
+// A bare drive (c:) from any other caller is that drive's root too: path.resolve would make it the current folder on
+// that drive.
+function absoluteFolder(folder) {
+  const text = String(folder);
+  return path.resolve(DRIVE_ROOT.test(text.toLowerCase()) ? `${text}/` : text);
 }
 
 // The foreignRoots entry whose folder lies inside `folder` (a search of a root's parent folder reads the root), else
 // null. With `homeExempt` the home folder itself is left out: every home root lies in it, and a tool that only lists
 // names there reads none of their contents. A content search (Grep) passes false.
 function foreignRootBelow(folder, homeExempt = true) {
-  const plain = path.resolve(String(folder).replace(/^[\\/]{2}[?.][\\/]/, ''));
+  const plain = absoluteFolder(String(folder).replace(/^[\\/]{2}[?.][\\/]/, ''));
   const home = comparable(path.resolve(os.homedir())).replace(/\/$/, '');
   const folders = unique([plain, canonical(plain)]);
   if (homeExempt && folders.some(candidate => comparable(candidate).replace(/\/$/, '') === home)) return null;
@@ -702,7 +754,7 @@ let cachedFolderTexts = null;
 // Every foreign root's folder as comparable text, as written and resolved, without a trailing slash.
 function foreignFolderTexts() {
   if (!cachedFolderTexts) {
-    cachedFolderTexts = unique(foreignRoots().flatMap(root => [...root.absolutes, ...root.absolutes.map(canonical)])
+    cachedFolderTexts = unique(foreignRoots().flatMap(folderAbsolutesOf)
       .map(absolute => comparable(absolute).replace(/\/$/, '')));
   }
   return cachedFolderTexts;
@@ -711,7 +763,7 @@ function foreignFolderTexts() {
 // True when an absolute folder is a foreign root, holds one or lies in one, compared as text only (no disk access),
 // so a glob's many matches can be sorted out before the full checks resolve the few that remain.
 function mayLeadToForeign(folder) {
-  const text = comparable(path.resolve(String(folder))).replace(/\/$/, '');
+  const text = comparable(absoluteFolder(folder)).replace(/\/$/, '');
   return foreignFolderTexts().some(root => root === text || root.startsWith(`${text}/`) || text.startsWith(`${root}/`));
 }
 
@@ -720,11 +772,20 @@ function directoryOf(word, directories) {
   const expanded = expandWord(word);
   if (expanded === null) return null;
   const lowered = comparable(expanded === '' ? os.homedir() : expanded);
-  // cd / in Git Bash, and cd /c (expanded to c:): the root whose c/ ... z/ are the drives, and a drive's root
-  if (lowered === GIT_BASH_ROOT || DRIVE_ROOT.test(lowered)) return lowered;
-  if (DRIVE_PATH.test(lowered)) return path.posix.normalize(lowered).replace(/\/$/, '');
+  // cd / in Git Bash: the root whose c/ ... z/ are the drives
+  if (lowered === GIT_BASH_ROOT) return lowered;
+  // cd /c (expanded to c:) and c:/: a drive's root keeps its slash, since a bare c: is the current folder on that drive
+  // for path.resolve and rg (a Grep of C:/ would search the hook's own folder instead of the drive)
+  if (DRIVE_ROOT.test(lowered)) return `${lowered}/`;
+  if (DRIVE_PATH.test(lowered)) {
+    // Windows' rules: .. above a drive's root stays at that root (c:/.. is c:/)
+    const normalized = path.win32.normalize(lowered).replace(/\\/g, '/');
+    return normalized.length > DRIVE_ROOT_LENGTH ? normalized.replace(/\/$/, '') : normalized;
+  }
   if (lowered.startsWith('/') || directories.length === 0) return null;
-  return inDirectory(directories[directories.length - 1], lowered).replace(/\/$/, '');
+  const folder = inDirectory(directories[directories.length - 1], lowered);
+  // Git Bash's root (cd /, then .) keeps its slash: without it the folder would read as no folder at all
+  return folder === GIT_BASH_ROOT ? folder : folder.replace(/\/$/, '');
 }
 
 // A relative path in a working directory, comparable; below Git Bash's root (cd /) its c/ ... z/ names are the drives.
@@ -782,6 +843,6 @@ const guardRootIn = text => foreignRootIn(text, GUARD_SET);
 const guardRootOfWord = (word, directories, options = DOT_NAMES_HIDDEN) => foreignRootOfWord(word, directories, options, GUARD_SET);
 const guardRootOfPath = filePath => foreignRootOfPath(filePath, GUARD_SET);
 
-module.exports = { MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, braceAlternatives, canonical, comparable, directoryOf, expandWord, foreignRootBelow, foreignRootIn, foreignRootOfPath,
-  foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, guardSwitchPattern, isOwnClientPath, isSwitchSettingsFile,
+module.exports = { GLOB_CHARACTER, MAX_BRACE_ALTERNATIVES, TOO_MANY_ALTERNATIVES, absoluteFolder, braceAlternatives, canonical, comparable, directoryOf, expandWord, foreignRootBelow, foreignRootIn, foreignRootOfPath,
+  foreignRootOfWord, guardRootIn, guardRootOfPath, guardRootOfWord, guardSwitchPattern, isOwnClientPath, isSwitchSettingsFile, projectSettingsFolder, tempFolders,
   isWithin, mayLeadToForeign, namesSwitchSettingsFile, numberRangeGlob, numberRangeSample, ownCopyHint };

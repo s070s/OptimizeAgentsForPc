@@ -96,7 +96,7 @@ function Clear-ClientConfig {
 
 function Complete-ClientInstall {
     if (-not $ClientOptions.SkipPlugins) { Install-Plugin }
-    $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload')
+    if (Test-ClientChanged) { $ManualSteps.Add('quit Claude Desktop completely (tray icon -> Quit) and close every Claude Code terminal, then relaunch, so PATH, env and hooks reload') }
     $ManualSteps.Add('sign in: `claude` then `/login`')
 }
 
@@ -130,7 +130,8 @@ function Select-ForeignHookEntry($Entries) {
 function Select-KeptAskRule($Rules) {
     $kept = [System.Collections.Generic.List[object]]::new()
     foreach ($rule in @($Rules)) { if ($rule -notin $RetiredAskRules) { $kept.Add($rule) } }
-    foreach ($rule in $kept) { $ManualSteps.Add("settings.json permissions.ask still has `"$rule`" (not from this repo): ask rules show a dialog even in Bypass permissions mode; remove it if that is unwanted") }
+    # a note, not a manual step: the PC may keep the rule on purpose, and a step would repeat after every install
+    foreach ($rule in $kept) { Write-Information "note: settings.json permissions.ask still has `"$rule`" (not from this repo): ask rules show a dialog even in Bypass permissions mode; remove it if that is unwanted" -InformationAction Continue }
     return , $kept
 }
 
@@ -295,7 +296,7 @@ function Install-Setting {
     Write-Output '--- settings.json'
     $incomingPath = Join-Path $ClientTree 'settings.json'
     if (-not (Test-Path -LiteralPath $incomingPath)) { Write-Output 'absent in repo: settings.json'; return }
-    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath)
+    $incoming = ConvertFrom-PortableNode (Read-JsonFile $incomingPath) -BashCommand
     Add-PcSetting $incoming
     $targetPath = Join-Path $ConfigDir 'settings.json'
     $live = Read-LiveJson $targetPath 'settings.json'
@@ -346,6 +347,16 @@ function Clear-IncompleteSetting($Incoming, [string]$DottedPath) {
     if ($Incoming[$parts[0]] -is [System.Collections.IDictionary]) { $Incoming[$parts[0]].Remove($parts[1]) }
 }
 
+# The marketplaces sync.ps1 left out of plugins.json because their address holds a token (settings.meta.json
+# secretPluginKeys: marketplaces.<name>.url).
+function Get-PrivateMarketplaceName {
+    $meta = Read-JsonFile (Join-Path $ClientTree 'settings.meta.json')
+    if (-not $meta -or -not $meta.Contains('secretPluginKeys')) { return @() }
+    $pattern = '^marketplaces\.(.+)\.[^.]+$'
+    $names = foreach ($path in @($meta['secretPluginKeys'])) { if ($path -match $pattern) { $Matches[1] } }
+    return @($names | Select-Object -Unique)
+}
+
 function Install-Plugin {
     Write-Output '--- plugins'
     if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $ManualSteps.Add('install Claude Code, sign in (`claude`, then `/login`), then run install.ps1 -Clients claude again for the plugins'); return }
@@ -354,6 +365,9 @@ function Install-Plugin {
     $presentMarketplaces = @(@(Invoke-ClaudeJson @('plugin', 'marketplace', 'list', '--json')) | ForEach-Object { $_['name'] })
     # only the marketplaces a chosen plugin comes from
     $chosenMarketplaces = Get-UsedMarketplace $null
+    # a marketplace whose address holds a token is added by hand, and its plugins wait for that
+    $privateMarketplaces = @(Get-PrivateMarketplaceName | Where-Object { $_ -in $chosenMarketplaces -and $_ -notin $presentMarketplaces })
+    foreach ($name in $privateMarketplaces) { $ManualSteps.Add("add marketplace $name by hand (its address holds a token, which sync.ps1 keeps out of the repo), then run install.ps1 -Clients claude again for its plugins") }
     foreach ($marketplace in @($wanted['marketplaces'])) {
         if ($marketplace['name'] -in $presentMarketplaces -or $marketplace['name'] -notin $chosenMarketplaces) { continue }
         $location = switch ($marketplace['source']) { 'github' { $marketplace['repo'] } 'git' { $marketplace['url'] } 'url' { $marketplace['url'] } default { $null } }
@@ -362,14 +376,16 @@ function Install-Plugin {
         Invoke-PluginCommand @('plugin', 'marketplace', 'add', $location) "marketplace add $($marketplace['name'])"
     }
     $present = @{}
-    foreach ($plugin in @(Invoke-ClaudeJson @('plugin', 'list', '--json'))) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
+    # the inventory step already listed them (installer/apps.ps1); ask claude only when it did not
+    $installedPlugins = if ($null -ne $script:InstalledPluginList) { $script:InstalledPluginList } else { Invoke-ClaudeJson @('plugin', 'list', '--json') }
+    foreach ($plugin in @($installedPlugins)) { if ($plugin['scope'] -eq 'user') { $present[$plugin['id']] = [bool]$plugin['enabled'] } }
     # plugins.json is what the source PC had installed; the inventory decides what is wanted and which stay disabled.
     $listed = @{}
     foreach ($plugin in @($wanted['plugins'])) { $listed[$plugin['id']] = $plugin }
     $inventoryPlugins = @{}
     foreach ($plugin in @($Inventory['plugins'])) { $inventoryPlugins[$plugin['id']] = $plugin }
     foreach ($id in $Selection.pluginIds) {
-        if ($id -match $PluginIdsNotPortable) { continue }
+        if ($id -match $PluginIdsNotPortable -or (Get-PluginMarketplace $id) -in $privateMarketplaces) { continue }
         if ($listed.ContainsKey($id) -and $listed[$id]['scope'] -ne 'user') { continue }
         $entry = if ($inventoryPlugins.ContainsKey($id)) { $inventoryPlugins[$id] } else { $listed[$id] }
         $keepEnabled = -not ($entry.Contains('enabled') -and -not $entry['enabled'])

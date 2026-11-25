@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_CLIENTS, REPO_DIR, describeEachClient } from './support/rendered-clients.mjs';
@@ -13,7 +14,10 @@ import { readManifest } from '../tools/render.mjs';
 
 // Every client lists every skill description in its context; the sum stays within this budget.
 const DESCRIPTION_BUDGET_CHARS = 8000;
+const DESCRIPTION_WARN_SHARE = 0.95;
 const CHECK_TIMEOUT_MS = 30000;
+// extension and content hash of a script -> the result of its node --check, shared by the renders of every client
+const CHECKED_SCRIPTS = new Map();
 const GUIDE_HEADINGS = ['## Correctness', '## Performance', '## Security', '## Errors and causes', '## Bad practices', '## Edge cases', '## Verify'];
 const MAX_GUIDE_LINES = 250;
 const RULE_SECTIONS = ['## Correctness', '## Performance', '## Security', '## Edge cases'];
@@ -64,8 +68,16 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  test(`skill descriptions together stay within ${DESCRIPTION_BUDGET_CHARS} characters`, () => {
-    const total = skillFiles(SKILLS_DIR).reduce((sum, filePath) => sum + ((readFrontmatter(filePath) || {}).description || '').length, 0);
+  // The 8000 is this repo's own ceiling on the descriptions alone; each client's documented skill-listing budget, or
+  // that none was found, is in docs/CLIENT-FACTS.md ("Skill-listing budget"). What a client lists each session is
+  // name + description, so that size and the headroom are printed on every run, with a warning above 95 % of the
+  // ceiling; the assertion stays on the descriptions.
+  test(`skill descriptions together stay within ${DESCRIPTION_BUDGET_CHARS} characters`, t => {
+    const fieldsOfSkills = skillFiles(SKILLS_DIR).map(filePath => readFrontmatter(filePath) || {});
+    const total = fieldsOfSkills.reduce((sum, fields) => sum + (fields.description || '').length, 0);
+    const listed = fieldsOfSkills.reduce((sum, fields) => sum + (fields.name || '').length + (fields.description || '').length, 0);
+    const warning = total > DESCRIPTION_BUDGET_CHARS * DESCRIPTION_WARN_SHARE ? ' WARNING: above 95 % of the budget' : '';
+    t.diagnostic(`${target.id}: descriptions ${total} of ${DESCRIPTION_BUDGET_CHARS} characters (${DESCRIPTION_BUDGET_CHARS - total} left), name + description ${listed}${warning}`);
     assert.ok(total <= DESCRIPTION_BUDGET_CHARS, `descriptions total ${total} characters`);
   });
 
@@ -114,13 +126,24 @@ describeEachClient(ALL_CLIENTS, target => {
   });
 
   // A bullet may continue on indented lines; its source link can sit on the last one.
-  test('tech-guides: every rule bullet in the rule sections has a markdown link', () => {
+  // The source is an https link, inline or reference-style (`[text][label]` with a `[label]: https://...` line in the same guide).
+  test('tech-guides: every rule bullet in the rule sections has an https source link and every reference label is defined', () => {
     const problems = [];
     for (const filePath of guideFiles()) {
+      const definedLabels = new Set([...fs.readFileSync(filePath, 'utf8').matchAll(/^\[([^\]]+)\]:\s*https?:\/\/\S+\s*$/gm)].map(match => match[1].toLowerCase()));
+      const usedLabels = text => [...text.replace(/`[^`]*`/g, '').matchAll(/\[[^\]]+\]\[([^\]]+)\]/g)].map(match => match[1].toLowerCase());
+      const hasSource = text => /\]\(https?:\/\/[^)\s]+\)/.test(text) || usedLabels(text).some(labelName => definedLabels.has(labelName));
+      // A pointer bullet only links to another guide (relative .md links), as guide-format.md asks for rules a cross-cutting guide holds.
+      const isPointer = text => /\]\((?!https?:)[^)\s]+\.md[^)\s]*\)/.test(text) && !/\]\(https?:/.test(text);
+      readLines(filePath).forEach((line, index) => {
+        for (const labelName of usedLabels(line)) {
+          if (!definedLabels.has(labelName)) problems.push(`${label(filePath)}:${index + 1} uses the undefined link label [${labelName}]`);
+        }
+      });
       let inRuleSection = false;
       let bullet = null;
       const closeBullet = () => {
-        if (bullet && !/\]\([^)\s]+\)/.test(bullet.text)) problems.push(`${label(filePath)}:${bullet.lineNumber} has no link`);
+        if (bullet && !hasSource(bullet.text) && !isPointer(bullet.text)) problems.push(`${label(filePath)}:${bullet.lineNumber} has no https source link`);
         bullet = null;
       };
       readLines(filePath).forEach((line, index) => {
@@ -165,8 +188,15 @@ describeEachClient(ALL_CLIENTS, target => {
     const files = folders.flatMap(folder => [...filesUnder(folder, '.js'), ...filesUnder(folder, '.mjs')]);
     assert.ok(files.length > 0);
     for (const filePath of files) {
-      const result = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
-      assert.equal(result.status, 0, `${label(filePath)}: ${result.stderr}`);
+      // The shared hook files are byte-identical in every render, and no render has a package.json: one check per
+      // distinct content and extension (the extension decides CommonJS or ES module) gives the same verdict.
+      const key = `${path.extname(filePath)}:${crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')}`;
+      if (!CHECKED_SCRIPTS.has(key)) {
+        const result = spawnSync(process.execPath, ['--check', filePath], { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
+        CHECKED_SCRIPTS.set(key, { status: result.status, stderr: result.stderr });
+      }
+      const checked = CHECKED_SCRIPTS.get(key);
+      assert.equal(checked.status, 0, `${label(filePath)}: ${checked.stderr}`);
     }
   });
 

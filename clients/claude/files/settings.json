@@ -58,6 +58,12 @@
       "Read(**/mise.local.toml)",
       "Read(**/*.pem)",
       "Read(**/*.key)",
+      "Read(**/*.pfx)",
+      "Read(**/*.p12)",
+      "Read(**/*.ppk)",
+      "Read(**/.git-credentials)",
+      "Read(**/.credentials.json)",
+      "Read(**/mcp-auth.json)",
       "Read(**/id_rsa)",
       "Read(**/id_dsa)",
       "Read(**/id_ecdsa)",
@@ -107,11 +113,6 @@
           {
             "type": "command",
             "command": "node \"<CFG>/hooks/cc/pre-bash.js\"",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "node \"<CFG>/hooks/cc/sweep.js\" --quick",
             "timeout": 10
           }
         ]

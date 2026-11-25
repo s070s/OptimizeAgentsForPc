@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { SCRATCH_BASE, renderClients } from '../support/rendered-clients.mjs';
 
 const TREE_DIR = renderClients(['opencode'])[0].treeDir;
 const USER_PROMPT_SUBMIT = path.join(TREE_DIR, 'hooks', 'cc', 'user-prompt-submit.js');
 const HOOK_TIMEOUT_MS = 10000;
-const BYPASS_LINE = /^mode bypassPermissions: ask-first items are approved$/m;
+const BYPASS_LINE = /^mode bypassPermissions$/m;
 
 let testDir;
 
@@ -88,4 +89,24 @@ test('opencode.json: the ask rules reach the plain and flagged forms, the deny r
   assert.equal(effectOf(rules, 'read', 'C:\\project\\.env.local'), 'deny');
   assert.equal(effectOf(rules, 'read', 'C:\\project\\.env.example'), 'allow', 'the .env.example exception comes after the deny');
   assert.equal(effectOf(rules, 'read', 'C:\\project\\src\\a.ts'), 'allow');
+});
+
+// '*.env.*' also denied TypeScript files named after process.env (src/process.env.d.ts) with OpenCode's bare refusal,
+// though the hooks read them. The native read rules now deny every name the hooks' secret list holds and the *.env
+// files (kept as a native extra), and allow those code files and the .env templates.
+test('opencode.json: the native read denies cover every secret name of the hooks and leave .env-named code files readable', () => {
+  const secrets = createRequire(import.meta.url)(path.join(TREE_DIR, 'hooks', 'cc', 'secrets.js'));
+  const rules = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'opencode.json'), 'utf8')).permissions;
+  const folder = 'C:\\project\\docker';
+  const read = name => effectOf(rules, 'read', `${folder}\\${name}`);
+  for (const name of ['.env', '.env.local', '.env.production', '.env.qa', '.env.ts', '.env.d.ts', '.envrc', 'mise.local.toml', 'cert.pem', 'server.key', 'id_rsa', 'id_ed25519']) {
+    assert.ok(secrets.isSecretPath(`${folder}\\${name}`), `${name} is a secret for the hooks`);
+    assert.equal(read(name), 'deny', name);
+  }
+  assert.equal(effectOf(rules, 'read', '.env.local'), 'deny', 'a bare relative name');
+  for (const name of ['process.env.d.ts', 'config.env.ts', '.env.example', '.env.sample', '.env.template', '.env.dist', 'readme.md']) {
+    assert.ok(!secrets.isSecretPath(`${folder}\\${name}`), `${name} is no secret for the hooks`);
+    assert.equal(read(name), 'allow', name);
+  }
+  assert.equal(read('app.env'), 'deny', 'a *.env file stays denied natively');
 });

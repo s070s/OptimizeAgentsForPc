@@ -8,7 +8,7 @@ const path = require('path');
 
 const CLIENT_FILE = path.join(__dirname, 'client.json');
 const STRING_FIELDS = ['id', 'configDirEnv', 'tempName', 'instructionFile', 'localInstructionFile', 'shellDialect',
-  'compactNote'];
+  'compactNote', 'waitHint'];
 const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots',
   'ownedPaths'];
 const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint', 'backgroundTasks'];
@@ -33,6 +33,24 @@ const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // readOnlyModes (optional): permission modes (the hook input's permission_mode) in which pre-edit-write refuses every
 // edit outside the client's own config dir and temp folder (Claude Code's plan mode, whose dialogs are all approved)
 const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
+// quickSweepInPreBash (optional, true or false): pre-bash.js starts the quick sweep (quick-sweep.js) itself; the clients
+// with an adapter or plugin of their own start it there instead
+// agentWaitLoopForms (optional): case-blind regular expression texts for the PowerShell wait loops an agent's shell tool
+// starts, which sweep.js may stop when orphaned; each must compile and must not match a blank command line (a form
+// matching every loop would stop the user's own)
+// nativeGitStatus (optional): the client's own context already carries the git status and the newest commits, unless
+// one of the environment variables offWhenEnv is on, or the settings key offWhenSetting (GUARD_SWITCH_ENTRY form) is
+// false in the config dir's settings.json or in a project settings file (projectSettingsFiles, relative to the repo
+// top, GUARD_FILE_ENTRY form, later ones win)
+const ENVIRONMENT_NAME_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// credentialPaths (optional): this client's own credential stores, which the guards refuse to read by their whole path
+// (secrets.js), as { path, use? }: path is <config>/<path> (the config dir), ~/<path> or $NAME/<path>, with no . or ..
+// part; use, when given, is what to run instead (the refusal's Use: text)
+const CREDENTIAL_PATH_ENTRY = /^(<config>|~|\$[A-Za-z_][A-Za-z0-9_]*)(\/(?!\.\.?(\/|$))[^\\/]+)+$/;
+
+// tempName becomes a folder name under the OS temp folder: no path separators, no . or ..
+const TEMP_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 
 const isText = value => typeof value === 'string' && value !== '';
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -131,6 +149,57 @@ function invalidInnerFields(client) {
       if (!isText(item) || !READ_ONLY_MODE_ENTRY.test(item)) invalid.push(`readOnlyModes[${index}]`);
     });
   }
+  if (client.quickSweepInPreBash !== undefined && typeof client.quickSweepInPreBash !== 'boolean') invalid.push('quickSweepInPreBash');
+  if (client.agentWaitLoopForms !== undefined && !Array.isArray(client.agentWaitLoopForms)) invalid.push('agentWaitLoopForms');
+  if (Array.isArray(client.agentWaitLoopForms)) {
+    client.agentWaitLoopForms.forEach((item, index) => {
+      if (!isText(item) || !isWaitLoopForm(item)) invalid.push(`agentWaitLoopForms[${index}]`);
+    });
+  }
+  invalid.push(...invalidNativeGitStatus(client.nativeGitStatus));
+  invalid.push(...invalidCredentialPaths(client.credentialPaths));
+  return invalid;
+}
+
+// The invalid parts of the optional credentialPaths field, as credentialPaths or credentialPaths[index].
+function invalidCredentialPaths(entries) {
+  if (entries === undefined) return [];
+  if (!Array.isArray(entries)) return ['credentialPaths'];
+  const isEntry = entry => isPlainObject(entry) && isText(entry.path) && CREDENTIAL_PATH_ENTRY.test(entry.path)
+    && (entry.use === undefined || isText(entry.use));
+  return entries.flatMap((entry, index) => (isEntry(entry) ? [] : [`credentialPaths[${index}]`]));
+}
+
+// A regular expression text that compiles (case-blind) and does not match a blank command line.
+function isWaitLoopForm(text) {
+  try {
+    return !new RegExp(text, 'i').test(' ');
+  } catch {
+    return false;
+  }
+}
+
+// The invalid parts of the optional nativeGitStatus field, as nativeGitStatus or nativeGitStatus.<part>.
+function invalidNativeGitStatus(native) {
+  if (native === undefined) return [];
+  if (!isPlainObject(native)) return ['nativeGitStatus'];
+  const invalid = [];
+  const checkList = (name, entryPattern) => {
+    const list = native[name];
+    if (list === undefined) return;
+    if (!Array.isArray(list)) {
+      invalid.push(`nativeGitStatus.${name}`);
+      return;
+    }
+    list.forEach((item, index) => {
+      if (!isText(item) || !entryPattern.test(item)) invalid.push(`nativeGitStatus.${name}[${index}]`);
+    });
+  };
+  checkList('offWhenEnv', ENVIRONMENT_NAME_ENTRY);
+  checkList('projectSettingsFiles', GUARD_FILE_ENTRY);
+  if (native.offWhenSetting !== undefined && !(isText(native.offWhenSetting) && GUARD_SWITCH_ENTRY.test(native.offWhenSetting))) {
+    invalid.push('nativeGitStatus.offWhenSetting');
+  }
   return invalid;
 }
 
@@ -140,6 +209,7 @@ function invalidFields(client) {
   for (const name of STRING_FIELDS) if (!isText(client[name])) invalid.push(name);
   for (const name of LIST_FIELDS) if (!Array.isArray(client[name])) invalid.push(name);
   for (const name of OBJECT_FIELDS) if (!isPlainObject(client[name])) invalid.push(name);
+  if (isText(client.tempName) && !TEMP_NAME.test(client.tempName)) invalid.push('tempName');
   if (isText(client.shellDialect) && !SHELL_DIALECTS.has(client.shellDialect)) invalid.push('shellDialect');
   return [...invalid, ...invalidInnerFields(client)];
 }

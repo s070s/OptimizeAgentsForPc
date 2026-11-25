@@ -5,12 +5,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { readArguments } from "./browser.mjs";
 
 const options = readArguments(process.argv.slice(2));
 if (!options.repo || !options.out) { console.error("usage: --repo <path> --out <folder> [--name prefix]"); process.exit(2); }
-const repo = String(options.repo);
+const repo = resolve(String(options.repo)); // "--repo ." must not name the files ".-git.txt"
 const name = String(options.name ?? basename(repo));
 const git = (args) => execFileSync("git", ["--no-optional-locks", "-C", repo, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
