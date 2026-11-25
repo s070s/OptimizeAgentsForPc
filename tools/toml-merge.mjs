@@ -1007,6 +1007,16 @@ function portableSection(section, spec, secretPaths, templateSection) {
   let text = section.text;
   const pairs = pairsOf(section);
   const sectionStart = section.statements.length > 0 ? section.statements[0].start : 0;
+  if (templateSection) {
+    // a switch this PC took out (Codex then turns the server on) goes back in as the template has it, after the last
+    // pair, which the loop below never moves
+    const liveIds = new Set(pairs.map(pair => keyId(pair.key)));
+    const missing = pairsOf(templateSection).filter(pair => keepsPcValue(section.key, pair.key) && !liveIds.has(keyId(pair.key)));
+    const lastStatement = pairs.at(-1) || section.statements[0];
+    const insertAt = lastStatement ? lastStatement.end - sectionStart : text.length;
+    const added = missing.map(pair => pairTextOf(templateSection, keyId(pair.key))).join('');
+    text = text.slice(0, insertAt) + added + text.slice(insertAt);
+  }
   for (const pair of [...pairs].reverse()) {
     const start = pair.start - sectionStart;
     const end = pair.end - sectionStart;

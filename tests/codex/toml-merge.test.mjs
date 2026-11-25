@@ -315,6 +315,9 @@ test('exportManagedBlock writes an MCP server\'s enabled switch as the repo temp
   const result = exportManagedBlock(live, BLOCK, { paths: [], secrets: REAL_SECRETS });
   assert.match(result.text, /^enabled = false$/m);
   assert.doesNotMatch(result.text, /enabled = true/);
+  const withoutSwitch = mergeManagedBlock('', BLOCK).text.replace('enabled = false\n', '');
+  assert.match(exportManagedBlock(withoutSwitch, BLOCK, { paths: [], secrets: REAL_SECRETS }).text,
+    /args = \["-y", "@playwright\/mcp@0\.0\.84"\]\nenabled = false\n/, 'a switch this PC took out comes back as the template has it');
   const newServer = mergeManagedBlock('', '[mcp_servers.mine]\ncommand = "x"\nenabled = true\n').text;
   assert.match(exportManagedBlock(newServer, BLOCK, { paths: [], secrets: REAL_SECRETS }).text, /\[mcp_servers\.mine\]\ncommand = "x"\nenabled = true\n/, 'a server the template lacks keeps its line');
 });
