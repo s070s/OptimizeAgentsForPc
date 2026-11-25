@@ -524,6 +524,71 @@ describeEachClient(BASH_CLIENTS, target => {
       for (const name of ['barx', 'a/mb', 'clsa.dat', 'neg1.dat']) checkResult(runHook(`git add ${name}`, { cwd: repo }), 0);
     });
 
+    test('gitignore escapes of re_workspace.py in a pattern match the escaped name (F6-02)', () => {
+      const patterns = ['/My\\ Target/', '/app\\[1\\]/', 'plain\\dir/x.dat'];
+      const repo = makeRepo('escapes', { files: { 'My Target/a.txt': '1', 'app[1]/b.txt': '1', 'My Other/c.txt': '1', 'plain/dir/x.dat': '1' },
+        reFolder: true, targets: JSON.stringify({ targets: [{ name: 'e', patterns }] }) });
+      for (const name of ['My Target/a.txt', 'app[1]/b.txt', 'plain/dir/x.dat']) checkResult(runHook(`git add -f "${name}"`, { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git add -f "My Other/c.txt"', { cwd: repo }), 0);
+    });
+
+    test('a git global flag with a separate value does not hide the subcommand (F6-01)', () => {
+      const repo = makeRepo('attr', { files: { 'game.ISO': 'x', 'notes.md': 'n' }, reFolder: true });
+      checkResult(runHook('git --attr-source HEAD add -f game.ISO', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git --shallow-file x add game.ISO', { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git --attr-source HEAD add notes.md', { cwd: repo }), 0);
+    });
+
+    test('a git dry run that fails is a failed listing, an unmatched name is not (F6-07)', () => {
+      const repo = makeRepo('lock', { files: SOURCES, reFolder: true });
+      const lock = path.join(repo, '.git', 'index.lock');
+      fs.writeFileSync(lock, '');
+      checkResult(runHook('git add notes.md', { cwd: repo }), 2, 'could not be checked');
+      fs.rmSync(lock);
+      checkResult(runHook('git add notes.md', { cwd: repo }), 0);
+      checkResult(runHook('git add missing.txt', { cwd: repo }), 0);
+    });
+
+    test('a commit checks what is staged, whatever put it there (F6-08); a message after -qm is no pathspec (F6-06)', () => {
+      const repo = makeRepo('staged', { files: { ...SOURCES, 'a.iso': 'x', 'plain.txt': 'p' }, tracked: ['src/app.ts', 'plain.txt'], reFolder: true, targets: TARGETS });
+      checkResult(runHook('git commit -m x', { cwd: repo }), 0);
+      assert.equal(git(repo, 'add', '-f', 'a.iso').status, 0);
+      for (const command of ['git commit -m x', 'git commit -qm x', 'git commit --amend --no-edit']) checkResult(runHook(command, { cwd: repo }), 2, REFUSAL);
+      checkResult(runHook('git commit --dry-run', { cwd: repo }), 0);
+      assert.equal(git(repo, 'rm', '-q', '--cached', 'a.iso').status, 0);
+      checkResult(runHook('git commit -m x', { cwd: repo }), 0);
+      // a message that looks like a pathspec: nothing is staged by it
+      fs.writeFileSync(path.join(repo, 'plain.txt'), 'changed');
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'x');
+      assert.equal(git(repo, 'add', '-f', 'tool.Exe').status, 0);
+      assert.equal(git(repo, 'commit', '-q', '-m', 'tool').status, 0);
+      fs.writeFileSync(path.join(repo, 'tool.Exe'), 'changed');
+      checkResult(runHook('git commit -qm "*"', { cwd: repo }), 0);
+      checkResult(runHook('git commit -q -m x -a', { cwd: repo }), 2, REFUSAL);
+    });
+
+    test('a file with the size and SHA-256 of a target is refused under any name (F6-09)', () => {
+      const bytes = 'firmware bytes';
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+      const targets = JSON.stringify({ targets: [{ name: 'blob', sha256, size: bytes.length, patterns: [] }, { name: 'folder', sha256, patterns: [] }] });
+      const repo = makeRepo('hash', { files: { 'vendor/blob.dat2': bytes, 'vendor/other.dat2': 'x'.repeat(bytes.length), 'vendor/short.dat2': 'x', ...SOURCES },
+        reFolder: true, targets });
+      checkResult(runHook('git add vendor/blob.dat2', { cwd: repo }), 2, 'a copy of target "blob"');
+      checkResult(runHook('git add vendor/other.dat2', { cwd: repo }), 0);
+      checkResult(runHook('git add vendor/short.dat2 notes.md', { cwd: repo }), 0);
+    });
+
+    test('a git-<name> program on PATH runs before an alias of that name, so no alias lookup is needed (F6-10)', () => {
+      const repo = makeRepo('external', { files: SOURCES });
+      assert.equal(git(repo, 'config', 'alias.zzext', 'reset --hard').status, 0);
+      checkResult(runHook('git zzext', { cwd: repo }), 2, 'never discard changes you did not make');
+      const programs = makeScratchTemp('pre-bash-external');
+      fs.writeFileSync(path.join(programs, 'git-zzext.cmd'), '@echo off\r\n');
+      fs.writeFileSync(path.join(programs, 'git-zzext'), '#!/bin/sh\n', { mode: 0o755 });
+      const withProgram = { cwd: repo, env: { PATH: `${programs}${path.delimiter}${process.env.PATH || process.env.Path}` } };
+      checkResult(runHook('git zzext', withProgram), 0);
+    });
+
     test('an unreadable targets.json refuses only the staging commands', () => {
       for (const [name, text] of [['broken', '{ nope'], ['shape', '{"targets": 3}'], ['patterns', '{"targets":[{"name":"x","patterns":[1]}]}']]) {
         const repo = makeRepo(`bad-${name}`, { files: SOURCES, tracked: ['src/app.ts'], reFolder: true, targets: text });

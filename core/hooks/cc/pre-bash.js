@@ -268,7 +268,9 @@ const GIT_CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--
 const GIT_CONFIG_READ_SUBCOMMANDS = new Set(['get', 'list', 'unset']);
 // git commit -n is --no-verify; these short flags take a value, so letters after them are that value
 const GIT_COMMIT_VALUE_LETTERS = 'mFCctSu';
-const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+// a short group of commit flags whose last letter takes the next word as its value (-qm "text"); -S and -u take none
+const GIT_COMMIT_VALUE_GROUP = /^-[A-Za-z]*[mFCct]$/;
+const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source', '--shallow-file']);
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 // Package manager flags that take the next word as their value (pnpm --filter web add react).
 const PACKAGE_VALUE_FLAGS = new Map([
@@ -2669,6 +2671,15 @@ function hasGitFlag(args, longFlag, minimumLength, shortLetter) {
   });
 }
 
+// What to do instead of a refused discarding form, per subcommand (all of these keep every change).
+function discardHint(subcommand) {
+  if (subcommand === 'restore') return 'git diff to see the changes, git restore --staged to unstage; else ask';
+  if (subcommand === 'reset') return 'git diff to see the changes, git reset --keep or git restore --staged to unstage; else ask';
+  if (subcommand === 'clean') return 'git clean -n lists what would go; else ask';
+  if (subcommand === 'switch') return 'git switch <branch> without --force; else ask';
+  return 'ask';
+}
+
 // Unstaging (restore --staged without --worktree) and reset without --hard/--merge keep every file change;
 // the other forms throw changes away. reset --keep stays allowed: it aborts instead of overwriting a changed file.
 // clean deletes only with --force, or when clean.requireForce is off and it is no --dry-run;
@@ -2716,6 +2727,7 @@ function checkGitAliasValue(cause, value, context) {
 // The aliases git reads for a folder (repo, global and system config, includes too), name (lower case) -> value;
 // null when git cannot tell. Asked once per folder.
 const gitAliasesByFolder = new Map();
+const DASHED_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 function configuredGitAliases(context) {
   const folder = toWindowsPath(context.cwd || context.inputCwd || process.cwd());
   if (gitAliasesByFolder.has(folder)) return gitAliasesByFolder.get(folder);
@@ -2736,6 +2748,8 @@ function configuredGitAliases(context) {
 // git pp with alias.pp = push: a subcommand git does not have runs the alias of that name, set earlier in the text
 // (git config alias.pp push; git pp) or in git's config. Its value is checked with the words after it.
 function checkGitAliasUse(subcommand, rest, context) {
+  // git runs a git-<name> program on PATH before it looks at an alias of that name (git lfs, git flow): no lookup needed
+  if (DASHED_COMMAND_NAME.test(subcommand) && lib.resolveCommand(`git-${subcommand}`)) return;
   const name = subcommand.toLowerCase();
   let value = context.gitAliases ? context.gitAliases.get(name) : undefined;
   if (value === undefined) {
@@ -2762,7 +2776,7 @@ function checkGitConfig(rest, context) {
   if (value === undefined) return;
   if (GIT_HOOKS_PATH.test(key)) stop('core.hooksPath skips the hooks', 'fix the hook failure');
   if (CLEAN_FORCE_KEY.test(key)) {
-    if (!GIT_TRUE_VALUE.test(value)) stop('clean.requireForce off lets git clean delete without --force', 'ask');
+    if (!GIT_TRUE_VALUE.test(value)) stop('clean.requireForce off lets git clean delete without --force', 'leave clean.requireForce on; git clean -n lists what would go, else ask');
     return;
   }
   if (!context.gitAliases) context.gitAliases = new Map();
@@ -2771,11 +2785,12 @@ function checkGitConfig(rest, context) {
 }
 
 // The arguments without the value word after each flag in `valueFlags`.
-function withoutFlagValues(args, valueFlags) {
+// valueLetterGroup (optional): a short flag group whose last letter takes a value (-qm "text") drops that value too.
+function withoutFlagValues(args, valueFlags, valueLetterGroup) {
   const result = [];
   for (let index = 0; index < args.length; index++) {
     result.push(args[index]);
-    if (valueFlags.has(args[index])) index++;
+    if (valueFlags.has(args[index]) || (valueLetterGroup && valueLetterGroup.test(args[index]))) index++;
   }
   return result;
 }
@@ -2829,7 +2844,7 @@ function checkGit(args, context, inputUnknown = false, prefixWords = []) {
   }
   const subcommand = args[index];
   const rest = args.slice(index + 1);
-  const flagWords = withoutFlagValues(rest, GIT_MESSAGE_VALUE_FLAGS);
+  const flagWords = withoutFlagValues(rest, GIT_MESSAGE_VALUE_FLAGS, subcommand === 'commit' ? GIT_COMMIT_VALUE_GROUP : undefined);
   if (hasGitFlag(flagWords, '--no-verify', 9)
     || (subcommand === 'commit' && shortGroupHas(flagWords, 'n', GIT_COMMIT_VALUE_LETTERS))) {
     stop('--no-verify skips the hooks', 'fix the hook failure');
@@ -2855,17 +2870,19 @@ function checkGit(args, context, inputUnknown = false, prefixWords = []) {
   if (subcommand !== undefined && !GIT_COMMANDS.has(subcommand) && !isComputedWord(subcommand)) {
     checkGitAliasUse(subcommand, rest, context);
   }
-  if (discardsChanges(subcommand, rest, dropsCleanForce(args, index))) stop('never discard changes you did not make', 'ask');
+  if (discardsChanges(subcommand, rest, dropsCleanForce(args, index))) stop('never discard changes you did not make', discardHint(subcommand));
   if (subcommand === 'stash' && !GIT_STASH_READ_ONLY.has(rest[0])) {
-    stop('never stash changes you did not make', 'git stash list or git stash show, else ask');
+    stop('never stash changes you did not make', 'commit your own work on a branch or use git worktree add; git stash list or show to read; else ask');
   }
   if (subcommand !== 'checkout') return;
-  if (hasGitFlag(rest, '--force', 3, 'f')) stop('never discard changes you did not make', 'ask');
+  if (hasGitFlag(rest, '--force', 3, 'f')) stop('never discard changes you did not make', 'git switch <branch> to change branches; else ask');
   if (rest.some(arg => GIT_SAFE_FLAGS.has(arg))) return;
   const directories = [context.cwd, context.inputCwd].filter(Boolean).map(toWindowsPath);
   const namesPath = rest.some(arg => !arg.startsWith('-')
     && directories.some(directory => pathExists(directory, toWindowsPath(arg))));
-  if (rest.includes('--') || namesPath) stop('never discard changes you did not make', 'ask');
+  if (rest.includes('--') || namesPath) {
+    stop('never discard changes you did not make', 'git switch <branch> to change branches; restoring files needs the owner\'s go');
+  }
 }
 
 // A file name of secrets.js's list, or a glob that could match one (cat .e*, cat ~/.ssh/id_*, cat *.pem; a catch-all
