@@ -145,6 +145,7 @@ test('sync codex: refuses to overwrite a newer repo config.toml without -Force, 
   assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
   const dryRun = runSync(scratch, ['-DryRun']);
   assert.equal(dryRun.status, 0, dryRun.output);
+  assert.match(dryRun.output, /changed in the repo since this PC last/);
   assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
   const forced = runSync(scratch, ['-Force']);
   assert.equal(forced.status, 0, forced.output);

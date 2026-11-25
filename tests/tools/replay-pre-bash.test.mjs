@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REPO_DIR, SCRATCH_BASE } from '../support/rendered-clients.mjs';
-import { classifyChange, collectFromTranscript, exitCodeFor, replayFolder, verdict } from '../../tools/replay-pre-bash.mjs';
+import { REPO_DIR, SCRATCH_BASE, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
+import { classifyChange, collectFromTranscript, exitCodeFor, replayFolder, runHook, verdict } from '../../tools/replay-pre-bash.mjs';
 
 const TOOL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'tools', 'replay-pre-bash.mjs');
 const RUN_TIMEOUT_MS = 120000;
@@ -95,11 +95,22 @@ test('a run over a scratch transcript folder replays the commands in the chosen 
   fs.mkdirSync(projectDir, { recursive: true });
   fs.writeFileSync(path.join(projectDir, 't.jsonl'), `${transcriptLine('echo hello', workFolder)}\n${transcriptLine('git status', path.join(scratch, 'gone'))}\n`);
   const result = spawnSync(process.execPath, [TOOL, '--mode', 'plan', '--strict'], {
-    cwd: REPO_DIR, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
+    cwd: REPO_DIR, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: { ...hookEnvironment(makeScratchTemp('replay-temp')), CLAUDE_CONFIG_DIR: configDir },
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^replayed 2 unique commands \(mode plan\)/);
   assert.match(result.stdout.trimEnd().split('\n').pop(), /^0 new allows \(weakened rules; exit 3\), 0 new blocks, 0 changed rules$/);
+});
+
+test('runHook starts the hook in the recorded folder, sends that folder and the mode in the payload, else the repo', async () => {
+  const stub = path.join(scratch, 'stub-hook.mjs');
+  // one line: the stub reads the payload and reports its folder, its payload folder and its mode on stderr
+  const stubSource = 'const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk); const payload = JSON.parse(Buffer.concat(chunks).toString()); process.stderr.write(`${process.cwd()}|${payload.cwd}|${payload.permission_mode}`); process.exit(2);';
+  fs.writeFileSync(stub, stubSource);
+  const inFolder = await runHook(stub, { tool: 'Bash', command: 'x', cwd: workFolder }, 'plan');
+  assert.equal(inFolder.reason, `${workFolder}|${workFolder}|plan`);
+  const withoutFolder = await runHook(stub, { tool: 'Bash', command: 'x', cwd: null }, 'bypassPermissions');
+  assert.equal(withoutFolder.reason, `${REPO_DIR}|${REPO_DIR}|bypassPermissions`);
 });
 
 test('an unknown option exits 2', () => {

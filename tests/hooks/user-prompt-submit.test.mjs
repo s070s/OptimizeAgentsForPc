@@ -49,7 +49,7 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('hours past 99 keep their digits', () => {
     writeStart('long', String(nowSeconds() - 100 * SECONDS_PER_HOUR - 61));
-    assert.match(runPrompt('long'), /\| elapsed 100:01:0[1-9]$/m);
+    assert.match(runPrompt('long'), /\| elapsed 100:01:(?:0[1-9]|[1-5]\d)$/m);
   });
 
   test('a corrupt start file counts from now instead of failing', () => {

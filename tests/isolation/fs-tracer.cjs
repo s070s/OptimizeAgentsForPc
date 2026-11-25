@@ -99,12 +99,26 @@ function pathOf(value) {
   return null;
 }
 
-// What a glob call names: its pattern or patterns (a pattern with an absolute folder reaches that folder) and its cwd option
-// (the process cwd when none).
+// The folder a glob pattern starts in: its leading segments up to the first one with a glob character (*?[{).
+function patternFolder(pattern) {
+  const segments = pattern.split(/[\\/]/);
+  const plain = [];
+  for (const segment of segments) {
+    if (/[*?[{]/.test(segment)) break;
+    plain.push(segment);
+  }
+  return plain.length === segments.length ? pattern : plain.join('/') || '/';
+}
+
+// What a glob call names: its cwd option (the process cwd when none) and the folder each pattern starts in, resolved
+// against that cwd (a relative pattern such as ../../.codex/** reaches another folder).
 function globArguments(args) {
   const patterns = Array.isArray(args[0]) ? args[0] : [args[0]];
   const options = args[1] && typeof args[1] === 'object' ? args[1] : {};
-  return [options.cwd === undefined ? '.' : options.cwd, ...patterns.filter(pattern => typeof pattern === 'string' && ABSOLUTE_ARGUMENT.test(pattern))];
+  const cwd = pathOf(options.cwd === undefined ? '.' : options.cwd);
+  const folders = patterns.filter(pattern => typeof pattern === 'string')
+    .map(pattern => (cwd ? path.resolve(cwd, patternFolder(pattern)) : patternFolder(pattern)));
+  return [options.cwd === undefined ? '.' : options.cwd, ...folders];
 }
 
 function logPaths(op, kind, values) {

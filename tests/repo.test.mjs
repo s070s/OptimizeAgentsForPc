@@ -68,9 +68,10 @@ describeEachClient(ALL_CLIENTS, target => {
     }
   });
 
-  // The 8000 is this repo's own ceiling on the descriptions alone: no client documents a limit (docs/CLIENT-FACTS.md
-  // records none). What a client lists each session is name + description, so that size and the headroom are printed on
-  // every run, with a warning above 95 % of the ceiling; the assertion stays on the descriptions.
+  // The 8000 is this repo's own ceiling on the descriptions alone; each client's documented skill-listing budget, or
+  // that none was found, is in docs/CLIENT-FACTS.md ("Skill-listing budget"). What a client lists each session is
+  // name + description, so that size and the headroom are printed on every run, with a warning above 95 % of the
+  // ceiling; the assertion stays on the descriptions.
   test(`skill descriptions together stay within ${DESCRIPTION_BUDGET_CHARS} characters`, t => {
     const fieldsOfSkills = skillFiles(SKILLS_DIR).map(filePath => readFrontmatter(filePath) || {});
     const total = fieldsOfSkills.reduce((sum, fields) => sum + (fields.description || '').length, 0);

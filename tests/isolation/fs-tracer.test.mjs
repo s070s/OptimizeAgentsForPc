@@ -33,7 +33,21 @@ test('fs.globSync is traced as a read of its cwd option and of an absolute folde
   assert.ok(records.some(record => record.op === 'globSync' && record.path.toLowerCase().startsWith(other.toLowerCase())), JSON.stringify(records));
 });
 
-test('fs.glob and fs.promises.glob are traced, and a glob without a cwd option reads the process folder', () => {
-  const records = traceOf(`const fs = require('fs'); fs.glob('*.x', () => {}); (async () => { for await (const name of fs.promises.glob(['*.y'])) void name; })();`);
+test('fs.glob is traced, and a glob without a cwd option reads the process folder', () => {
+  const records = traceOf(`const fs = require('fs'); fs.glob('*.x', () => {});`);
   assert.ok(listed(records, 'glob', scratch), JSON.stringify(records));
+});
+
+test('fs.promises.glob is traced on its own, with its own cwd option', () => {
+  const own = fs.mkdtempSync(path.join(scratch, 'promises-'));
+  const records = traceOf(`const fs = require('fs'); (async () => { for await (const name of fs.promises.glob(['*.y'], { cwd: ${JSON.stringify(own)} })) void name; })();`);
+  assert.ok(listed(records, 'glob', own), JSON.stringify(records));
+});
+
+test('a relative glob pattern that climbs out of its cwd is traced as the folder it reaches', () => {
+  const parent = fs.mkdtempSync(path.join(scratch, 'climb-'));
+  const inner = path.join(parent, 'inner');
+  fs.mkdirSync(inner);
+  const records = traceOf(`const fs = require('fs'); fs.globSync('../*.z', { cwd: ${JSON.stringify(inner)} });`);
+  assert.ok(listed(records, 'globSync', parent), JSON.stringify(records));
 });

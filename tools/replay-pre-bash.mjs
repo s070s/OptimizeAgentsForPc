@@ -116,7 +116,7 @@ export function replayFolder(recordedCwd) {
 
 // One hook run: exit code, whether it asked, its first stderr line (the rule), and whether it ran out of the
 // hook's timeout in settings.json (Claude Code then lets the command run).
-function runHook(hookPath, current, mode) {
+export function runHook(hookPath, current, mode) {
   const folder = replayFolder(current.cwd);
   return new Promise(resolve => {
     const child = spawn(process.execPath, [hookPath], { cwd: folder, timeout: HOOK_TIMEOUT_MS });

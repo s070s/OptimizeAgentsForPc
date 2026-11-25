@@ -183,4 +183,4 @@ The script runs `node --test` with as many test files at once as the free RAM ho
 
 On a PC with this set-up installed, run it through the client's `heavy.mjs`, so it waits for a free heavy slot: `node <config dir>/scripts/heavy.mjs --cache -- node tools/run-tests.mjs`. Tests never touch the real config dirs: they use scratch renders and scratch homes under `%TEMP%\claude` (or `AGENTS_TEST_SCRATCH_DIR`).
 
-After a change to `core/hooks/cc/pre-bash.js`, also run `node tools/replay-pre-bash.mjs`: it replays this PC's Claude Code shell commands through the committed and the working-tree hook and lists every changed verdict.
+After a change to `core/hooks/cc/pre-bash.js`, also run `node tools/replay-pre-bash.mjs [--base <ref>] --strict`, and once more with `--mode plan` and with `--mode bypassPermissions`: it replays this PC's Claude Code shell commands, each in its recorded folder, through the committed and the working-tree hook and lists every changed verdict, including "changed rules" (blocked by both for another reason). Exit 1 = new blocks, timeouts or errors; exit 2 = bad arguments or a failing base; exit 3 = new allows (with `--strict`).

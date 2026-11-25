@@ -117,6 +117,8 @@ function systemFolders() {
 
 // The entries of ALLOWED that let some traced access pass in this run: a test at the end fails for one never used.
 const USED_ENTRIES = new Set();
+// The clients whose trace test ran to the end: the unused-exception test needs all of them.
+const TRACE_TESTS_DONE = new Set();
 
 // The exceptions of tests/isolation/allowed.json for one client: [{ entry, folder, exact, kinds, caller }]; an exception
 // holds only for a call made from the installed file it names (the tracer's caller).
@@ -330,7 +332,7 @@ function parseNodeCommand(command) {
 function nestedRegistrations(hooksByEvent) {
   return Object.entries(hooksByEvent).flatMap(([event, groups]) => groups.flatMap(group => group.hooks
     .filter(hook => hook.type === 'command')
-    .map(hook => ({ event, matcher: group.matcher, ...parseNodeCommand(hook.command) }))));
+    .map(hook => ({ event, matcher: group.matcher, ...parseNodeCommand(hook.command), budgetMs: hook.timeout && hook.timeout * 1000 }))));
 }
 
 const REGISTRATIONS = {
@@ -340,7 +342,7 @@ const REGISTRATIONS = {
     .flatMap(([event, hooks]) => hooks.map(hook => {
       // install.ps1 fills in the node executable's full path
       assert.match(path.basename(hook.exec), /^node(\.exe)?$/i, JSON.stringify(hook));
-      return { event, matcher: undefined, script: hook.args[0], args: hook.args.slice(1) };
+      return { event, matcher: undefined, script: hook.args[0], args: hook.args.slice(1), budgetMs: hook.timeoutSec && hook.timeoutSec * 1000 };
     })),
 };
 const PAYLOADS = { claude: claudePayloads, copilot: copilotPayloads, codex: codexPayloads };
@@ -368,21 +370,26 @@ function traceEnv(client, label) {
   return { logFile, env: { ...baseEnv, NODE_OPTIONS: `--require "${TRACER.replace(/\\/g, '/')}"`, [TRACE_ENV]: logFile } };
 }
 
-// The budget the client kills a hook at (client.json hookBudgetsMs, keyed by script and flags), or undefined for a
-// script it has no budget for (an adapter, a driver script).
-function budgetOf(client, args) {
+// Runs checked against a budget, per client: a test fails when its client checked none (a silent skip).
+const BUDGET_CHECKS = new Map();
+
+// The budget the client kills a hook at: the registration's own timeout (Copilot timeoutSec, Codex timeout; an adapter
+// registration has no other), else client.json hookBudgetsMs keyed by script and flags; undefined for a driver script.
+function budgetOf(client, args, registeredBudgetMs) {
+  if (registeredBudgetMs) return registeredBudgetMs;
   const key = [path.basename(args[0] || ''), ...args.slice(1)].join(' ');
   return installed.get(client).data.hookBudgetsMs[key];
 }
 
-function runNode(client, label, args, input) {
+function runNode(client, label, args, input, registeredBudgetMs) {
   const { logFile, env } = traceEnv(client, label);
   const startedAt = Date.now();
   const result = spawnSync(process.execPath, args, { input, encoding: 'utf8', env, cwd: project, timeout: HOOK_TIMEOUT_MS, windowsHide: true });
   const durationMs = Date.now() - startedAt;
   assert.equal(result.error, undefined, `${client} ${label}: ${result.error && result.error.message}`);
   // HOOK_TIMEOUT_MS only stops a hang; a hook slower than its client's budget would be killed in real use, with its call unguarded
-  const budgetMs = budgetOf(client, args);
+  const budgetMs = budgetOf(client, args, registeredBudgetMs);
+  if (budgetMs !== undefined) BUDGET_CHECKS.set(client, (BUDGET_CHECKS.get(client) || 0) + 1);
   if (budgetMs !== undefined) assert.ok(durationMs <= budgetMs, `${client} ${label}: took ${durationMs} ms, over its client budget of ${budgetMs} ms`);
   return { logFile, status: result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
@@ -718,7 +725,7 @@ for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
         const label = `${event}-${payload.tool_name || payload.source || ''}`;
         // every hook of the event that takes this payload runs, as the client runs them; one refusal refuses the call
         const runs = registrations.filter(registration => registration.event === event && matches(registration, payload))
-          .map(registration => runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload)));
+          .map(registration => runNode(client, label, [registration.script, ...registration.args], JSON.stringify(payload), registration.budgetMs));
         assert.ok(runs.length > 0, `${client} ${label}: no registered hook takes this payload`);
         for (const run of runs) {
           assert.ok(run.status === 0 || run.status === 2, `${client} ${label}: exit ${run.status}\n${run.stderr}`);
@@ -734,8 +741,10 @@ for (const client of CLIENTS.filter(name => REGISTRATIONS[name])) {
         payloadNamed.push(...payloadPaths(payload));
       }
     }
+    assert.ok(BUDGET_CHECKS.get(client) > 0, `${client}: no hook run was checked against a budget`);
     await assertIsolated(client, logFiles, payloadNamed);
     assertProfilesSwept(client);
+    TRACE_TESTS_DONE.add(client);
   });
 }
 
@@ -755,6 +764,7 @@ test('isolation (dynamic): every opencode plugin hook touches only opencode\'s o
   }
   await assertIsolated('opencode', [run.logFile], payloadPaths(steps));
   assertProfilesSwept('opencode');
+  TRACE_TESTS_DONE.add('opencode');
 });
 
 test('allowed.json: every dynamic exception names its folder form and the kinds it allows', () => {
@@ -766,7 +776,13 @@ test('allowed.json: every dynamic exception names its folder form and the kinds 
 });
 
 // An exception that no longer matches any access of any client's run outlives its reason and widens the test for nothing.
-test('allowed.json: every dynamic exception let at least one traced access pass', { skip: noPwsh }, () => {
+test('allowed.json: every dynamic exception let at least one traced access pass', { skip: noPwsh }, t => {
+  const traced = [...Object.keys(REGISTRATIONS), 'opencode'].filter(client => CLIENTS.includes(client));
+  const incomplete = traced.filter(client => !TRACE_TESTS_DONE.has(client));
+  if (incomplete.length > 0) {
+    t.skip(`the trace tests of ${incomplete.join(', ')} did not run to the end`);
+    return;
+  }
   const unused = ALLOWED.filter(entry => !USED_ENTRIES.has(entry)).map(entry => `${entry.client} ${entry.path} ${entry.dynamicPath}`);
   assert.deepEqual(unused, [], 'allowed.json entries no traced access used: remove them or fix the trace');
 });
