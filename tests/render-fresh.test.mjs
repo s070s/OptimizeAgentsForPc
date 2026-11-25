@@ -1,6 +1,6 @@
 // Render check: every client's tree is built fresh from core/ and clients/<client>/ by tools/render.mjs, never kept
-// in the repo, so each test run checks the render the installer would copy. For each client, two renders into
-// <scratch>/test-render-<random>/ are equal byte for byte (the render is deterministic), and a render holds exactly
+// in the repo, so each test run checks the render the installer would copy. For each client, one render into
+// <scratch>/test-render-<random>/ and a second one in memory are equal byte for byte (the render is deterministic), and a render holds exactly
 // the installed paths of tests/render-fresh/<client>.paths.txt (a committed list, changed on purpose), copies only
 // git-tracked sources and has every {{agents:<slot>}} marker filled.
 // The behaviour suites (tests/hooks, tests/scripts, tests/skills, tests/<client>) run against these renders.
@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { REPO_DIR, RENDERED_MARKER, collectFiles, readManifest } from '../tools/render.mjs';
+import { REPO_DIR, RENDERED_MARKER, collectFiles, readManifest, renderClient } from '../tools/render.mjs';
 import { ALL_CLIENTS, renderClients } from './support/rendered-clients.mjs';
 
 const UNFILLED_MARKER = '{{agents:';
@@ -51,13 +51,13 @@ function differences(first, second) {
 }
 
 const FIRST_RENDERS = renderClients(ALL_CLIENTS);
-const SECOND_RENDERS = renderClients(ALL_CLIENTS);
 
-for (const [index, first] of FIRST_RENDERS.entries()) {
+for (const first of FIRST_RENDERS) {
   const client = first.id;
 
-  test(`render: two renders of the ${client} tree are equal byte for byte`, () => {
-    const problems = differences(filesUnder(first.treeDir), filesUnder(SECOND_RENDERS[index].treeDir));
+  // the second render stays in memory (renderClient): the same bytes as the files renderTo wrote, without writing 11 MB again
+  test(`render: a second render of the ${client} tree (in memory) equals the first (on disk) byte for byte`, () => {
+    const problems = differences(filesUnder(first.treeDir), renderClient(client));
     assert.deepEqual(problems, [], `${problems.length} differing paths:\n${problems.join('\n')}`);
   });
 

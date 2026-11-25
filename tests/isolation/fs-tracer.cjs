@@ -23,7 +23,7 @@ const LOG_ENV = 'AGENTS_FS_TRACE_LOG';
 // method name -> kind; the Sync forms and fs.promises get the same kind
 const FS_METHODS = {
   readFile: 'read', readdir: 'read', opendir: 'read', readlink: 'read', createReadStream: 'read', openAsBlob: 'read',
-  watch: 'read', watchFile: 'read',
+  watch: 'read', watchFile: 'read', glob: 'read',
   writeFile: 'write', appendFile: 'write', createWriteStream: 'write', truncate: 'write', utimes: 'write',
   lutimes: 'write', chmod: 'write', chown: 'write', lchown: 'write', mkdtemp: 'write', mkdtempDisposable: 'write',
   rename: 'write', copyFile: 'write', cp: 'write', symlink: 'write', link: 'write',
@@ -32,6 +32,8 @@ const FS_METHODS = {
   open: 'open',
   stat: 'probe', lstat: 'probe', statfs: 'probe', access: 'probe', exists: 'probe', realpath: 'probe',
 };
+// glob and globSync list the folders their patterns and their cwd option name
+const GLOB_METHODS = new Set(['glob']);
 // methods whose second argument is a path too (source and target)
 const TWO_PATH_METHODS = new Set(['rename', 'copyFile', 'cp', 'symlink', 'link']);
 const SPAWN_METHODS = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork', 'exec', 'execSync'];
@@ -97,6 +99,14 @@ function pathOf(value) {
   return null;
 }
 
+// What a glob call names: its pattern or patterns (a pattern with an absolute folder reaches that folder) and its cwd option
+// (the process cwd when none).
+function globArguments(args) {
+  const patterns = Array.isArray(args[0]) ? args[0] : [args[0]];
+  const options = args[1] && typeof args[1] === 'object' ? args[1] : {};
+  return [options.cwd === undefined ? '.' : options.cwd, ...patterns.filter(pattern => typeof pattern === 'string' && ABSOLUTE_ARGUMENT.test(pattern))];
+}
+
 function logPaths(op, kind, values) {
   const caller = callerFile();
   for (const value of values) {
@@ -117,12 +127,18 @@ function copyOwnProperties(from, to) {
   }
 }
 
+// The arguments of an fs call that name paths.
+function tracedArguments(method, args) {
+  if (GLOB_METHODS.has(method)) return globArguments(args);
+  return TWO_PATH_METHODS.has(method) ? args.slice(0, 2) : args.slice(0, 1);
+}
+
 function wrapFsMethod(target, name, kind, op = name) {
   const original = target[name];
   if (typeof original !== 'function') return;
   const wrapper = function tracedFsCall(...args) {
     const callKind = kind === 'open' ? openKind(args[1]) : kind;
-    if (depth === 0) logPaths(op, callKind, TWO_PATH_METHODS.has(name.replace(/Sync$/, '')) ? args.slice(0, 2) : args.slice(0, 1));
+    if (depth === 0) logPaths(op, callKind, tracedArguments(name.replace(/Sync$/, ''), args));
     depth += 1;
     try {
       return original.apply(this, args);

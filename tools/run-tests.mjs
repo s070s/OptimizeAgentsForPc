@@ -19,7 +19,7 @@ const BYTES_PER_GB = 1024 ** 3;
 // 663 MB (hooks/pre-bash); 1 GB leaves room for the file's peaks, a browser or pwsh start-up and the OS beside it.
 const PER_FILE_RAM_BYTES = 1 * BYTES_PER_GB;
 const OVERRIDE_VARIABLE = 'AGENTS_TEST_CONCURRENCY';
-const DEFAULT_TEST_GLOB = 'tests/**/*.test.mjs';
+export const DEFAULT_TEST_GLOB = 'tests/**/*.test.mjs';
 const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TIMEOUT_VARIABLE = 'AGENTS_TEST_TIMEOUT_MS';
 // above the slowest single test (an install test takes about a minute), below the Bash tool's longest timeout

@@ -115,3 +115,38 @@ test('sync codex names a config.toml it cannot read in one line, without a stack
   assert.match(flat, /sync\.ps1 -Client codex: config\.toml: its "# >>> optimize-agents" and "# <<< optimize-agents" lines are not one pair/);
   assert.doesNotMatch(result.output, /at exportManagedBlock|toml-merge\.mjs:\d+/);
 });
+
+test('sync codex: -DryRun lists what it would write and writes nothing', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const configPath = path.join(scratch.codex, 'config.toml');
+  fs.writeFileSync(configPath, `model = "my-own-model"\n${fs.readFileSync(configPath, 'utf8')}`);
+  fs.rmSync(path.join(scratch.repoFiles, 'config.toml'));
+  const result = runSync(scratch, ['-DryRun']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /dry-run: write .*config\.toml/);
+  assert.deepEqual(fs.readdirSync(scratch.repoFiles), []);
+});
+
+test('sync codex: refuses to overwrite a newer repo config.toml without -Force, and -DryRun only warns', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const liveTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const repoTime = new Date(Date.now() - 60 * 60 * 1000);
+  const configPath = path.join(scratch.codex, 'config.toml');
+  fs.writeFileSync(configPath, `model = "my-own-model"\n${fs.readFileSync(configPath, 'utf8')}`);
+  fs.utimesSync(configPath, liveTime, liveTime);
+  const repoPath = path.join(scratch.repoFiles, 'config.toml');
+  const repoText = `${fs.readFileSync(repoPath, 'utf8')}# edited in the repo\n`;
+  fs.writeFileSync(repoPath, repoText);
+  fs.utimesSync(repoPath, repoTime, repoTime);
+  const refused = runSync(scratch);
+  assert.notEqual(refused.status, 0, refused.output);
+  // pwsh wraps a long error message onto lines that start with "|"
+  assert.match(refused.output, /changed in the repo since this PC last.*overwrite:[\s|]*config\.toml/s);
+  assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
+  const dryRun = runSync(scratch, ['-DryRun']);
+  assert.equal(dryRun.status, 0, dryRun.output);
+  assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
+  const forced = runSync(scratch, ['-Force']);
+  assert.equal(forced.status, 0, forced.output);
+  assert.notEqual(fs.readFileSync(repoPath, 'utf8'), repoText);
+});

@@ -11,6 +11,8 @@ import { fileHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoo
 const INSTRUCTION_START = '<!-- >>> optimize-agents';
 const INSTRUCTION_END = '<!-- <<< optimize-agents -->';
 const CODEX_INSTRUCTION_LIMIT = 32768;
+// left for the PC's own text and a project's AGENTS.md, as in tests/codex/budget.test.mjs
+const HEADROOM_BYTES = 8192;
 
 let scratchRoot;
 
@@ -74,7 +76,8 @@ test('install codex writes the managed config.toml block, the hook group and the
   assert.ok(instructions.trimEnd().endsWith(INSTRUCTION_END));
   assert.match(instructions, /^# This PC$/m, 'machine rules inline');
   assert.match(instructions, /Heavy slots: \d+ /);
-  assert.ok(Buffer.byteLength(instructions) <= CODEX_INSTRUCTION_LIMIT, `${Buffer.byteLength(instructions)} bytes`);
+  const installedBytes = Buffer.byteLength(instructions);
+  assert.ok(installedBytes <= CODEX_INSTRUCTION_LIMIT - HEADROOM_BYTES, `the installed block is ${installedBytes} of ${CODEX_INSTRUCTION_LIMIT - HEADROOM_BYTES} bytes`);
   assert.match(readText(path.join(layout.codex, 'rules', 'optimize-agents.rules')), /^prefix_rule\(pattern = \["git","push"\], decision = "prompt"/m);
 });
 
