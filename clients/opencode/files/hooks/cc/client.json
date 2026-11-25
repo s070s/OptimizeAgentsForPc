@@ -19,10 +19,8 @@
   "gitBashEnv": ["AGENT_GIT_BASH_PATH", "OPENCODE_GIT_BASH_PATH"],
   "hookBudgetsMs": {
     "session-start.js": 20000,
-    "sweep.js --report": 30000,
     "user-prompt-submit.js": 10000,
     "pre-bash.js": 10000,
-    "sweep.js --quick": 10000,
     "pre-edit-write.js": 10000,
     "pre-read.js": 10000,
     "post-edit-write.js": 60000,
@@ -31,6 +29,7 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "tool-name",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
   "toolNames": { "edit": "write/edit", "read": "read" },
   "devServerHint": {
     "rule": "dev servers are not started from the shell tool, in the foreground (it waits for the process and never returns) or with background: true",

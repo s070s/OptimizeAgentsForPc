@@ -23,7 +23,7 @@ test('every guard script the plugin starts has a time budget in lib.js equal to 
     assert.equal(lib.HOOK_TIME_BUDGETS_MS[key], timeoutMs, key);
   }
   for (const key of Object.keys(lib.HOOK_TIME_BUDGETS_MS)) {
-    // sweep.js --orphans is started detached by --quick, not by the plugin
+    // sweep.js --orphans is started detached, so no timeout applies to it
     if (key !== 'sweep.js --orphans') assert.ok(key in HOOK_TIMEOUTS_MS, `${key} has a timeout in guard-core.mjs`);
   }
 });

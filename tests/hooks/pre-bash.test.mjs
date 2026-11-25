@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { credentialPathCases, fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
-import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
+import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp, SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
 const HOOK_TIMEOUT_MS = 10000;
@@ -784,6 +784,61 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runHook(`echo ${'('.repeat(150)}`);
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /too deep to check/);
+  });
+
+  // audit3 Z1-01, L4-03: Claude Code claims the quick sweep inside pre-bash.js (client.json quickSweepInPreBash), so a shell call
+  // costs no second hook process; the other clients claim it in their adapter or plugin, and pre-bash.js leaves it alone.
+  // The marker file is the claim; tests run with AGENT_SWEEP_NO_CHILD=1, which claims without starting a run.
+  const MINUTE_MS = 60 * 1000;
+
+  function freshTempRoot(label) {
+    return fs.mkdtempSync(path.join(SCRATCH_BASE, `pre-bash-${label}-`));
+  }
+
+  test('the quick sweep is claimed by pre-bash only where client.json says so, once per interval', () => {
+    const tempRoot = freshTempRoot('quick');
+    const harness = createHarness(target, tempRoot);
+    const marker = path.join(tempRoot, harness.TEMP_NAME, 'sweep.last');
+    harness.checkResult(harness.runHook('echo x'), 'silent');
+    if (!target.client.quickSweepInPreBash) {
+      assert.equal(fs.existsSync(marker), false, 'this client claims the quick sweep elsewhere');
+      return;
+    }
+    assert.ok(fs.existsSync(marker), 'the first call records its run');
+    const recent = new Date(Date.now() - MINUTE_MS);
+    fs.utimesSync(marker, recent, recent);
+    harness.runHook('echo x');
+    assert.equal(fs.statSync(marker).mtimeMs, recent.getTime(), 'a call within the interval starts nothing');
+    const outdated = new Date(Date.now() - 10 * MINUTE_MS);
+    fs.utimesSync(marker, outdated, outdated);
+    harness.runHook('echo x');
+    assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
+  });
+
+  // The claiming call starts sweep.js --orphans (a stand-in that logs its arguments after a delay) and does not wait for it.
+  test('the call that claims the quick sweep starts sweep.js --orphans without waiting for it', { skip: !target.client.quickSweepInPreBash }, () => {
+    const tempRoot = freshTempRoot('quick-run');
+    const copy = path.join(tempRoot, 'hooks-copy');
+    fs.cpSync(path.dirname(HOOK), copy, { recursive: true });
+    const logFile = path.join(tempRoot, 'stub-sweep.log');
+    fs.writeFileSync(path.join(copy, 'sweep.js'),
+      "setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), 3000);\n");
+    const harness = createHarness(target, tempRoot);
+    harness.checkResult(harness.runHook('echo x', { hook: path.join(copy, 'pre-bash.js'), env: { STUB_SWEEP_LOG: logFile, AGENT_SWEEP_NO_CHILD: '' } }), 'silent');
+    assert.equal(fs.existsSync(logFile), false, 'the hook waited for the sweep');
+    const deadline = Date.now() + 30000;
+    while (!fs.existsSync(logFile) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    assert.equal(fs.readFileSync(logFile, 'utf8'), '--orphans\n');
+  });
+
+  test('a broken quick-sweep.js never refuses or delays a shell call', { skip: !target.client.quickSweepInPreBash }, () => {
+    const tempRoot = freshTempRoot('quick-broken');
+    const copy = path.join(tempRoot, 'hooks-copy');
+    fs.cpSync(path.dirname(HOOK), copy, { recursive: true });
+    fs.writeFileSync(path.join(copy, 'quick-sweep.js'), "throw new Error('boom');\n");
+    const harness = createHarness(target, tempRoot);
+    harness.checkResult(harness.runHook('echo x', { hook: path.join(copy, 'pre-bash.js') }), 'silent');
+    harness.checkResult(harness.runHook(FIND_COMMAND, { hook: path.join(copy, 'pre-bash.js') }), 2, FIND_REASON);
   });
 
   // A copy of the hooks folder in <scratch temp>/<temp name>/test-<random> whose shell-policy.json `edit` rewrites (null deletes it).

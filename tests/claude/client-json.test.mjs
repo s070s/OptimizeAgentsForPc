@@ -2,10 +2,12 @@
 // launch and end texts Claude Code really writes for a Workflow and a Monitor (CLCFG-01), and the installed guard
 // files include the three agent files (CLCFG-11).
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { renderClients } from '../support/rendered-clients.mjs';
+import { SCRATCH_BASE, renderClients } from '../support/rendered-clients.mjs';
 
 const TREE_DIR = renderClients(['claude'])[0].treeDir;
 const CLIENT = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'hooks', 'cc', 'client.json'), 'utf8'));
@@ -51,4 +53,31 @@ test('the three agent files are installed guard files, like settings.json', () =
   for (const name of ['settings.json', 'agents/implementer.md', 'agents/reviewer.md', 'agents/searcher.md']) {
     assert.ok(CLIENT.guardFiles.includes(name), name);
   }
+});
+
+test('Claude starts the quick sweep in pre-bash.js, not in a second hook process', () => {
+  assert.equal(CLIENT.quickSweepInPreBash, true);
+});
+
+// audit3 review: the optional wait-loop forms and the quick-sweep flag are checked when client.json loads, like guardFiles
+function loadError(changes) {
+  const copy = path.join(SCRATCH_BASE, `client-copy-${crypto.randomBytes(4).toString('hex')}`);
+  fs.cpSync(path.join(TREE_DIR, 'hooks', 'cc'), copy, { recursive: true });
+  fs.writeFileSync(path.join(copy, 'client.json'), JSON.stringify({ ...CLIENT, ...changes }));
+  const result = spawnSync(process.execPath, ['-e', 'require(process.argv[1])', path.join(copy, 'client.js')], { encoding: 'utf8', timeout: 20000 });
+  return result.status === 0 ? null : result.stderr;
+}
+
+test('client.json agentWaitLoopForms must be expressions that compile and do not match a blank command line', () => {
+  assert.equal(loadError({ agentWaitLoopForms: ['pwsh\\s-command', 'pwsh'] }), null);
+  assert.match(loadError({ agentWaitLoopForms: 'pwsh' }), /invalid agentWaitLoopForms/);
+  assert.match(loadError({ agentWaitLoopForms: ['pwsh', '(unclosed'] }), /invalid agentWaitLoopForms\[1\]/);
+  assert.match(loadError({ agentWaitLoopForms: ['.*'] }), /invalid agentWaitLoopForms\[0\]/);
+  assert.match(loadError({ agentWaitLoopForms: [''] }), /invalid agentWaitLoopForms\[0\]/);
+  assert.match(loadError({ agentWaitLoopForms: [5] }), /invalid agentWaitLoopForms\[0\]/);
+});
+
+test('client.json quickSweepInPreBash must be true or false when present', () => {
+  assert.equal(loadError({ quickSweepInPreBash: false }), null);
+  assert.match(loadError({ quickSweepInPreBash: 'yes' }), /invalid quickSweepInPreBash/);
 });

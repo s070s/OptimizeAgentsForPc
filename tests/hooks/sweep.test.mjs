@@ -769,22 +769,66 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(fs.existsSync(clientTempFile('session-new.attributed')));
   });
 
-  test('sweep: --quick starts at most one run per interval', () => {
-    writeState([]);
+  // The Copilot and Codex adapters and the OpenCode plugin claim in their own process and start the run themselves.
+  test('sweep: quickRunDue() is true for one call per interval, and false under AGENT_SWEEP_NO_CHILD', () => {
+    const quickSweep = path.join(target.treeDir, 'hooks', 'cc', 'quick-sweep.js');
     const marker = clientTempFile('sweep.last');
+    const due = changes => spawnSync(process.execPath, ['-e', 'process.stdout.write(String(require(process.argv[1]).quickRunDue()))', quickSweep],
+      { env: { ...testEnvironment(), ...changes }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS }).stdout;
     fs.rmSync(marker, { force: true });
-    const first = runHook(SWEEP, ['--quick']);
-    assert.equal(first.status, 0, first.stderr);
-    assert.equal(first.stdout, '');
-    assert.ok(fs.existsSync(marker), 'the first call records its run');
-    const recent = new Date(Date.now() - MINUTE_MS);
-    fs.utimesSync(marker, recent, recent);
-    runHook(SWEEP, ['--quick']);
-    assert.equal(fs.statSync(marker).mtimeMs, recent.getTime(), 'a call within the interval starts nothing');
-    const outdated = new Date(Date.now() - 10 * MINUTE_MS);
-    fs.utimesSync(marker, outdated, outdated);
-    runHook(SWEEP, ['--quick']);
-    assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
+    assert.equal(due({ AGENT_SWEEP_NO_CHILD: '' }), 'true');
+    assert.equal(due({ AGENT_SWEEP_NO_CHILD: '' }), 'false', 'a second call within the interval');
+    fs.rmSync(marker, { force: true });
+    assert.equal(due({}), 'false', 'tests start no detached run');
+    assert.ok(fs.existsSync(marker), 'the claim is recorded all the same');
+  });
+
+  // audit3 K1-05: only the forms a client's client.json names are stopped. Codex's own tool shell form is not recorded
+  // (docs/CLIENT-FACTS.md, Codex "Shell on Windows"), so `pwsh.exe -Command '<script>'` is reported there too.
+  test('sweep: an orphaned PowerShell wait loop is stopped only in a form its client.json names', () => {
+    resetReports();
+    const age = 30 * MINUTE_MS;
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+    const loop = 'while (-not (Test-Path done.txt)) { Start-Sleep -Seconds 5 }';
+    writeState([
+      processInfo(601, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${loop}"` }),
+      processInfo(602, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -Command '${loop}'` }),
+      // the user's own forms: typed in PowerShell (double quotes), in cmd (bare pwsh), with -NoProfile first
+      processInfo(603, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -Command "${loop}"` }),
+      processInfo(604, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `pwsh -Command '${loop}'` }),
+      processInfo(605, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `pwsh.exe -NoProfile -Command '${loop}'` }),
+    ]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const stopped = [601];
+    assert.deepEqual(stoppedIds(result.stdout), stopped);
+    const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8')).map(entry => Number(entry.split(' ')[0]));
+    assert.deepEqual(queued.sort(), [602, 603, 604, 605].filter(id => !stopped.includes(id)), 'the others are reported');
+  });
+
+  // audit3 LIVE-11: the tests keep their scratch folders in one parent that tools/run-tests.mjs cleans (tests/tools/run-tests.test.mjs),
+  // so the production sweep deletes no folder by a test's name.
+  test('sweep: the 7-day cleanup deletes no folder, whatever its name', () => {
+    writeState([]);
+    const old = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+    const folders = ['hook-lib-temp-Ab12Cd', 'pre-bash-temp-N6nv7v', 'test-run-1234-Ab12Cd'];
+    for (const name of folders) {
+      fs.mkdirSync(clientTempFile(name), { recursive: true });
+      fs.utimesSync(clientTempFile(name), old, old);
+    }
+    const end = runHook(SWEEP, []);
+    assert.equal(end.status, 0, end.stderr);
+    assert.deepEqual(folders.filter(name => !fs.existsSync(clientTempFile(name))), []);
+  });
+
+  // audit3 L4-08: the switches the tests set still work (a test file run without --test must stay dry), but a run that
+  // sees one says so, so one left set in a client's environment is not silent.
+  test('sweep: a run with test switches set names them in hooks.log', () => {
+    writeState([]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const lines = fs.readFileSync(clientTempFile('hooks.log'), 'utf8').split('\n').filter(line => line.includes('test switches set'));
+    assert.match(lines.at(-1), /sweep: test switches set: AGENT_SWEEP_STATE_FILE, AGENT_SWEEP_MSYS_FILE, AGENT_SWEEP_DRY, AGENT_SWEEP_NO_CHILD /);
   });
 
   // The process query (pwsh, then powershell.exe) can fail or run out of time on a loaded PC: the sweep then does nothing,

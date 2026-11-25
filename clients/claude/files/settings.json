@@ -114,11 +114,6 @@
             "type": "command",
             "command": "node \"<CFG>/hooks/cc/pre-bash.js\"",
             "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "node \"<CFG>/hooks/cc/sweep.js\" --quick",
-            "timeout": 10
           }
         ]
       },

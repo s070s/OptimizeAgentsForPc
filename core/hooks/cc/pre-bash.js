@@ -6820,7 +6820,19 @@ function confirmationDecision(confirmation, mode) {
   };
 }
 
+// The quick sweep (hooks/cc/quick-sweep.js): at most every few minutes this shell call starts a detached orphans-only
+// sweep. Deciding costs one file create or stat in this process, so no second hook process runs per shell call
+// (audit3 Z1-01, L4-03). A failure here must never refuse or delay the call.
+function startQuickSweep() {
+  try {
+    require('./quick-sweep').startOrphansRunIfDue();
+  } catch {
+    // the next shell call after the interval tries again
+  }
+}
+
 lib.main(HOOK, input => {
+  if (lib.client.quickSweepInPreBash === true) startQuickSweep();
   const command = lib.field(lib.field(input, 'tool_input'), 'command');
   if (typeof command !== 'string' || command.trim() === '') return;
   if (Buffer.byteLength(command, 'utf8') > MAX_COMMAND_BYTES) {

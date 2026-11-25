@@ -1,8 +1,9 @@
 'use strict';
 // SessionStart (--report) and SessionEnd: stops orphaned test browsers, Git's find.exe, wait-loop shells, MCP helpers and lighthouse runs
 // of this tooling left by closed or crashed sessions, and deletes stale browser-profile folders. Never blocks.
-// PreToolUse of shell calls (--quick): at most every few minutes, starts a detached orphans-only run (--orphans), so
-// stale find.exe from killed commands or other agents or scripts are stopped during a long session too.
+// The quick sweep of shell calls: quick-sweep.js claims the throttle in the caller's own process (pre-bash.js on Claude
+// Code, the adapters and the plugin on the others) and, at most every few minutes, starts a detached orphans-only run
+// (--orphans).
 // Orphaned node CPU burners, heavy.mjs runs and test runs of the client's own temp test folders are stopped with their
 // children (see isOwnToolProcess).
 // Any other orphan (parent gone) that keeps a CPU core busy: stopped when it is one of Git's Unix tools (usr\bin)
@@ -15,7 +16,6 @@
 // known owner), is reported, and only this client's own profile folders are deleted. Orphans with no traceable owner
 // stay PC-level, so any client's sweep may stop them: Git's Unix tools left by a killed shell, wait-loop shells (and
 // the shells and Git tools below them) whose launcher has exited, and Playwright MCP servers whose client has exited.
-const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -26,8 +26,6 @@ const waitloop = require('./waitloop');
 // install.ps1 derives the heavy slots from this PC's CPU; without its profile, assume the safest value.
 const FALLBACK_HEAVY_SLOTS = 1;
 const STALE_AFTER_MS = 60 * 60 * 1000;
-const QUICK_INTERVAL_MS = 5 * 60 * 1000;
-const LAST_QUICK_FILE = path.join(lib.TEMP_DIR, 'sweep.last');
 const LOGGED_COMMAND_CHARS = 200;
 // masking rarely lengthens a command line, so the first 1000 characters hold the 200 that are logged
 const REDACTED_INPUT_CHARS = 1000;
@@ -95,6 +93,10 @@ const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // killed while it rotated the log
 const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot|attributed)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp|[a-z]+-compacted-[\w-]+|[a-z]+-transcript-[\w-]+\.jsonl|hooks\.log\.\d+\.rotating)$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
+// What the tests set to give the sweep a fixed process list, a dry run, no detached run or a short query time: a run that
+// sees one says so in hooks.log, so one left set in a client's environment is not silent (audit3 L4-08).
+const TEST_SWITCHES = ['AGENT_SWEEP_STATE_FILE', 'AGENT_SWEEP_MSYS_FILE', 'AGENT_SWEEP_DRY', 'AGENT_SWEEP_NO_CHILD',
+  'AGENT_SWEEP_QUERY_TIMEOUT_MS'];
 const REPORT_BUDGET_MS = 15000;
 const END_BUDGET_MS = 50000;
 // the longest a locked profile folder can hold up its rmSync (maxRetries x retryDelay) after the deadline check
@@ -119,11 +121,11 @@ const GIT_SHELL_FOLDERS = ['\\git\\bin\\', '\\git\\usr\\bin\\'];
 // condition that is itself the wait (while sleep 5) still starts a statement.
 const WAIT_LOOP_PATTERN = new RegExp(String.raw`(?:(?:^|[\s;{(&|'"])(?=(?:until|while)\b)|\bdo(?=\s*\{)|\bfor\s*\(\(?\s*;\s*;)[\s\S]*?`
   + `${waitloop.STATEMENT_START}(?:${waitloop.WAIT_COMMANDS}|${waitloop.THREAD_SLEEP_CALL_START})`, 'i');
-// The command line an agent's shell tool starts (docs/CLIENT-FACTS.md): Git Bash with -c, PowerShell with
-// -NonInteractive and -Command. A wait loop in any other form may be the user's own: reported, never stopped.
+// The command line an agent's shell tool starts (docs/CLIENT-FACTS.md): Git Bash with -c; PowerShell in a form that
+// client.json agentWaitLoopForms names (each client lists the forms its sweep may stop). A wait loop in
+// any other form, Codex's tool shell included (its command line is not recorded yet), may be the user's own: reported,
+// never stopped.
 const GIT_SHELL_SCRIPT = /\s-c\s/i;
-const POWERSHELL_NON_INTERACTIVE = /\s-noninteractive\b/i;
-const POWERSHELL_SCRIPT = /\s-(?:c|command)\s/i;
 // Processes this set-up's agents leave behind (2026-11-24: TaskStop ends only the outer shell, so timeout -> heavy.mjs ->
 // bash -> node --test chains and `node -e "for(;;){}"` load generators run on): a node CPU burner, a heavy.mjs run, and
 // any node process (a node --test run and its workers) whose command line names a test folder of this client's own
@@ -397,12 +399,22 @@ function isWaitLoopShell(processInfo) {
   return (isGitShell || POWERSHELL_NAMES.has(name)) && WAIT_LOOP_PATTERN.test(String(processInfo.c || ''));
 }
 
+let powershellForms = null;
+
+// client.json agentWaitLoopForms as case-blind expressions, matched against the command line with a space in front
+// (client.js checked at load that each compiles and matches no blank line); without the field no PowerShell wait loop
+// counts as an agent's (each is reported only).
+function powershellWaitLoopForms() {
+  if (!powershellForms) powershellForms = (lib.client.agentWaitLoopForms || []).map(text => new RegExp(text, 'i'));
+  return powershellForms;
+}
+
 // A wait loop in the form an agent's shell tool starts it, as opposed to one the user may have started on purpose.
 function isAgentWaitLoop(processInfo) {
   if (!isWaitLoopShell(processInfo)) return false;
   const commandLine = ` ${String(processInfo.c || '')}`;
   if (GIT_SHELL_NAMES.has(String(processInfo.n || '').toLowerCase())) return GIT_SHELL_SCRIPT.test(commandLine);
-  return POWERSHELL_NON_INTERACTIVE.test(commandLine) && POWERSHELL_SCRIPT.test(commandLine);
+  return powershellWaitLoopForms().some(form => form.test(commandLine));
 }
 
 // Git's find (usr\bin) only: Windows' own find.exe (System32) and others may be the user's.
@@ -698,6 +710,7 @@ function isStaleProfile(folder, commandLines) {
   return Date.now() - modified >= STALE_AFTER_MS && !inUse;
 }
 
+// Entries of folder whose name matches pattern and that were last changed more than 7 days ago.
 function deleteOldFiles(folder, pattern, label) {
   let names = [];
   try {
@@ -718,8 +731,14 @@ function deleteOldFiles(folder, pattern, label) {
 
 // Session start/snapshot files and the logs of scripts/heavy.mjs.
 function deleteOldSessionFiles() {
-  deleteOldFiles(ownTempOverride('AGENT_SWEEP_SESSION_DIR') || lib.TEMP_DIR, SESSION_FILE_PATTERN, 'session file');
+  const sessionFolder = ownTempOverride('AGENT_SWEEP_SESSION_DIR') || lib.TEMP_DIR;
+  deleteOldFiles(sessionFolder, SESSION_FILE_PATTERN, 'session file');
   deleteOldFiles(path.join(lib.TEMP_DIR, 'logs'), HEAVY_LOG_PATTERN, 'heavy log');
+}
+
+function logTestSwitches() {
+  const setSwitches = TEST_SWITCHES.filter(name => process.env[name]);
+  if (setSwitches.length > 0) lib.log(HOOK, `test switches set: ${setSwitches.join(', ')} (they change what this run does)`);
 }
 
 function deleteStaleProfiles(processes, deadline) {
@@ -739,38 +758,6 @@ function deleteStaleProfiles(processes, deadline) {
   }
   const leftInTemp = tempRootProfileFolders().filter(folder => isStaleProfile(folder, commandLines)).length;
   return { deleted, locked, leftInTemp };
-}
-
-function sweptRecently() {
-  try {
-    return Date.now() - fs.statSync(LAST_QUICK_FILE).mtimeMs < QUICK_INTERVAL_MS;
-  } catch {
-    return false;
-  }
-}
-
-function createMarker() {
-  try {
-    fs.writeFileSync(LAST_QUICK_FILE, '', { flag: 'wx' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Parallel shell calls run this hook at the same moment: only the one that creates the marker file starts a run.
-// An outdated marker goes to whoever renames it away first.
-function claimQuickRun() {
-  if (createMarker()) return true;
-  if (sweptRecently()) return false;
-  const claimed = `${LAST_QUICK_FILE}.${process.pid}`;
-  try {
-    fs.renameSync(LAST_QUICK_FILE, claimed);
-  } catch {
-    return false;
-  }
-  fs.rmSync(claimed, { force: true });
-  return createMarker();
 }
 
 function saveSeenReports(swept) {
@@ -810,20 +797,8 @@ function loadLine(swept, profiles) {
   return `load: ${parts.join(' | ')}`;
 }
 
-// Returns at once: the process query takes a second or two, which no tool call should wait for.
-function startQuickSweep() {
-  if (!claimQuickRun()) return;
-  // tests check the throttle without a detached run that could outlive their temp folder
-  if (process.env.AGENT_SWEEP_NO_CHILD === '1') return;
-  const child = childProcess.spawn(process.execPath, [__filename, '--orphans'], { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
-}
-
 lib.main(HOOK, () => {
-  if (process.argv.includes('--quick')) {
-    startQuickSweep();
-    return;
-  }
+  logTestSwitches();
   const report = process.argv.includes('--report');
   const orphansOnly = process.argv.includes('--orphans');
   // the last folder may still retry after the deadline: that time must fit in the hook's own timeout too

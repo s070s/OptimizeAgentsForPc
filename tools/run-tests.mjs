@@ -6,7 +6,8 @@
 // `node --test --test-concurrency=<n> <files>`, exiting with its code. AGENTS_TEST_CONCURRENCY (a positive integer)
 // sets the number instead. The default files are the repo's own, whatever the cwd; every argument is expanded here and
 // one that matches no file exits 2 (node --test would report "tests 0" and exit 0, a false green). A test that runs
-// longer than AGENTS_TEST_TIMEOUT_MS (default 10 minutes) fails with its name instead of hanging the run.
+// longer than AGENTS_TEST_TIMEOUT_MS (default 10 minutes) fails with its name instead of hanging the run. At its start it
+// also deletes the scratch parent folders of test runs that were killed before their cleanup (removeDeadScratchParents).
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +25,43 @@ const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TIMEOUT_VARIABLE = 'AGENTS_TEST_TIMEOUT_MS';
 // above the slowest single test (an install test takes about a minute), below the Bash tool's longest timeout
 const DEFAULT_TEST_TIMEOUT_MS = 10 * 60 * 1000;
+
+// Every test file puts its scratch folders in one parent folder, test-run-<pid>-XXXXXX, of the scratch base (see
+// tests/support/rendered-clients.mjs): a test run killed before its cleanup leaves only that parent, and the name starts
+// with test- so the sweep still sees a run's command line as one of the client's own test folders.
+export const SCRATCH_PARENT_PREFIX = 'test-run-';
+const SCRATCH_PARENT_PATTERN = /^test-run-(\d+)-[A-Za-z0-9]{6}$/;
+
+function isProcessRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+// Deletes the scratch parent folders of base whose process no longer runs; returns their names.
+export function removeDeadScratchParents(base) {
+  let names = [];
+  try {
+    names = fs.readdirSync(base);
+  } catch {
+    return [];
+  }
+  const removed = [];
+  for (const name of names) {
+    const match = SCRATCH_PARENT_PATTERN.exec(name);
+    if (!match || isProcessRunning(Number(match[1]))) continue;
+    try {
+      fs.rmSync(path.join(base, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+      removed.push(name);
+    } catch {
+      // a folder still in use stays for the next run
+    }
+  }
+  return removed;
+}
 
 // The number of test files to run at once: `override` (the text of AGENTS_TEST_CONCURRENCY, undefined when unset) when
 // it is a positive integer, else the smaller of the cores less one and what the free RAM holds, never below 1.
@@ -83,8 +121,10 @@ function main(args) {
     process.stderr.write(`run-tests: no test files match ${unmatched.length > 0 ? unmatched.join(', ') : DEFAULT_TEST_GLOB}\n`);
     return 2;
   }
+  removeDeadScratchParents(process.env.AGENTS_TEST_SCRATCH_DIR || path.join(os.tmpdir(), 'claude'));
   const nodeArgs = ['--test', `--test-concurrency=${concurrency}`, `--test-timeout=${testTimeoutMs}`, ...flags, ...files];
-  const result = spawnSync(process.execPath, nodeArgs, { stdio: 'inherit' });
+  // the tests' hooks claim the quick sweep like a real shell call: no detached sweep of the real process list from a test
+  const result = spawnSync(process.execPath, nodeArgs, { stdio: 'inherit', env: { AGENT_SWEEP_NO_CHILD: '1', ...process.env } });
   if (result.error) process.stderr.write(`run-tests: ${result.error.message}\n`);
   return result.status ?? 1;
 }

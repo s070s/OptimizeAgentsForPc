@@ -2,7 +2,7 @@
 // guard scripts of hooks/cc/ and what comes back. The hooks get a fake plugin context with the shape OpenCode 2 passes
 // (location, tool, permission, shell, session, event; probed against OpenCode 2.0.29, docs/OPENCODE-FACTS.md). The
 // scripts run for real, in a scratch config dir that holds a copy of hooks/ and env.json, with TEMP/TMP, the sweep (dry,
-// no child) and a temp git repo all inside a scratch folder, so the real OpenCode config dir, %TEMP%\opencode and every
+// no child, an empty process list) and a temp git repo all inside a scratch folder, so the real OpenCode config dir, %TEMP%\opencode and every
 // real process stay untouched. The tree is a scratch render of the opencode client.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -40,7 +40,13 @@ fs.writeFileSync(path.join(configDir, 'opencode.json'), `${JSON.stringify({ ...J
 // ProgramData holds OpenCode's system config: a scratch one, so a real %ProgramData%\opencode never changes a result
 const systemConfigParent = path.join(testDir, 'program-data');
 fs.mkdirSync(path.join(systemConfigParent, 'opencode'), { recursive: true });
-Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, ProgramData: systemConfigParent, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1' });
+// the sweeps the plugin starts read an empty process list, so no real busy orphan is queued into a prompt note
+const sweepStateFile = path.join(testDir, 'sweep-state.json');
+const sweepMsysFile = path.join(testDir, 'sweep-msys.txt');
+fs.writeFileSync(sweepStateFile, '{"procs":[]}');
+fs.writeFileSync(sweepMsysFile, '');
+Object.assign(process.env, { TEMP: tempDir, TMP: tempDir, TMPDIR: tempDir, ProgramData: systemConfigParent, AGENT_SWEEP_DRY: '1', AGENT_SWEEP_NO_CHILD: '1',
+  AGENT_SWEEP_STATE_FILE: sweepStateFile, AGENT_SWEEP_MSYS_FILE: sweepMsysFile });
 const core = await import(pathToFileURL(path.join(configDir, 'hooks', 'guard-core.mjs')).href);
 const plugin = await import(pathToFileURL(path.join(SOURCE_DIR, 'plugins', 'guards.js')).href);
 
@@ -1045,8 +1051,9 @@ test('the shell tool: a workdir is checked by the read guard first, then the com
 });
 
 // A workdir that named the project folder itself ran an extra pre-read; the workdir check, pre-bash and the quick
-// sweep ran one after another (about 130 ms more per shell call than Claude Code's parallel hooks).
-test('the shell tool: the project folder as workdir runs no read check, and the checks and the sweep run at once', async () => {
+// sweep ran one after another (about 130 ms more per shell call than Claude Code's parallel hooks). The quick sweep is
+// claimed in the plugin's own process now (audit3 Z1-01), so a shell call starts no sweep process for it.
+test('the shell tool: the project folder as workdir runs no read check, the checks run at once, and no quick sweep process starts', async () => {
   const slow = stubScript({ delayMs: 1500 });
   const folder = stubConfig('parallel-shell', { 'pre-read.js': slow, 'pre-bash.js': slow, 'sweep.js': slow });
   const guards = await newGuards({ configDir: folder });
@@ -1056,11 +1063,57 @@ test('the shell tool: the project folder as workdir runs no read check, and the 
   assert.equal(stubRuns(folder, 'pre-read.js').length, 0, 'the project folder needs no read check');
   assert.equal(stubRuns(folder, 'pre-bash.js').length, 4);
   await beforeCall(guards, 'shell', { command: 'git status', workdir: 'sub' });
-  const runs = [stubRuns(folder, 'pre-read.js').at(-1), stubRuns(folder, 'pre-bash.js').at(-1), stubRuns(folder, 'sweep.js --quick').at(-1)];
+  const runs = [stubRuns(folder, 'pre-read.js').at(-1), stubRuns(folder, 'pre-bash.js').at(-1)];
   assert.ok(runs.every(run => run && run.end !== null), 'each ran to its end before the call went on');
   const lastStart = Math.max(...runs.map(run => run.start));
   const firstEnd = Math.min(...runs.map(run => run.end));
-  assert.ok(lastStart < firstEnd, `the workdir check, pre-bash and the sweep overlap (${JSON.stringify(runs)})`);
+  assert.ok(lastStart < firstEnd, `the workdir check and pre-bash overlap (${JSON.stringify(runs)})`);
+  assert.deepEqual(stubRuns(folder, 'sweep.js --quick'), [], 'no shell call starts a quick sweep process');
+});
+
+// Waits until the stand-in script has the given number of finished runs (it is started detached, so nobody awaits it).
+async function finishedRuns(folder, name, count) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const runs = stubRuns(folder, name);
+    if (runs.filter(run => run.end !== null).length >= count) return runs;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return stubRuns(folder, name);
+}
+
+// Waits (bounded) until the stand-in script has logged the given number of starts.
+async function startedRuns(folder, name, count) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (stubRuns(folder, name).length >= count) break;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return stubRuns(folder, name);
+}
+
+// audit3 Z10-02, L4-01: the start ran sweep.js --report, which printed busy orphans where nobody reads them and marked
+// them seen; a plain run queues them for the next prompt note. Z1-01, L4-03: the shell call that claims the quick
+// sweep's interval starts sweep.js --orphans detached; the others start nothing.
+test('the plugin starts a plain sweep at its start, and sweep.js --orphans for the shell call that claims the quick sweep', async () => {
+  const folder = stubConfig('detached-sweeps', { 'pre-bash.js': stubScript(), 'sweep.js': stubScript({ delayMs: 1500 }) });
+  fs.rmSync(path.join(tempDir, 'opencode', 'sweep.last'), { force: true });
+  const noChild = process.env.AGENT_SWEEP_NO_CHILD;
+  process.env.AGENT_SWEEP_NO_CHILD = '';
+  try {
+    const guards = await newGuards({ configDir: folder });
+    await beforeCall(guards, 'shell', { command: 'git status' });
+    // the run must have started (the call returned before its 1500 ms ended), else "not finished" would hold by default
+    const started = await startedRuns(folder, 'sweep.js --orphans', 1);
+    assert.equal(started.length, 1, 'the orphans run started');
+    assert.equal(started[0].end, null, 'the call waited for the orphans run');
+    await beforeCall(guards, 'shell', { command: 'git log' });
+    assert.equal((await finishedRuns(folder, 'sweep.js', 1)).length, 1, 'one plain sweep at the start');
+    assert.equal((await finishedRuns(folder, 'sweep.js --orphans', 1)).length, 1, 'one orphans run for two shell calls');
+    assert.deepEqual(stubRuns(folder, 'sweep.js --report'), []);
+  } finally {
+    process.env.AGENT_SWEEP_NO_CHILD = noChild;
+  }
 });
 
 // background: true was not passed on, so a long sleep in a background shell was refused as a wait loop.
