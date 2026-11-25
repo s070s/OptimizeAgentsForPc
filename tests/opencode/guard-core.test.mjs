@@ -605,7 +605,7 @@ test('a user-facing agent\'s requests carry the session-start text in the system
   assert.match(text, /^now \d{4}-\d\d-\d\dT/m, 'the session-start time line');
   assert.match(text, /\$ git status -sb/);
   assert.match(text, /\$ git log --oneline -n 10/);
-  assert.doesNotMatch(text, /session elapsed/, 'the per-prompt note is not in the system prompt');
+  assert.doesNotMatch(text, /\| elapsed /, 'the per-prompt note is not in the system prompt');
   const second = { sessionID: 'notes-session', agent: 'build', system: [{ type: 'text', text: 'base' }], messages: [], tools: {}, options: {} };
   await guards.hooks['session.context'](second);
   assert.deepEqual(second.system, first.system, 'gathered once: the provider\'s prompt cache holds');
@@ -629,7 +629,7 @@ test('a prompt note is stored in its message\'s metadata and rides on that messa
   await guards.hooks['session.prompt'](prompt);
   assert.equal(prompt.prompt.text, 'one', 'the user\'s own text is unchanged');
   const note = prompt.metadata[core.NOTE_METADATA_KEY];
-  assert.match(note, /session elapsed \(wall clock, incl\. idle\)/);
+  assert.match(note, /^now \S+ \| elapsed \d\d:\d\d:\d\d$/m);
   const messages = [
     { role: 'user', metadata: { [core.NOTE_METADATA_KEY]: note }, content: [{ type: 'text', text: 'one' }] },
     { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },

@@ -1,6 +1,7 @@
 'use strict';
 // File writes the hooks share: atomic replacement and keeping a live session's files from the sweep.
 const fs = require('fs');
+const path = require('path');
 const paths = require('./paths');
 
 // For files other hooks may read or write at the same moment: the new content goes to a file of its own first and
@@ -32,22 +33,39 @@ function writeFileAtomic(file, text) {
   }
 }
 
-// Marks a live session's start, snapshot, attributed and post-edit files as in use: the sweep deletes them only after 7 days untouched.
+// Sets a file's times to now, so the sweep keeps it; nothing happens when it does not exist (yet).
+function touchFile(file) {
+  try {
+    const now = new Date();
+    fs.utimesSync(file, now, now);
+  } catch {
+    // not written yet, or gone meanwhile
+  }
+}
+
+// Marks a live session's start, attributed, post-edit and per-repo snapshot files as in use: the sweep deletes them
+// only after 7 days untouched. The snapshots are session-<id>-<hash of the repo top>.snapshot, beside the start file.
 function touchSessionFiles(sessionId) {
-  const now = new Date();
   const startFile = paths.startFilePath(sessionId);
-  const attributedFile = startFile ? startFile.replace(/\.start$/, '.attributed') : null;
-  const postEditFile = startFile ? startFile.replace(/\.start$/, '.post-edit.json') : null;
-  for (const file of [startFile, paths.snapshotFilePath(sessionId), attributedFile, postEditFile]) {
-    try {
-      if (file) fs.utimesSync(file, now, now);
-    } catch {
-      // not written yet
-    }
+  if (!startFile) return;
+  touchFile(startFile);
+  touchFile(startFile.replace(/\.start$/, '.attributed'));
+  touchFile(startFile.replace(/\.start$/, '.post-edit.json'));
+  const snapshotPrefix = `${path.basename(startFile, '.start')}-`;
+  let names = [];
+  try {
+    names = fs.readdirSync(paths.TEMP_DIR);
+  } catch {
+    // no temp folder yet
+  }
+  for (const name of names) {
+    // the hash is hex, so another session whose id starts with this one's id plus a dash is not matched
+    if (name.startsWith(snapshotPrefix) && /^[0-9a-f]+\.snapshot$/.test(name.slice(snapshotPrefix.length))) touchFile(path.join(paths.TEMP_DIR, name));
   }
 }
 
 module.exports = {
+  touchFile,
   touchSessionFiles,
   writeFileAtomic,
 };

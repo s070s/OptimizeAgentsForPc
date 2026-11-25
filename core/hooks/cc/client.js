@@ -33,6 +33,11 @@ const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // readOnlyModes (optional): permission modes (the hook input's permission_mode) in which pre-edit-write refuses every
 // edit outside the client's own config dir and temp folder (Claude Code's plan mode, whose dialogs are all approved)
 const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
+// nativeGitStatus (optional): the client's own context already carries the git status and the newest commits, unless
+// one of the environment variables offWhenEnv is on, or the settings key offWhenSetting (GUARD_SWITCH_ENTRY form) is
+// false in the config dir's settings.json or in a project settings file (projectSettingsFiles, relative to the repo
+// top, GUARD_FILE_ENTRY form, later ones win)
+const ENVIRONMENT_NAME_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // tempName becomes a folder name under the OS temp folder: no path separators, no . or ..
 const TEMP_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -133,6 +138,31 @@ function invalidInnerFields(client) {
     client.readOnlyModes.forEach((item, index) => {
       if (!isText(item) || !READ_ONLY_MODE_ENTRY.test(item)) invalid.push(`readOnlyModes[${index}]`);
     });
+  }
+  invalid.push(...invalidNativeGitStatus(client.nativeGitStatus));
+  return invalid;
+}
+
+// The invalid parts of the optional nativeGitStatus field, as nativeGitStatus or nativeGitStatus.<part>.
+function invalidNativeGitStatus(native) {
+  if (native === undefined) return [];
+  if (!isPlainObject(native)) return ['nativeGitStatus'];
+  const invalid = [];
+  const checkList = (name, entryPattern) => {
+    const list = native[name];
+    if (list === undefined) return;
+    if (!Array.isArray(list)) {
+      invalid.push(`nativeGitStatus.${name}`);
+      return;
+    }
+    list.forEach((item, index) => {
+      if (!isText(item) || !entryPattern.test(item)) invalid.push(`nativeGitStatus.${name}[${index}]`);
+    });
+  };
+  checkList('offWhenEnv', ENVIRONMENT_NAME_ENTRY);
+  checkList('projectSettingsFiles', GUARD_FILE_ENTRY);
+  if (native.offWhenSetting !== undefined && !(isText(native.offWhenSetting) && GUARD_SWITCH_ENTRY.test(native.offWhenSetting))) {
+    invalid.push('nativeGitStatus.offWhenSetting');
   }
   return invalid;
 }

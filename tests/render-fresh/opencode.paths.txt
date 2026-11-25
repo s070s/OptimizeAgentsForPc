@@ -40,6 +40,8 @@ hooks/cc/stop.js
 hooks/cc/sweep.js
 hooks/cc/timefmt.js
 hooks/cc/user-prompt-submit.js
+hooks/cc/waitloop.js
+hooks/cc/wip.js
 hooks/guard-core.mjs
 opencode.json
 plugins/guards.js
