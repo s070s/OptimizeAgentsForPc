@@ -1434,7 +1434,7 @@ function readSubstitution(text, index, escapeChar) {
 }
 
 // A command whose whole output is the home folder: echo ~, cygpath -u ~, realpath "$HOME", Resolve-Path ~, ...
-const HOME_REFERENCE = String.raw`(['"]?)(?:${spellings.HOME_ALTERNATION})\1`;
+const HOME_REFERENCE = String.raw`(['"]?)(?:${spellings.HOME_SUBSTITUTION_ALTERNATION})\1`;
 const HOME_PRINTING = new RegExp(String.raw`^\s*(?:(?:echo|cygpath(?:\s+-[a-z]+)*|realpath(?:\s+-[a-z]+)*|readlink\s+-[a-z]*f[a-z]*`
   + String.raw`|resolve-path|convert-path|rvpa|cvpa|get-item|gi)(?:\s+-(?:path|literalpath|lp))?\s+)?${HOME_REFERENCE}\s*$`, 'i');
 // The same command in PowerShell parentheses, with the member that holds the path: (Resolve-Path ~).Path
@@ -1881,6 +1881,10 @@ function splitCommands(tokens, dialect = 'posix') {
   // starts with that substitution as one computed word, and a word glued to the ) continues it ($(echo gi)t).
   const commandNameGroups = [];
   let glueNextWord = false;
+  // echo x > $(echo src)/x.txt: the target is the substitution's output (with a word glued after its ) ), read like the
+  // quoted "$(echo src)/x.txt"; `pendingRedirect` is the slot the next $( fills, `glueRedirect` the slot a glued word joins
+  let pendingRedirect = null;
+  let glueRedirect = null;
   // { } blocks open around the current command; with the ( ) and $( ) frames: its groupDepth (an assignment in a
   // group may not run, or runs in a subshell)
   let blockDepth = 0;
@@ -1902,8 +1906,11 @@ function splitCommands(tokens, dialect = 'posix') {
       all.push(current, token.value);
       current = newCommand();
       glueNextWord = false;
+      glueRedirect = null;
       if (token.value === '$(' || token.value === '(') {
-        commandNameGroups.push({ namesCommand, outer: substitution && !namesCommand ? outer : null, glued: token.glued });
+        const redirect = substitution && pendingRedirect ? { command: pendingRedirect.command, slot: pendingRedirect.slot } : null;
+        commandNameGroups.push({ namesCommand, outer: substitution && !namesCommand && !redirect ? outer : null, glued: token.glued, redirect });
+        pendingRedirect = null;
       }
       const group = token.value === ')' && token.opener ? commandNameGroups.pop() : null;
       if (token.value === ')' && !token.opener && commandNameGroups.length > 0) commandNameGroups.pop();
@@ -1912,6 +1919,13 @@ function splitCommands(tokens, dialect = 'posix') {
         current.words.push({ type: 'word', value, quoted: false, expansions: [value],
           refs: [{ offset: 0, kind: 'substitution', body: token.opener.body ?? '', length: value.length }], braces: false });
         glueNextWord = Boolean(token.gluedAfter);
+      } else if (group && group.redirect) {
+        const value = `$(${token.opener.body ?? ''})`;
+        const { command: owner, slot } = group.redirect;
+        owner.redirectTargets[slot] = value;
+        owner.redirectTokens[slot] = { type: 'word', value, quoted: false, expansions: [value],
+          refs: [{ offset: 0, kind: 'substitution', body: token.opener.body ?? '', length: value.length }], braces: false };
+        glueRedirect = token.gluedAfter ? group.redirect : null;
       } else if (group && group.outer) {
         // a word glued after the ) continues the substitution's word in a fragment of its own: left as it is
         if (!token.gluedAfter) addLiteralOutput(group.outer, token.opener.body ?? '', group.glued, dialect);
@@ -1925,12 +1939,26 @@ function splitCommands(tokens, dialect = 'posix') {
       computed.refs = [...computed.refs, ...(token.refs || []).map(ref => ({ ...ref, offset: ref.offset + offset }))];
       computed.braces = Boolean(token.braces);
       glueNextWord = false;
+    } else if (token.type === 'word' && glueRedirect) {
+      const owner = glueRedirect.command;
+      const written = owner.redirectTokens[glueRedirect.slot];
+      const offset = written.value.length;
+      written.value += token.value;
+      owner.redirectTargets[glueRedirect.slot] = written.value;
+      written.expansions = [...written.expansions, ...(token.expansions || [])];
+      written.refs = [...written.refs, ...(token.refs || []).map(ref => ({ ...ref, offset: ref.offset + offset }))];
+      glueRedirect = null;
     } else if (token.type === 'op' && token.value === 'redir') {
       const target = tokens[index + 1];
       if (target && target.type === 'word') {
         current.redirectTargets.push(target.value);
         current.redirectTokens.push(target);
         index++;
+      } else if (dialect === 'posix' && target && target.type === 'op' && target.value === '$(' && !target.arithmetic && target.start !== undefined) {
+        // the $( ) after it fills this slot (see pendingRedirect)
+        pendingRedirect = { command: current, slot: current.redirectTargets.length };
+        current.redirectTargets.push('$(');
+        current.redirectTokens.push({ type: 'word', value: '$(', quoted: false, expansions: [], refs: [], braces: false });
       }
     } else if (token.type === 'op' && token.value === 'input') {
       const source = tokens[index + 1];
