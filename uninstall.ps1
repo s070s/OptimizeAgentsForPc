@@ -67,7 +67,7 @@ $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.jso
 $ClientsFilePath = Get-ClientsFilePath
 $SharedFolder = Split-Path -Parent $ClientsFilePath
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\uninstall-$Timestamp"
-$script:ClientOptions = [ordered]@{ SkipPlugins = $true; SkipApp = $true; SkipCli = $true; Model = ''; AgentModel = @() }
+$script:ClientOptions = [ordered]@{ SkipPlugins = $true; SkipApp = $true; SkipCli = $true; Model = ''; AgentModel = @(); CodexAgentModel = @() }
 $script:Selection = [ordered]@{ chosen = @(); optional = @(); toolIds = @(); pluginIds = @(); mcpIds = @() }
 $PcProfile = $null
 $script:RemovalSucceeded = $false

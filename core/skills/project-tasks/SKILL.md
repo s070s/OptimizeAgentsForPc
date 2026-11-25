@@ -18,7 +18,7 @@ One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.2); 
 
 ## Work a task
 - Resume: `T next` (the resume task), then `T show <id>` for its title, objective, dependencies, files, criteria and commands; read `tasks/<id>.json` only when more is needed.
-- Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>` (refused while a dependency is open; `--force` overrides).
+- Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>` (refused while a dependency is open, `--force` overrides; refused once `retry_policy.max_attempts` attempts are used, `--retry` allows one more; a repeated `doing` is no new attempt).
 - Done: after its commit, `T set <id> done --commit <sha> --result AC-001=pass:"<evidence>"`, one `--result` per acceptance criterion (a failing one: `fail:"<evidence>"`; then the task is not done).
 - Stuck: `T set <id> blocked --error "<what failed>" --note "<how to resume>"`; owner needed: `T set <id> blocked_owner --reason "<why only the owner>" --action "<what the owner does>" --resume "<when work resumes>"` (all three required unless the file has them).
 - Too big: skill task-decompose, then `T split <id> <rows.json>`.

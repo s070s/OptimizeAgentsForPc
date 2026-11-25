@@ -170,32 +170,32 @@ function Clear-CodexInstruction {
     Save-ReducedText -Path $targetPath -Text ($bom + $before + $rest) -Label $InstructionFileName
 }
 
-# The roles -AgentModel may name: the three role files of clients/codex/files/agent-roles.
+# The roles -CodexAgentModel may name: the three role files of clients/codex/files/agent-roles.
 $CodexRoleNames = @('searcher', 'implementer', 'reviewer')
 # A model id as Codex takes it (letters, digits and . _ : / - only, so it cannot break out of the TOML string).
 $CodexModelPattern = '^[A-Za-z0-9][A-Za-z0-9._:/-]*$'
 
-# -AgentModel searcher=model-id,reviewer=model-id (pwsh -File passes "a,b" as one string); Codex model ids carry no
+# -CodexAgentModel searcher=model-id,reviewer=model-id (pwsh -File passes "a,b" as one string); Codex model ids carry no
 # provider prefix or variant.
 function Get-CodexRequestedAgentModel {
     $requested = [ordered]@{}
-    foreach ($pair in @($ClientOptions.AgentModel | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    foreach ($pair in @($ClientOptions.CodexAgentModel | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
         $name, $value = $pair -split '=', 2
         $requested[$name.Trim()] = "$value".Trim()
     }
     return $requested
 }
 
-# install.ps1, before anything is written: -AgentModel may name only the three roles and a plain model id.
+# install.ps1, before anything is written: -CodexAgentModel may name only the three roles and a plain model id.
 function Test-ClientOption {
     $requested = Get-CodexRequestedAgentModel
     foreach ($roleName in @($requested.Keys)) {
-        if ($roleName -notin $CodexRoleNames) { throw "-AgentModel names role '$roleName', which Codex does not have here: $($CodexRoleNames -join ', ')" }
-        if ($requested[$roleName] -notmatch $CodexModelPattern) { throw "-AgentModel model '$($requested[$roleName])' of $roleName must be a model id such as gpt-5.5 (letters, digits and . _ : / - only)" }
+        if ($roleName -notin $CodexRoleNames) { throw "-CodexAgentModel names role '$roleName', which Codex does not have here: $($CodexRoleNames -join ', ')" }
+        if ($requested[$roleName] -notmatch $CodexModelPattern) { throw "-CodexAgentModel model '$($requested[$roleName])' of $roleName must be a model id such as gpt-5.5 (letters, digits and . _ : / - only)" }
     }
 }
 
-# The tree copy rewrites agents/<role>.toml whole, so the role's model line is set here: -AgentModel's model wins, else
+# The tree copy rewrites agents/<role>.toml whole, so the role's model line is set here: -CodexAgentModel's model wins, else
 # a PC's own top-level `model = "..."` line is read from the backup the copy made and written back, which lets the
 # three tiers differ per PC. A role file without a model line gets a manual step.
 function Restore-CodexRoleModel {
@@ -232,7 +232,7 @@ function Restore-CodexRoleModel {
         $withoutModel.Add("agents/$roleName.toml")
     }
     if ($withoutModel.Count -gt 0) {
-        $ManualSteps.Add("set a top-level 'model = ...' line in $($withoutModel -join ', ') in $ConfigDir (or run install.ps1 -AgentModel <role>=<model id>) if the role should run another model than agents.default_subagent_model (install.ps1 keeps that line when it rewrites the file)")
+        $ManualSteps.Add("set a top-level 'model = ...' line in $($withoutModel -join ', ') in $ConfigDir (or run install.ps1 -CodexAgentModel <role>=<model id>) if the role should run another model than agents.default_subagent_model (install.ps1 keeps that line when it rewrites the file)")
     }
 }
 

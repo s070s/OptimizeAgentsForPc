@@ -17,10 +17,10 @@
 //   node tasks.mjs show <task_id>                       title, status, dependencies, files, criteria, commands, stored notes and scope
 //   node tasks.mjs set <task_id> <status> [--commit sha] [--base sha] [--branch name]
 //                                         [--error text] [--note text] [--date YYYY-MM-DD]
-//                                         [--result AC-001=pass:evidence ...] [--force]
+//                                         [--result AC-001=pass:evidence ...] [--force] [--retry]
 //                                         blocked_owner also needs --reason, --action and --resume (unless the file has them);
 //                                         done needs a passing result for every criterion; doing and done need done dependencies;
-//                                         doing is refused once attempt_count reaches retry_policy.max_attempts (--force)
+//                                         doing from another status is refused once attempt_count reaches retry_policy.max_attempts (--retry)
 //   node tasks.mjs check                                validate everything; exit 1 on any problem
 //   node tasks.mjs coverage                             every live REQUIREMENTS.md ID is named by a task; exit 1 if not
 //   node tasks.mjs requirements                         validate REQUIREMENTS.md itself (IDs, targets, guards, methods, sources)
@@ -88,7 +88,7 @@ const VALUE_OPTIONS = new Set([
 ]);
 // Options that may be given more than once; their values are collected into a list.
 const REPEATABLE_OPTIONS = new Set(["files", "criteria", "requirements", "result"]);
-const FLAG_OPTIONS = new Set(["force", "no-depends-on"]);
+const FLAG_OPTIONS = new Set(["force", "retry", "no-depends-on"]);
 const USAGE =
   "usage: tasks.mjs init | git-mode | import | build | add | edit | drop | split | next | show | set | check | coverage | requirements | template | refresh | adopt (see the header of tasks.mjs)";
 // Commands that write under .agents/project/: they run one at a time per project (see withProjectLock).
@@ -1018,14 +1018,15 @@ function requireKnownCommit(root, optionName, sha) {
 
 // The task's retry limit (execution.failure_handling.retry_policy.max_attempts, counting the first attempt): another
 // `set doing` past it is refused, so a task that keeps failing goes to blocked or the owner instead of looping.
+// Only --retry skips it: --force also skips the dependency check.
 function requireAttemptsLeft(task, options) {
-  if (options.force === true) return;
+  if (options.retry === true) return;
   const maxAttempts = task.execution?.failure_handling?.retry_policy?.max_attempts;
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1) return;
   const attemptCount = task.tracking.execution_history.attempt_count;
   if (attemptCount < maxAttempts) return;
   fail(
-    `${task.task_id}: ${attemptCount} attempts used, max_attempts is ${maxAttempts}: analyse the failure and set it blocked (--error <why>) or blocked_owner instead; --force allows one more attempt, or raise execution.failure_handling.retry_policy.max_attempts in the task file`,
+    `${task.task_id}: ${attemptCount} attempts used, max_attempts is ${maxAttempts}: analyse the failure and set it blocked (--error <why>) or blocked_owner instead; --retry allows one more attempt (--force would also skip the dependency check), or raise execution.failure_handling.retry_policy.max_attempts in the task file`,
   );
 }
 
@@ -1040,7 +1041,9 @@ function commandSet(paths, taskId, status, options) {
   if (tracking.status === DROPPED_STATUS) fail(`${taskId} is dropped: add a new task instead`);
   const results = parseResultOptions(options.result, task);
   if (status === "doing" || status === "done") requireDependenciesClosed(paths, task, options);
-  if (status === "doing") requireAttemptsLeft(task, options);
+  // A doing re-run (an agent resuming in a new session) is no new attempt: only a doing entered from another status counts.
+  const startsAttempt = status === "doing" && tracking.status !== "doing";
+  if (startsAttempt) requireAttemptsLeft(task, options);
   // A task that leaves done loses its results: the next done needs fresh ones.
   if (tracking.status === "done" && status !== "done") asList(task.acceptance_criteria).forEach((criterion) => (criterion.result = null));
   applyResults(task, results);
@@ -1050,10 +1053,8 @@ function commandSet(paths, taskId, status, options) {
   if (tracking.status === "blocked_owner" && status !== "blocked_owner") tracking.owner_required = false;
   tracking.status = status;
   tracking.timestamps.updated_at = timestamp;
-  if (status === "doing") {
-    tracking.execution_history.attempt_count += 1;
-    tracking.execution_history.last_attempt_at = timestamp;
-  }
+  if (startsAttempt) tracking.execution_history.attempt_count += 1;
+  if (status === "doing") tracking.execution_history.last_attempt_at = timestamp;
   if (options.base) tracking.git.base_commit = options.base;
   if (options.branch) tracking.git.branch = options.branch;
   if (options.error) tracking.execution_history.last_error = options.error;
