@@ -157,7 +157,7 @@ const WINDOWS_POWERSHELL_VALUE_PARAMS = ['-psconsolefile', '-version', '-inputfo
   '-executionpolicy', '-ep', '-configurationname'];
 const WINDOWS_POWERSHELL_FILE_PARAM = '-file';
 // pwsh 7's parameters that take a value, beyond those of powershell.exe
-const PWSH_VALUE_PARAMS = [...WINDOWS_POWERSHELL_VALUE_PARAMS, '-workingdirectory', '-wd', '-settingsfile', '-custompipename'];
+const PWSH_VALUE_PARAMS = [...WINDOWS_POWERSHELL_VALUE_PARAMS, '-workingdirectory', '-wd', '-settingsfile', '-configurationfile', '-custompipename'];
 const POWERSHELL_QUOTE_CHARS = POWERSHELL_SINGLE_QUOTES + POWERSHELL_DOUBLE_QUOTES;
 // A PowerShell word an @' or @" here-string may be glued to: one ending in an operator ($s=@', 'x',@', (@', 'a'+@')
 const HERE_STRING_AFTER_WORD = /[=,(+]$/;
@@ -216,11 +216,13 @@ const TEMP_PREFIXES = [`$env:temp/${TEMP_NAME}`, `$env:tmp/${TEMP_NAME}`];
 const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
 const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content', 'export-csv', 'epcsv',
   'export-clixml', 'start-transcript']);
+const POWERSHELL_WRITE_ALIASES = new Map([['sc', 'set-content'], ['ac', 'add-content'], ['ni', 'new-item']]);
 const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'ln', 'new-item', 'out-file', 'set-content', 'add-content']);
 // A folder tar -C/--directory and unzip -d make or enter: a reserved device name there is as bad as in a file name.
-const DIRECTORY_OPTIONS = new Map([['tar', /^(?:-C|--directory=)(.*)$/], ['unzip', /^-d(.*)$/]]);
-// [IO.File]::WriteAllText('path', ...): the call and its first argument are one word.
-const DOTNET_WRITE_WORD = /^\[(?:system\.)?io\.file\]::(?:write|append)all(?:text|lines|bytes)\((['"]?)([^'",)]*)\1/i;
+const DIRECTORY_OPTIONS = new Map([['tar', /^(?:-C|--directory)=?(.*)$/], ['unzip', /^-d(.*)$/]]);
+// [IO.File]::WriteAllText('path', ...): the call and its first argument are one word (dotNetWriteTarget joins the
+// words of a call written with a space after its parenthesis); casts such as [void] may come before it.
+const DOTNET_WRITE_WORD = /^(?:\[[\w.]+\])*\[(?:system\.)?io\.file\]::(?:write|append)all(?:text|lines|bytes)\((['"]?)([^'",)]*)\1/i;
 // Parameters of the PowerShell write commands that name the file (with their aliases), and the ones that take any
 // other value, so that value is not taken for the file. Each may be shortened or given as -Name:value.
 const PATH_PARAMETERS = ['-filepath', '-path', '-literalpath', '-pspath', '-lp'];
@@ -331,9 +333,13 @@ const WATCH_SCRIPT = /(^|:)watch$/i;
 const WATCH_SHORT_FLAG_COMMANDS = new Set(['webpack', 'rollup', 'esbuild', 'tsc']);
 // A first positional of watch (or dev) starts watch mode: vitest watch, cargo watch -x test
 const WATCH_SUBCOMMANDS = new Map([['vitest', new Set(['watch', 'dev'])], ['cargo', new Set(['watch'])]]);
-// What decides that a dotnet project serves or opens a window instead of running to its end
-const DOTNET_WEB_SDK = /Sdk\s*=\s*"Microsoft\.NET\.Sdk\.Web"|<Sdk\s+Name\s*=\s*"Microsoft\.NET\.Sdk\.Web"/i;
-const DOTNET_WINDOW_OUTPUT = /<OutputType>\s*WinExe\s*<\/OutputType>/i;
+// What decides that a dotnet project runs to its end or serves, opens a window or keeps running
+// Every SDK a project file names (Project Sdk=, Import Sdk=, <Sdk Name=>); only the plain console SDK runs to its end
+const DOTNET_SDK_NAMES = /(?:\bSdk|<Sdk\s+Name)\s*=\s*["']([^"']*)["']/gi;
+const DOTNET_PLAIN_SDK = 'Microsoft.NET.Sdk';
+// Properties that make a project a window, a dashboard or a host that keeps running
+const DOTNET_RUNNING_PROPERTY = /<(?:UseMaui|UseWPF|UseWindowsForms|IsAspireHost)>\s*true\s*<\/(?:UseMaui|UseWPF|UseWindowsForms|IsAspireHost)>/i;
+const DOTNET_OUTPUT_TYPE = /<OutputType>\s*([^<\s]*)\s*<\/OutputType>/gi;
 const DOTNET_PROJECT_FILE = /\.(?:cs|fs|vb)proj$/i;
 const DOTNET_PROJECT_MAX_BYTES = 262144;
 // These make a test runner print or list only: no browser starts
@@ -367,9 +373,12 @@ const DOTNET_FILE_READ = /\[\s*(?:system\.)?io\.(?:file|fileinfo|streamreader|fi
 const DOTNET_FILE_CAST = /\[\s*(?:system\.)?io\.(?:fileinfo|streamreader|filestream|binaryreader)\s*\]\s*(['"])([^'"]*)\1/gi;
 const DOTNET_FILE_NEW_OBJECT = /new-object\s+(?:-typename\s+)?(?:system\.)?io\.(?:streamreader|filestream|fileinfo|binaryreader)\b[^;|\n]*?(['"])([^'"]*)\1/gi;
 // An interpreter's read call with a quoted path as its first argument, and the quoted mode after it (open('.env', 'w')).
-const CODE_READ_CALL = /\b(?:open|openSync|fopen|file|read|readFile|readFileSync|readTextFile|readTextFileSync|readlines|createReadStream|read_text|read_bytes|file_get_contents|loadEnvFile|dotenv_values|load_dotenv)\s*\(\s*(['"`])([^'"`]+)\1(?:\s*,\s*(?:mode\s*=\s*)?(['"`])([^'"`]*)\3)?/g;
+const CODE_READ_CALL = /\b(?:open|openSync|fopen|file|read|readFile|readFileSync|readTextFile|readTextFileSync|readlines|createReadStream|read_text|read_bytes|file_get_contents|loadEnvFile|dotenv_values|load_dotenv)\s*\(\s*(?:(?:file|path|filename|dotenv_path)\s*=\s*)?[rRbBuU]{0,2}(['"`])([^'"`]+)\1(?:\s*,\s*(?:mode\s*=\s*)?(['"`])([^'"`]*)\3)?/g;
 // Path('.env').read_text() and .open()
-const CODE_PATH_READ = /\bPath\s*\(\s*(['"`])([^'"`]+)\1\s*\)\s*\.\s*(?:read_text|read_bytes|open)\b/g;
+const CODE_PATH_READ = /\bPath\s*\(\s*[rRbBuU]{0,2}(['"`])([^'"`]+)\1\s*\)\s*\.\s*(?:read_text|read_bytes|open)\b/g;
+// The dotenv loaders called with no path read .env: process.loadEnvFile(), load_dotenv(), dotenv_values(),
+// require('dotenv').config()
+const CODE_DEFAULT_ENV_READ = /\b(?:loadEnvFile|load_dotenv|dotenv_values)\s*\(\s*\)|dotenv['"`)]*\s*\.\s*config\s*\(\s*\)/;
 // a mode that only writes, appends or creates: w, a, x (with b or t)
 const CODE_WRITE_MODE = /^[wax][bt]?$/;
 // Safe commands that print the names, paths or items of what they name, one list for the secret and the guard checks:
@@ -396,7 +405,7 @@ const GIT_SECRET_READ_SUBCOMMANDS = new Set(['grep', 'blame', 'diff', 'cat-file'
   'hash-object', 'update-index', 'format-patch']);
 // git log -p -- .env and git log -L1,2:.env show the file's changes; git log --oneline -- .env only its commits
 // (git diff-tree, diff-index and diff-files likewise print a patch only with a patch flag)
-const GIT_PATCH_LOG_SUBCOMMANDS = new Set(['log', 'whatchanged', 'diff-tree', 'diff-index', 'diff-files']);
+const GIT_PATCH_LOG_SUBCOMMANDS = new Set(['log', 'reflog', 'whatchanged', 'diff-tree', 'diff-index', 'diff-files']);
 const GIT_PATCH_FLAG = /^(?:-p|-u|--patch(?:-with-(?:stat|raw))?|-U\d*|--unified(?:=.*)?|--word-diff(?:=.*)?|--color-words(?:=.*)?|--cc|-c|-L.*)$/;
 // git show prints a commit's patch unless one of these leaves it out (git show --stat HEAD -- .env)
 const GIT_NO_PATCH_FLAG = /^(?:-s|--no-patch|--stat(?:=.*)?|--numstat|--shortstat|--name-only|--name-status|--summary|--raw|--dirstat(?:=.*)?|--compact-summary)$/;
@@ -432,6 +441,8 @@ const RG_NO_SEARCH_FLAGS = new Set(['--files', '--type-list', '--version', '-V',
 // the listing of an rg search's files gets up to 5 s and leaves 1 s of the hook's time for the rest of the checks
 const SEARCH_LISTING_MAX_MS = 5000;
 const SEARCH_LISTING_RESERVE_MS = 1000;
+// lines of a file listing scanned between two looks at the clock
+const SEARCH_LISTING_CHECK_INTERVAL = 2000;
 const SECRET_SEARCH_HINT = 'leave secret files to me ("Steps only I can do"), or a folder or -g glob that leaves it out';
 // How rg, grep, sed, awk and jq take their pattern, script or filter (see secretReadCandidates).
 const PATTERN_FIRST_COMMANDS = new Map([
@@ -720,6 +731,9 @@ const STATEMENT_LOOK_BEHIND = 32;
 // Shell block keywords at a statement start: an opener adds a level, fi/done/esac close one.
 const BLOCK_KEYWORD = /(?:^|[;&|\n(]|\b(?:then|do|else|elif|time))\s*(if|for|while|until|case|select|fi|done|esac)\b/gi;
 const BLOCK_CLOSERS = new Set(['fi', 'done', 'esac']);
+const BLOCK_OPENER_WORDS = new Set(['if', 'for', 'while', 'until', 'case', 'select']);
+// words that may stand before the keyword that opens a block ( do if x; ... )
+const BLOCK_PREFIX_WORDS = new Set(['do', 'then', 'else', 'elif', 'time', '!']);
 // Quotes are levels too: bash -c '…' and pwsh -Command "…" hold a nested script.
 const GROUP_CLOSERS = { '(': ')', '{': '}', "'": "'", '"': '"' };
 const STATEMENT_SEPARATORS = new Set([';', '\n', '|', '&']);
@@ -993,12 +1007,36 @@ function countListItems(listText) {
 // is about to answer) and waits no more in all than a single sleep may: items x the seconds of one pass <= 30, every
 // wait of the loop a literal one. A loop with no break, a computed list or a nested loop stays a wait.
 function isShortRetryLoop(command, start, loopText) {
-  if (!start.finite || !RETRY_EXIT.test(loopText) || waitLoopStarts(loopText).length !== 1) return false;
+  const wait = retryLoopWait(command, start, loopText);
+  return wait !== null && wait.total <= MAX_FOREGROUND_SLEEP_SECONDS;
+}
+
+// The seconds a retry loop (finite list, leaves at a success, every wait a literal sleep) can wait: `total` for all its
+// passes, `afterFirstPass` for the passes after the first (checkLongSleep counts the loop's sleeps once); null when the
+// loop is none.
+function retryLoopWait(command, start, loopText) {
+  if (!start.finite || !RETRY_EXIT.test(loopText) || waitLoopStarts(loopText).length !== 1) return null;
   const waits = loopText.match(new RegExp(WAIT_STATEMENT.source, 'gi')) || [];
   const sleeps = [...loopText.matchAll(SLEEP_STATEMENT)];
-  if (waits.length === 0 || waits.length !== sleeps.length) return false;
+  if (waits.length === 0 || waits.length !== sleeps.length) return null;
   const secondsPerPass = sleeps.reduce((total, match) => total + sleepSeconds(match), 0);
-  return loopIterations(command, start) * secondsPerPass <= MAX_FOREGROUND_SLEEP_SECONDS;
+  const iterations = loopIterations(command, start);
+  if (Number.isNaN(iterations)) return null;
+  return { total: iterations * secondsPerPass, afterFirstPass: Math.max(0, iterations - 1) * secondsPerPass };
+}
+
+// The seconds the short retry loops of a command wait beyond the one pass its sleeps are counted for.
+function retryLoopExtraSeconds(command) {
+  if (!WAIT_WORD.test(command)) return 0;
+  const closers = matchingBrackets(command);
+  let extra = 0;
+  for (const start of waitLoopStarts(command)) {
+    const end = waitLoopEnd(command, start, closers);
+    if (end === -1) continue;
+    const wait = retryLoopWait(command, start, command.slice(start.index, end));
+    if (wait !== null) extra += wait.afterFirstPass;
+  }
+  return extra;
 }
 
 // `bounded`: the call ends at a time limit of its own (a Monitor call, killed at its timeout_ms).
@@ -1131,6 +1169,7 @@ function checkLongSleep(command, runsInBackground) {
   let total = 0;
   for (const match of command.matchAll(SLEEP_STATEMENT)) total += sleepSeconds(match);
   total += repeatedFunctionSleepSeconds(command);
+  total += retryLoopExtraSeconds(command);
   if (total > MAX_FOREGROUND_SLEEP_SECONDS) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
 }
 
@@ -1855,6 +1894,8 @@ function splitCommands(tokens, dialect = 'posix') {
       const outer = current;
       // bash <(...): the command reads a file a <( ) group's output fills
       if (token.process === '<') current.afterInputProcess = true;
+      // cat x | tee >(bash): the command writes into the group, whose first command reads that output
+      if (token.process === '>') current.afterOutputProcess = true;
       tracker.finish(current);
       tracker.operator(token.value, previousOp);
       all.push(current, token.value);
@@ -2339,8 +2380,9 @@ function checkSearchRoots(name, args, context) {
       const folders = SEARCH_GLOB_CHARACTER.test(alternative)
         ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
         : [foreign.directoryOf(alternative, context.pathDirectories)];
-      // a drive root also when it is spelled D:/. or D:/x/.., or is the working directory
-      if (folders.some(folder => folder && DRIVE_ROOT_FOLDER.test(lib.normalizeSlashes(folder)))) {
+      // a drive root also when it is spelled D:/. or D:/x/.., or is the working directory; the working directory of
+      // cd / comes back as the empty text (Git Bash's root, the folder of the drives)
+      if (folders.some(folder => folder === '' || (folder && DRIVE_ROOT_FOLDER.test(lib.normalizeSlashes(folder))))) {
         stop('search root is a drive root or home', 'scope the search to the project folder');
       }
       for (const folder of folders.filter(Boolean)) {
@@ -2500,11 +2542,17 @@ function checkWriteTarget(target, cwd, dialect = 'posix') {
   const bashClimbs = bashTarget.split('/').includes('..');
   const allowed = candidate => isUnderTemp(candidate, cwd, dialect) || isFreeWorkFolderTarget(candidate, cwd);
   if (!allowed(target) || (bashClimbs && !allowed(bashTarget))) {
+    // /tmp/<temp name>/ and $temp/<temp name>/ are Git Bash's temp folder; PowerShell reads them as C:\tmp and a variable never set
+    const posixTemp = dialect === 'powershell' && POSIX_TEMP_PREFIXES.find(prefix => target.toLowerCase().startsWith(prefix));
+    if (posixTemp) {
+      const prefixName = posixTemp.startsWith('/tmp/') ? '/tmp is C:\\tmp' : `${posixTemp.slice(0, posixTemp.indexOf('/'))} is not set`;
+      stop(`${prefixName} in PowerShell`, `$env:TEMP\\${lib.client.tempName}\\...`);
+    }
     stop(`shell writes to ${target} (a repo, this client's own files, or a home, app-data or program folder)`, `${TOOL_NAMES.edit} tool, or redirect into <temp> or a work folder outside every repo`);
   }
 }
 
-// The folder values of tar -C x / --directory=x and unzip -d x (also glued: -Cx, -dx), which make or enter that folder.
+// The folder values of tar -C x / --directory x / --directory=x and unzip -d x (also glued: -Cx, -dx), which make or enter that folder.
 function directoryOptionValues(name, args) {
   const pattern = DIRECTORY_OPTIONS.get(name);
   if (!pattern) return [];
@@ -2524,6 +2572,7 @@ function writeCommandTargets(name, args, dialect) {
   if (name === 'tee' && dialect !== 'powershell') return args.filter(arg => !arg.startsWith('-'));
   const named = [];
   let firstPositional = null;
+  let itemName;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (!arg.startsWith('-') || arg.length === 1) {
@@ -2536,6 +2585,13 @@ function writeCommandTargets(name, args, dialect) {
     let value = colon >= 0 ? arg.slice(colon + 1) : undefined;
     if (value === undefined && takesValue) value = args[++index];
     if (takesPath && value !== undefined) named.push(value);
+    if (psParameterPrefix(arg, '-name') && value !== undefined) itemName = value;
+  }
+  // New-Item -Path <folder> -Name <file> makes <folder>/<file>; with no -Path it is the current folder's
+  if (name === 'new-item' && itemName !== undefined) return [`${named[0] ?? firstPositional ?? '.'}/${itemName}`];
+  // Start-Transcript with no path writes a transcript file into the user's own folders: judged as the home folder
+  if (name === 'start-transcript' && named.length === 0 && firstPositional === null) {
+    return [path.join(os.homedir(), 'PowerShell_transcript.txt')];
   }
   if (named.length > 0) return named;
   return firstPositional === null ? [] : [firstPositional];
@@ -2563,20 +2619,36 @@ function isWatchRun(name, args) {
   return WATCH_SHORT_FLAG_COMMANDS.has(name) && args.includes('-w');
 }
 
-// Whether `dotnet run` starts a server or a window (a web SDK project, a launchSettings.json with an applicationUrl, a
-// WinExe project) or the project cannot be read: a console project runs to its end and is allowed.
-function dotnetRunNeverEnds(args, cwd) {
+// The project a `dotnet run` runs: --project <value>, --project=<value>, -p <value> (a -p value with = is a property),
+// or the current folder.
+function dotnetRunProject(args, cwd) {
   const beforeSeparator = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
-  const flagIndex = beforeSeparator.indexOf('--project');
   const flagged = beforeSeparator.find(arg => arg.startsWith('--project='));
-  const named = flagged ? flagged.slice('--project='.length) : beforeSeparator[flagIndex + 1];
-  const target = path.resolve(cwd || process.cwd(), flagIndex >= 0 || flagged ? named || '' : '.');
+  const flagIndex = beforeSeparator.findIndex(arg => arg === '--project' || arg === '-p');
+  const nextWord = flagIndex >= 0 ? beforeSeparator[flagIndex + 1] || '' : '';
+  const named = flagged ? flagged.slice('--project='.length) : nextWord;
+  const hasProject = Boolean(flagged) || (flagIndex >= 0 && (beforeSeparator[flagIndex] === '--project' || !nextWord.includes('=')));
+  return path.resolve(cwd || process.cwd(), hasProject ? named : '.');
+}
+
+// True when a project file is a plain console project that runs to its end: only the Microsoft.NET.Sdk SDK, no window
+// or host property, and an Exe or unset output type.
+function dotnetProjectRunsToEnd(projectText) {
+  const sdkNames = [...projectText.matchAll(DOTNET_SDK_NAMES)].map(match => match[1]);
+  if (sdkNames.some(sdkName => sdkName !== DOTNET_PLAIN_SDK)) return false;
+  if (DOTNET_RUNNING_PROPERTY.test(projectText)) return false;
+  return [...projectText.matchAll(DOTNET_OUTPUT_TYPE)].every(match => match[1].toLowerCase() === 'exe');
+}
+
+// Whether `dotnet run` may not end (a server, a window, a worker, a dashboard, a launchSettings.json with an
+// applicationUrl) or the project cannot be read: only a plain console project that runs to its end is allowed.
+function dotnetRunNeverEnds(args, cwd) {
+  const target = dotnetRunProject(args, cwd);
   try {
     const projectFile = DOTNET_PROJECT_FILE.test(target) ? target : dotnetProjectIn(target);
     if (!projectFile) return true;
     if (fs.statSync(projectFile).size > DOTNET_PROJECT_MAX_BYTES) return true;
-    const projectText = fs.readFileSync(projectFile, 'utf8');
-    if (DOTNET_WEB_SDK.test(projectText) || DOTNET_WINDOW_OUTPUT.test(projectText)) return true;
+    if (!dotnetProjectRunsToEnd(fs.readFileSync(projectFile, 'utf8'))) return true;
     const launchSettings = path.join(path.dirname(projectFile), 'Properties', 'launchSettings.json');
     return fs.existsSync(launchSettings) && /"applicationUrl"/.test(fs.readFileSync(launchSettings, 'utf8'));
   } catch {
@@ -2591,6 +2663,8 @@ function dotnetProjectIn(folder) {
 }
 
 function isDevServer(name, args, cwd) {
+  // serve --help and serve --version print and end
+  if (args.some(arg => arg !== '--list' && INFORMATION_FLAGS.has(arg))) return false;
   const words = args.filter(arg => !arg.startsWith('-'));
   if (PACKAGE_RUNNERS.has(name)) return DEV_SCRIPTS.has(packageScript(name, args));
   if (name === 'vite') return words.length === 0 || ['dev', 'serve', 'preview'].includes(words[0]);
@@ -2728,6 +2802,7 @@ function checkGitAliasValue(cause, value, context) {
 // null when git cannot tell. Asked once per folder.
 const gitAliasesByFolder = new Map();
 const DASHED_COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const GIT_EXEC_PATH_TIMEOUT_MS = 2000;
 function configuredGitAliases(context) {
   const folder = toWindowsPath(context.cwd || context.inputCwd || process.cwd());
   if (gitAliasesByFolder.has(folder)) return gitAliasesByFolder.get(folder);
@@ -2747,9 +2822,21 @@ function configuredGitAliases(context) {
 
 // git pp with alias.pp = push: a subcommand git does not have runs the alias of that name, set earlier in the text
 // (git config alias.pp push; git pp) or in git's config. Its value is checked with the words after it.
+// True when git would run `git-<name>` as a program: an .exe or a script without extension in git's exec path or on PATH
+// (git for Windows does not run git-<name>.cmd or .bat as one).
+function runsAsGitProgram(subcommand) {
+  if (!DASHED_COMMAND_NAME.test(subcommand)) return false;
+  const execPath = lib.run('git', ['--exec-path'], { timeout: GIT_EXEC_PATH_TIMEOUT_MS });
+  const pathText = process.env.PATH || process.env.Path || '';
+  const directories = [...(execPath.status === 0 ? [execPath.stdout.trim()] : []), ...pathText.split(path.delimiter)].filter(Boolean);
+  const fileNames = [`git-${subcommand}.exe`, `git-${subcommand}`];
+  return directories.some(directory => fileNames.some(fileName => {
+    const found = fs.statSync(path.join(directory, fileName), { throwIfNoEntry: false });
+    return Boolean(found) && found.isFile();
+  }));
+}
+
 function checkGitAliasUse(subcommand, rest, context) {
-  // git runs a git-<name> program on PATH before it looks at an alias of that name (git lfs, git flow): no lookup needed
-  if (DASHED_COMMAND_NAME.test(subcommand) && lib.resolveCommand(`git-${subcommand}`)) return;
   const name = subcommand.toLowerCase();
   let value = context.gitAliases ? context.gitAliases.get(name) : undefined;
   if (value === undefined) {
@@ -2761,6 +2848,9 @@ function checkGitAliasUse(subcommand, rest, context) {
     value = aliases.get(name);
   }
   if (value === undefined) return;
+  // git runs a git-<name> program before it looks at an alias of that name (git lfs, git flow); looked for only now,
+  // when an alias exists, because it costs a disk search
+  if (runsAsGitProgram(subcommand)) return;
   checkGitAliasValue(`git ${subcommand} (alias.${name})`, [value, ...rest.map(shellQuoted)].join(' '), context);
 }
 
@@ -2862,7 +2952,9 @@ function checkGit(args, context, inputUnknown = false, prefixWords = []) {
   const showsPatch = subcommand === 'show' && (patchFlag || !rest.some(arg => GIT_NO_PATCH_FLAG.test(arg)));
   // git stash show -p -- .env, like git log -p
   const stashPatch = subcommand === 'stash' && rest[0] === 'show' && patchFlag;
-  if ((showsPatch || stashPatch || (GIT_PATCH_LOG_SUBCOMMANDS.has(subcommand) && patchFlag)) && rest.some(secretRevArg)) {
+  // git range-diff always prints the patches of two ranges
+  const rangeDiffPatch = subcommand === 'range-diff';
+  if ((showsPatch || stashPatch || rangeDiffPatch || (GIT_PATCH_LOG_SUBCOMMANDS.has(subcommand) && patchFlag)) && rest.some(secretRevArg)) {
     secretReadBlocked();
   }
   checkGitReArtifacts(args.slice(0, index), subcommand, rest, flagWords, context, inputUnknown, prefixWords);
@@ -2950,6 +3042,7 @@ function checkInterpreterSecretReads(name, args, command) {
   if (!CODE_INTERPRETERS.has(name)) return;
   const codes = [...args, ...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings];
   for (const code of codes) {
+    if (CODE_DEFAULT_ENV_READ.test(code)) secretReadBlocked();
     for (const match of code.matchAll(CODE_READ_CALL)) {
       const writes = match[4] !== undefined && CODE_WRITE_MODE.test(match[4]);
       if (!writes && isSecretFile(match[2])) secretReadBlocked();
@@ -3131,10 +3224,15 @@ function checkSecretFilesSearched(command, args, context) {
   const result = lib.run('rg', listingArgs, { cwd: directory, timeout });
   // no rg: the search does not run either
   if (result.errorCode === 'ENOENT') return;
-  const found = result.stdout.split(/\r?\n/).find(line => line !== '' && lib.secrets.isSecretPath(line));
-  if (found) stop(`never read secrets from the shell: ${found} is a secret file this search would read`, SECRET_SEARCH_HINT);
-  if (result.status === -1) {
+  // a listing that timed out or overflowed its buffer is cut short and may be huge: stop before scanning it
+  if (result.status === -1 || result.errorCode) {
     stop('the files this rg search would read could not be listed in time for secret files', 'search a smaller folder or name a glob');
+  }
+  let scanned = 0;
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (++scanned % SEARCH_LISTING_CHECK_INTERVAL === 0) stopWhenOutOfTime();
+    if (line === '' || !lib.secrets.isSecretPath(line)) continue;
+    stop(`never read secrets from the shell: ${line} is a secret file this search would read`, SECRET_SEARCH_HINT);
   }
 }
 
@@ -3247,13 +3345,26 @@ function policyWords(name, args) {
   return { words, readings: [words, positionals(args, valueFlags)], options: args, flagArgs: flagArguments(name, args) };
 }
 
+// The words of a command line that are in flag position, read left to right: the words before a -- reached in flag
+// position, without the value of a flag in valueFlags (skipped, so a value that is -e or -- is no flag and no end
+// marker: rg -e -- --count f searches for --). `ended` tells that a -- ended the options.
+function wordsInFlagPosition(args, valueFlags) {
+  const words = [];
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--') return { words, ended: true };
+    if (valueFlags.includes(args[index])) {
+      index++;
+      continue;
+    }
+    words.push(args[index]);
+  }
+  return { words, ended: false };
+}
+
 // The arguments of a command that can be its flags: those before a -- (what follows is a file or a pattern), without
 // the value of rg -e/--regexp (rg -e --pre x searches for the text --pre).
 function flagArguments(name, args) {
-  const end = args.indexOf('--');
-  const beforeEnd = end < 0 ? args : args.slice(0, end);
-  if (name !== 'rg') return beforeEnd;
-  return beforeEnd.filter((arg, index) => !PATTERN_VALUE_FLAGS.has(beforeEnd[index - 1]));
+  return wordsInFlagPosition(args, name === 'rg' ? [...PATTERN_VALUE_FLAGS] : []).words;
 }
 
 // True when one argument is one of the entry's options: an exact flag, a long flag alone or as --flag=value, a
@@ -3659,11 +3770,13 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
   if (isWatchRun(name, args)) stop('watch mode never ends', 'run once');
   if (isDevServer(name, args, context.cwd || context.inputCwd)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
-  if (WRITE_COMMANDS.has(name) || (name === 'new-item' && args.some(arg => psParameterPrefix(arg, '-value')))) {
-    writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd, context.dialect));
+  // PowerShell's aliases sc, ac and ni are Set-Content, Add-Content and New-Item
+  const writer = context.dialect === 'powershell' ? POWERSHELL_WRITE_ALIASES.get(name) || name : name;
+  if (WRITE_COMMANDS.has(writer) || (writer === 'new-item' && args.some(arg => psParameterPrefix(arg, '-value')))) {
+    writeCommandTargets(writer, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd, context.dialect));
   }
-  if (PATH_ARG_COMMANDS.has(name)) {
-    args.filter(arg => !arg.startsWith('-')).forEach(arg => checkReservedName(arg, context.dialect, WRITE_COMMANDS.has(name)));
+  if (PATH_ARG_COMMANDS.has(writer)) {
+    args.filter(arg => !arg.startsWith('-')).forEach(arg => checkReservedName(arg, context.dialect, WRITE_COMMANDS.has(writer)));
   }
   directoryOptionValues(name, args).forEach(value => checkReservedName(value, context.dialect, false));
   // Remembered, not answered yet: a later block in the same command line must still win.
@@ -4908,11 +5021,27 @@ const DELETE_ONLY_COMMANDS = new Set(['rm', 'del', 'erase', 'remove-item', 'ri',
 const GIT_INDEX_SUBCOMMANDS = new Set(['add', 'stage', 'commit', 'rm']);
 const MOVE_COMMANDS = new Set(['mv', 'move-item', 'mi', 'move']);
 
+// True when a git command does not change the content of the files it names: the index commands, git restore --staged
+// (no --worktree), git reset with no --hard, --merge or --keep, and git mv away from the named file (its source).
+function gitLeavesFilesAlone(args, namedIndexes, context) {
+  const subcommandIndex = gitSubcommandIndex(args);
+  const subcommand = args[subcommandIndex];
+  const options = args.slice(subcommandIndex + 1);
+  if (GIT_INDEX_SUBCOMMANDS.has(subcommand)) return true;
+  if (subcommand === 'restore') {
+    return options.some(option => option === '--staged' || option === '-S') && !options.some(option => option === '--worktree' || option === '-W');
+  }
+  if (subcommand === 'reset') return !options.some(option => ['--hard', '--merge', '--keep'].includes(option));
+  if (subcommand !== 'mv') return false;
+  const destinations = copyDestinationIndexes('cp', options, context.dialect);
+  return !namedIndexes.some(index => destinations.has(index - subcommandIndex - 1));
+}
+
 // True when a command writes the switch settings files it names at these argument indexes: as guardUse says, but a
 // delete, git add/commit/rm, and a copy or move away from it leave its content alone.
 function writesSwitchSettings(name, args, namedIndexes, context) {
   if (DELETE_ONLY_COMMANDS.has(name)) return false;
-  if (name === 'git' && GIT_INDEX_SUBCOMMANDS.has(args[gitSubcommandIndex(args)])) return false;
+  if (name === 'git' && gitLeavesFilesAlone(args, namedIndexes, context)) return false;
   if (MOVE_COMMANDS.has(name)) {
     const copyName = name === 'mv' && context.dialect !== 'powershell' ? 'cp' : 'copy-item';
     const destinations = copyDestinationIndexes(copyName, args, context.dialect);
@@ -5567,6 +5696,15 @@ function computedArgReason(name, args, after, dialect = 'posix', context = null)
   return `${name} ${shown.join(' ')} (a computed word; the command may need confirmation)`;
 }
 
+// git rm --cached "$f" leaves the working tree alone, and git refuses --list together with -D: a computed word cannot
+// turn either command into the dangerous option.
+function computedOptionIsHarmless(name, args) {
+  if (name !== 'git') return false;
+  const rest = args.slice(gitSubcommandIndex(args));
+  if (rest[0] === 'rm') return rest.includes('--cached');
+  return rest[0] === 'branch' && (rest.includes('--list') || rest.includes('-l'));
+}
+
 // git branch "$flag" foo, git rm $opt f, rg $opt cat pat: an ask entry that matches by an option (git branch -D,
 // rg --pre) may match a computed argument the shell turns into that option, so the command asks when every other
 // condition of the entry holds. A word that starts with literal text, comes after --, or is the value of a flag
@@ -5577,15 +5715,14 @@ function computedOptionReason(name, args, after, context) {
   const askEntries = askEntriesByCommand();
   const entries = askEntries === null ? []
     : (askEntries.get(name) || []).filter(entry => entry.options && !COMPUTED_OPTION_EXEMPT_ENTRIES.has(entry.id));
-  if (entries.length === 0) return null;
+  if (entries.length === 0 || computedOptionIsHarmless(name, args)) return null;
   const parsed = policyWords(name, args);
-  const optionsEnd = parsed.options.indexOf('--');
-  const optionWords = optionsEnd < 0 ? parsed.options : parsed.options.slice(0, optionsEnd);
   const valueFlags = OPTION_VALUE_FLAGS.get(name) || [];
-  const mayBeOption = (word, index) => isComputedWord(word, dialect) && !valueFlags.includes(optionWords[index - 1])
-    && !isLoopOverPaths(word, context);
+  const flagPosition = wordsInFlagPosition(parsed.options, valueFlags);
+  const optionWords = flagPosition.words;
+  const mayBeOption = word => isComputedWord(word, dialect) && !isLoopOverPaths(word, context);
   const computed = optionWords.find(mayBeOption);
-  const groupAfter = GROUP_OPENERS.has(after) && optionsEnd < 0;
+  const groupAfter = GROUP_OPENERS.has(after) && !flagPosition.ended;
   if (computed === undefined && !groupAfter) return null;
   const entry = entries.find(candidate => matchesPolicyEntry({ ...candidate, options: null }, args, parsed));
   if (!entry) return null;
@@ -5800,7 +5937,17 @@ function resolvedRedirectTarget(token, written, context) {
 
 // The file [IO.File]::WriteAllText($path, ...) and its siblings write, with the variables the line set put in; the
 // written text when a value stays unknown. null for any other word.
-function dotNetWriteTarget(token, context) {
+function dotNetWriteTarget(command, start, context) {
+  // [void] [IO.File]::WriteAllText( 'x', ...): a cast word before the call, a space after its (
+  let first = start;
+  while (first + 1 < command.words.length && /^\[[\w.]+\]$/.test(command.words[first].value)) first++;
+  let token = command.words[first];
+  const next = command.words[first + 1];
+  if (next && token.value.endsWith('(')) {
+    const offset = token.value.length;
+    token = { ...token, value: token.value + next.value, quoted: next.quoted, expansions: [...(token.expansions || []), ...(next.expansions || [])],
+      refs: [...(token.refs || []), ...(next.refs || []).map(ref => ({ ...ref, offset: ref.offset + offset }))] };
+  }
   const written = DOTNET_WRITE_WORD.exec(token.value);
   if (!written) return null;
   const resolved = resolveWord(token, context, context.dialect);
@@ -5833,7 +5980,7 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     context.confirmation = `${dotNetRun.form} (it starts a process the hook cannot see; the command may need confirmation)`;
   }
   // [IO.File]::WriteAllText('core/x.txt', ...) writes a file as Set-Content does
-  const dotNetTarget = context.dialect === 'powershell' && start < words.length ? dotNetWriteTarget(command.words[start], context) : null;
+  const dotNetTarget = context.dialect === 'powershell' && start < words.length ? dotNetWriteTarget(command, start, context) : null;
   if (dotNetTarget !== null) checkWriteTarget(dotNetTarget, context.cwd, context.dialect);
   if (dotNetRun) withOwnKnownValues(context, () => analyzeText(dotNetRun.text, context, depth + 1, 'powershell'));
   // New-Object System.Diagnostics.ProcessStartInfo 'git','push': the program and arguments Process.Start runs
@@ -6050,6 +6197,10 @@ function pipeProducers(commands) {
   const producers = new Array(commands.length).fill(null);
   commands.forEach((command, index) => {
     const operators = command.beforeOperators || [];
+    if (index > 0 && commands[index - 1].afterOutputProcess && operators[operators.length - 1] === '$(') {
+      producers[index] = outputProcessProducer(commands, index - 1);
+      return;
+    }
     const pipeAt = operators.findLastIndex(operator => PIPE_OPERATORS.has(operator));
     if (pipeAt < 0 || index === 0) return;
     const producer = pipeLeftSide(commands, index, operators.slice(0, pipeAt));
@@ -6059,6 +6210,17 @@ function pipeProducers(commands) {
     });
   });
   return producers;
+}
+
+// The left side that feeds the first command of a >( ) group: the command with the >( ) (cat x > >(bash)), or for tee
+// the left side of its own pipe (cat x | tee >(bash)), which tee copies into the group.
+function outputProcessProducer(commands, writerIndex) {
+  const writer = commands[writerIndex];
+  const words = writer.words.map(token => token.value);
+  const pipeAt = (writer.beforeOperators || []).findLastIndex(operator => PIPE_OPERATORS.has(operator));
+  const isTee = commandName(words[commandStart(words, null, 'posix')] || '') === 'tee';
+  if (!isTee || pipeAt < 0 || writerIndex === 0) return { start: writerIndex, end: writerIndex, argument: false };
+  return pipeLeftSide(commands, writerIndex, writer.beforeOperators.slice(0, pipeAt));
 }
 
 // The commands before a | that feed it: the command right before, or the ( ) or { } group the operators before the |
@@ -6087,10 +6249,31 @@ function pipeLeftSide(commands, index, closing) {
   return { start: 0, end: index - 1, argument: true };
 }
 
+// The change one command makes to the depth of if/for/while/until/select/case blocks: +1 for a statement that opens one
+// (after a do, then or else, a ! or time too), -1 for fi, done or esac.
+function blockDepthChange(command) {
+  const words = command.words.map(token => token.value);
+  const first = words.findIndex(word => !BLOCK_PREFIX_WORDS.has(word));
+  if (first < 0) return 0;
+  if (BLOCK_OPENER_WORDS.has(words[first])) return 1;
+  return BLOCK_CLOSERS.has(words[first]) ? -1 : 0;
+}
+
 // The commands that read a pipe's output: the command after the |, and with `opens` ( or { right after the |, every
-// command of that group that no pipe of its own feeds.
+// command of that group that no pipe of its own feeds; when that command opens a while, until, for, select, if or
+// case statement, every command up to its done, fi or esac that no pipe of its own feeds (a shell in the loop reads
+// the loop's input).
 function pipeFedGroup(commands, index, opens) {
   const fed = [index];
+  if (opens === 0) {
+    let blockDepth = blockDepthChange(commands[index]);
+    for (let at = index + 1; blockDepth > 0 && at < commands.length; at++) {
+      const ownPipe = (commands[at].beforeOperators || []).some(operator => PIPE_OPERATORS.has(operator));
+      if (!ownPipe) fed.push(at);
+      blockDepth += blockDepthChange(commands[at]);
+    }
+    return fed;
+  }
   let depth = opens;
   for (let at = index; depth > 0 && at < commands.length; at++) {
     const ownPipe = (commands[at].beforeOperators || []).some(operator => PIPE_OPERATORS.has(operator));

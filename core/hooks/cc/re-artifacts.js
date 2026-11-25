@@ -259,11 +259,14 @@ function safeGlobalArgs(globalArgs, toPath) {
   return kept;
 }
 
+// git's messages in English whatever the user's language: gitLines reads the text "did not match any file"
+const ENGLISH_GIT_ENV = { LC_ALL: 'C', LANGUAGE: 'C' };
+
 // The text lines of a git run; null when git did not run (time out, no git).
 function gitLines(call, args) {
   const config = ['-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false'];
   const result = call.run('git', [...safeGlobalArgs(call.globalArgs, call.toPath), ...config, ...args],
-    { cwd: call.folder, timeout: LISTING_TIMEOUT_MS, env: call.gitEnv && Object.keys(call.gitEnv).length > 0 ? { ...process.env, ...call.gitEnv } : undefined });
+    { cwd: call.folder, timeout: LISTING_TIMEOUT_MS, env: { ...process.env, ...call.gitEnv, ...ENGLISH_GIT_ENV } });
   if (result.status === null || result.status < 0) return null;
   // a dry run that died (index.lock held, another fatal error) lists nothing, which is not "nothing staged"; an
   // unmatched pathspec is no failure here, the real command fails on it too

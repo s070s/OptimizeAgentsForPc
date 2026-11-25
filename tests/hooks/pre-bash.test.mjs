@@ -269,6 +269,10 @@ describeEachClient(BASH_CLIENTS, target => {
       web: '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
       window: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType></PropertyGroup></Project>',
       launch: '<Project Sdk="Microsoft.NET.Sdk"></Project>',
+      worker: '<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>',
+      blazor: '<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"></Project>',
+      aspire: '<Project Sdk="Microsoft.NET.Sdk"><Sdk Name="Aspire.AppHost.Sdk" Version="9.0.0" /></Project>',
+      maui: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><UseMaui>true</UseMaui></PropertyGroup></Project>',
     };
     for (const [name, text] of Object.entries(projects)) {
       fs.mkdirSync(path.join(scratch, name), { recursive: true });
@@ -288,6 +292,12 @@ describeEachClient(BASH_CLIENTS, target => {
     checkResult(runHook(`dotnet run --project ${root}/empty`), 2, REFUSAL);
     checkResult(runHook(`dotnet run --project ${root}/missing`), 2, REFUSAL);
     checkResult(runHook('dotnet run', { cwd: `${root}/web` }), 2, REFUSAL);
+    for (const name of ['worker', 'blazor', 'aspire', 'maui']) {
+      checkResult(runHook(`dotnet run --project ${root}/${name}`), 2, REFUSAL);
+    }
+    // -p names the project that runs, not the one in the current folder
+    checkResult(runHook(`dotnet run -p ${root}/worker`, { cwd: `${root}/console` }), 2, REFUSAL);
+    checkResult(runHook(`dotnet run -p ${root}/console`, { cwd: `${root}/worker` }), 0);
   });
 
   // A search or a catch-all glob that reaches a secret file on disk reads it, as the Grep tool's search would: rg lists
@@ -547,6 +557,9 @@ describeEachClient(BASH_CLIENTS, target => {
       fs.rmSync(lock);
       checkResult(runHook('git add notes.md', { cwd: repo }), 0);
       checkResult(runHook('git add missing.txt', { cwd: repo }), 0);
+      // a translated git prints the unmatched-name message in another language: the listing reads it in English
+      const translated = { cwd: repo, env: { LC_ALL: 'de_DE.UTF-8', LANGUAGE: 'de', LANG: 'de_DE.UTF-8' } };
+      checkResult(runHook('git add missing.txt', translated), 0);
     });
 
     test('a commit checks what is staged, whatever put it there (F6-08); a message after -qm is no pathspec (F6-06)', () => {
@@ -582,9 +595,13 @@ describeEachClient(BASH_CLIENTS, target => {
       const repo = makeRepo('external', { files: SOURCES });
       assert.equal(git(repo, 'config', 'alias.zzext', 'reset --hard').status, 0);
       checkResult(runHook('git zzext', { cwd: repo }), 2, 'never discard changes you did not make');
+      // git for Windows does not run a git-<name>.cmd as a program: the alias still runs
+      const batchOnly = makeScratchTemp('pre-bash-external-cmd');
+      fs.writeFileSync(path.join(batchOnly, 'git-zzext.cmd'), '@echo off\r\n');
+      const withBatch = { cwd: repo, env: { PATH: `${batchOnly}${path.delimiter}${process.env.PATH || process.env.Path}` } };
+      checkResult(runHook('git zzext', withBatch), 2, 'never discard changes you did not make');
       const programs = makeScratchTemp('pre-bash-external');
-      fs.writeFileSync(path.join(programs, 'git-zzext.cmd'), '@echo off\r\n');
-      fs.writeFileSync(path.join(programs, 'git-zzext'), '#!/bin/sh\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(programs, 'git-zzext'),'#!/bin/sh\n', { mode: 0o755 });
       const withProgram = { cwd: repo, env: { PATH: `${programs}${path.delimiter}${process.env.PATH || process.env.Path}` } };
       checkResult(runHook('git zzext', withProgram), 0);
     });
