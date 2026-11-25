@@ -170,7 +170,39 @@ function Clear-CodexInstruction {
     Save-ReducedText -Path $targetPath -Text ($bom + $before + $rest) -Label $InstructionFileName
 }
 
+# The tree copy rewrites agents/<role>.toml whole, so a PC's own top-level `model = "..."` line of a role file would be
+# lost: it is read from the backup the copy made and written back, which lets the three tiers differ per PC. A role
+# file without a model line gets a manual step.
+function Restore-CodexRoleModel {
+    if ($DryRun) { return }
+    $modelLinePattern = '(?m)^model[ \t]*=[ \t]*"[^"\r\n]*"[^\r\n]*$'
+    $withoutModel = [System.Collections.Generic.List[string]]::new()
+    foreach ($roleName in @('searcher', 'implementer', 'reviewer')) {
+        $rolePath = Join-Path $ConfigDir "agents\$roleName.toml"
+        if (-not (Test-Path -LiteralPath $rolePath)) { continue }
+        $roleText = [IO.File]::ReadAllText($rolePath)
+        if ($roleText -notmatch $modelLinePattern) {
+            $backupPath = "$rolePath.bak-$Timestamp"
+            $backupMatch = if (Test-Path -LiteralPath $backupPath) { [regex]::Match([IO.File]::ReadAllText($backupPath), $modelLinePattern) } else { $null }
+            if ($backupMatch -and $backupMatch.Success) {
+                # a top-level key must come before any table, so it goes in front of the effort line
+                $restored = [regex]::new('(?m)^model_reasoning_effort').Replace($roleText, "$($backupMatch.Value.TrimEnd())`n`$0", 1)
+                if ($restored -ne $roleText) {
+                    Write-Utf8LfFile $rolePath $restored
+                    Write-Output "kept: the model line of agents/$roleName.toml"
+                    continue
+                }
+            }
+            $withoutModel.Add("agents/$roleName.toml")
+        }
+    }
+    if ($withoutModel.Count -gt 0) {
+        $ManualSteps.Add("set a top-level 'model = ...' line in $($withoutModel -join ', ') in $ConfigDir if the role should run another model than agents.default_subagent_model (install.ps1 keeps that line when it rewrites the file)")
+    }
+}
+
 function Merge-ClientConfig {
+    Restore-CodexRoleModel
     Install-CodexConfig
     Install-CodexHook
     Install-CodexInstruction

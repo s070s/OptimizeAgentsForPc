@@ -153,8 +153,16 @@ test('verdictOf reads exit 2, deny and ask, lets exit 0 pass and refuses a guard
   assert.deepEqual(adapter.verdictOf({ status: 0, stdout: ask, stderr: '' }), { kind: 'ask', reason: 'git push needs your confirmation' });
   assert.equal(adapter.verdictOf({ status: 0, stdout: '', stderr: '' }).kind, 'allow');
   assert.deepEqual(adapter.verdictOf({ status: -1, stdout: '', stderr: '', error: 'spawn failed' }, 'pre-bash.js'),
-    { kind: 'deny', reason: 'hook pre-bash: did not answer (spawn failed), so the call was not run' });
+    { kind: 'deny', reason: 'hook pre-bash: did not answer (spawn failed), so the call was not run. Use: run the call again; if it repeats, split the call' });
   assert.equal(adapter.verdictOf({ status: 1, stdout: '', stderr: 'boom\n' }).kind, 'deny');
+});
+
+// A guard that ran out of time was refused with no "Use:" part, unlike every other refusal (Z4-03).
+test('verdictOf tells the model to retry after a time-out and to tell the user when a guard failed', () => {
+  const late = adapter.verdictOf({ status: -1, stdout: '', stderr: '', error: "the hook event's time ran out" }, 'pre-bash.js');
+  assert.match(late.reason, /time ran out\), so the call was not run\. Use: run the call again; if it repeats, split the call$/);
+  const crashed = adapter.verdictOf({ status: 1, stdout: '', stderr: 'Error: Cannot find module\n' }, 'pre-read.js');
+  assert.match(crashed.reason, /^hook pre-read: did not answer \(Error: Cannot find module\), so the call was not run\. Use: tell the user .*install\.ps1 -Clients codex/);
 });
 
 test('shellTextOf reads write_stdin chars as command text and refuses control keys', () => {
@@ -210,8 +218,23 @@ test('the hooks template runs the adapter through pwsh-safe quoting for each eve
     return [event, match[1]];
   });
   assert.deepEqual(Object.fromEntries(events), { SessionStart: 'session-start', UserPromptSubmit: 'prompt', PreToolUse: 'pre-tool',
-    PermissionRequest: 'permission-request', PostToolUse: 'post-tool', Stop: 'stop', SessionEnd: 'session-end' });
+    PermissionRequest: 'permission-request', PostToolUse: 'post-tool', PreCompact: 'pre-compact', Stop: 'stop', SessionEnd: 'session-end' });
   assert.ok(template.hooks.SessionEnd[0].hooks[0].timeout <= 3);
+});
+
+// Every Bash call paid a pwsh start and a node run for a post-tool answer that is empty for anything but an edit (Z1-04);
+// pre-tool keeps no matcher, so a tool the adapter does not know is still checked.
+test('the hooks template runs post-tool only for the edit tools and pre-tool for every tool', () => {
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'codex-hooks.json'), 'utf8'));
+  const postMatcher = new RegExp(template.hooks.PostToolUse[0].matcher);
+  for (const name of adapter.EDIT_TOOLS) {
+    const pascal = name.replace(/(^|_)([a-z])/g, (_, underscore, letter) => underscore + letter.toUpperCase());
+    for (const variant of [name, pascal, name.toUpperCase()]) assert.ok(postMatcher.test(variant), variant);
+  }
+  for (const name of ['Bash', 'exec_command', 'update_plan', 'mcp__x__apply_patch', 'apply_patch_x']) assert.ok(!postMatcher.test(name), name);
+  for (const name of ['apply_patch', 'Edit', 'Write', 'EDIT', 'APPLY_PATCH', 'Bash', 'update_plan']) assert.equal(adapter.toolKind(name) === 'edit', postMatcher.test(name), name);
+  assert.equal(template.hooks.PreToolUse[0].matcher, undefined);
+  assert.equal(template.hooks.PermissionRequest[0].matcher, undefined);
 });
 
 const pwshAvailable = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { timeout: HOOK_TIMEOUT_MS }).status === 0;
@@ -291,12 +314,48 @@ test('the patch-delete refusal names a Remove-Item form a prompt rule covers, or
 
 test('pre-tool refuses an apply_patch through the shell whose patch is not in the command', () => {
   for (const command of ['Get-Content fix.patch -Raw | apply_patch', '& apply_patch (Get-Content fix.patch -Raw)', "pwsh -c 'applypatch $p'",
-    'APPLY_PATCH $patch', 'rg -n apply_patch src']) {
+    'APPLY_PATCH $patch', 'Write-Output apply_patch']) {
     assertDenied(preTool('Bash', { command }), 'not written out in the command');
   }
   assertAllowed(preTool('Bash', { command: 'rg -n apply.patch src' }));
   assertAllowed(preTool('Bash', { command: 'Get-Content tests/apply_patch.txt' }));
-  assertDenied(preTool('Bash', { command: 'git commit -m "apply_patch"' }), 'git commit -F <file>');
+  assertDenied(preTool('Bash', { command: 'Write-Output "apply_patch"' }), 'git commit -F <file>');
+});
+
+// A search or a commit message that named apply_patch was refused as a call of it (ADAPT-10).
+test('pre-tool lets apply_patch pass as a word of a search or commit command, and refuses every call beside it', () => {
+  for (const command of ['rg -n apply_patch clients', 'git commit -m "codex: fix apply_patch parsing"',
+    "rg -n 'apply_patch' notes.txt", 'git log --oneline -S apply_patch', 'git.exe show HEAD -- apply_patch.txt',
+    '& rg apply_patch src', 'git status; rg -n apply_patch src',
+    "git commit -m @'\nfix apply_patch parsing\n'@", "git commit -m 'fix apply_patch (parsing); done'",
+    "git commit -F - <<'EOF'\nfix apply_patch parsing\nEOF"]) {
+    assertAllowed(preTool('Bash', { command }));
+  }
+  for (const command of ['rg -n apply_patch src; apply_patch $patch', 'rg x | apply_patch', 'git commit -m "$(apply_patch $p)"',
+    'rg --pre apply_patch x', 'git -c alias.x="!f() { apply_patch $p; }; f" x', 'git config alias.x apply_patch',
+    'rg -n x src\napply_patch $patch', 'pwsh -c "rg x; apply_patch $p"', 'cmd /c rg x ^& apply_patch',
+    "git commit -m @'\nx\n'@; apply_patch $p", 'git commit -m @"\n$(apply_patch $p)\n"@']) {
+    assertDenied(preTool('Bash', { command }), 'not written out in the command');
+  }
+  // a search word beside an inline patch: the patch is still checked
+  assertDenied(preTool('Bash', { command: `rg -n apply_patch src; apply_patch <<'EOF'\n${patchText(FOREIGN_FILE)}EOF` }), FOREIGN_REFUSAL);
+});
+
+// A patch in an expanding string was checked as written, so $env:CODEX_HOME/hooks.json passed as a project path (ADAPT-01).
+test('pre-tool refuses a shell patch in an expanding string that holds $ or a backtick, and keeps the literal forms', () => {
+  const guardFilePatch = patchText('$env:CODEX_HOME/hooks.json');
+  for (const command of [`apply_patch @"\n${guardFilePatch}"@`, `apply_patch "\n${guardFilePatch}"`, `apply_patch <<EOF\n${guardFilePatch}EOF`,
+    `apply_patch @"\n${patchText('$(Get-Location)/x.txt')}"@`, `apply_patch @"\n${patchText('a`$b.txt')}"@`, `apply_patch @"\n${patchText('README.md', ['@@', '-a', '+$x'])}"@`]) {
+    assertDenied(preTool('Bash', { command }), "Use: @'...'@ (single-quoted here-string)");
+  }
+  const inline = patchText('README.md');
+  assertAllowed(preTool('Bash', { command: `apply_patch @"\n${inline}"@` }));
+  assertAllowed(preTool('Bash', { command: `apply_patch <<EOF\n${inline}EOF` }));
+  assertAllowed(preTool('Bash', { command: `apply_patch @'\n${patchText('README.md', ['@@', '-a', '+$x'])}'@` }));
+  assertAllowed(preTool('Bash', { command: `apply_patch <<'EOF'\n${patchText('README.md', ['@@', '-a', '+$x'])}EOF` }));
+  assertAllowed(preTool('Bash', { command: `apply_patch <<"EOF"\n${patchText('README.md', ['@@', '-a', '+$x'])}EOF` }));
+  // the patch tool reads the text as written: the guard file is refused there as before
+  assertDenied(preTool('apply_patch', { command: patchText(path.join(TREE_DIR, 'hooks.json').replace(/\\/g, '/')) }), 'installed guard file');
 });
 
 test('pre-tool refuses an apply_patch call whose patch is not the one written out right after it', () => {
@@ -326,6 +385,15 @@ test('pre-tool refuses a patch that deletes another client\'s file with the fore
 test('pre-tool checks a tool whose input is a plain string like any other input', () => {
   assertDenied(preTool('some_unknown_tool', FOREIGN_FILE), FOREIGN_REFUSAL);
   assertAllowed(preTool('some_unknown_tool', 'notes.txt'));
+});
+
+// A workdir naming the session folder in other letter case ran pre-read again for nothing (Z1-06): the temp folder holds
+// Claude's temp folder, so pre-read refuses it as a workdir, and only a skipped check lets this call pass.
+test('pre-tool checks no workdir that is the session folder in other letter case', () => {
+  assert.ok(adapter.isSameFolder('C:\\Users\\x', 'c:/users/X/'));
+  assert.ok(!adapter.isSameFolder('C:\\Users\\x', 'C:\\Users\\x\\sub'));
+  assertAllowed(preTool('exec_command', { cmd: 'git status', workdir: TEMP_DIR.toLowerCase() }, { cwd: TEMP_DIR }));
+  assertDenied(preTool('exec_command', { cmd: 'git status', workdir: TEMP_DIR }, { cwd: PROJECT_DIR }), 'holds another agent client\'s folder');
 });
 
 test('pre-tool runs a shell call from its workdir and refuses a workdir in another client\'s folder', () => {
@@ -411,6 +479,16 @@ test('pre-tool refuses every ask given as an argv list, since Codex matches no p
   assertAllowed(preTool('Bash', { command: ['git', 'status'] }));
 });
 
+// Under workspace-write an edit in the project asks for no approval, so the permission hook's plan-mode check never ran and
+// a plan-mode patch passed every hook (Z3-03).
+test('pre-tool refuses a project patch in plan mode, through the patch tool and the shell, and keeps the temp folder writable', () => {
+  assertDenied(preTool('apply_patch', { command: patchText('README.md') }, { mode: 'plan' }), 'plan mode is read-only');
+  assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${patchText('README.md')}EOF` }, { mode: 'plan' }), 'plan mode is read-only');
+  const scratchFile = path.join(TEMP_DIR, 'codex', 'plan-notes.md').replace(/\\/g, '/');
+  assertAllowed(preTool('apply_patch', { command: `*** Begin Patch\n*** Add File: ${scratchFile}\n+x\n*** End Patch\n` }, { mode: 'plan' }));
+  assertAllowed(preTool('apply_patch', { command: patchText('README.md') }));
+});
+
 test('pre-tool lets project patches, plain commands and other tools pass with no output', () => {
   assertAllowed(preTool('apply_patch', { command: '*** Begin Patch\n*** Add File: notes.txt\n+hello\n*** End Patch\n' }));
   assertAllowed(preTool('Bash', { command: 'git status' }));
@@ -476,6 +554,19 @@ test('permission-request approves Codex\'s own plan tools and never js_repl or a
   assertAllowed(permissionRequest('js_repl', { code: '1' }));
   assertAllowed(permissionRequest('request_user_input', { questions: [] }));
   assertAllowed(runAdapter('permission-request', { hook_event_name: 'PermissionRequest', cwd: PROJECT_DIR, tool_input: { command: 'git status' } }));
+});
+
+// The question tool was compared in its own letter case while toolKind reads names in lower case (ADAPT-09), and its name
+// lived only in the adapter, not in client.json's questionTools as the shared guards read it (Z3-05).
+test('permission-request never approves the question tool in any letter case; client.json names it as a question tool', () => {
+  for (const name of ['Request_User_Input', 'REQUEST_USER_INPUT', ' request_user_input ']) assertAllowed(permissionRequest(name, {}));
+  const clientJson = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'hooks', 'cc', 'client.json'), 'utf8'));
+  assert.deepEqual(clientJson.questionTools.map(tool => tool.name), ['request_user_input']);
+});
+
+test('permission-request approves a search that only names apply_patch in plan mode, and no shell patch there', () => {
+  assertApproved(permissionRequest('Bash', { command: 'rg -n apply_patch src' }, { mode: 'plan' }));
+  assertAllowed(permissionRequest('Bash', { command: `apply_patch @'\n${NEW_FILE_PATCH}'@` }, { mode: 'plan' }));
 });
 
 test('permission-request keeps plan mode read-only for an edit written through the shell', () => {
@@ -556,6 +647,21 @@ test('prompt answers with the user-prompt-submit note as UserPromptSubmit additi
   assert.match(result.answer.hookSpecificOutput.additionalContext, /^now /);
 });
 
+// Codex registered no compaction hook, so the compact note reached the model by no recorded path (Z3-01, Z12-02).
+test('pre-compact leaves the compact note for the session\'s next prompt only, and session-end removes a marker no prompt took', () => {
+  const compactNote = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'hooks', 'cc', 'client.json'), 'utf8')).compactNote;
+  const promptOf = sessionId => runAdapter('prompt', { hook_event_name: 'UserPromptSubmit', session_id: sessionId, cwd: PROJECT_DIR, prompt: 'go on' });
+  assertAllowed(runAdapter('pre-compact', { hook_event_name: 'PreCompact', session_id: 'c1', cwd: PROJECT_DIR, trigger: 'auto' }));
+  assert.ok(!promptOf('other-session').answer.hookSpecificOutput.additionalContext.includes(compactNote), 'another session gets no note');
+  const first = promptOf('c1').answer.hookSpecificOutput;
+  assert.equal(first.hookEventName, 'UserPromptSubmit');
+  assert.ok(first.additionalContext.startsWith(`${compactNote}\nnow `), first.additionalContext);
+  assert.ok(!promptOf('c1').answer.hookSpecificOutput.additionalContext.includes(compactNote), 'the note goes out once');
+  assertAllowed(runAdapter('pre-compact', { hook_event_name: 'PreCompact', session_id: 'c2', cwd: PROJECT_DIR }));
+  assertAllowed(runAdapter('session-end', { hook_event_name: 'SessionEnd', session_id: 'c2', cwd: PROJECT_DIR, reason: 'exit' }));
+  assert.deepEqual(fs.readdirSync(path.join(TEMP_DIR, 'codex')).filter(name => name.startsWith('codex-compacted-')), []);
+});
+
 test('post-tool answers a patch with the post-edit report as PostToolUse additionalContext, or nothing', () => {
   const result = runAdapter('post-tool', { hook_event_name: 'PostToolUse', session_id: 'post', cwd: PROJECT_DIR, tool_name: 'apply_patch',
     tool_input: { command: '*** Begin Patch\n*** Add File: plain.txt\n+hello\n*** End Patch\n' }, tool_response: 'ok' });
@@ -596,6 +702,58 @@ test('stop logs one hooks.log line each time it falls back to the question stand
   const appended = fs.readFileSync(HOOK_LOG_FILE, 'utf8').slice(sizeBefore).split('\n').filter(line => /stand-in/.test(line));
   assert.equal(appended.length, 1, appended.join('\n'));
   assert.match(appended[0], /no last assistant message/);
+});
+
+
+// ADAPT-02, ADAPT-03: a render whose sweep.js is a stub that answers after STUB_SWEEP_DELAY_MS, so the tests see what
+// each hook starts and whether the hook waits for it. The stub logs its arguments (one line) to STUB_SWEEP_LOG.
+const STUB_SWEEP_DELAY_MS = 4000;
+
+function renderStubSweepTree(name) {
+  const tree = path.join(SCRATCH_DIR, name);
+  renderTo('codex', tree);
+  fs.writeFileSync(path.join(tree, 'hooks', 'cc', 'sweep.js'),
+    `setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), ${STUB_SWEEP_DELAY_MS});\n`);
+  return tree;
+}
+
+// The adapter of the stub tree, run once: how long it took and what the stub has logged by the time it returned.
+function runStubAdapter(tree, eventName, payload) {
+  const logFile = path.join(SCRATCH_DIR, `stub-sweep-${crypto.randomBytes(4).toString('hex')}.log`);
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [path.join(tree, 'hooks', 'codex-adapter.mjs'), eventName], {
+    input: JSON.stringify(payload), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+    env: { ...process.env, STUB_SWEEP_LOG: logFile },
+  });
+  return { result, logFile, loggedAtReturn: fs.existsSync(logFile), elapsedMs: Date.now() - started };
+}
+
+// Waits for the stub's log line, so the stub has ended before the test (and the scratch folder's removal) goes on.
+function waitForStubLine(logFile, expected) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(logFile)) return fs.readFileSync(logFile, 'utf8').replace(/\n$/, '').split('\n');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  assert.fail(`the stub sweep logged nothing (expected "${expected}")`);
+}
+
+test('pre-tool answers a shell call without waiting for the quick sweep (ADAPT-02)', () => {
+  const tree = renderStubSweepTree('stub-sweep-pre-tool');
+  const run = runStubAdapter(tree, 'pre-tool', { hook_event_name: 'PreToolUse', session_id: 'test', turn_id: 't', cwd: PROJECT_DIR,
+    permission_mode: 'default', tool_name: 'Bash', tool_input: { command: 'git status' } });
+  assert.equal(run.result.status, 0, run.result.stderr);
+  assert.equal(run.result.stdout, '');
+  assert.equal(run.loggedAtReturn, false, `the adapter waited for the sweep (${run.elapsedMs} ms)`);
+  assert.deepEqual(waitForStubLine(run.logFile, '--quick'), ['--quick']);
+});
+
+test('a startup starts a plain sweep, which queues what it finds for the next prompt (ADAPT-03, not --report)', () => {
+  const tree = renderStubSweepTree('stub-sweep-startup');
+  const run = runStubAdapter(tree, 'session-start', { hook_event_name: 'SessionStart', session_id: 'startup-test', cwd: PROJECT_DIR, source: 'startup' });
+  assert.equal(run.result.status, 0, run.result.stderr);
+  assert.equal(run.loggedAtReturn, false, 'the adapter waited for the sweep');
+  assert.deepEqual(waitForStubLine(run.logFile, ''), ['']);
 });
 
 test('session-end starts the sweep in its own process and answers nothing at once', () => {

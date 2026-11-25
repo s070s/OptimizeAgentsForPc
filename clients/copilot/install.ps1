@@ -108,8 +108,18 @@ function Merge-ClientConfig {
     Install-CopilotHook
 }
 
+# The models of the three subagents are per PC (the repo sets only their effort); without them every subagent runs on
+# the session's model, so the tiers the instructions promise do not exist.
+function Add-MissingModelStep {
+    $settings = Read-JsonFile (Join-Path $ConfigDir 'settings.json')
+    $missing = @('searcher', 'implementer', 'reviewer') | Where-Object { -not (Test-ConfigPathSet $settings "subagents.agents.$_.model") }
+    if ($missing.Count -eq 0) { return }
+    $ManualSteps.Add("set a model for the subagents $($missing -join ', ') (settings.json subagents.agents.<name>.model, or /subagents in copilot): a cheap one for searcher, a mid one for implementer, the strongest for reviewer; without it they run on the session's model")
+}
+
 function Complete-ClientInstall {
     Add-MissingSecretStep
+    Add-MissingModelStep
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Copilot starts the guard hooks with node, and without it no guard runs')
     }

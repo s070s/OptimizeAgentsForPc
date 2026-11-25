@@ -7,9 +7,9 @@
 // claude and opencode renders.
 // TEMP and TMP point into the scratch folder and the sweep runs dry on an empty process list, so no test touches this
 // PC's processes, its real temp folders or ~/.copilot.
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -181,6 +181,17 @@ test('keystrokeRefusalOf refuses input that leaves PowerShell waiting for more, 
   }
 });
 
+// ADAPT-12: a quote inside a here-string body opens nothing
+test('keystrokeRefusalOf reads a here-string as one literal block: an apostrophe inside it is no open quote, a block never closed is', () => {
+  for (const input of ["$t = @'{enter}it's{enter}'@{enter}", '$t = @"{enter}say "hi"{enter}"@{enter}', "$t = @'{enter}'@{enter}",
+    "$t = @'{enter}it's{enter}'@{enter}echo 'done'{enter}", "$t = @'{enter}a{enter}'@{enter}$u = @\"{enter}it's{enter}\"@{enter}"]) {
+    assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', input }), null, input);
+  }
+  for (const input of ["$t = @'{enter}it's{enter}", "$t = @'{enter}a{enter}'@{enter}echo 'open{enter}", "$t = @'{enter}a{enter}\"@{enter}"]) {
+    assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', input }), adapter.PARTIAL_LINE_REFUSAL, input);
+  }
+});
+
 test('keystrokeRefusalOf reads every key-text field: a non-text field, two non-empty fields or text under another name is refused', () => {
   const refusal = adapter.UNREADABLE_KEYS_REFUSAL;
   assert.equal(adapter.keystrokeRefusalOf({ shellId: '1', command: '', input: 'git push{enter}' }), null);
@@ -209,11 +220,26 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
     'powershell.exe -noprofile', 'cmd', 'bash', 'sh -i', 'irb', 'deno', 'bun', 'psql -q', 'sqlite3', '  node  '];
   bare.push('C:\\Windows\\System32\\cmd.exe', '& python', 'cmd /k', 'bash -l', 'bash --login', 'pwsh -nop', 'pwsh -nol',
     'powershell -ExecutionPolicy Bypass', 'python -i x.py', 'python -', 'python3.12', 'pwsh -NoExit -Command x');
+  // a REPL or remote shell started with other flags, a host or after another command (ADAPT-04)
+  bare.push('py -3', 'py -3.12', 'python -u', 'python -B -E', 'node --interactive', 'cmd /q', 'ipython', 'wsl', 'wsl -d Ubuntu', 'wsl ~',
+    'ssh me@host', 'ssh -p 2222 -i key.pem me@host', 'Enter-PSSession', 'Enter-PSSession -ComputerName box');
   for (const command of bare) assert.ok(adapter.bareInterpreterOf(command), command);
+  const chained = ['Set-Location tests; python', 'Set-Location tests\npython', 'Set-Location tests\r\npython\r\n', 'python;', 'git status && node',
+    'git status || python -u', 'Set-Location tests{enter}python'.replace('{enter}', '\n'), 'echo "a;b"; ssh host'];
+  for (const command of chained) assert.ok(adapter.bareInterpreterOf(command), JSON.stringify(command));
   const notBare = ['python x.py', 'python -c "print(1)"', 'py -m pip list', 'node server.js', 'node -e "1"', 'pwsh -Command x',
-    'pwsh -File x.ps1', 'cmd /c dir', 'bash -lc "ls"', 'bash <<< "ls"', 'Get-Content x.py | python', 'git status; python',
-    'sqlite3 x.db', 'psql -U me db', 'Write-Output python', 'git status', 'npm test', 'ssh host'];
-  for (const command of notBare) assert.equal(adapter.bareInterpreterOf(command), null, command);
+    'pwsh -File x.ps1', 'cmd /c dir', 'bash -lc "ls"', 'bash <<< "ls"', 'Get-Content x.py | python',
+    'sqlite3 x.db', 'psql -U me db', 'Write-Output python', 'git status', 'npm test', 'py -3 x.py', 'python -u x.py', 'ssh host ls',
+    'ssh -i key.pem host uptime', 'wsl ls', 'wsl -d Ubuntu -e ls', 'ipython x.py', 'git commit -m "fix; python"', 'echo "x\npython"',
+    "Write-Output @'\npython\n'@", 'git status; npm test', 'git status && git log'];
+  for (const command of notBare) assert.equal(adapter.bareInterpreterOf(command), null, JSON.stringify(command));
+});
+
+test('pre-tool refuses an async shell call that starts a REPL after another command, whatever the line break', () => {
+  for (const command of ['Set-Location tests; python', 'Set-Location tests\npython', 'python;', 'py -3', 'ssh me@host', 'Enter-PSSession']) {
+    assertDenied(preTool('powershell', { command, mode: 'async' }), 'started bare goes on reading input');
+  }
+  assertDenied(preTool('write_powershell', { shellId: '1', input: 'Set-Location tests{enter}python{enter}' }), 'started bare goes on reading input');
 });
 
 test('refusalOf turns exit 2, deny and ask into a refusal text, the ask with the hint, and lets the rest pass', () => {
@@ -234,6 +260,18 @@ test('guardFailureOf names a guard that did not answer (any exit but 0 and 2) wi
     'hook pre-bash.js failed (exit 1): Error: Cannot find module x. Use: reinstall this client (install.ps1 -Clients copilot).');
   assert.match(adapter.guardFailureOf('pre-read.js', { status: -1, stdout: '', stderr: '', error: 'spawnSync node ETIMEDOUT' }),
     /^hook pre-read\.js failed \(exit -1\): spawnSync node ETIMEDOUT\. /);
+});
+
+// Z4-02: a guard that ran out of time is no broken install, so the model is told to retry, not to reinstall
+test('guardFailureOf tells the model to run the call again, not to reinstall, for a guard that ran out of time', () => {
+  const outOfTime = adapter.guardFailureOf('pre-bash.js', { status: -1, stdout: '', stderr: '', error: 'the hook event\'s time ran out' });
+  const killed = adapter.guardFailureOf('pre-bash.js', { status: -1, stdout: '', stderr: '', error: 'spawnSync node ETIMEDOUT' });
+  for (const text of [outOfTime, killed]) {
+    assert.match(text, /Use: run the call again/);
+    assert.ok(!/reinstall/.test(text), text);
+  }
+  assert.match(adapter.guardFailureOf('pre-bash.js', { status: -1, stdout: '', stderr: '', error: 'spawnSync node ENOENT' }), /reinstall this client/);
+  assert.match(adapter.guardFailureOf('pre-bash.js', { status: 1, stdout: '', stderr: 'boom', error: '' }), /reinstall this client/);
 });
 
 test('shellTextOf turns the keys of a write_* tool into text: {enter} a newline, ${name} and other {Word} kept, Tab/Escape refused', () => {
@@ -273,6 +311,25 @@ test('the hooks template runs the adapter with node for each event it handles', 
   assert.deepEqual(events.sort(), ['permission-request', 'post-tool', 'pre-compact', 'pre-tool', 'prompt', 'session-end', 'session-start', 'stop']);
   const timeouts = Object.fromEntries(Object.values(template.hooks).map(([entry]) => [entry.args[1], entry.timeoutSec]));
   assert.deepEqual(timeouts, adapter.EVENT_TIMEOUT_SEC, 'the adapter\'s deadlines follow the template\'s timeoutSec');
+});
+
+// Z1-03: PostToolUse starts the adapter only for the edit tools (it answers nothing after any other tool). A PreToolUse
+// matcher stays out: whether Copilot applies a regex matcher to PascalCase entries is unprobed, and a misread one would
+// switch the guards off.
+test('the PostToolUse entry has a matcher that names exactly the adapter\'s edit tools, in any case; no other event has one', () => {
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'optimize-agents.hooks.json'), 'utf8'));
+  const matcher = new RegExp(template.hooks.PostToolUse[0].matcher);
+  for (const name of adapter.EDIT_TOOLS) {
+    const pascal = name.replace(/(^|_)([a-z])/g, (_, underscore, letter) => underscore + letter.toUpperCase());
+    for (const variant of [name, pascal, name.toUpperCase()]) assert.ok(matcher.test(variant), variant);
+  }
+  for (const name of ['powershell', 'Bash', 'view', 'Read', 'report_intent', 'edit_file', 'multi', 'xedit', 'write_powershell', 'github-mcp-server-edit']) {
+    assert.ok(!matcher.test(name), name);
+    assert.notEqual(adapter.toolKind(name), 'edit', name);
+  }
+  for (const [event, [entry]] of Object.entries(template.hooks)) {
+    if (event !== 'PostToolUse') assert.equal(entry.matcher, undefined, event);
+  }
 });
 
 // Copilot reads every *.json below hooks/ as a hook file and logs an error for one without a "hooks" object.
@@ -411,6 +468,12 @@ test('pre-tool fails closed: an unreadable payload is a deny; other events and a
   assertAllowed(runAdapter('no-such-event', {}));
 });
 
+// A call without a tool name went to pre-read and passed when its input named no foreign path (ADAPT-06).
+test('pre-tool refuses a call without a tool name, whatever its input', () => {
+  assertDenied(runAdapter('pre-tool', { sessionId: 'test', cwd: PROJECT_DIR, toolArgs: '{"path":"notes.txt"}' }), 'names no tool');
+  assertDenied(runAdapter('pre-tool', null, { rawInput: '' }), 'names no tool');
+});
+
 // permissionRequest payload as probed 2026-11-24 (docs/CLIENT-FACTS.md): hookName, sessionId, timestamp, cwd, toolName,
 // toolInput (an object), permissionSuggestions.
 const permissionRequest = (toolName, toolInput, cwd = PROJECT_DIR) => runAdapter('permission-request', {
@@ -422,10 +485,17 @@ function assertApproved(result) {
   assert.deepEqual(result.answer, { behavior: 'allow' });
 }
 
-test('permission-request approves what the guards are silent about: a plain command, a project edit, a harmless MCP tool', () => {
+// ADAPT-05: the payload has no mode and an allow may lift plan mode's own block on edits (unverified): edits keep their prompt
+test('permission-request prints nothing for an edit the guards accept, so plan mode\'s edit block is never lifted', () => {
+  assertAllowed(permissionRequest('edit', { path: path.join(PROJECT_DIR, 'a.txt'), old_str: 'a', new_str: 'b' }));
+  assertAllowed(permissionRequest('create', { path: path.join(PROJECT_DIR, 'new.txt'), file_text: 'hi' }));
+  assertAllowed(permissionRequest('apply_patch', `*** Begin Patch\n*** Update File: ${path.join(PROJECT_DIR, 'a.txt')}\n@@\n-a\n+b\n*** End Patch\n`));
+  assert.equal(adapter.handleEvent('permission-request', { toolName: 'edit', toolInput: { path: path.join(PROJECT_DIR, 'a.txt'), old_str: 'a', new_str: 'b' },
+    cwd: PROJECT_DIR }), null);
+});
+
+test('permission-request approves what the guards are silent about: a plain command, a harmless MCP tool', () => {
   assertApproved(permissionRequest('powershell', { command: 'git status' }));
-  assertApproved(permissionRequest('edit', { path: path.join(PROJECT_DIR, 'a.txt'), old_str: 'a', new_str: 'b' }));
-  assertApproved(permissionRequest('create', { path: path.join(PROJECT_DIR, 'new.txt'), file_text: 'hi' }));
   assertApproved(permissionRequest('github-mcp-server-get_file_contents', { path: path.join(PROJECT_DIR, 'a.txt') }));
   assertApproved(permissionRequest('some_unknown_tool', { query: 'hello' }));
   assertApproved(permissionRequest('view', { path: path.join(PROJECT_DIR, 'a.txt') }));
@@ -458,7 +528,7 @@ function permissionRequestInBrokenTree(name, breakTree, toolName, toolInput) {
   renderTo('copilot', brokenTree);
   breakTree(brokenTree);
   const result = spawnSync(process.execPath, [path.join(brokenTree, 'hooks', 'copilot-adapter.mjs'), 'permission-request'], {
-    input: JSON.stringify({ hookName: 'permissionRequest', sessionId: 'test', cwd: PROJECT_DIR, toolName, toolInput }),
+    input: JSON.stringify({ hookName: 'permissionRequest', sessionId: name, cwd: PROJECT_DIR, toolName, toolInput }),
     encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
   });
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -521,6 +591,9 @@ test('permission-request does not run sweep.js --quick, which pre-tool does for 
   assertApproved(permissionRequest('powershell', { command: 'git status' }));
   assert.equal(fs.existsSync(marker), false, 'permission-request ran the quick sweep');
   assertAllowed(preTool('powershell', { command: 'git status' }));
+  // the quick sweep runs in a process of its own, so its marker comes a moment after the answer
+  const deadline = Date.now() + 15000;
+  while (!fs.existsSync(marker) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   assert.equal(fs.existsSync(marker), true, 'pre-tool no longer leaves the sweep marker: this test proves nothing');
 });
 
@@ -531,6 +604,72 @@ test('permission-request logs one line per approval with the tool name and never
   const appended = fs.readFileSync(HOOK_LOG_FILE).subarray(sizeBefore).toString('utf8');
   assert.match(appended, /copilot-adapter: permission-request: approved powershell\n/);
   assert.ok(!appended.includes(marker), appended);
+});
+
+// Z1-02: permission-request reuses the verdict of pre-tool for the same shell call instead of running the guards again
+test('permission-request reuses what pre-tool let through for the same shell call, in the same session and folder, and nothing else', () => {
+  const run = (event, sessionId, toolName, toolInput, cwd = PROJECT_DIR) => runAdapter(event, event === 'pre-tool'
+    ? { hook_event_name: 'PreToolUse', session_id: sessionId, cwd, tool_name: toolName, tool_input: toolInput }
+    : { hookName: 'permissionRequest', sessionId, cwd, toolName, toolInput });
+  const reused = (sessionId, toolName, toolInput, cwd) => {
+    const sizeBefore = hookLogSize();
+    assertApproved(run('permission-request', sessionId, toolName, toolInput, cwd));
+    return fs.readFileSync(HOOK_LOG_FILE).subarray(sizeBefore).toString('utf8').includes('(checked by pre-tool)');
+  };
+  // the PascalCase pre-tool call (Bash) and the raw permission call (powershell) are the same call
+  assertAllowed(run('pre-tool', 'reuse-a', 'Bash', { command: 'Get-Date -Format o', description: 'time' }));
+  assert.equal(reused('reuse-a', 'powershell', { command: 'Get-Date -Format o' }), true, 'the same call');
+  assert.equal(reused('reuse-a', 'powershell', { command: 'Get-Date -Format u' }), false, 'another command');
+  assert.equal(reused('reuse-b', 'powershell', { command: 'Get-Date -Format o' }), false, 'another session');
+  assert.equal(reused('reuse-a', 'powershell', { command: 'Get-Date -Format o' }, os.tmpdir()), false, 'another folder');
+  assert.equal(reused('reuse-a', 'powershell', { command: 'Get-Date -Format o', mode: 'async' }), false, 'async is another call');
+  // a refused call is never remembered; permission-request still prints nothing for it
+  assertDenied(run('pre-tool', 'reuse-a', 'Bash', { command: 'git push origin main' }), adapter.ASK_HINT);
+  assertAllowed(run('permission-request', 'reuse-a', 'powershell', { command: 'git push origin main' }));
+  // an entry older than its time to live is not used
+  const file = path.join(TEMP_DIR, 'copilot', 'copilot-allowed-reuse-a.json');
+  const calls = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(calls.length >= 1 && calls.every(call => /^[0-9a-f]{64}$/.test(call.hash)), JSON.stringify(calls));
+  fs.writeFileSync(file, JSON.stringify(calls.map(call => ({ ...call, at: call.at - 60000 }))));
+  assert.equal(reused('reuse-a', 'powershell', { command: 'Get-Date -Format o' }), false, 'a stale entry');
+  // session-end removes the session's file
+  assertAllowed(run('session-end', 'reuse-a', 'x', {}));
+  assert.equal(fs.existsSync(file), false);
+});
+
+// ADAPT-08: a file post-edit-write did not check is named, as Codex does
+test('post-tool names every file it could not check when the event\'s time has run out', () => {
+  const first = path.join(PROJECT_DIR, 'one.txt');
+  const second = path.join(PROJECT_DIR, 'two.txt');
+  const patch = `*** Begin Patch\n*** Update File: ${first}\n@@\n-a\n+b\n*** Update File: ${second}\n@@\n-a\n+b\n*** End Patch\n`;
+  const startedLongAgo = Date.now() - adapter.EVENT_TIMEOUT_SEC['post-tool'] * 1000;
+  const answer = adapter.handleEvent('post-tool', { tool_name: 'apply_patch', tool_input: patch, cwd: PROJECT_DIR }, startedLongAgo);
+  for (const file of [first, second]) {
+    assert.ok(answer.additionalContext.includes(`${file.replace(/\\/g, '/')} was not checked after the edit`) || answer.additionalContext.includes(`${file} was not checked after the edit`),
+      answer.additionalContext);
+  }
+  assert.match(answer.additionalContext, /check it yourself/);
+  assert.equal(answer.hookSpecificOutput.additionalContext, answer.additionalContext);
+});
+
+// ADAPT-11: the sweep of a session end is not waited for
+test('session-end starts the sweep detached: the answer comes before the sweep has finished', () => {
+  // the sweep is a stub that logs after 3 s (the real one took about 2.5 s in the copilot render, audit3 ADAPT-11), so the
+  // test sees whether the adapter waited and can wait for the stub itself: no sweep outlives the test
+  const stubTree = path.join(SCRATCH_DIR, 'stub-sweep-tree');
+  renderTo('copilot', stubTree);
+  const logFile = path.join(SCRATCH_DIR, 'stub-sweep-end.log');
+  fs.writeFileSync(path.join(stubTree, 'hooks', 'cc', 'sweep.js'),
+    "setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), 3000);\n");
+  const result = spawnSync(process.execPath, [path.join(stubTree, 'hooks', 'copilot-adapter.mjs'), 'session-end'], {
+    input: JSON.stringify({ sessionId: 'detached-end', cwd: PROJECT_DIR }), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+    env: { ...process.env, STUB_SWEEP_LOG: logFile },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(logFile), false, 'the adapter waited for the sweep');
+  const deadline = Date.now() + 30000;
+  while (!fs.existsSync(logFile) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  assert.ok(fs.existsSync(logFile), 'the stub sweep never ran');
 });
 
 test('pre-tool denies every guarded call when a guard script is missing from the install', () => {
@@ -582,6 +721,12 @@ test('session-start answers with additionalContext holding the start line, the w
   assert.match(context, /\nworkflow: /);
   assert.ok(context.includes(MACHINE_MARKER), context);
   assert.match(context, /\nglobal rules: .*\/instructions\/optimize-agents\.instructions\.md \(read it now unless it is already in your context\)\n/);
+});
+
+// Z3-04: a session whose hooks never started shows no start note, so the rules tell the model what that means
+test('the rendered instructions tell the model that a missing "global rules:" start line means the guard hooks did not run', () => {
+  const instructions = fs.readFileSync(path.join(TREE_DIR, 'instructions', 'optimize-agents.instructions.md'), 'utf8');
+  assert.match(instructions, /- Hooks: the session start prints a `global rules:` line\. None in the context → the guard hooks did not run/);
 });
 
 test('prompt answers with the user-prompt-submit note as additionalContext', () => {
@@ -768,7 +913,26 @@ test('every ask case of pre-bash.cases.json is refused with the ask hint in the 
 
 // --- the shared cases through the copilot render's pre-bash.js ---
 
-function runPreBash(command, { tool = 'PowerShell', cwd, mode, env, background } = {}) {
+// The cases run this many hooks at once (the cores shared by the test files that run at once, no more than the free RAM holds at ~128 MB per hook process), as
+// tests/hooks/pre-bash.test.mjs does, so a few hundred serial node starts do not make this file the slowest of the suite.
+const CASE_CONCURRENCY = Math.max(1, Math.min(Math.max(1, Math.floor(os.availableParallelism() / Number(process.env.AGENTS_TEST_CONCURRENCY || 2))), Math.floor(os.freemem() / (128 * 1024 * 1024))));
+
+function spawnPreBash(input, environment) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [PRE_BASH], { env: environment, timeout: HOOK_TIMEOUT_MS });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on('data', chunk => stdout.push(chunk));
+    child.stderr.on('data', chunk => stderr.push(chunk));
+    child.on('error', reject);
+    child.on('close', (status, signal) => resolve({ status: signal ? null : status, stdout: Buffer.concat(stdout).toString('utf8'),
+      stderr: Buffer.concat(stderr).toString('utf8') }));
+    child.stdin.on('error', () => {}); // a hook that exits before reading all of its input
+    child.stdin.end(input);
+  });
+}
+
+async function runPreBash(command, { tool = 'PowerShell', cwd, mode, env, background } = {}) {
   const environment = { ...process.env };
   for (const [name, value] of Object.entries(env || {})) {
     for (const key of Object.keys(environment)) if (key.toUpperCase() === name.toUpperCase()) delete environment[key];
@@ -778,9 +942,9 @@ function runPreBash(command, { tool = 'PowerShell', cwd, mode, env, background }
   const toolInput = background ? { command, run_in_background: true } : { command };
   const input = { tool_name: tool, tool_input: toolInput, cwd: cwd || REPO_DIR.replace(/\\/g, '/'), permission_mode: mode || 'default' };
   const logSizeBefore = hookLogSize();
-  const result = spawnSync(process.execPath, [PRE_BASH], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, env: environment });
+  const result = await spawnPreBash(JSON.stringify(input), environment);
   assertNoGuardCrashSince(logSizeBefore);
-  return { status: result.status, stdout: result.stdout || '', stderr: (result.stderr || '').trim() };
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr.trim() };
 }
 
 function checkPreBash(result, expect, reason) {
@@ -801,24 +965,26 @@ function checkPreBash(result, expect, reason) {
   }
 }
 
-for (const testCase of guardFileCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
-  test(`copilot pre-bash installed guard: ${testCase.name} -> ${testCase.expect}`, () => {
-    checkPreBash(runPreBash(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
-  });
-}
+describe('cases', { concurrency: CASE_CONCURRENCY }, () => {
+  for (const testCase of guardFileCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
+    test(`copilot pre-bash installed guard: ${testCase.name} -> ${testCase.expect}`, async () => {
+      checkPreBash(await runPreBash(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
+    });
+  }
 
-for (const testCase of foreignRootCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
-  test(`copilot pre-bash foreign root: ${testCase.name} -> ${testCase.expect}`, () => {
-    checkPreBash(runPreBash(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
-  });
-}
+  for (const testCase of foreignRootCases(TREE_DIR).filter(candidate => candidate.tool === 'PowerShell')) {
+    test(`copilot pre-bash foreign root: ${testCase.name} -> ${testCase.expect}`, async () => {
+      checkPreBash(await runPreBash(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
+    });
+  }
 
-for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell')) {
-  const command = fillPlaceholders(testCase.command, PLACEHOLDERS);
-  const cwd = testCase.cwd === undefined ? undefined : fillPlaceholders(testCase.cwd, PLACEHOLDERS);
-  const mode = testCase.mode ? ` [${testCase.mode}]` : '';
-  const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
-  test(`copilot pre-bash: PowerShell ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`, { skip }, () => {
-    checkPreBash(runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
-  });
-}
+  for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell')) {
+    const command = fillPlaceholders(testCase.command, PLACEHOLDERS);
+    const cwd = testCase.cwd === undefined ? undefined : fillPlaceholders(testCase.cwd, PLACEHOLDERS);
+    const mode = testCase.mode ? ` [${testCase.mode}]` : '';
+    const skip = command === null || cwd === null ? 'a placeholder has no value on this machine' : false;
+    test(`copilot pre-bash: PowerShell ${JSON.stringify(testCase.command)}${mode} -> ${testCase.expect}`, { skip }, async () => {
+      checkPreBash(await runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
+    });
+  }
+});

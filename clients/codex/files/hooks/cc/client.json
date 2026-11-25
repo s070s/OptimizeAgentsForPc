@@ -5,7 +5,9 @@
   "tempName": "codex",
   "instructionFile": "AGENTS.md",
   "localInstructionFile": "AGENTS.local.md",
-  "questionTools": [],
+  "questionTools": [
+    { "name": "request_user_input" }
+  ],
   "attributionPatterns": [
     "Co-Authored-By:.*(Claude|Anthropic|anthropic\\.com|Codex|OpenAI|openai\\.com)",
     "Generated with \\[?(Claude Code|Codex|OpenAI Codex)",
@@ -44,5 +46,6 @@
     "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["~/.agents/skills"],
-  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules", "agents/implementer.toml", "agents/reviewer.toml", "agents/searcher.toml"]
+  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules", "agents/implementer.toml", "agents/reviewer.toml", "agents/searcher.toml"],
+  "readOnlyModes": ["plan"]
 }

@@ -34,6 +34,8 @@ test('install copilot installs the tree, the merged settings.json and mcp-config
   const layout = newHome(scratchRoot, 'fresh');
   const result = installCopilot(layout);
   assert.equal(result.status, 0, result.output);
+  // Z12-04: no subagent has a model on a fresh PC, so the steps name all three
+  assert.match(result.output, /set a model for the subagents searcher, implementer, reviewer /);
   for (const relative of ['instructions/optimize-agents.instructions.md', 'instructions/tests.instructions.md', 'agents/reviewer.agent.md',
     ADAPTER_RELATIVE, 'hooks/cc/pre-bash.js', 'hooks/cc/client.json', 'hooks/cc/shell-policy.json', 'hooks/optimize-agents.json',
     'skills/finish-checklist/SKILL.md', 'scripts/heavy.mjs', 'scripts/workflow.mjs', 'rules/machine.md', 'pc-profile.json', 'repo-files.json',
@@ -138,6 +140,8 @@ test('install copilot over an existing set-up: the dry run changes nothing, the 
 
     const first = installCopilot(layout);
     assert.equal(first.status, 0, first.output);
+    // the PC's reviewer model is kept, so only the other two subagents are named
+    assert.match(first.output, /set a model for the subagents searcher, implementer [(]/);
     const settings = readJson(copilotFile(layout, 'settings.json'));
     assert.equal(settings.myOwnKey, 'kept');
     assert.equal(settings.model, 'some-model', 'the PC\'s model stays');

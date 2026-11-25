@@ -1,5 +1,5 @@
 # Codex role layer of the reviewer agent (config.toml [agents.reviewer] names this file); install.ps1 rewrites it.
-# The model is per PC: agents.default_subagent_model in config.toml, outside the managed block.
+# The model is per PC: a top-level model = "..." line in this file (install.ps1 keeps it when it rewrites the file); without one, agents.default_subagent_model in config.toml applies.
 model_reasoning_effort = "high"
 developer_instructions = '''
 {{agents:codex-agent-reviewer-instructions}}
