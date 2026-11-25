@@ -119,7 +119,9 @@ export function replayFolder(recordedCwd) {
 export function runHook(hookPath, current, mode) {
   const folder = replayFolder(current.cwd);
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [hookPath], { cwd: folder, timeout: HOOK_TIMEOUT_MS });
+    // AGENT_SWEEP_NO_CHILD: a replayed call must not start a real orphan sweep, as a real shell call would
+    const env = { ...process.env, AGENT_SWEEP_NO_CHILD: '1' };
+    const child = spawn(process.execPath, [hookPath], { cwd: folder, env, timeout: HOOK_TIMEOUT_MS });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
