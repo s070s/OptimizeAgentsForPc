@@ -433,13 +433,11 @@ describeEachClient(ALL_CLIENTS, target => {
   for (const [name, forgedStamp] of FORGED_STAMPS) {
     test(`a forged kept Grep listing with ${name} does not skip the secret listing`, { skip: RG_MISSING_SKIP }, () => {
       const folder = makeScratchTemp('pre-read-forged');
-      fs.writeFileSync(path.join(folder, 'notes.md'), 'line
-');
+      fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
       for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: folder }).status, 0);
       const file = keptListingFileOf(folder);
       assert.ok(file, 'the clean listing is kept');
-      fs.writeFileSync(path.join(folder, '.env'), 'SECRET=x
-');
+      fs.writeFileSync(path.join(folder, '.env'), 'SECRET=x\n');
       const forged = { ...JSON.parse(fs.readFileSync(file, 'utf8')), startMs: Date.now(), stamp: forgedStamp(folder) };
       fs.writeFileSync(file, JSON.stringify(forged));
       const refused = grepWithoutRg(folder);
@@ -450,8 +448,7 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('the kept Grep listings are one small file per search, and old ones are deleted', { skip: RG_MISSING_SKIP }, () => {
     const folder = makeScratchTemp('pre-read-kept-many');
-    fs.writeFileSync(path.join(folder, 'notes.md'), 'line
-');
+    fs.writeFileSync(path.join(folder, 'notes.md'), 'line\n');
     for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: folder }).status, 0);
     const file = keptListingFileOf(folder);
     assert.ok(file, 'the clean listing is kept');
@@ -460,8 +457,7 @@ describeEachClient(ALL_CLIENTS, target => {
     const old = new Date(Date.now() - 10 * 60000);
     fs.utimesSync(stale, old, old);
     const other = makeScratchTemp('pre-read-kept-many-b');
-    fs.writeFileSync(path.join(other, 'notes.md'), 'line
-');
+    fs.writeFileSync(path.join(other, 'notes.md'), 'line\n');
     for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', { pattern: 'SECRET', path: other }).status, 0);
     assert.equal(fs.existsSync(stale), false, 'a listing older than the time limit is deleted');
     assert.equal(grepWithoutRg(folder).status, 0, 'the other search kept its own file');

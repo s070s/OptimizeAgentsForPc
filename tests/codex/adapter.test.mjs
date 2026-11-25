@@ -370,8 +370,7 @@ test('pre-tool checks grep_files and list_dir as the file search and list tools 
   assertAllowed(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem' }));
   const keyFolder = path.join(SCRATCH_DIR, 'key-project');
   fs.mkdirSync(keyFolder, { recursive: true });
-  fs.writeFileSync(path.join(keyFolder, 'key.pem'), 'x
-');
+  fs.writeFileSync(path.join(keyFolder, 'key.pem'), 'x\n');
   assertDenied(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem', path: keyFolder }), 'secret file this search would read');
   assertAllowed(preTool('grep_files', { pattern: '.claude', include: '*.md' }));
   assertAllowed(preTool('list_dir', { dir_path: PROJECT_DIR }));
