@@ -1,8 +1,10 @@
 'use strict';
 // The one list of secret file names, for every hook that guards a read or an edit (pre-bash, pre-read,
 // pre-edit-write, and through them every client's adapter): .env and .env.* (not the templates), .envrc,
-// mise.local.toml, *.pem, *.key and the SSH private keys id_rsa, id_dsa, id_ecdsa, id_ed25519 (their -sk and
-// suffixed forms; the .pub halves are public). Names are compared in lower case: Windows file names ignore case.
+// mise.local.toml, *.pem, *.key, the key containers *.pfx, *.p12 and *.ppk, the SSH private keys id_rsa, id_dsa,
+// id_ecdsa, id_ed25519 (their -sk and suffixed forms; the .pub halves are public) and the credential stores
+// .git-credentials, .credentials.json and mcp-auth.json. Names are compared in lower case: Windows file names ignore
+// case.
 // Node built-ins and foreign.js (brace groups) only.
 
 const fs = require('fs');
@@ -11,12 +13,13 @@ const foreign = require('./foreign');
 
 // A file name that holds secrets; in .env* a glob character may follow .env (cat .env*).
 // An id_rsa name with a code or text extension (id_rsa.go, id_rsa_test.go) is a source file about keys, not a key.
-const SECRET_NAME = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.(pub|go|js|ts|py|rs|cs|md|txt)$).*)$/;
+const SECRET_NAME = /^(\.env([.*?].*)?|\.envrc|mise\.local\.toml|.+\.pem|.+\.key|.+\.pfx|.+\.p12|.+\.ppk|\.git-credentials|\.credentials\.json|mcp-auth\.json|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.(pub|go|js|ts|py|rs|cs|md|txt)$).*)$/;
 // .env templates hold no secrets and stay readable and editable
 const ENV_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template', '.env.dist']);
 // Sample secret and everyday names: a glob that matches a secret but no everyday file is read as a secret path.
 const SECRET_NAME_SAMPLES = ['.env', '.env.local', '.env.production', '.envrc', 'mise.local.toml', 'cert.pem',
-  'server.key', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+  'server.key', 'cert.pfx', 'cert.p12', 'putty.ppk', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', '.git-credentials',
+  '.credentials.json', 'mcp-auth.json'];
 // The decoys only exempt catch-alls (*, *.*): a glob such as *.toml or .*rc can reach mise.local.toml or .envrc,
 // so it stays a secret read; name the files instead.
 const NON_SECRET_NAME_SAMPLES = ['readme.md', 'index.js', 'main.py', 'package.json', 'notes.txt', 'config.yaml',

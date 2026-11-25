@@ -290,6 +290,44 @@ describeEachClient(BASH_CLIENTS, target => {
     checkResult(runHook('dotnet run', { cwd: `${root}/web` }), 2, REFUSAL);
   });
 
+  // A search or a catch-all glob that reaches a secret file on disk reads it, as the Grep tool's search would: rg lists
+  // the files its flags choose (hidden and ignored ones only with -u/--hidden), cat dir/* matches them (SECRETS-05)
+  test('rg and a catch-all glob are refused when they reach a secret file on disk', () => {
+    const scratch = makeScratchTemp('pre-bash-secret-search');
+    fs.mkdirSync(path.join(scratch, 'keys'), { recursive: true });
+    fs.mkdirSync(path.join(scratch, 'src'), { recursive: true });
+    // fake secret files: their names, not their contents, make them secret
+    fs.writeFileSync(path.join(scratch, 'keys', 'id_ed25519'), 'fake\n');
+    fs.writeFileSync(path.join(scratch, '.env'), 'FAKE=1\n');
+    fs.mkdirSync(path.join(scratch, 'app'), { recursive: true });
+    fs.writeFileSync(path.join(scratch, 'app', '.env'), 'FAKE=1\n');
+    fs.writeFileSync(path.join(scratch, 'src', 'app.ts'), 'export {};\n');
+    const root = scratch.replace(/\\/g, '/');
+    const options = { cwd: root };
+    const REFUSAL = 'never read secrets from the shell';
+    checkResult(runHook('rg BEGIN keys', options), 2, 'id_ed25519 is a secret file this search would read');
+    checkResult(runHook('rg -l BEGIN', options), 2, REFUSAL);
+    checkResult(runHook('rg -uu PASSWORD app', options), 2, '.env is a secret file this search would read');
+    checkResult(runHook('rg -uu PASSWORD', options), 2, REFUSAL);
+    checkResult(runHook('rg --hidden -e PASSWORD .', options), 2, REFUSAL);
+    checkResult(runHook(`rg -n BEGIN "${root}/keys"`), 2, REFUSAL);
+    checkResult(runHook('cat keys/*', options), 2, REFUSAL);
+    checkResult(runHook('Get-Content keys/*', { ...options, tool: 'PowerShell' }), 2, REFUSAL);
+    // PowerShell's * matches the dot name .env, bash's * does not
+    checkResult(runHook('Get-Content *', { ...options, tool: 'PowerShell' }), 2, REFUSAL);
+    checkResult(runHook('cat *', options), 0);
+    // no secret file among the files read: plain rg skips the hidden .env, src and -g '*.ts' hold none
+    checkResult(runHook('rg PASSWORD src', options), 0);
+    checkResult(runHook('rg PASSWORD app', options), 0);
+    checkResult(runHook('rg -uu PASSWORD src', options), 0);
+    checkResult(runHook("rg -g '*.ts' BEGIN", options), 0);
+    checkResult(runHook('rg --files', options), 0);
+    checkResult(runHook('cat src/*', options), 0);
+    checkResult(runHook('ls keys/*', options), 0);
+    // rg searches its input, not the folder
+    checkResult(runHook('echo x | rg BEGIN', options), 0);
+  });
+
   // The refusals name rg, fd and tokei: on a PC without them the hint says how to install them and what to use meanwhile
   // (Z6-05, G4G5-10)
   test('a refusal that names a missing tool says how to install it and what to use meanwhile', () => {

@@ -362,6 +362,12 @@ const DOTNET_FILE_READ = /\[\s*(?:system\.)?io\.(?:file|fileinfo|streamreader|fi
 // ([IO.StreamReader]'.env').ReadToEnd() and New-Object System.IO.StreamReader('.env') open the file as well
 const DOTNET_FILE_CAST = /\[\s*(?:system\.)?io\.(?:fileinfo|streamreader|filestream|binaryreader)\s*\]\s*(['"])([^'"]*)\1/gi;
 const DOTNET_FILE_NEW_OBJECT = /new-object\s+(?:-typename\s+)?(?:system\.)?io\.(?:streamreader|filestream|fileinfo|binaryreader)\b[^;|\n]*?(['"])([^'"]*)\1/gi;
+// An interpreter's read call with a quoted path as its first argument, and the quoted mode after it (open('.env', 'w')).
+const CODE_READ_CALL = /\b(?:open|openSync|fopen|file|read|readFile|readFileSync|readTextFile|readTextFileSync|readlines|createReadStream|read_text|read_bytes|file_get_contents|loadEnvFile|dotenv_values|load_dotenv)\s*\(\s*(['"`])([^'"`]+)\1(?:\s*,\s*(?:mode\s*=\s*)?(['"`])([^'"`]*)\3)?/g;
+// Path('.env').read_text() and .open()
+const CODE_PATH_READ = /\bPath\s*\(\s*(['"`])([^'"`]+)\1\s*\)\s*\.\s*(?:read_text|read_bytes|open)\b/g;
+// a mode that only writes, appends or creates: w, a, x (with b or t)
+const CODE_WRITE_MODE = /^[wax][bt]?$/;
 // Safe commands that print a file's name or item: a secret's name they hand on (into a pipe, a $( ), a variable, a
 // file, an outer command or a method call on the item) reaches a reader all the same (ls .env | xargs cat,
 // gc (gi .env), (Get-Item .env).OpenText()).
@@ -379,12 +385,16 @@ const NAME_ONLY_FILTERS = new Set(['head', 'tail', 'wc', 'sort', 'uniq', 'cut', 
 // PowerShell keywords whose ( ) is a condition, not an argument of a command: if ((Get-Item .env).Length -gt 0)
 const POWERSHELL_CONDITION_KEYWORDS = new Set(['if', 'elseif', 'while', 'until', 'switch', 'foreach', 'for']);
 // git subcommands that show or store a file's contents (git diff .env, git grep x -- .env, git blame .env, and
-// git add -f .env or git update-index --add .env, whose staged copy git diff --cached shows)
+// git add -f .env or git update-index --add .env, whose staged copy git diff --cached shows; git format-patch writes
+// the changes to a file)
 const GIT_SECRET_READ_SUBCOMMANDS = new Set(['grep', 'blame', 'diff', 'cat-file', 'archive', 'mv', 'add', 'stage',
-  'hash-object', 'update-index']);
+  'hash-object', 'update-index', 'format-patch']);
 // git log -p -- .env and git log -L1,2:.env show the file's changes; git log --oneline -- .env only its commits
-const GIT_PATCH_LOG_SUBCOMMANDS = new Set(['log', 'whatchanged']);
-const GIT_PATCH_FLAG = /^(?:-p|-u|--patch|-L.*)$/;
+// (git diff-tree, diff-index and diff-files likewise print a patch only with a patch flag)
+const GIT_PATCH_LOG_SUBCOMMANDS = new Set(['log', 'whatchanged', 'diff-tree', 'diff-index', 'diff-files']);
+const GIT_PATCH_FLAG = /^(?:-p|-u|--patch(?:-with-(?:stat|raw))?|-U\d*|--unified(?:=.*)?|--word-diff(?:=.*)?|--color-words(?:=.*)?|--cc|-c|-L.*)$/;
+// git show prints a commit's patch unless one of these leaves it out (git show --stat HEAD -- .env)
+const GIT_NO_PATCH_FLAG = /^(?:-s|--no-patch|--stat(?:=.*)?|--numstat|--shortstat|--name-only|--name-status|--summary|--raw|--dirstat(?:=.*)?|--compact-summary)$/;
 // The short flags of a search that take a value (alone, or as the last letter of a group like -nm 1).
 const SEARCH_VALUE_LETTERS = { rg: 'efgtTmMCABjdrE', grep: 'efmABCdD' };
 const GREP_LONG_VALUE_FLAGS = new Set(['--regexp', '--file', '--max-count', '--after-context', '--before-context',
@@ -403,6 +413,21 @@ const AWK_SYNTAX = {
   patternFlags: new Set(),
   fileFlags: new Set(['-f', '--file']),
 };
+// rg's flags that choose which files it reads (checkSecretFilesSearched hands them to rg --files): alone, with a value,
+// and the letters of a short group (-u, -uu and -. show hidden and ignored files, -L follows links; -g, -t, -T, -d)
+const RG_SELECTION_FLAGS = new Set(['--hidden', '--no-hidden', '--unrestricted', '--follow', '--no-follow', '--no-ignore',
+  '--ignore', '--no-ignore-vcs', '--no-ignore-dot', '--no-ignore-parent', '--no-ignore-global', '--no-ignore-exclude',
+  '--no-ignore-files', '--glob-case-insensitive', '--one-file-system']);
+const RG_SELECTION_VALUE_FLAGS = new Set(['-g', '-t', '-T', '-d', '--glob', '--iglob', '--type', '--type-not',
+  '--max-depth', '--type-add', '--ignore-file']);
+const RG_SELECTION_LETTERS = new Map([['u', '-u'], ['.', '--hidden'], ['L', '-L']]);
+const RG_SELECTION_VALUE_LETTERS = 'gtTd';
+// rg runs that read no file contents
+const RG_NO_SEARCH_FLAGS = new Set(['--files', '--type-list', '--version', '-V', '--help', '-h']);
+// the listing of an rg search's files gets up to 5 s and leaves 1 s of the hook's time for the rest of the checks
+const SEARCH_LISTING_MAX_MS = 5000;
+const SEARCH_LISTING_RESERVE_MS = 1000;
+const SECRET_SEARCH_HINT = 'leave secret files to me ("Steps only I can do"), or a folder or -g glob that leaves it out';
 // How rg, grep, sed, awk and jq take their pattern, script or filter (see secretReadCandidates).
 const PATTERN_FIRST_COMMANDS = new Map([
   ['rg', { valueFlags: RG_VALUE_FLAGS, patternFlags: new Set(['-e', '--regexp']), fileFlags: new Set(['-f', '--file']) }],
@@ -2789,14 +2814,20 @@ function checkGit(args, context, inputUnknown = false, prefixWords = []) {
     || (subcommand === 'commit' && shortGroupHas(flagWords, 'n', GIT_COMMIT_VALUE_LETTERS))) {
     stop('--no-verify skips the hooks', 'fix the hook failure');
   }
-  // git diff --no-index /dev/null .env and git show :.env / HEAD:.env read a secret file's contents
+  // git diff --no-index /dev/null .env and git show :.env / HEAD:.env read a secret file's contents, and so do
+  // git cat-file -p HEAD:.env and git diff HEAD~1:.env HEAD:.env (a REV:path word names the file after its last :)
   const secretRevArg = arg => isSecretFile(arg.includes(':') ? arg.slice(arg.lastIndexOf(':') + 1) : arg);
   if (GIT_SECRET_READ_SUBCOMMANDS.has(subcommand)
-    && secretReadCandidates(subcommand, rest).some(isSecretFile)) {
+    && secretReadCandidates(subcommand, rest).some(secretRevArg)) {
     secretReadBlocked();
   }
   if (subcommand === 'show' && rest.some(arg => arg.includes(':') && secretRevArg(arg))) secretReadBlocked();
-  if (GIT_PATCH_LOG_SUBCOMMANDS.has(subcommand) && rest.some(arg => GIT_PATCH_FLAG.test(arg)) && rest.some(secretRevArg)) {
+  const patchFlag = rest.some(arg => GIT_PATCH_FLAG.test(arg));
+  // git show HEAD -- .env prints the file's changes unless --stat, --name-only or -s leaves the patch out
+  const showsPatch = subcommand === 'show' && (patchFlag || !rest.some(arg => GIT_NO_PATCH_FLAG.test(arg)));
+  // git stash show -p -- .env, like git log -p
+  const stashPatch = subcommand === 'stash' && rest[0] === 'show' && patchFlag;
+  if ((showsPatch || stashPatch || (GIT_PATCH_LOG_SUBCOMMANDS.has(subcommand) && patchFlag)) && rest.some(secretRevArg)) {
     secretReadBlocked();
   }
   checkGitReArtifacts(args.slice(0, index), subcommand, rest, flagWords, context, inputUnknown, prefixWords);
@@ -2827,6 +2858,8 @@ function isSecretFile(word) {
   if (value.startsWith('-') || value.startsWith('!')) return false;
   // dd reads if=<file> and writes of=<file>
   value = value.replace(/^(if|of)=/i, '');
+  // curl -d @.env, -F f=@.env and -F 'f=<.env' (httpie x=@.env) send the file's contents
+  value = value.replace(/^(?:[\w.-]*=)?[@<]/, '');
   return lib.secrets.mayNameSecret(value);
 }
 
@@ -2869,6 +2902,22 @@ function checkPowershellSecretReads(text) {
   for (const match of text.matchAll(PROVIDER_PATH_WORD)) if (isSecretFile(match[1])) secretReadBlocked();
   for (const pattern of [DOTNET_FILE_READ, DOTNET_FILE_CAST, DOTNET_FILE_NEW_OBJECT]) {
     for (const match of text.matchAll(pattern)) if (isSecretFile(match[2])) secretReadBlocked();
+  }
+}
+
+// The code an interpreter runs (python -c, node -e, deno eval, a heredoc fed to it) reads a secret file through a read
+// call whose first argument is a quoted path: open('.env'), readFileSync(".env"), Deno.readTextFile('.env'),
+// File.read('.env'), file_get_contents('.env'), dotenv_values('.env'), and Path('.env').read_text(). Only read calls
+// count: os.path.exists('.env') or a text that names .env passes, and so does open('.env', 'w'), a write.
+function checkInterpreterSecretReads(name, args, command) {
+  if (!CODE_INTERPRETERS.has(name)) return;
+  const codes = [...args, ...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings];
+  for (const code of codes) {
+    for (const match of code.matchAll(CODE_READ_CALL)) {
+      const writes = match[4] !== undefined && CODE_WRITE_MODE.test(match[4]);
+      if (!writes && isSecretFile(match[2])) secretReadBlocked();
+    }
+    for (const match of code.matchAll(CODE_PATH_READ)) if (isSecretFile(match[2])) secretReadBlocked();
   }
 }
 
@@ -2955,6 +3004,101 @@ function listsSecretFile(name, args, context) {
     }
     return entries.some(entry => (showsDotNames || !entry.startsWith('.')) && lib.secrets.isSecretPath(entry));
   });
+}
+
+// A catch-all glob word of a reading command (cat ssh/*, Get-Content keys/*.*) reads every file it matches: one readdir
+// of its folder finds a secret file among them (a dot name only where the glob matches one: PowerShell, or a glob that
+// starts with a dot). A glob in the folder part or a variable is not followed.
+function globReachesSecretFile(word, context) {
+  if (!word || word.startsWith('-')) return false;
+  const normalized = lib.normalizeSlashes(word);
+  const slash = normalized.lastIndexOf('/');
+  const folderPart = slash < 0 ? '.' : normalized.slice(0, slash) || '/';
+  const pattern = normalized.slice(slash + 1);
+  if (!/[*?[]/.test(pattern) || /[*?[{$%]/.test(folderPart)) return false;
+  const cwd = context.cwd || context.inputCwd;
+  if (!cwd) return false;
+  let entries;
+  try {
+    entries = fs.readdirSync(path.resolve(toWindowsPath(cwd), toWindowsPath(folderPart)));
+  } catch {
+    return false;
+  }
+  const matchesDotNames = context.dialect === 'powershell' || pattern.startsWith('.');
+  return entries.some(entry => (matchesDotNames || !entry.startsWith('.'))
+    && lib.secrets.globMatches(pattern, entry) && lib.secrets.isSecretPath(entry));
+}
+
+// The flags of an rg search that choose the files it reads (hidden and ignored files, globs, types, depth, links), in
+// a form rg --files takes: -u, -uu, -. and -L in a short group become their own words.
+function rgSelectionFlags(args) {
+  const flags = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--') break;
+    const gluedLong = /^(--[a-z-]+)=/.exec(arg);
+    if (RG_SELECTION_FLAGS.has(arg) || (gluedLong && RG_SELECTION_VALUE_FLAGS.has(gluedLong[1]))) {
+      flags.push(arg);
+    } else if (RG_SELECTION_VALUE_FLAGS.has(arg)) {
+      if (index + 1 < args.length) flags.push(arg, args[++index]);
+    } else if (RG_VALUE_FLAGS.has(arg)) {
+      index++;
+    } else if (/^-[^-]/.test(arg)) {
+      index += rgShortGroupSelection(arg, args[index + 1], flags);
+    }
+  }
+  return flags;
+}
+
+// Adds the file-choosing letters of a short flag group (-nuu, -g*.ts, -ng '*.ts') to `flags`; returns 1 when the group's
+// last letter took the next word as its value, else 0.
+function rgShortGroupSelection(group, nextWord, flags) {
+  for (let position = 1; position < group.length; position++) {
+    const letter = group[position];
+    if (RG_SELECTION_LETTERS.has(letter)) flags.push(RG_SELECTION_LETTERS.get(letter));
+    if (!SEARCH_VALUE_LETTERS.rg.includes(letter)) continue;
+    const gluedValue = group.slice(position + 1);
+    const value = gluedValue || nextWord;
+    if (RG_SELECTION_VALUE_LETTERS.includes(letter) && value !== undefined) flags.push(`-${letter}`, value);
+    return gluedValue ? 0 : 1;
+  }
+  return 0;
+}
+
+// The rg listings checkSecretFilesSearched already found free of secret files (folder and arguments), for this run.
+const searchesListed = new Set();
+
+// rg reads every file below its folders that its flags choose (rg -uu reads an ignored .env, rg BEGIN keys reads a
+// plain id_ed25519): rg --files with the same flags lists them, and a secret file among them refuses the search, as the
+// Grep tool's search is refused. No folder: the working directory, unless rg reads its input (a pipe, < x, xargs).
+// A folder with a glob or a variable is not listed (cat keys/* is globReachesSecretFile's).
+function checkSecretFilesSearched(command, args, context) {
+  if (args.some(arg => RG_NO_SEARCH_FLAGS.has(arg))) return;
+  const cwd = context.cwd || context.inputCwd;
+  if (!cwd) return;
+  const roots = searchRoots('rg', args);
+  const readsInput = PIPE_LINKS.has(command.before) || command.inputs.length > 0 || command.heredocs.length > 0
+    || command.hereStrings.length > 0 || Boolean(command.xargsInputUnknown);
+  if (roots.length === 0 && readsInput) return;
+  const directory = toWindowsPath(cwd);
+  // a folder that does not exist holds no file to read: no rg is started for it
+  const folders = (roots.length > 0 ? roots : ['.']).filter(root => root !== '-' && !/[*?[{$%`]/.test(root))
+    .map(toWindowsPath).filter(folder => fs.existsSync(path.resolve(directory, folder)));
+  if (folders.length === 0) return;
+  const listingArgs = ['--files', ...rgSelectionFlags(args), '--', ...folders];
+  // the same search twice in one command line is listed once
+  const key = JSON.stringify([directory, listingArgs]);
+  if (searchesListed.has(key)) return;
+  searchesListed.add(key);
+  const timeout = Math.min(SEARCH_LISTING_MAX_MS, lib.remainingMs() - SEARCH_LISTING_RESERVE_MS);
+  const result = lib.run('rg', listingArgs, { cwd: directory, timeout });
+  // no rg: the search does not run either
+  if (result.errorCode === 'ENOENT') return;
+  const found = result.stdout.split(/\r?\n/).find(line => line !== '' && lib.secrets.isSecretPath(line));
+  if (found) stop(`never read secrets from the shell: ${found} is a secret file this search would read`, SECRET_SEARCH_HINT);
+  if (result.status === -1) {
+    stop('the files this rg search would read could not be listed in time for secret files', 'search a smaller folder or name a glob');
+  }
 }
 
 function secretReadBlocked() {
@@ -3454,7 +3598,10 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   checkCommandWords(name, args, context.dialect);
-  if (!SECRET_SAFE_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
+  if (!SECRET_SAFE_COMMANDS.has(name) && secretReadCandidates(name, args)
+    .some(arg => isSecretFile(arg) || globReachesSecretFile(arg, context))) {
+    secretReadBlocked();
+  }
   if (name === 'git') checkGit(args, context, inputUnknown, prefixWords);
   // fd -x git add {}: the names come from fd's output
   const execAt = name === 'fd' ? args.findIndex(arg => /^(-x|-X|--exec|--exec-batch)$/.test(arg)) : -1;
@@ -5338,8 +5485,8 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     checkWriteTarget(resolvedRedirectTarget(command.redirectTokens[index], target, context), context.cwd, context.dialect);
   });
   checkInstalledGuards(candidates, command, context);
-  // < .env feeds the secret to any command
-  if (command.inputs.some(isSecretFile)) secretReadBlocked();
+  // < .env feeds the secret to any command; so does xargs -a .env
+  if (command.inputs.some(isSecretFile) || xargsArgFiles(words.slice(0, start)).some(isSecretFile)) secretReadBlocked();
   // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
   const dotNetRun = context.dialect === 'powershell' ? dotNetRunText(command, context) : null;
   if (dotNetRun && dotNetRun.computed) stopComputedText(dotNetRun.form);
@@ -5378,6 +5525,8 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     checkCommand(name, args, context, command.words.slice(start + 1), Boolean(command.xargsInputUnknown),
       words.slice(0, start));
     checkSecretNamesHandedOn(command, name, args, words, start, context);
+    checkInterpreterSecretReads(name, args, command);
+    if (name === 'rg') checkSecretFilesSearched(command, args, context);
     // computed names and words hide what runs ($g push, git $c, git $('push')); an alias renames an ask command.
     // PowerShell runs a computed name only after & (checkComputedCalls reads the text for the other forms):
     // foreach ($r in $x) and if ($c -eq 'push') start with a variable and run nothing.
@@ -5772,6 +5921,21 @@ function xargsReplaceString(flags) {
     if (flag === '-i' || flag === '--replace') return '{}';
   }
   return null;
+}
+
+// The files xargs reads its words from (-a X, -aX, --arg-file X, --arg-file=X) among the words before the command
+// it runs; [] without xargs.
+function xargsArgFiles(prefixWords) {
+  const xargsIndex = prefixWords.findIndex(word => commandName(word) === 'xargs');
+  if (xargsIndex < 0) return [];
+  const files = [];
+  for (let index = xargsIndex + 1; index < prefixWords.length; index++) {
+    const flag = prefixWords[index];
+    if (flag === '-a' || flag === '--arg-file') files.push(prefixWords[++index]);
+    const glued = /^-a(.+)$/.exec(flag) || /^--arg-file=(.+)$/.exec(flag);
+    if (glued) files.push(glued[1]);
+  }
+  return files;
 }
 
 // A here-string word (@'…'@ or @"…"@, kept whole by the lexer) as the text inside it, so Invoke-Expression's text is
