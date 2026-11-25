@@ -738,6 +738,9 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(directoryOf('C:/../..'), 'c:/');
     assert.equal(directoryOf('C:/Users/'), 'c:/users');
     assert.equal(directoryOf('C:/Users/x/..'), 'c:/users');
+    // Git Bash's root (cd /) stays / for . and x/.., it is no empty folder
+    assert.equal(lib.foreign.directoryOf('.', ['/']), '/');
+    assert.equal(lib.foreign.directoryOf('x/..', ['/']), '/');
     assert.equal(lib.foreign.absoluteFolder('c:/').toLowerCase(), 'c:\\');
     assert.equal(lib.foreign.absoluteFolder('c:').toLowerCase(), 'c:\\');
   });
@@ -746,7 +749,7 @@ describeEachClient(ALL_CLIENTS, target => {
   const CLIENT_FIELD_BREAKS = [
     ...['id', 'configDirEnv', 'configDirDefault', 'tempName', 'instructionFile', 'localInstructionFile', 'questionTools',
       'attributionPatterns', 'gitBashEnv', 'hookBudgetsMs', 'shellDialect', 'toolNames', 'devServerHint', 'compactNote',
-      'foreignRoots', 'ownedPaths', 'backgroundTasks'].map(name => [name, client => { delete client[name]; }]),
+      'foreignRoots', 'ownedPaths', 'backgroundTasks', 'waitHint'].map(name => [name, client => { delete client[name]; }]),
     ['backgroundTasks.launched', client => { delete client.backgroundTasks.launched; }],
     // a pattern without a capture group yields no task id
     ['backgroundTasks.finished[0]', client => { client.backgroundTasks.finished = ['task done']; }],
@@ -792,6 +795,15 @@ describeEachClient(ALL_CLIENTS, target => {
     ['readOnlyModes', client => { client.readOnlyModes = 'plan'; }],
     ['readOnlyModes[0]', client => { client.readOnlyModes = ['plan mode']; }],
     ['readOnlyModes[1]', client => { client.readOnlyModes = ['plan', '']; }],
+    // credentialPaths is optional; when present, { path, use? } with <config>/, ~/ or $NAME/ and no . or .. part
+    ['credentialPaths', client => { client.credentialPaths = '~/.x/auth.json'; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = ['~/.x/auth.json']; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: 'relative/auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '~/../auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '<config>/a/./auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '~/.x\\auth.json' }]; }],
+    ['credentialPaths[0]', client => { client.credentialPaths = [{ path: '<config>/' }]; }],
+    ['credentialPaths[1]', client => { client.credentialPaths = [{ path: '~/.x/auth.json' }, { path: '$X/auth.json', use: '' }]; }],
     // nativeGitStatus is optional; when present, an object of environment names, a settings key and relative files
     ['nativeGitStatus', client => { client.nativeGitStatus = 'CLAUDE_CODE_REMOTE'; }],
     ['nativeGitStatus.offWhenEnv', client => { client.nativeGitStatus = { offWhenEnv: 'CLAUDE_CODE_REMOTE' }; }],

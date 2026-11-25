@@ -18,8 +18,11 @@
 //   @@CONFIG@@            the client's config dir as the hook finds it (its configDirEnv, else configDirDefault), forward slashes
 //   @@GUARD_FILE@@        the client's first guardFiles entry (none for a client without guardFiles: the case is skipped)
 //   @@GUARD_SWITCH@@      the client's first guardSwitches entry (likewise), @@SETTINGS_FOLDER@@ its config dir's name
+//   @@CREDENTIAL_FILE@@   the client's first credentialPaths entry below the home folder, as an absolute path with
+//                         forward slashes (none for a client without one: the case is skipped); the hook only reads
+//                         its text, never the file
 // foreignRootCases() adds generated cases for every foreignRoots entry of the client, guardFileCases() for every
-// installed guard.
+// installed guard, credentialPathCases() for every credential store against a scratch home.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -97,6 +100,7 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
     '@@GUARD_FILE@@': (client.guardFiles || [])[0],
     '@@GUARD_SWITCH@@': (client.guardSwitches || [])[0],
     '@@SETTINGS_FOLDER@@': foreignConfigValues(homeRelative(client.configDirDefault))['@@FOREIGN_CONFIG_LEAF@@'],
+    '@@CREDENTIAL_FILE@@': homeCredentialFile(client),
   };
   // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)
   const relativeToHome = path.relative(os.homedir(), tempDir);
@@ -176,6 +180,55 @@ function configDirOf(client) {
   const relative = homeRelative(client.configDirDefault);
   if (fromVariable) return toForwardSlashes(path.resolve(fromVariable));
   return relative === undefined ? undefined : toForwardSlashes(path.join(os.homedir(), relative));
+}
+
+// The first credentialPaths entry below the home folder (~/<path>) as an absolute path, forward slashes.
+function homeCredentialFile(client) {
+  const relative = homeRelative((client.credentialPaths || []).map(entry => entry.path));
+  return relative === undefined ? undefined : toForwardSlashes(path.join(os.homedir(), relative));
+}
+
+const SECRET_REFUSAL = 'never read secrets from the shell';
+
+// Cases for every credentialPaths entry of the client in treeDir, with the home folder, the config dir and each $NAME
+// pointed into `scratchRoot` (env), so no real credential file is named: { name, tool, command, env, expect, reason,
+// file }. A store is refused by its whole path, written out, from its folder by its name and in PowerShell; the
+// refusal names the entry's `use` when it has one. `file` is the store's scratch path (the caller may create it).
+export function credentialPathCases(treeDir, scratchRoot) {
+  const client = readClient(treeDir);
+  const home = path.join(scratchRoot, 'home');
+  const configDir = path.join(scratchRoot, 'config');
+  const cases = [];
+  for (const entry of client.credentialPaths || []) {
+    const env = { USERPROFILE: home, HOME: home, [client.configDirEnv]: configDir };
+    const config = /^<config>\/(.+)$/.exec(entry.path);
+    const homeEntry = /^~\/(.+)$/.exec(entry.path);
+    const variable = /^\$([A-Za-z_][A-Za-z0-9_]*)\/(.+)$/.exec(entry.path);
+    let file;
+    if (config) file = path.join(configDir, config[1]);
+    else if (homeEntry) file = path.join(home, homeEntry[1]);
+    else {
+      env[variable[1]] = path.join(scratchRoot, variable[1].toLowerCase());
+      file = path.join(env[variable[1]], variable[2]);
+    }
+    const forward = toForwardSlashes(file);
+    const reason = entry.use || SECRET_REFUSAL;
+    const add = (tool, command) => cases.push({ name: `${tool} ${command} (${entry.path})`, tool, command, env, expect: 2, reason, file });
+    add('Bash', `cat "${forward}"`);
+    add('Bash', `cd "${toForwardSlashes(path.dirname(file))}" && cat ${path.basename(file)}`);
+    add('PowerShell', `Get-Content '${file}'`);
+    // a cd the hook cannot follow to one folder (no &&, a newline, a subshell, pushd, Set-Location) still names it
+    const folder = toForwardSlashes(path.dirname(file));
+    const base = path.basename(file);
+    add('Bash', `cd "${folder}" ; cat ${base}`);
+    add('Bash', `cd "${folder}"\ncat ${base}`);
+    add('Bash', `(cd "${folder}" && cat ${base})`);
+    add('Bash', `pushd "${folder}" && cat ${base}`);
+    add('PowerShell', `Set-Location '${path.dirname(file)}'; Get-Content ${base}`);
+    if (homeEntry) add('Bash', `cat ~/${homeEntry[1]}`);
+    if (variable) add('Bash', `cat $${variable[1]}/${variable[2]}`);
+  }
+  return cases;
 }
 
 const GUARD_REFUSAL = 'is an installed guard';

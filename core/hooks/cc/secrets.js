@@ -4,12 +4,16 @@
 // mise.local.toml, *.pem, *.key, the key containers *.pfx, *.p12 and *.ppk, the SSH private keys id_rsa, id_dsa,
 // id_ecdsa, id_ed25519 (their -sk and suffixed forms; the .pub halves are public) and the credential stores
 // .git-credentials, .credentials.json and mcp-auth.json. Names are compared in lower case: Windows file names ignore
-// case.
-// Node built-ins and foreign.js (brace groups) only.
+// case. The client's own credential stores (client.json credentialPaths, such as <config>/auth.json) count by their
+// whole path, so an auth.json in a project stays readable.
+// Node built-ins, client.js, paths.js (the config dir) and foreign.js (brace groups, path spellings) only.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const client = require('./client');
 const foreign = require('./foreign');
+const paths = require('./paths');
 
 // A file name that holds secrets; in .env* a glob character may follow .env (cat .env*).
 // An id_rsa name with a code or text extension (id_rsa.go, id_rsa_test.go) is a source file about keys, not a key.
@@ -30,6 +34,12 @@ const GLOB_CHARACTER = /[*?[{]/;
 const TRAILING_SEPARATORS_DOTS_SPACES = /[\\/. ]+$/;
 // an 8.3 short name somewhere in a path (ENV~1, MISELO~1.TOM)
 const SHORT_NAME_PART = /~\d/;
+// The refusal's Use: text for a secret file
+const SECRET_HINT = 'leave secret files to me ("Steps only I can do")';
+// credentialPaths entries: <config>/<path> (the client's config dir), ~/<path> or $NAME/<path>
+const CONFIG_ENTRY = /^<config>\/(.+)$/;
+const HOME_ENTRY = /^~\/(.+)$/;
+const VARIABLE_ENTRY = /^\$([A-Za-z_][A-Za-z0-9_]*)\/(.+)$/;
 
 // The [...] class of a glob at `index`: { end, negated, body }, or null when no ] closes it (then [ is a character).
 function classAt(pattern, index) {
@@ -130,9 +140,89 @@ function globCouldMatchSecret(name) {
 
 const isSecretName = name => !ENV_TEMPLATES.has(name) && SECRET_NAME.test(name);
 
-// True when the path's file name is a secret one (a template is not), by its own or its long name.
+// One credentialPaths entry's path as an absolute path; null when its config dir or variable is not known here.
+function credentialAbsolute(entryPath) {
+  const config = CONFIG_ENTRY.exec(entryPath);
+  const home = HOME_ENTRY.exec(entryPath);
+  const variable = VARIABLE_ENTRY.exec(entryPath);
+  let base = null;
+  let rest = '';
+  if (config) {
+    try {
+      base = paths.configDir();
+    } catch {
+      base = null;
+    }
+    rest = config[1];
+  } else if (home) {
+    base = os.homedir();
+    rest = home[1];
+  } else if (variable) {
+    base = process.env[variable[1]] || null;
+    rest = variable[2];
+  }
+  return base ? path.resolve(base, ...rest.split('/')) : null;
+}
+
+// The forms a path is compared in: as written and with its existing part resolved (8.3 short names, junctions).
+const comparableForms = absolute => [...new Set([absolute, foreign.canonical(absolute)]
+  .map(form => foreign.comparable(form).replace(/\/$/, '')))];
+
+let credentialStores = null;
+
+// The client's credential stores: { entry, name, forms }, worked out once.
+function credentialStoresOf() {
+  if (!credentialStores) {
+    credentialStores = (client.credentialPaths || []).flatMap(entry => {
+      const absolute = credentialAbsolute(entry.path);
+      if (!absolute) return [];
+      return [{ entry, name: path.basename(absolute).toLowerCase(), forms: comparableForms(absolute) }];
+    });
+  }
+  return credentialStores;
+}
+
+// A path without an NTFS stream after its last name (auth.json::$DATA, auth.json:), which Windows opens as the file;
+// the colon of a drive (C:auth.json) stays.
+function withoutStream(text) {
+  const lastSeparator = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
+  const colon = text.indexOf(':', lastSeparator + 1);
+  const isDrive = lastSeparator < 0 && colon === 1;
+  return colon < 0 || isDrive ? text : text.slice(0, colon);
+}
+
+// A path as the absolute path Windows opens: ~ and set variables expanded, relative to `directory` (else the hook's own
+// folder), an NTFS stream and the separators, dots and spaces that end it dropped; null when a variable is not set.
+function openedAbsolute(filePath, directory) {
+  const trimmed = String(filePath).replace(TRAILING_SEPARATORS_DOTS_SPACES, '');
+  const plain = withoutStream(trimmed).replace(TRAILING_SEPARATORS_DOTS_SPACES, '');
+  const expanded = foreign.expandWord(plain);
+  if (!expanded) return null;
+  const base = directory ? foreign.expandWord(String(directory)) || String(directory) : '.';
+  return path.resolve(base, expanded);
+}
+
+// The credentialPaths entry a path names, else null. Only a path whose file name is a store's name is resolved, so a
+// listing of many files costs no disk lookups.
+function credentialEntryOf(filePath, directory, knownNames) {
+  if (filePath === undefined || filePath === null) return null;
+  // a client without credential stores (Copilot) needs no names, so no second realpath of an 8.3 name
+  if (credentialStoresOf().length === 0) return null;
+  const names = knownNames || namesOf(filePath, directory);
+  const stores = credentialStoresOf().filter(store => names.includes(store.name));
+  if (stores.length === 0) return null;
+  const absolute = openedAbsolute(filePath, directory);
+  if (!absolute) return null;
+  const forms = comparableForms(absolute);
+  const store = stores.find(candidate => candidate.forms.some(form => forms.includes(form)));
+  return store ? store.entry : null;
+}
+
+// True when the path's file name is a secret one (a template is not), by its own or its long name, or the path is one
+// of the client's credential stores.
 function isSecretPath(filePath, directory) {
-  return namesOf(filePath, directory).some(isSecretName);
+  const names = namesOf(filePath, directory);
+  return names.some(isSecretName) || credentialEntryOf(filePath, directory, names) !== null;
 }
 
 // True when the path's file name is a secret one, or a glob that could match one.
@@ -141,4 +231,11 @@ function mayNameSecret(filePath, directory) {
   return isSecretPath(filePath, directory) || (!ENV_TEMPLATES.has(name) && globCouldMatchSecret(name));
 }
 
-module.exports = { globMatches, isSecretPath, mayNameSecret };
+// The Use: text of a refusal of a secret path: a credential store's own replacement first (its credentialPaths `use`,
+// such as the client's command that lists its MCP servers), then the general one.
+function secretHint(filePath, directory) {
+  const entry = credentialEntryOf(filePath, directory);
+  return entry && entry.use ? `${entry.use}; else ${SECRET_HINT}` : SECRET_HINT;
+}
+
+module.exports = { SECRET_HINT, globMatches, isSecretPath, mayNameSecret, secretHint };

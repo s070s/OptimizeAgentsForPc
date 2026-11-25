@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readClient } from '../core/pre-bash-cases.mjs';
+import { credentialPathCases, readClient } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 // The first PATH folder holding the command (rg), or null.
@@ -51,10 +51,10 @@ describeEachClient(ALL_CLIENTS, target => {
   const lastEscaped = text => `${text.slice(0, -1)}%${text.charCodeAt(text.length - 1).toString(16)}`;
   const FOREIGN_CONFIG_NAME = path.basename(FOREIGN_CONFIG);
 
-  function runHook(toolName, toolInput, cwd = REPO_DIR) {
+  function runHook(toolName, toolInput, cwd = REPO_DIR, env = {}) {
     const input = { tool_name: toolName, tool_input: toolInput, cwd };
     const result = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
-      env: hookEnvironment(TEMP_ROOT) });
+      env: hookEnvironment(TEMP_ROOT, env) });
     return { status: result.status, stderr: (result.stderr || '').trim() };
   }
 
@@ -218,6 +218,16 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Read of an env template', 'Read', { file_path: path.join(OUTSIDE, '.env.example') }, 0],
     ['Read of a .env.dist template', 'Read', { file_path: '.env.dist' }, 0],
     ['Read of a public SSH key', 'Read', { file_path: path.join(os.homedir(), '.ssh', 'id_ed25519.pub') }, 0],
+    // key containers and credential stores by name, in any folder (SECRETS-06)
+    ['Read of a .pfx key container', 'Read', { file_path: 'C:/x/server.pfx' }, 2],
+    ['Read of a .p12 key container', 'Read', { file_path: path.join(OUTSIDE, 'client.P12') }, 2],
+    ['Read of a PuTTY key', 'Read', { file_path: 'C:/x/putty.ppk' }, 2],
+    ['Read of .git-credentials', 'Read', { file_path: path.join(OUTSIDE, '.git-credentials') }, 2],
+    ['Read of a .credentials.json', 'Read', { file_path: path.join(OUTSIDE, '.credentials.json') }, 2],
+    ['Read of an mcp-auth.json', 'Read', { file_path: path.join(OUTSIDE, 'mcp-auth.json') }, 2],
+    // auth.json and .claude.json are secret only as a client's own store (credentialPaths), not in a project
+    ['Read of a project auth.json', 'Read', { file_path: path.join(REPO_DIR, 'locales', 'auth.json') }, 0],
+    ['Read of a project .claude.json', 'Read', { file_path: path.join(REPO_DIR, 'docs', '.claude.json') }, 0],
     ['Glob listing .env names reads no contents', 'Glob', { pattern: '**/.env' }, 0],
     // an MCP tool named list may read the file: only the file tools Glob and List list names alone
     ['an MCP list tool given a .env file', 'mcp__fs__list_files', { file: 'C:/p/.env' }, 2],
@@ -240,6 +250,30 @@ describeEachClient(ALL_CLIENTS, target => {
       const result = runHook(tool, toolInput);
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, SECRET_REFUSAL);
+    });
+  }
+
+  // This client's own credential stores (client.json credentialPaths) in a scratch home, config dir and variable
+  // folder: a Read is refused by the whole path and names the entry's `use`; a Grep of the folder that holds one reads
+  // it (SECRETS-06).
+  const CREDENTIALS_ROOT = makeScratchTemp('pre-read-credentials');
+  const credentialStores = new Map(credentialPathCases(TREE_DIR, CREDENTIALS_ROOT).map(testCase => [testCase.file, testCase]));
+  for (const { file, env, reason } of credentialStores.values()) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}\n');
+    test(`Read of the credential store ${path.relative(CREDENTIALS_ROOT, file)} -> 2`, () => {
+      const result = runHook('Read', { file_path: file }, REPO_DIR, env);
+      assert.equal(result.status, 2, result.stderr || '(no stderr)');
+      assert.match(result.stderr, /is a secret file\. Use: /);
+      assert.ok(result.stderr.includes(reason === 'never read secrets from the shell' ? 'leave secret files to me' : reason), result.stderr);
+    });
+    // the home folder itself holds the other clients' folders: a Grep there is refused for them already
+    if (path.dirname(file) === path.join(CREDENTIALS_ROOT, 'home')) continue;
+    const rgSkip = lookupOnPath('rg') ? false : 'rg is not installed (toolkit essential)';
+    test(`Grep of the folder holding ${path.relative(CREDENTIALS_ROOT, file)} -> 2`, { skip: rgSkip }, () => {
+      const result = runHook('Grep', { pattern: 'x', path: path.dirname(file) }, REPO_DIR, env);
+      assert.equal(result.status, 2, result.stderr || '(no stderr)');
+      assert.match(result.stderr, /is a secret file this search would read/);
     });
   }
 

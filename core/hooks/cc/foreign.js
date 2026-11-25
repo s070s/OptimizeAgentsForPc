@@ -498,27 +498,41 @@ function foreignRootInText(text, set) {
 // PowerShell, cmd and the Glob and Grep tools match them like any other name.
 const DOT_NAMES_HIDDEN = { dotNamesHidden: true };
 
+// Where the [abc] or [!abc] class that starts at `index` ends, or -1 when it is not closed. As in POSIX a ] right after
+// the [ or [! is a member of the class (the [] of to_entries[]|[.key] is not an empty class).
+function globClassEnd(pattern, index) {
+  const first = pattern[index + 1] === '!' ? index + 2 : index + 1;
+  return pattern.indexOf(']', first + 1);
+}
+
+// A glob class body as the inside of a JavaScript class: a leading ! negates, every other character is a plain member
+// (an unescaped | or ] in it must not end or split the regular expression).
+function globClassSource(body) {
+  const negated = body.startsWith('!');
+  const members = (negated ? body.slice(1) : body).replace(/[\\\]\[^]/g, '\\$&');
+  return `[${negated ? '^' : ''}${members}]`;
+}
+
 // A glob segment (*, ?, [abc], [!abc]) against one folder name.
 function globMatches(pattern, name, options) {
   if (options.dotNamesHidden && name.startsWith('.') && !pattern.startsWith('.')) return false;
   let source = '';
   for (let index = 0; index < pattern.length; index++) {
     const character = pattern[index];
-    const classEnd = character === '[' ? pattern.indexOf(']', index + 2) : -1;
+    const classEnd = character === '[' ? globClassEnd(pattern, index) : -1;
     if (character === '*') {
       source += '.*';
     } else if (character === '?') {
       source += '.';
     } else if (classEnd > 0) {
-      const body = pattern.slice(index + 1, classEnd).replace(/^!/, '^').replace(/\\/g, '\\\\');
-      source += `[${body}]`;
+      source += globClassSource(pattern.slice(index + 1, classEnd));
       index = classEnd;
     } else {
       source += spellings.escapeRegExp(character);
     }
   }
   try {
-    return new RegExp(`^${source}$`).test(name);
+    return new RegExp(`^(?:${source})$`).test(name);
   } catch {
     return false;
   }
@@ -769,7 +783,9 @@ function directoryOf(word, directories) {
     return normalized.length > DRIVE_ROOT_LENGTH ? normalized.replace(/\/$/, '') : normalized;
   }
   if (lowered.startsWith('/') || directories.length === 0) return null;
-  return inDirectory(directories[directories.length - 1], lowered).replace(/\/$/, '');
+  const folder = inDirectory(directories[directories.length - 1], lowered);
+  // Git Bash's root (cd /, then .) keeps its slash: without it the folder would read as no folder at all
+  return folder === GIT_BASH_ROOT ? folder : folder.replace(/\/$/, '');
 }
 
 // A relative path in a working directory, comparable; below Git Bash's root (cd /) its c/ ... z/ names are the drives.

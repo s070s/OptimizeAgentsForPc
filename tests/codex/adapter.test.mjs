@@ -966,7 +966,7 @@ function checkPreBash(result, expect, reason) {
     assert.deepEqual([result.status, result.stdout, result.stderr], [0, '', ''], details);
   } else {
     assert.equal(result.status, expect, details);
-    if (expect === 0) assert.notEqual(output && output.permissionDecision, 'ask', details);
+    if (expect === 0) assert.ok(!['ask', 'deny'].includes(output && output.permissionDecision), details);
   }
 }
 

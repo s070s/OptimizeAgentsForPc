@@ -111,7 +111,10 @@ test('opencode.json read rules refuse the same names as secrets.js, plain and in
   const names = ['.env', '.env.local', '.env.production', '.env.example', '.env.sample', '.env.template', '.env.dist',
     '.envrc', 'mise.local.toml', 'cert.pem', 'server.key', 'id_rsa', 'id_rsa.old', 'id_rsa2', 'id_ed25519.bak',
     'id_ecdsa_sk', 'id_dsa', 'id_rsa.pub', 'id_rsa.go', 'id_ed25519.pub', 'app.env.ts', 'config.env.d.ts',
-    'paid_rsa', 'readme.md', 'index.js', 'package.json', 'my.env.example', 'envrc', 'key.txt'];
+    'paid_rsa', 'readme.md', 'index.js', 'package.json', 'my.env.example', 'envrc', 'key.txt',
+    // key containers and credential stores (SECRETS-06); a project's auth.json is no store
+    'server.pfx', 'client.p12', 'putty.ppk', '.git-credentials', '.credentials.json', 'mcp-auth.json', 'auth.json',
+    'pfx.md', 'credentials.json'];
   const problems = [];
   for (const name of names) {
     for (const filePath of [name, `C:\\proj\\sub\\${name}`, `/home/me/${name}`]) {

@@ -25,7 +25,6 @@ const FOLDER_FIELDS = ['path', 'directory', 'cwd', 'dir_path'];
 const SEARCH_TOOL = /^(grep|glob|list)$/;
 // the file tools that only list file names: a secret file's name is no read of its contents
 const NAME_LIST_TOOL = /^(glob|list)$/;
-const SECRET_HINT = 'leave secret files to me ("Steps only I can do")';
 const GLOB_CHARACTER = foreign.GLOB_CHARACTER;
 // the file tools' globs match names that start with a dot too (*/settings.json finds .client/settings.json), and their
 // ** stands for any number of folders (C:/**/.client/*.json)
@@ -312,7 +311,7 @@ function refuseSecretsSearched(folder, toolInput) {
   const found = secretFilesSearched(folder, toolInput);
   if (found === RG_MISSING) stop(`rg is not installed, so the files ${folder} holds cannot be checked for secret files`, 'install the toolkit (skill fresh-pc-setup)');
   if (found === null) stop(`the files ${folder} holds could not be listed in time for secret files (rg)`, 'search a smaller folder or name a glob');
-  if (found.length > 0) stop(`${shownText(found[0])} is a secret file this search would read`, `${SECRET_HINT}, or a glob that leaves it out`);
+  if (found.length > 0) stop(`${shownText(found[0])} is a secret file this search would read`, `${lib.secrets.secretHint(found[0])}, or a glob that leaves it out`);
 }
 
 lib.main(HOOK, input => {
@@ -357,7 +356,7 @@ lib.main(HOOK, input => {
     };
     // a file: URL is checked as written and as a browser decodes it (%2Eclient is .client)
     for (const form of [value, decodedFileUrl(value)].filter(Boolean)) {
-      if (checksName && lib.secrets.mayNameSecret(form, cwd)) stop(`${shownText(form)} is a secret file`, SECRET_HINT);
+      if (checksName && lib.secrets.mayNameSecret(form, cwd)) stop(`${shownText(form)} is a secret file`, lib.secrets.secretHint(form, cwd));
       const refusal = refusalOf(form, directories, search, checks);
       if (refusal) stop(refusal, foreign.ownCopyHint());
     }

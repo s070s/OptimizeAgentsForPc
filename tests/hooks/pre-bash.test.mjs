@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
+import { credentialPathCases, fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, ALL_CLIENTS, BASH_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 const DEFAULT_CWD = REPO_DIR.replace(/\\/g, '/');
@@ -123,7 +123,8 @@ function createHarness(target, tempRoot = TEMP_ROOT) {
       assert.equal(result.stderr, '', details);
     } else {
       assert.equal(result.status, expect, details);
-      if (expect === 0) assert.notEqual(permissionDecision(result.stdout), 'ask', details);
+      // allowed means no decision at all: a plan-mode deny with exit 0 is no pass either
+      if (expect === 0) assert.ok(!['ask', 'deny'].includes(permissionDecision(result.stdout)), details);
     }
   }
 
@@ -212,6 +213,16 @@ describeEachClient(BASH_CLIENTS, target => {
     for (const testCase of guardFileCases(TREE_DIR)) {
       test(`installed guard: ${testCase.name} -> ${testCase.expect}`, () => withHarness(async harness => {
         harness.checkResult(await harness.runHookAsync(testCase.command, { tool: testCase.tool }), testCase.expect, testCase.reason);
+      }));
+    }
+
+    // Every credential store of this client (client.json credentialPaths) in a scratch home, config dir and variable
+    // folder, the file present (SECRETS-06).
+    for (const testCase of credentialPathCases(TREE_DIR, makeScratchTemp('pre-bash-credentials'))) {
+      fs.mkdirSync(path.dirname(testCase.file), { recursive: true });
+      fs.writeFileSync(testCase.file, '{}\n');
+      test(`credential store: ${testCase.name} -> ${testCase.expect}`, () => withHarness(async harness => {
+        harness.checkResult(await harness.runHookAsync(testCase.command, { tool: testCase.tool, env: testCase.env }), testCase.expect, testCase.reason);
       }));
     }
 
@@ -357,7 +368,8 @@ describeEachClient(BASH_CLIENTS, target => {
   test('the wait refusals are short for a sleep and name curl only for a loop that requests', () => {
     const MAX_SLEEP_HINT_BYTES = 150;
     const sleepRefusal = runHook('sleep 40');
-    checkResult(sleepRefusal, 2, 'wait for the job itself');
+    // each client's own way to wait (client.json waitHint, from its phrases.json wait-hint): no other client's mechanism
+    checkResult(sleepRefusal, 2, `Use: ${target.client.waitHint}`);
     assert.doesNotMatch(sleepRefusal.stderr, /curl|tail -n 20/);
     const hint = sleepRefusal.stderr.slice(sleepRefusal.stderr.indexOf('Use: '));
     assert.ok(Buffer.byteLength(hint) < MAX_SLEEP_HINT_BYTES, hint);
@@ -847,5 +859,47 @@ describeEachClient(ALL_CLIENTS, target => {
     checkResult(result, 2, '(Start-Process -PassThru).Id');
     const hasBackgroundTasks = target.client.backgroundTasks.launched.length > 0;
     assert.equal(result.stderr.includes('TaskStop'), hasBackgroundTasks, result.stderr);
+  });
+});
+
+// Every refusal text pre-bash.js gives as a string literal (stop('...'), lib.block(HOOK, '...')) is named by a case's
+// reason, so dropping a rule leaves a case red. The literals below are covered by another test, or cannot be reached by a
+// case; each entry says where.
+describe('every refusal text of pre-bash.js has a case', () => {
+  const SOURCE = fs.readFileSync(path.join(REPO_DIR, 'core', 'hooks', 'cc', 'pre-bash.js'), 'utf8');
+  const COVERED_ELSEWHERE = new Map([
+    ['the command takes too long to check before the hook times out', 'pathological input: 16000 rg roots (this file)'],
+    ['the command chains more than', 'pathological input: 4000 dot-source words (this file)'],
+    ['the command is over', 'a command over the size cap (this file)'],
+    ['the command nests brackets more than', 'a bracket nest deeper than the cap (this file)'],
+    ['search root has too many {...} alternatives to check', 'the parse refuses a group over 64 alternatives first (case "a {...} group has more than")'],
+    ['search root glob matches too many folders near other clients', 'needs more than 500 real folders (tests/core/search-roots.test.mjs has the junction cases)'],
+    ['the files this rg search would read could not be listed in time for secret files', 'needs an rg listing that times out'],
+  ]);
+  const LITERAL = /\b(?:stop|lib\.block)\(\s*(?:HOOK,\s*)?(['"`])((?:\\.|(?!\1).)*)\1/g;
+  const MIN_CHUNK_LENGTH = 8;
+
+  // The literal's fixed text pieces (the parts between ${...}), lower case, long enough to name a rule.
+  const chunksOf = literal => literal.replace(/\\(.)/g, '$1').split(/\$\{[^}]*\}/).map(piece => piece.toLowerCase().trim())
+    .filter(piece => piece.length >= MIN_CHUNK_LENGTH);
+  const literals = [...SOURCE.matchAll(LITERAL)].map(match => match[2]);
+
+  test('the scan finds the refusal texts', () => {
+    assert.ok(literals.length > 50, `found ${literals.length}`);
+  });
+
+  test('no allowance names a text the source no longer has', () => {
+    for (const covered of COVERED_ELSEWHERE.keys()) {
+      assert.ok(literals.some(literal => literal.includes(covered)), covered);
+    }
+  });
+
+  test('every refusal text is named by a case reason or covered elsewhere', () => {
+    const reasons = loadCases().filter(entry => entry.reason).map(entry => String(entry.reason).toLowerCase());
+    const missing = literals.filter(literal => {
+      if ([...COVERED_ELSEWHERE.keys()].some(covered => literal.includes(covered))) return false;
+      return !chunksOf(literal).some(chunk => reasons.some(reason => reason.includes(chunk) || (reason.length >= MIN_CHUNK_LENGTH && chunk.includes(reason))));
+    });
+    assert.deepEqual(missing, [], 'add a case with a reason naming each of these refusal texts');
   });
 });

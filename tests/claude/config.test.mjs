@@ -182,6 +182,15 @@ test('settings.json deny rules refuse a Read of the other .env.<name> files secr
   for (const name of ['.env.example', '.env.sample', '.env.template']) assert.ok(!denies(name), name);
 });
 
+// SECRETS-06: the Read deny backstop names the key containers and credential stores secrets.js refuses by name.
+test('settings.json deny rules refuse a Read of key containers and credential stores, not of a project auth.json', () => {
+  const denies = name => SETTINGS.permissions.deny.some(rule => ruleMatches(rule.replace('**/', '*/'), 'Read', `C:/p/${name}`));
+  for (const name of ['server.pfx', 'client.p12', 'putty.ppk', '.git-credentials', '.credentials.json', 'mcp-auth.json']) {
+    assert.ok(denies(name), name);
+  }
+  for (const name of ['auth.json', 'credentials.json', 'pfx.md']) assert.ok(!denies(name), name);
+});
+
 // CLCFG-02..06: the Workflow template.
 test('item-pipeline.js names the config dir by its slot, reviews as the reviewer agent and runs tests in a heavy slot', () => {
   // the source, not the render: the render fills the slot with the config dir

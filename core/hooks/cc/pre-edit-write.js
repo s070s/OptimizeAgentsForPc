@@ -350,7 +350,7 @@ lib.main(HOOK, input => {
   const name = path.basename(lib.normalizeSlashes(filePath));
   if (LOCKFILES.has(name.toLowerCase())) stop('lockfiles are generated', 'regenerate with the package manager');
   // the whole path: an 8.3 short name (ENV~1) is resolved and a trailing \ or \. dropped
-  if (lib.secrets.isSecretPath(filePath)) stop('secret file', 'leave secret files to me ("Steps only I can do")');
+  if (lib.secrets.isSecretPath(filePath)) stop('secret file', lib.secrets.secretHint(filePath));
   const kind = generatedKind(filePath, name);
   if (kind === 'generated') stop('generated file', 'regenerate instead');
   if (kind === 'ignored') stop('git-ignored file', 'edit the source it is built from; for a hand-written ignored file, ask me');

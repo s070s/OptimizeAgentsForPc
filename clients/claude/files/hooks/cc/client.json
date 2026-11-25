@@ -49,6 +49,7 @@
     "rule": "dev servers are not started from a shell",
     "use": ".claude/launch.json or preview tools"
   },
+  "waitHint": "{{agents:wait-hint}}",
   "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions" },
   "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
   "foreignRoots": [
@@ -64,5 +65,10 @@
   ],
   "guardFiles": ["settings.json", "agents/implementer.md", "agents/reviewer.md", "agents/searcher.md"],
   "guardSwitches": ["disableAllHooks"],
+  "credentialPaths": [
+    { "path": "<config>/.credentials.json" },
+    { "path": "~/.claude.json", "use": "claude mcp list for the MCP servers" },
+    { "path": "<config>/.claude.json", "use": "claude mcp list for the MCP servers" }
+  ],
   "readOnlyModes": ["plan"]
 }

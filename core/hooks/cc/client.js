@@ -8,7 +8,7 @@ const path = require('path');
 
 const CLIENT_FILE = path.join(__dirname, 'client.json');
 const STRING_FIELDS = ['id', 'configDirEnv', 'tempName', 'instructionFile', 'localInstructionFile', 'shellDialect',
-  'compactNote'];
+  'compactNote', 'waitHint'];
 const LIST_FIELDS = ['configDirDefault', 'questionTools', 'attributionPatterns', 'gitBashEnv', 'foreignRoots',
   'ownedPaths'];
 const OBJECT_FIELDS = ['hookBudgetsMs', 'toolNames', 'devServerHint', 'backgroundTasks'];
@@ -38,6 +38,11 @@ const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
 // false in the config dir's settings.json or in a project settings file (projectSettingsFiles, relative to the repo
 // top, GUARD_FILE_ENTRY form, later ones win)
 const ENVIRONMENT_NAME_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// credentialPaths (optional): this client's own credential stores, which the guards refuse to read by their whole path
+// (secrets.js), as { path, use? }: path is <config>/<path> (the config dir), ~/<path> or $NAME/<path>, with no . or ..
+// part; use, when given, is what to run instead (the refusal's Use: text)
+const CREDENTIAL_PATH_ENTRY = /^(<config>|~|\$[A-Za-z_][A-Za-z0-9_]*)(\/(?!\.\.?(\/|$))[^\\/]+)+$/;
 
 // tempName becomes a folder name under the OS temp folder: no path separators, no . or ..
 const TEMP_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
@@ -140,7 +145,17 @@ function invalidInnerFields(client) {
     });
   }
   invalid.push(...invalidNativeGitStatus(client.nativeGitStatus));
+  invalid.push(...invalidCredentialPaths(client.credentialPaths));
   return invalid;
+}
+
+// The invalid parts of the optional credentialPaths field, as credentialPaths or credentialPaths[index].
+function invalidCredentialPaths(entries) {
+  if (entries === undefined) return [];
+  if (!Array.isArray(entries)) return ['credentialPaths'];
+  const isEntry = entry => isPlainObject(entry) && isText(entry.path) && CREDENTIAL_PATH_ENTRY.test(entry.path)
+    && (entry.use === undefined || isText(entry.use));
+  return entries.flatMap((entry, index) => (isEntry(entry) ? [] : [`credentialPaths[${index}]`]));
 }
 
 // The invalid parts of the optional nativeGitStatus field, as nativeGitStatus or nativeGitStatus.<part>.
