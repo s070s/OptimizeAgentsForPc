@@ -443,7 +443,6 @@ const SEARCH_LISTING_MAX_MS = 5000;
 const SEARCH_LISTING_RESERVE_MS = 1000;
 // lines of a file listing scanned between two looks at the clock
 const SEARCH_LISTING_CHECK_INTERVAL = 2000;
-const SECRET_SEARCH_HINT = 'leave secret files to me ("Steps only I can do"), or a folder or -g glob that leaves it out';
 // How rg, grep, sed, awk and jq take their pattern, script or filter (see secretReadCandidates).
 const PATTERN_FIRST_COMMANDS = new Map([
   ['rg', { valueFlags: RG_VALUE_FLAGS, patternFlags: new Set(['-e', '--regexp']), fileFlags: new Set(['-f', '--file']) }],
@@ -2998,10 +2997,14 @@ function isSecretFile(word, directory) {
   return value !== null && value !== '' && lib.secrets.mayNameSecret(value, directory);
 }
 
-// The working directory of a command as a Windows path, or undefined when the hook cannot tell it.
-function secretDirectory(context) {
-  const cwd = context.cwd || context.inputCwd;
-  return cwd ? toWindowsPath(cwd) : undefined;
+// The folders a relative word of a command may be relative to, as Windows paths: the working directory when the hook
+// knows it, else (after cd ~ ; ..., a newline, ||, a subshell or pushd) the start folder and every folder the line
+// changed to. Never empty: a word is then read against the hook's own folder.
+function secretDirectories(context) {
+  const folders = context.cwd ? [context.cwd]
+    : [context.inputCwd, ...(context.pathDirectories || [])];
+  const known = [...new Set(folders.filter(Boolean).map(toWindowsPath))];
+  return known.length > 0 ? known : [undefined];
 }
 
 // The words a reading command may take as files: for rg, grep, sed and awk not the pattern or script (the first
@@ -3132,11 +3135,11 @@ function listsSecretFile(name, args, context) {
   if (name === 'fd') return showsHidden && !args.some(arg => /^(?:-g|--glob|-e|--extension)(?:=|$)/.test(arg));
   if (!FOLDER_LISTERS.has(name)) return false;
   const showsDotNames = showsHidden || powershell;
-  const cwd = context.cwd || context.inputCwd;
-  if (!cwd) return false;
+  const cwds = secretDirectories(context).filter(Boolean);
+  if (cwds.length === 0) return false;
   const operands = args.filter(arg => !arg.startsWith('-'));
-  const folders = operands.length === 0 ? [toWindowsPath(cwd)]
-    : operands.map(operand => path.resolve(toWindowsPath(cwd), toWindowsPath(operand)));
+  const folders = operands.length === 0 ? cwds
+    : cwds.flatMap(cwd => operands.map(operand => path.resolve(cwd, toWindowsPath(operand))));
   return folders.some(folder => {
     let entries;
     try {
@@ -3159,18 +3162,18 @@ function globReachesSecretFile(word, context) {
   const folderPart = slash < 0 ? '.' : normalized.slice(0, slash) || '/';
   const pattern = normalized.slice(slash + 1);
   if (!/[*?[]/.test(pattern) || /[*?[{$%]/.test(folderPart)) return false;
-  const cwd = context.cwd || context.inputCwd;
-  if (!cwd) return false;
-  const folder = path.resolve(toWindowsPath(cwd), toWindowsPath(folderPart));
-  let entries;
-  try {
-    entries = fs.readdirSync(folder);
-  } catch {
-    return false;
-  }
   const matchesDotNames = context.dialect === 'powershell' || pattern.startsWith('.');
-  return entries.some(entry => (matchesDotNames || !entry.startsWith('.'))
-    && lib.secrets.globMatches(pattern, entry) && lib.secrets.isSecretPath(path.join(folder, entry)));
+  return secretDirectories(context).filter(Boolean).some(cwd => {
+    const folder = path.resolve(cwd, toWindowsPath(folderPart));
+    let entries;
+    try {
+      entries = fs.readdirSync(folder);
+    } catch {
+      return false;
+    }
+    return entries.some(entry => (matchesDotNames || !entry.startsWith('.'))
+      && lib.secrets.globMatches(pattern, entry) && lib.secrets.isSecretPath(path.join(folder, entry)));
+  });
 }
 
 // The flags of an rg search that choose the files it reads (hidden and ignored files, globs, types, depth, links), in
@@ -3246,7 +3249,8 @@ function checkSecretFilesSearched(command, args, context) {
   for (const line of result.stdout.split(/\r?\n/)) {
     if (++scanned % SEARCH_LISTING_CHECK_INTERVAL === 0) stopWhenOutOfTime();
     if (line === '' || !lib.secrets.isSecretPath(line, directory)) continue;
-    stop(`never read secrets from the shell: ${line} is a secret file this search would read`, SECRET_SEARCH_HINT);
+    stop(`never read secrets from the shell: ${line} is a secret file this search would read`,
+      `${lib.secrets.secretHint(line, directory)}, or a folder or -g glob that leaves it out`);
   }
 }
 
@@ -3776,9 +3780,12 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   checkCommandWords(name, args, context.dialect);
   if (!SECRET_SAFE_COMMANDS.has(name)) {
-    const directory = secretDirectory(context);
-    const secretWord = secretReadCandidates(name, args).find(arg => isSecretFile(arg, directory) || globReachesSecretFile(arg, context));
-    if (secretWord !== undefined) secretReadBlocked(secretWord, directory);
+    const directories = secretDirectories(context);
+    for (const arg of secretReadCandidates(name, args)) {
+      const matched = directories.findIndex(folder => isSecretFile(arg, folder));
+      if (matched >= 0) secretReadBlocked(arg, directories[matched]);
+      if (globReachesSecretFile(arg, context)) secretReadBlocked(arg, directories[0]);
+    }
   }
   if (name === 'git') checkGit(args, context, inputUnknown, prefixWords);
   // fd -x git add {}: the names come from fd's output
@@ -5990,7 +5997,11 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   checkSwitchSettingsWrites(candidates, command, context);
   checkFoldersHoldingRoots(candidates, context);
   // < .env feeds the secret to any command; so does xargs -a .env
-  if (command.inputs.some(isSecretFile) || xargsArgFiles(words.slice(0, start)).some(isSecretFile)) secretReadBlocked();
+  const inputFiles = [...command.inputs, ...xargsArgFiles(words.slice(0, start))];
+  const secretInput = inputFiles.find(file => secretDirectories(context).some(folder => isSecretFile(file, folder)));
+  if (secretInput !== undefined) {
+    secretReadBlocked(secretInput, secretDirectories(context).find(folder => isSecretFile(secretInput, folder)));
+  }
   // [Diagnostics.Process]::Start('git', 'push') and [scriptblock]::Create('git push') run their text as commands
   const dotNetRun = context.dialect === 'powershell' ? dotNetRunText(command, context) : null;
   if (dotNetRun && dotNetRun.computed) stopComputedText(dotNetRun.form);

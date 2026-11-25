@@ -204,9 +204,11 @@ function openedAbsolute(filePath, directory) {
 
 // The credentialPaths entry a path names, else null. Only a path whose file name is a store's name is resolved, so a
 // listing of many files costs no disk lookups.
-function credentialEntryOf(filePath, directory) {
+function credentialEntryOf(filePath, directory, knownNames) {
   if (filePath === undefined || filePath === null) return null;
-  const names = namesOf(filePath, directory);
+  // a client without credential stores (Copilot) needs no names, so no second realpath of an 8.3 name
+  if (credentialStoresOf().length === 0) return null;
+  const names = knownNames || namesOf(filePath, directory);
   const stores = credentialStoresOf().filter(store => names.includes(store.name));
   if (stores.length === 0) return null;
   const absolute = openedAbsolute(filePath, directory);
@@ -219,7 +221,8 @@ function credentialEntryOf(filePath, directory) {
 // True when the path's file name is a secret one (a template is not), by its own or its long name, or the path is one
 // of the client's credential stores.
 function isSecretPath(filePath, directory) {
-  return namesOf(filePath, directory).some(isSecretName) || credentialEntryOf(filePath, directory) !== null;
+  const names = namesOf(filePath, directory);
+  return names.some(isSecretName) || credentialEntryOf(filePath, directory, names) !== null;
 }
 
 // True when the path's file name is a secret one, or a glob that could match one.

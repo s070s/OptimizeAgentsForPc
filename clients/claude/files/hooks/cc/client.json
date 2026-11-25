@@ -67,7 +67,8 @@
   "guardSwitches": ["disableAllHooks"],
   "credentialPaths": [
     { "path": "<config>/.credentials.json" },
-    { "path": "~/.claude.json", "use": "claude mcp list for the MCP servers" }
+    { "path": "~/.claude.json", "use": "claude mcp list for the MCP servers" },
+    { "path": "<config>/.claude.json", "use": "claude mcp list for the MCP servers" }
   ],
   "readOnlyModes": ["plan"]
 }

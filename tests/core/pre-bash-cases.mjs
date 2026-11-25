@@ -217,6 +217,14 @@ export function credentialPathCases(treeDir, scratchRoot) {
     add('Bash', `cat "${forward}"`);
     add('Bash', `cd "${toForwardSlashes(path.dirname(file))}" && cat ${path.basename(file)}`);
     add('PowerShell', `Get-Content '${file}'`);
+    // a cd the hook cannot follow to one folder (no &&, a newline, a subshell, pushd, Set-Location) still names it
+    const folder = toForwardSlashes(path.dirname(file));
+    const base = path.basename(file);
+    add('Bash', `cd "${folder}" ; cat ${base}`);
+    add('Bash', `cd "${folder}"\ncat ${base}`);
+    add('Bash', `(cd "${folder}" && cat ${base})`);
+    add('Bash', `pushd "${folder}" && cat ${base}`);
+    add('PowerShell', `Set-Location '${path.dirname(file)}'; Get-Content ${base}`);
     if (homeEntry) add('Bash', `cat ~/${homeEntry[1]}`);
     if (variable) add('Bash', `cat $${variable[1]}/${variable[2]}`);
   }

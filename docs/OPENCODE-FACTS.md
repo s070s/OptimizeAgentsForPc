@@ -24,6 +24,7 @@ Checked on 2026-11-15 against **OpenCode 2.0.29**, the version OpenCode Desktop 
 | `OPENCODE_CONFIG` (a custom config file path) and `OPENCODE_CONFIG_DIR` (a custom config directory) move OpenCode's config; both are in `ownedPaths`, so the other clients refuse them. | docs (https://opencode.ai/docs/config/); probe 2.3.0, 2026-11-25 (section 11, row "Config order": both are read, `OPENCODE_CONFIG_DIR` in place of the config dir) |
 | The config is read at start; the desktop app and the background service keep the old config until restarted. | docs; probe |
 | OpenCode 2 writes `service.json` (the background server's password) into the config dir. | probe |
+| OpenCode keeps its login tokens in `auth.json` and its MCP servers' OAuth tokens in `mcp-auth.json`, both in the data dir (`~/.local/share/opencode`, or `$XDG_DATA_HOME/opencode`). `client.json` `credentialPaths` lists these four paths; the guards refuse each by whole path (the same names elsewhere stay readable). | docs (https://opencode.ai/docs/providers/); SECRETS-06 live probe (guard refusals in a scratch home); 2026-11-25 |
 
 ## 2. `opencode.json` (2.x)
 
