@@ -774,8 +774,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       const state = sessionState(event.sessionID);
       noteAgent(state, event.agent);
       await learnLineage(event.sessionID);
-      // only a user-facing session's transcript is read (by the stop check)
-      if (isUserFacingSession(state)) remember(state, toolEntry(tool, input));
+      // a known subagent session is no transcript (the stop check reads user-facing ones; a session whose agent is not known yet counts as one)
+      if (!isKnownSubagentSession(state)) remember(state, toolEntry(tool, input));
       const mode = modeForSession(event.sessionID, event.agent);
       if (tool === SHELL_TOOL) {
         refusal = await shellRefusal(event, input, mode);

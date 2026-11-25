@@ -1,5 +1,5 @@
 # Codex role layer of the searcher agent (config.toml [agents.searcher] names this file); install.ps1 rewrites it.
-# The model is per PC: agents.default_subagent_model in config.toml, outside the managed block.
+# The model is per PC: a top-level model = "..." line in this file (install.ps1 keeps it when it rewrites the file); without one, agents.default_subagent_model in config.toml applies.
 # Read-only by its instructions only: no sandbox_mode = "read-only" until a probe shows that sandbox still runs rg on
 # Windows (docs/CLIENT-FACTS.md, Codex, "Agent roles").
 model_reasoning_effort = "low"

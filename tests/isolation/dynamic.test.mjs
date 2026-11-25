@@ -348,8 +348,8 @@ function payloadsFor(registration, table) {
   return payloads.filter(payload => matches(registration, payload));
 }
 
-// Claude Code's matcher rule (a list of names, or a regular expression; Codex's PostToolUse matcher is a regular
-// expression read the same way); Copilot's hooks have no matcher
+// Claude Code's matcher rule (a list of names, or a regular expression; Codex's and Copilot's PostToolUse matchers are
+// regular expressions read the same way)
 function matches(registration, payload) {
   return !registration.matcher || matcherMatches(registration.matcher, payload.tool_name ?? payload.source ?? '');
 }

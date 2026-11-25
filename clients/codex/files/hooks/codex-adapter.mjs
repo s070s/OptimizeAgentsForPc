@@ -116,7 +116,7 @@ const STDIN_TOOL = 'write_stdin';
 const STDIN_TEXT_FIELDS = ['chars', 'input', 'text'];
 const STDIN_KNOWN_FIELDS = new Set([...STDIN_TEXT_FIELDS, 'session_id', 'yield_time_ms', 'max_output_tokens']);
 const UNCHECKABLE_INPUT = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
-const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
+export const EDIT_TOOLS = new Set(['apply_patch', 'edit', 'write']);
 // tools that run code no guard reads (js_repl: JavaScript in a node process with file and process access)
 const CODE_TOOLS = new Set(['js_repl']);
 // Codex's own tools that take plan or agent text and touch no file; every other tool (read_file, view_image, MCP
@@ -371,11 +371,50 @@ const RUNS_PROGRAM_OPTION = /\s--pre\b/i;
 const EXPANSION_MARK = /[$`]/;
 const PATCH_END_LINE = '*** End Patch';
 
+// Where the statement that holds command[endIndex] starts. The text of a single-quoted string, a @'...'@ here-string
+// and a heredoc with a quoted delimiter is literal (a commit message with a line break or a bracket in it is one
+// statement); a double-quoted string breaks at the same characters as the plain text, since $( ) in it runs code.
+function statementStart(command, endIndex) {
+  let start = 0;
+  let quote = null;
+  for (let index = 0; index < endIndex; index++) {
+    const char = command[index];
+    const atLineStart = index === 0 || command[index - 1] === '\n';
+    if (quote === "'") {
+      if (char === "'") quote = null;
+    } else if (quote === "@'") {
+      if (char === "'" && command[index + 1] === '@' && atLineStart) { quote = null; index++; }
+    } else if (quote === '@"') {
+      if (char === '"' && command[index + 1] === '@' && atLineStart) { quote = null; index++; }
+      else if (STATEMENT_BREAK.test(char)) start = index + 1;
+    } else if (quote === '"') {
+      if (char === '`') index++;
+      else if (char === '"') quote = null;
+      else if (STATEMENT_BREAK.test(char)) start = index + 1;
+    } else if (char === '`') {
+      index++;
+    } else if (char === '@' && /^@['"][ \t]*\r?\n/.test(command.slice(index, index + 8))) {
+      quote = `@${command[index + 1]}`;
+      index++;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === '<') {
+      const heredoc = /^<<-?\s*'(\w+)'[ \t]*\r?\n/.exec(command.slice(index));
+      const close = heredoc ? command.indexOf(`\n${heredoc[1]}`, index + heredoc[0].length - 1) : -1;
+      if (heredoc && (close === -1 || close >= endIndex)) return start;
+      if (heredoc) index = close + heredoc[1].length;
+    } else if (STATEMENT_BREAK.test(char)) {
+      start = index + 1;
+    }
+  }
+  return start;
+}
+
 // True when an apply_patch word (a SHELL_PATCH match) is only an argument of a search or commit command: it follows a
 // space or a quote inside a statement that such a command starts.
 function isTextWord(command, match) {
   if (!/^[\s"']$/.test(match[1])) return false;
-  const statement = command.slice(0, match.index + match[1].length).split(STATEMENT_BREAK).pop().trimStart();
+  const statement = command.slice(statementStart(command, match.index + match[1].length), match.index + match[1].length).trimStart();
   return TEXT_ONLY_STATEMENT.test(statement) && !RUNS_PROGRAM_OPTION.test(statement);
 }
 

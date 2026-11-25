@@ -227,9 +227,12 @@ test('the hooks template runs the adapter through pwsh-safe quoting for each eve
 test('the hooks template runs post-tool only for the edit tools and pre-tool for every tool', () => {
   const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'codex-hooks.json'), 'utf8'));
   const postMatcher = new RegExp(template.hooks.PostToolUse[0].matcher);
-  for (const name of ['apply_patch', 'Edit', 'Write']) assert.ok(postMatcher.test(name), name);
+  for (const name of adapter.EDIT_TOOLS) {
+    const pascal = name.replace(/(^|_)([a-z])/g, (_, underscore, letter) => underscore + letter.toUpperCase());
+    for (const variant of [name, pascal, name.toUpperCase()]) assert.ok(postMatcher.test(variant), variant);
+  }
   for (const name of ['Bash', 'exec_command', 'update_plan', 'mcp__x__apply_patch', 'apply_patch_x']) assert.ok(!postMatcher.test(name), name);
-  for (const name of ['apply_patch', 'Edit', 'Write', 'Bash', 'update_plan']) assert.equal(adapter.toolKind(name) === 'edit', postMatcher.test(name), name);
+  for (const name of ['apply_patch', 'Edit', 'Write', 'EDIT', 'APPLY_PATCH', 'Bash', 'update_plan']) assert.equal(adapter.toolKind(name) === 'edit', postMatcher.test(name), name);
   assert.equal(template.hooks.PreToolUse[0].matcher, undefined);
   assert.equal(template.hooks.PermissionRequest[0].matcher, undefined);
 });
@@ -314,12 +317,15 @@ test('pre-tool refuses an apply_patch through the shell whose patch is not in th
 test('pre-tool lets apply_patch pass as a word of a search or commit command, and refuses every call beside it', () => {
   for (const command of ['rg -n apply_patch clients', 'git commit -m "codex: fix apply_patch parsing"',
     "rg -n 'apply_patch' notes.txt", 'git log --oneline -S apply_patch', 'git.exe show HEAD -- apply_patch.txt',
-    '& rg apply_patch src', 'git status; rg -n apply_patch src']) {
+    '& rg apply_patch src', 'git status; rg -n apply_patch src',
+    "git commit -m @'\nfix apply_patch parsing\n'@", "git commit -m 'fix apply_patch (parsing); done'",
+    "git commit -F - <<'EOF'\nfix apply_patch parsing\nEOF"]) {
     assertAllowed(preTool('Bash', { command }));
   }
   for (const command of ['rg -n apply_patch src; apply_patch $patch', 'rg x | apply_patch', 'git commit -m "$(apply_patch $p)"',
     'rg --pre apply_patch x', 'git -c alias.x="!f() { apply_patch $p; }; f" x', 'git config alias.x apply_patch',
-    'rg -n x src\napply_patch $patch', 'pwsh -c "rg x; apply_patch $p"', 'cmd /c rg x ^& apply_patch']) {
+    'rg -n x src\napply_patch $patch', 'pwsh -c "rg x; apply_patch $p"', 'cmd /c rg x ^& apply_patch',
+    "git commit -m @'\nx\n'@; apply_patch $p", 'git commit -m @"\n$(apply_patch $p)\n"@']) {
     assertDenied(preTool('Bash', { command }), 'not written out in the command');
   }
   // a search word beside an inline patch: the patch is still checked
@@ -693,7 +699,7 @@ function renderStubSweepTree(name) {
   const tree = path.join(SCRATCH_DIR, name);
   renderTo('codex', tree);
   fs.writeFileSync(path.join(tree, 'hooks', 'cc', 'sweep.js'),
-    `setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\n'), ${STUB_SWEEP_DELAY_MS});\n`);
+    `setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), ${STUB_SWEEP_DELAY_MS});\n`);
   return tree;
 }
 

@@ -206,6 +206,24 @@ test('install codex keeps the PC\'s inline agents table and leaves the repo\'s a
   assert.ok('playwright' in config.mcp_servers, 'the other block tables are written');
 });
 
+test('install codex keeps the model line of a PC\'s role file when it rewrites the file (Z12-03)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('role-model');
+  assert.equal(installCodex(layout).status, 0);
+  const rolePath = path.join(layout.codex, 'agents', 'searcher.toml');
+  assert.match(readText(rolePath), /\S/);
+  assert.doesNotMatch(readText(rolePath), /^model = /m);
+  fs.writeFileSync(rolePath, `model = "x"\n${readText(rolePath)}`);
+  const result = installCodex(layout);
+  assert.equal(result.status, 0, result.output);
+  const role = parseToml(readText(rolePath)).data;
+  assert.equal(role.model, 'x');
+  assert.equal(role.model_reasoning_effort, 'low');
+  assert.match(result.output, /kept: the model line of agents\/searcher\.toml/);
+  assert.match(result.output, /agents\/implementer\.toml, agents\/reviewer\.toml/);
+  const again = installCodex(layout);
+  assert.equal(parseToml(readText(rolePath)).data.model, 'x', again.output);
+});
+
 test('install codex -DryRun writes nothing in a fresh home or over an existing set-up', { skip: noPwsh }, () => {
   const fresh = newCodexHome('dry-fresh');
   const result = installCodex(fresh, ['-DryRun']);

@@ -13,7 +13,7 @@
       { "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' permission-request", "timeout": 30 }] }
     ],
     "PostToolUse": [
-      { "matcher": "^(apply_patch|Edit|Write)$", "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' post-tool", "timeout": 75 }] }
+      { "matcher": "^(?:[Aa][Pp][Pp][Ll][Yy]_[Pp][Aa][Tt][Cc][Hh]|[Ee][Dd][Ii][Tt]|[Ww][Rr][Ii][Tt][Ee])$", "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' post-tool", "timeout": 75 }] }
     ],
     "PreCompact": [
       { "hooks": [{ "type": "command", "command": "node '<CFG>/hooks/codex-adapter.mjs' pre-compact", "timeout": 10 }] }

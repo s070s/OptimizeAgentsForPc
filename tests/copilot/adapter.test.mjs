@@ -584,6 +584,9 @@ test('permission-request does not run sweep.js --quick, which pre-tool does for 
   assertApproved(permissionRequest('powershell', { command: 'git status' }));
   assert.equal(fs.existsSync(marker), false, 'permission-request ran the quick sweep');
   assertAllowed(preTool('powershell', { command: 'git status' }));
+  // the quick sweep runs in a process of its own, so its marker comes a moment after the answer
+  const deadline = Date.now() + 15000;
+  while (!fs.existsSync(marker) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   assert.equal(fs.existsSync(marker), true, 'pre-tool no longer leaves the sweep marker: this test proves nothing');
 });
 
@@ -644,10 +647,22 @@ test('post-tool names every file it could not check when the event\'s time has r
 
 // ADAPT-11: the sweep of a session end is not waited for
 test('session-end starts the sweep detached: the answer comes before the sweep has finished', () => {
-  const start = Date.now();
-  assert.equal(adapter.handleEvent('session-end', { sessionId: 'detached-end', cwd: PROJECT_DIR }), null);
-  // the dry-run sweep alone took about 2.5 s in the copilot render (audit3 ADAPT-11); starting it takes a few ms
-  assert.ok(Date.now() - start < 1500, `${Date.now() - start} ms`);
+  // the sweep is a stub that logs after 3 s (the real one took about 2.5 s in the copilot render, audit3 ADAPT-11), so the
+  // test sees whether the adapter waited and can wait for the stub itself: no sweep outlives the test
+  const stubTree = path.join(SCRATCH_DIR, 'stub-sweep-tree');
+  renderTo('copilot', stubTree);
+  const logFile = path.join(SCRATCH_DIR, 'stub-sweep-end.log');
+  fs.writeFileSync(path.join(stubTree, 'hooks', 'cc', 'sweep.js'),
+    "setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), 3000);\n");
+  const result = spawnSync(process.execPath, [path.join(stubTree, 'hooks', 'copilot-adapter.mjs'), 'session-end'], {
+    input: JSON.stringify({ sessionId: 'detached-end', cwd: PROJECT_DIR }), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+    env: { ...process.env, STUB_SWEEP_LOG: logFile },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(logFile), false, 'the adapter waited for the sweep');
+  const deadline = Date.now() + 30000;
+  while (!fs.existsSync(logFile) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  assert.ok(fs.existsSync(logFile), 'the stub sweep never ran');
 });
 
 test('pre-tool denies every guarded call when a guard script is missing from the install', () => {
@@ -891,9 +906,9 @@ test('every ask case of pre-bash.cases.json is refused with the ask hint in the 
 
 // --- the shared cases through the copilot render's pre-bash.js ---
 
-// The cases run this many hooks at once (one per core, no more than the free RAM holds at ~128 MB per hook process), as
+// The cases run this many hooks at once (the cores shared by the test files that run at once, no more than the free RAM holds at ~128 MB per hook process), as
 // tests/hooks/pre-bash.test.mjs does, so a few hundred serial node starts do not make this file the slowest of the suite.
-const CASE_CONCURRENCY = Math.max(1, Math.min(os.availableParallelism(), Math.floor(os.freemem() / (128 * 1024 * 1024))));
+const CASE_CONCURRENCY = Math.max(1, Math.min(Math.max(1, Math.floor(os.availableParallelism() / Number(process.env.AGENTS_TEST_CONCURRENCY || 2))), Math.floor(os.freemem() / (128 * 1024 * 1024))));
 
 function spawnPreBash(input, environment) {
   return new Promise((resolve, reject) => {
