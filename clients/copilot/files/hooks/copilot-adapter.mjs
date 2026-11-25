@@ -398,9 +398,10 @@ function guardVerdict(scriptName, payload, cwd) {
 function patchDeletion(toolInput, directory) {
   const patchText = patch.patchTextOf(toolInput);
   if (patchText === null) return null;
-  const deleted = patch.parsePatch(patchText).find(file => file.action === 'Delete');
-  if (!deleted) return null;
-  return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation. ${ASK_HINT}.`;
+  const deleted = patch.parsePatch(patchText).filter(file => file.action === 'Delete');
+  if (deleted.length === 0) return null;
+  const targets = deleted.map(file => resolveFrom(directory, file.filePath)).join(', ');
+  return `hook pre-edit-write: deleting ${targets} needs the user's confirmation. ${ASK_HINT}.`;
 }
 
 // runSweep = false: pre-tool runs sweep.js for every shell call; permission-request does not repeat it

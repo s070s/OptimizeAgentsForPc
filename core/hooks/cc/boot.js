@@ -22,7 +22,11 @@ const FAILURE_MODES = {
 
 function fail(failureMode, note) {
   const { stream, exitCode } = FAILURE_MODES[failureMode];
-  fs.writeSync(stream, note);
+  try {
+    fs.writeSync(stream, note);
+  } catch {
+    // a closed stderr must not turn the refusal into exit 1; the exit code still decides
+  }
   process.exit(exitCode);
 }
 

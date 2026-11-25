@@ -3,8 +3,14 @@
 const fs = require('fs');
 
 // The start file holds epoch seconds; an older run stored a date text, which is parsed as a fallback.
+// null when the file is gone or unreadable (the sweep or a lock can take it between a check and the read).
 function readStartSeconds(startFile) {
-  const content = fs.readFileSync(startFile, 'utf8').trim();
+  let content;
+  try {
+    content = fs.readFileSync(startFile, 'utf8').trim();
+  } catch {
+    return null;
+  }
   if (/^\d+$/.test(content)) return Number.parseInt(content, 10);
   const parsed = Date.parse(content);
   return Number.isNaN(parsed) ? null : Math.floor(parsed / 1000);

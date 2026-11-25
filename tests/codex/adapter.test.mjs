@@ -131,7 +131,7 @@ test('normalizePayload keeps Codex\'s permission mode names, reads bypassPermiss
 
 test('editPayloads gives one Edit per patched file, relative paths from the session folder', () => {
   const edits = adapter.editPayloads({ command: patchText('a.txt') }, PROJECT_DIR);
-  assert.deepEqual(edits, [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'a.txt'), old_string: 'a', new_string: 'b' } }]);
+  assert.deepEqual(edits, [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'a.txt'), edits: [{ old_string: 'a', new_string: 'b' }] } }]);
   assert.deepEqual(adapter.editPayloads({ file_path: 'b.txt', content: 'x' }, PROJECT_DIR),
     [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'b.txt'), content: 'x' } }]);
   assert.deepEqual(adapter.editPayloads({}, PROJECT_DIR), []);
@@ -140,11 +140,11 @@ test('editPayloads gives one Edit per patched file, relative paths from the sess
 test('editPayloads keeps a space-led header line inside an Update File section as context of that file', () => {
   const text = ['*** Begin Patch', '*** Update File: a.txt', '@@', ' *** Update File: b.txt', '-old', '+new', '*** End Patch', ''].join('\n');
   assert.deepEqual(adapter.editPayloads({ command: text }, PROJECT_DIR),
-    [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'a.txt'), old_string: 'old', new_string: 'new' } }]);
+    [{ tool_name: 'Edit', tool_input: { file_path: path.join(PROJECT_DIR, 'a.txt'), edits: [{ old_string: 'old', new_string: 'new' }] } }]);
   // after an Add File section Codex starts the next section at that line and trims it: still a header there
   const afterAdd = ['*** Begin Patch', '*** Add File: a.txt', '+x', '  *** Update File: b.txt', '@@', '-old', '+new', '*** End Patch', ''].join('\n');
-  assert.deepEqual(adapter.editPayloads({ command: afterAdd }, PROJECT_DIR).map(edit => [edit.tool_input.file_path, edit.tool_input.new_string]),
-    [[path.join(PROJECT_DIR, 'a.txt'), 'x'], [path.join(PROJECT_DIR, 'b.txt'), 'new']]);
+  assert.deepEqual(adapter.editPayloads({ command: afterAdd }, PROJECT_DIR).map(edit => [edit.tool_input.file_path, edit.tool_input.content ?? edit.tool_input.edits[0].new_string]),
+    [[path.join(PROJECT_DIR, 'a.txt'), 'x\n'], [path.join(PROJECT_DIR, 'b.txt'), 'new']]);
 });
 
 test('verdictOf reads exit 2, deny and ask, lets exit 0 pass and refuses a guard that did not answer', () => {
@@ -271,6 +271,15 @@ test('pre-tool refuses a patch that deletes a file and points to Remove-Item as 
   assertDenied(preTool('Bash', { command: `apply_patch <<'EOF'\n${deletion}EOF` }), 'deleting');
 });
 
+test('the patch-delete refusal names every deleted file and sends several to the chat', () => {
+  const first = path.join(PROJECT_DIR, 'a.txt').replace(/\\/g, '/');
+  const second = path.join(PROJECT_DIR, 'src', 'b.ts').replace(/\\/g, '/');
+  const text = `*** Begin Patch\n*** Delete File: ${first}\n*** Delete File: ${second}\n*** End Patch\n`;
+  const result = preTool('apply_patch', { command: text });
+  assertDenied(result, `deleting ${first}, ${second} needs`);
+  assertDenied(result, 'ask the user in chat');
+});
+
 test('the patch-delete refusal names a Remove-Item form a prompt rule covers, or says to ask the user when there is none', () => {
   const suggested = `Remove-Item ${path.join(PROJECT_DIR, 'old.txt').replace(/\\/g, '/')}`;
   if (asks.scriptCommands(suggested)) {
@@ -357,7 +366,12 @@ test('pre-tool checks grep_files and list_dir as the file search and list tools 
   assertDenied(preTool('grep_files', { pattern: 'TOKEN', path: foreignDir }), FOREIGN_REFUSAL);
   assertDenied(preTool('list_dir', { dir_path: foreignDir }), FOREIGN_REFUSAL);
   assertDenied(preTool('list_dir', { dir_path: holdingDir }), 'holds another agent client\'s folder');
-  assertDenied(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem' }), 'is a secret file');
+  // include is Grep's file filter: it reads a secret only when one is on disk where it searches
+  assertAllowed(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem' }));
+  const keyFolder = path.join(SCRATCH_DIR, 'key-project');
+  fs.mkdirSync(keyFolder, { recursive: true });
+  fs.writeFileSync(path.join(keyFolder, 'key.pem'), 'x\n');
+  assertDenied(preTool('grep_files', { pattern: 'TOKEN', include: '*.pem', path: keyFolder }), 'secret file this search would read');
   assertAllowed(preTool('grep_files', { pattern: '.claude', include: '*.md' }));
   assertAllowed(preTool('list_dir', { dir_path: PROJECT_DIR }));
   // a list of names is no read of a secret file's contents

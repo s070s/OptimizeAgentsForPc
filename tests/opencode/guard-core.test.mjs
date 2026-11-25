@@ -862,6 +862,18 @@ test('patch: deleting a file becomes the dialog of the call\'s edit permission; 
   await assert.rejects(guards.hooks['tool.execute.before'](noId), /deleting .* needs the user's confirmation/);
 });
 
+// The dialog named one deleted file while the approved patch deleted every one of them.
+test('patch: the deletion dialog names every deleted file', async () => {
+  const guards = await newGuards();
+  const first = path.join(projectDir, 'a.txt');
+  const second = path.join(projectDir, 'src', 'b.ts');
+  const patchText = `*** Begin Patch\n*** Delete File: ${first.replace(/\\/g, '/')}\n*** Delete File: ${second.replace(/\\/g, '/')}\n*** End Patch`;
+  const call = await beforeCall(guards, 'patch', { patchText });
+  const editCheck = evaluation(call.id, 'allow', 'edit');
+  guards.hooks['permission.evaluate'](editCheck);
+  assert.equal(editCheck.message, `hook pre-edit-write: deleting ${first}, ${second} needs the user's confirmation`);
+});
+
 // An ask kept under a missing call id never became a dialog: git push ran unasked.
 test('a shell ask of a call without a usable id is refused', async () => {
   const guards = await newGuards();

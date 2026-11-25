@@ -343,14 +343,16 @@ const countMatches = (pattern, text) => [...text.matchAll(pattern)].length;
 // Codex cannot ask about a patch, so a patch that deletes a file is refused: Remove-Item as a plain command makes it ask
 // where a prompt rule covers that command (a path with spaces, quotes or other characters has no such form).
 function patchDeletion(patchText, directory) {
-  const deleted = patchText === null ? null : patch.parsePatch(patchText).find(file => file.action === 'Delete');
-  if (!deleted) return null;
-  const target = path.resolve(directory, deleted.filePath).replace(/\\/g, '/');
-  const command = `Remove-Item ${target}`;
+  const deleted = patchText === null ? [] : patch.parsePatch(patchText).filter(file => file.action === 'Delete');
+  if (deleted.length === 0) return null;
+  const targets = deleted.map(file => path.resolve(directory, file.filePath).replace(/\\/g, '/'));
+  const target = targets.join(', ');
+  const command = `Remove-Item ${targets[0]}`;
   // the path must stay one word: a path with a space would split into two files to delete
   const commands = asks.scriptCommands(command);
   const isOneWord = commands !== null && commands.length === 1 && commands[0].length === 2;
-  const use = isOneWord && asks.isCovered(command, asks.installedPrefixes(CONFIG_DIR))
+  // one Remove-Item form names one file, so several deleted files go through the chat
+  const use = isOneWord && targets.length === 1 && asks.isCovered(command, asks.installedPrefixes(CONFIG_DIR))
     ? `run \`${command}\` as a plain command so Codex asks the user`
     : 'ask the user in chat to delete it (no plain Remove-Item form of this path reaches Codex\'s prompt)';
   return deny(`hook pre-edit-write: deleting ${target} needs the user's confirmation, and Codex cannot ask about a patch, so `

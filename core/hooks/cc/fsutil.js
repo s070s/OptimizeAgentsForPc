@@ -16,8 +16,8 @@ function pauseMs(milliseconds) {
 
 function writeFileAtomic(file, text) {
   const temporary = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, text);
   try {
+    fs.writeFileSync(temporary, text);
     for (let attempt = 1; ; attempt += 1) {
       try {
         fs.renameSync(temporary, file);
@@ -32,12 +32,13 @@ function writeFileAtomic(file, text) {
   }
 }
 
-// Marks a live session's start, snapshot and attributed files as in use: the sweep deletes them only after 7 days untouched.
+// Marks a live session's start, snapshot, attributed and post-edit files as in use: the sweep deletes them only after 7 days untouched.
 function touchSessionFiles(sessionId) {
   const now = new Date();
   const startFile = paths.startFilePath(sessionId);
   const attributedFile = startFile ? startFile.replace(/\.start$/, '.attributed') : null;
-  for (const file of [startFile, paths.snapshotFilePath(sessionId), attributedFile]) {
+  const postEditFile = startFile ? startFile.replace(/\.start$/, '.post-edit.json') : null;
+  for (const file of [startFile, paths.snapshotFilePath(sessionId), attributedFile, postEditFile]) {
     try {
       if (file) fs.utimesSync(file, now, now);
     } catch {

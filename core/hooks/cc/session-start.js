@@ -113,7 +113,9 @@ lib.main('session-start', input => {
     const root = topLevel.stdout.trim();
     const snapshotFile = git.repoSnapshotFilePath(sessionId, root);
     if (source !== 'compact' && snapshotFile && !fs.existsSync(snapshotFile)) {
-      lib.writeFileAtomic(snapshotFile, JSON.stringify(lib.dirtySignatures(cwd, root)));
+      // no snapshot when git failed: a wrong one would count the user's own dirty files as the session's
+      const signatures = lib.dirtySignatures(cwd, root);
+      if (signatures) lib.writeFileAtomic(snapshotFile, JSON.stringify(signatures));
     }
     const statusLines = ['$ git status -sb', ...outputLines(lib.run('git', ['-C', cwd, '-c', 'color.ui=never', 'status', '-sb']))];
     lines.push(...cappedSection(statusLines, STATUS_MAX_LINES));

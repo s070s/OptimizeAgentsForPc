@@ -271,9 +271,10 @@ const namesFile = payload => typeof payload.tool_input.file_path === 'string' &&
 // too), or null.
 export function patchDeletionAsk(input, directory) {
   const patchText = patch.patchTextOf(input);
-  const deleted = patchText === null ? null : patch.parsePatch(patchText).find(file => file.action === 'Delete');
-  if (!deleted) return null;
-  return `hook pre-edit-write: deleting ${resolveFrom(directory, deleted.filePath)} needs the user's confirmation`;
+  const deleted = patchText === null ? [] : patch.parsePatch(patchText).filter(file => file.action === 'Delete');
+  if (deleted.length === 0) return null;
+  const targets = deleted.map(file => resolveFrom(directory, file.filePath)).join(', ');
+  return `hook pre-edit-write: deleting ${targets} needs the user's confirmation`;
 }
 
 // The transcript file stop.js reads, in the shape Claude Code writes: one JSON object per line. Entries are what the

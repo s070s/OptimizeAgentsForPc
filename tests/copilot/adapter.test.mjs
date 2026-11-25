@@ -116,6 +116,13 @@ test('pre-tool reads space-led patch headers through the shared parser', () => {
   assertDenied(result, `hook pre-edit-write: deleting ${deleted} needs`);
 });
 
+test('pre-tool names every file a patch deletes', () => {
+  const first = path.join(PROJECT_DIR, 'a.txt');
+  const second = path.join(PROJECT_DIR, 'src', 'b.ts');
+  const text = `*** Begin Patch\n*** Delete File: ${first.replace(/\\/g, '/')}\n*** Delete File: ${second.replace(/\\/g, '/')}\n*** End Patch\n`;
+  assertDenied(preTool('apply_patch', { input: text }), `hook pre-edit-write: deleting ${first}, ${second} needs`);
+});
+
 // An edit under a key the adapter does not read (file) reached no guard.
 test('pre-tool refuses an edit that names no file path the guard can read', () => {
   const foreign = path.join(os.homedir(), '.codex', 'config.toml').replace(/\\/g, '/');

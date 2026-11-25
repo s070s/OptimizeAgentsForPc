@@ -44,5 +44,5 @@
     "$APPDATA/ai.opencode.desktop", "$OPENCODE_CONFIG_DIR", "$OPENCODE_CONFIG", "$LOCALAPPDATA/Packages/Claude_pzs8sxrjxfjjc"
   ],
   "ownedPaths": ["~/.agents/skills"],
-  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules"]
+  "guardFiles": ["hooks.json", "config.toml", "rules/optimize-agents.rules", "agents/implementer.toml", "agents/reviewer.toml", "agents/searcher.toml"]
 }

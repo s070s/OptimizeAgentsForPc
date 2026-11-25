@@ -40,7 +40,6 @@ module.exports = {
   resolveCommand: proc.resolveCommand,
   run: proc.run,
   secrets,
-  snapshotFilePath: paths.snapshotFilePath,
   startFilePath: paths.startFilePath,
   startTimeBudget: proc.startTimeBudget,
   touchSessionFiles: fsutil.touchSessionFiles,
