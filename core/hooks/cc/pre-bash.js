@@ -311,7 +311,20 @@ const UV_GLOBAL_VALUE_FLAGS = ['--directory', '--project', '--cache-dir', '--con
 // corepack <package manager> runs that package manager
 const COREPACK_TOOLS = new Set(['npm', 'npx', 'pnpm', 'yarn', 'pnpx', 'yarnpkg']);
 const DEV_SCRIPTS = new Set(['dev', 'start', 'serve', 'preview']);
-const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn']);
+const ALWAYS_SERVERS = new Set(['webpack-dev-server', 'nodemon', 'live-server', 'http-server', 'uvicorn', 'serve']);
+// A package script that watches (watch, test:watch, build:watch) never ends
+const WATCH_SCRIPT = /(^|:)watch$/i;
+// Programs whose -w (or -w alone in a group) is watch mode
+const WATCH_SHORT_FLAG_COMMANDS = new Set(['webpack', 'rollup', 'esbuild', 'tsc']);
+// A first positional of watch (or dev) starts watch mode: vitest watch, cargo watch -x test
+const WATCH_SUBCOMMANDS = new Map([['vitest', new Set(['watch', 'dev'])], ['cargo', new Set(['watch'])]]);
+// What decides that a dotnet project serves or opens a window instead of running to its end
+const DOTNET_WEB_SDK = /Sdk\s*=\s*"Microsoft\.NET\.Sdk\.Web"|<Sdk\s+Name\s*=\s*"Microsoft\.NET\.Sdk\.Web"/i;
+const DOTNET_WINDOW_OUTPUT = /<OutputType>\s*WinExe\s*<\/OutputType>/i;
+const DOTNET_PROJECT_FILE = /\.(?:cs|fs|vb)proj$/i;
+const DOTNET_PROJECT_MAX_BYTES = 262144;
+// These make a test runner print or list only: no browser starts
+const INFORMATION_FLAGS = new Set(['--list', '--help', '-h', '--version']);
 const RG_VALUE_FLAGS = new Set(['-e', '-f', '-g', '-t', '-T', '-m', '-M', '-C', '-A', '-B', '-j', '-d', '-r', '-E',
   '--regexp', '--file', '--glob', '--iglob', '--type', '--type-not', '--max-count', '--max-columns', '--context',
   '--after-context', '--before-context', '--threads', '--max-depth', '--replace', '--sort', '--sortr', '--color',
@@ -521,7 +534,7 @@ const FILE_READ_COMMANDS = new Set(['cat', 'get-content', 'gc', 'type', 'more'])
 const SUBSTITUTION_TEXT = /\$\(|`/;
 
 // The watch flag as a whole argument word, quoted or not (--watch=false stays allowed, as below).
-const WATCH_WORD = /^--watch(all)?$|^--watch(all)?=(?!false$)/i;
+const WATCH_WORD = /^--watch(all|-path)?$|^--watch(all|-path)?=(?!false$)/i;
 // --headed, --ui and --ui=<value> open a test runner's browser or UI
 const INTERACTIVE_TEST_FLAG = /^--(headed|ui)(=|$)/;
 // Commands whose arguments are search patterns, text or messages: a quoted "--watch" there is no watch mode.
@@ -595,8 +608,30 @@ const POWERSHELL_BODY_OPENER = /^\s*\{/;
 const POWERSHELL_TAIL_CONDITION = /^\s*(?:while|until)\s*\(/i;
 const POWERSHELL_TAIL_SPAN = 64;
 const MAX_WAIT_LOOPS = 64;
+// for NAME in WORDS; do (bash), foreach ($x in LIST) { (PowerShell), 1..5 | ForEach-Object { (the range before the pipe)
+const POSIX_FOR_LIST = /^\s+\w+\s+in\s+([^;\n]*?)\s*(?:;|\n)\s*do\b/i;
+const POWERSHELL_FOREACH_LIST = /^\s*\(\s*\$\w+\s+in\s+([^()$]*?)\s*\)\s*\{/i;
+const PIPED_RANGE = /(-?\d+\.\.-?\d+)\s*\|\s*$/;
+const RANGE_ITEM = /^\{?(-?\d+)\.\.(-?\d+)\}?$/;
+// one literal word of a list: a name, a number, a path, a quoted text without a substitution
+const PLAIN_ITEM = /^(?:[\w.:/@%+=~-]+|'[^']*'|"[^"$`]*")$/;
+const RETRY_EXIT = /\bbreak\b/i;
+// ForEach-Object -Process { } and its other parameters before or between the script blocks
+const FOREACH_OBJECT_WORD = /^(?:foreach-object|%)$/i;
+const FOREACH_PARAMETER = /^\s+-(?:process|parallel|begin|end|throttlelimit|timeoutseconds|asjob)(?::?\s*\d+)?(?=\s)/i;
+const FOREACH_NEXT_BLOCK = /^\s+-(?:process|begin|end)(?=\s*\{)/i;
+// cmd: for /l %i in (1,1,100) do timeout /t 5
+const CMD_FOR_HEADER = /^\s+(?:\/[a-z]\s+)?%%?\w+\s+in\s*\(/i;
+const CMD_FOR_BODY_END = /[\n"']/;
+// name() { ... } and function name { ... }: group 1 or 2 is the name, the match ends at the {
+const SLEEP_FUNCTION_DEFINITION = /(?:^|[;&|\n({])\s*(?:function\s+([\w-]+)\s*(?:\(\s*\))?|([\w-]+)\s*\(\s*\))\s*\{/gi;
+const MAX_FUNCTIONS = 16;
 const FOREGROUND_WAIT_RULE = 'a sleep-based wait loop or long sleep polls instead of waiting for the job';
-const FOREGROUND_WAIT_USE = 'wait for the job itself (background mode and its completion notice where this client has one, else the foreground with a timeout); read its log once with a bounded command such as tail -n 20; wait for a server with one curl --retry 30 --retry-delay 2 --retry-connrefused';
+const FOREGROUND_WAIT_USE = 'wait for the job itself (its background mode and completion notice if this client has one, else the foreground with a timeout)';
+// a loop also polls a log or a server: only a loop that names a request tool gets the curl advice
+const LOOP_WAIT_USE = `${FOREGROUND_WAIT_USE}; read its log once with tail -n 20`;
+const SERVER_WAIT_USE = '; wait for a server with one curl --retry 30 --retry-delay 2 --retry-connrefused';
+const REQUEST_TOOL = /\b(?:curl|wget|invoke-webrequest|iwr)\b/i;
 // Sleeps adding up to more than this, outside the background, are a wait too (sleep 119; tail log).
 const MAX_FOREGROUND_SLEEP_SECONDS = 30;
 // sleep 90, Start-Sleep -Seconds 90, Start-Sleep -Milliseconds 90000 (group 1 = the parameter), timeout /t 90 (group 4),
@@ -747,7 +782,11 @@ function doLoopEnd(text, start, closers) {
 function waitLoopEnd(text, start, closers) {
   if (start.opensBlock) return doLoopEnd(text, start, closers);
   if (!startsStatement(text, start.index)) return -1;
+  const cmdEnd = cmdForEnd(text, start, closers);
+  if (cmdEnd !== -1) return cmdEnd;
   let conditionEnd = start.matchEnd;
+  const forEachObject = FOREACH_OBJECT_WORD.test(text.slice(start.index, start.matchEnd));
+  if (forEachObject) conditionEnd += forEachParametersLength(text, conditionEnd);
   if (POWERSHELL_CONDITION_OPENER.test(text.slice(conditionEnd, conditionEnd + POWERSHELL_TAIL_SPAN))) {
     const close = closerAfter(text, conditionEnd, POWERSHELL_CONDITION_OPENER, closers);
     if (close === undefined) return -1;
@@ -755,7 +794,42 @@ function waitLoopEnd(text, start, closers) {
   }
   if (!POWERSHELL_BODY_OPENER.test(text.slice(conditionEnd, conditionEnd + POWERSHELL_TAIL_SPAN))) return posixLoopEnd(text, start.matchEnd);
   const bodyEnd = closerAfter(text, conditionEnd, POWERSHELL_BODY_OPENER, closers);
-  return bodyEnd === undefined ? -1 : bodyEnd + 1;
+  if (bodyEnd === undefined) return -1;
+  return forEachObject ? forEachLastBlockEnd(text, bodyEnd, closers) + 1 : bodyEnd + 1;
+}
+
+// The length of the parameters (-Process, -ThrottleLimit 4) between ForEach-Object and its first script block.
+function forEachParametersLength(text, from) {
+  let length = 0;
+  for (let found = FOREACH_PARAMETER.exec(text.slice(from, from + POWERSHELL_TAIL_SPAN)); found;
+    found = FOREACH_PARAMETER.exec(text.slice(from + length, from + length + POWERSHELL_TAIL_SPAN))) {
+    length += found[0].length;
+  }
+  return length;
+}
+
+// ForEach-Object -Begin { } -Process { } -End { }: the closing bracket of the last script block that follows
+// the one closed at `bodyEnd`.
+function forEachLastBlockEnd(text, bodyEnd, closers) {
+  let end = bodyEnd;
+  for (let next = FOREACH_NEXT_BLOCK.exec(text.slice(end + 1, end + 1 + POWERSHELL_TAIL_SPAN)); next;
+    next = FOREACH_NEXT_BLOCK.exec(text.slice(end + 1, end + 1 + POWERSHELL_TAIL_SPAN))) {
+    const blockEnd = closers.get(text.indexOf('{', end + 1 + next[0].length));
+    if (blockEnd === undefined) return end;
+    end = blockEnd;
+  }
+  return end;
+}
+
+// cmd's for [/l] %i in (list) do <statement>: the statement runs to the end of the line or of the quote around it;
+// -1 when the text is no such loop.
+function cmdForEnd(text, start, closers) {
+  const header = CMD_FOR_HEADER.exec(text.slice(start.matchEnd, start.matchEnd + POWERSHELL_TAIL_SPAN));
+  if (!header) return -1;
+  const listEnd = closers.get(start.matchEnd + header[0].length - 1);
+  if (listEnd === undefined || !/^\s*do\b/i.test(text.slice(listEnd + 1, listEnd + 1 + POWERSHELL_TAIL_SPAN))) return -1;
+  const bodyEnd = text.slice(listEnd + 1).search(CMD_FOR_BODY_END);
+  return bodyEnd === -1 ? text.length : listEnd + 1 + bodyEnd;
 }
 
 // The index after a group of the scan's own that is open (closer innermost last), stepping over a \" in double
@@ -836,6 +910,39 @@ function waitLoopStarts(command) {
   return starts;
 }
 
+// How many times a for/foreach/% loop runs, read from its header: a word list (for i in 1 2 3), a brace or .. range, a
+// comma list; NaN when the list is computed ($(seq 1 100), a glob, a variable) or the header is not one of these.
+function loopIterations(command, start) {
+  const header = command.slice(start.matchEnd, start.matchEnd + POWERSHELL_TAIL_SPAN * 2);
+  const listText = (POSIX_FOR_LIST.exec(header) || POWERSHELL_FOREACH_LIST.exec(header) || [])[1];
+  if (listText !== undefined) return countListItems(listText);
+  const piped = PIPED_RANGE.exec(command.slice(Math.max(0, start.index - POWERSHELL_TAIL_SPAN), start.index));
+  return piped ? countListItems(piped[1]) : Number.NaN;
+}
+
+function countListItems(listText) {
+  let count = 0;
+  for (const item of listText.trim().split(/[\s,]+/)) {
+    const range = RANGE_ITEM.exec(item);
+    if (range) count += Math.abs(Number(range[2]) - Number(range[1])) + 1;
+    else if (PLAIN_ITEM.test(item)) count += 1;
+    else return Number.NaN;
+  }
+  return count;
+}
+
+// A loop that tries a few times and leaves at its first success (a retry after a transient file lock, a server that
+// is about to answer) and waits no more in all than a single sleep may: items x the seconds of one pass <= 30, every
+// wait of the loop a literal one. A loop with no break, a computed list or a nested loop stays a wait.
+function isShortRetryLoop(command, start, loopText) {
+  if (!start.finite || !RETRY_EXIT.test(loopText) || waitLoopStarts(loopText).length !== 1) return false;
+  const waits = loopText.match(new RegExp(WAIT_STATEMENT.source, 'gi')) || [];
+  const sleeps = [...loopText.matchAll(SLEEP_STATEMENT)];
+  if (waits.length === 0 || waits.length !== sleeps.length) return false;
+  const secondsPerPass = sleeps.reduce((total, match) => total + sleepSeconds(match), 0);
+  return loopIterations(command, start) * secondsPerPass <= MAX_FOREGROUND_SLEEP_SECONDS;
+}
+
 // `bounded`: the call ends at a time limit of its own (a Monitor call, killed at its timeout_ms).
 function checkWaitLoop(command, runsInBackground, bounded = false) {
   if (!WAIT_WORD.test(command)) return;
@@ -854,7 +961,10 @@ function checkWaitLoop(command, runsInBackground, bounded = false) {
       || endsDetached(command, end, outer);
     // a foreground wait loop, bounded or not, holds the call (and its agent) polling until the text comes or the
     // call times out
-    if (!detached) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
+    if (!detached) {
+      if (isShortRetryLoop(command, start, loopText)) continue;
+      lib.block(HOOK, FOREGROUND_WAIT_RULE, REQUEST_TOOL.test(loopText) ? LOOP_WAIT_USE + SERVER_WAIT_USE : LOOP_WAIT_USE);
+    }
     if (bounded || start.finite || LOOP_BOUND.test(loopText) || statements.some(statement => TIMEOUT_PREFIX.test(statement))) continue;
     lib.block(HOOK, 'a background wait loop with no time limit keeps running after this session when the text it waits for never comes',
       'wait for the completion notice, or bound the loop: timeout <seconds> before it, a counter (-lt 30) or a Get-Date deadline');
@@ -936,6 +1046,25 @@ function sleepSeconds(match) {
   return Number(amount) * SLEEP_UNIT_SECONDS[unit.toLowerCase()];
 }
 
+// The sleeps of a function body, once more for each call after the first (f() { sleep 20; }; f; f sleeps 40): the
+// text holds the sleep once, the run waits for every call.
+function repeatedFunctionSleepSeconds(command) {
+  let extra = 0;
+  const closers = matchingBrackets(command);
+  for (const definition of [...command.matchAll(SLEEP_FUNCTION_DEFINITION)].slice(0, MAX_FUNCTIONS)) {
+    const open = definition.index + definition[0].length - 1;
+    const close = closers.get(open);
+    if (close === undefined) continue;
+    let bodySeconds = 0;
+    for (const match of command.slice(open, close).matchAll(SLEEP_STATEMENT)) bodySeconds += sleepSeconds(match);
+    if (bodySeconds === 0) continue;
+    const callPattern = new RegExp(`${STATEMENT_START}${definition[1] || definition[2]}(?![\\w-])`, 'gi');
+    const calls = [...command.matchAll(callPattern)].filter(call => call.index < definition.index || call.index > open);
+    extra += bodySeconds * Math.max(0, calls.length - 1);
+  }
+  return extra;
+}
+
 // sleep 119; tail log: long sleeps in the foreground (sleep 25 && sleep 25 adds up) wait for a job the way a loop does.
 function checkLongSleep(command, runsInBackground) {
   if (runsInBackground) return;
@@ -943,6 +1072,7 @@ function checkLongSleep(command, runsInBackground) {
   if (SLEEP_BRACE_GROUP.test(command)) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
   let total = 0;
   for (const match of command.matchAll(SLEEP_STATEMENT)) total += sleepSeconds(match);
+  total += repeatedFunctionSleepSeconds(command);
   if (total > MAX_FOREGROUND_SLEEP_SECONDS) lib.block(HOOK, FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
 }
 
@@ -966,11 +1096,21 @@ function stopWhenOutOfTime() {
   stop('the command takes too long to check before the hook times out', 'split it into smaller commands');
 }
 
-// fd, eza and tokei may be missing on a fresh PC: say how to install them and what to use meanwhile.
+const INSTALLABLE_TOOLS = new Set(['rg', 'fd', 'eza', 'tokei']);
+
+// What to use while a tool is missing; '' when nothing fits (tokei's counts need rg).
+function missingToolFallback(executable) {
+  if (executable === 'rg') return 'git grep -n inside a repo';
+  if (!lib.resolveCommand('rg')) return executable === 'tokei' ? '' : 'git ls-files';
+  return executable === 'tokei' ? "rg -c '' <file>" : "rg --files -g '<glob>'";
+}
+
+// rg, fd, eza and tokei may be missing on a fresh PC: say how to install them and what to use meanwhile.
 function withInstallHint(tool) {
   const executable = tool.split(' ')[0];
-  if (!['fd', 'eza', 'tokei'].includes(executable) || lib.resolveCommand(executable)) return tool;
-  return `${tool} (not installed → skill fresh-pc-setup; meanwhile rg --files -g '<glob>')`;
+  if (!INSTALLABLE_TOOLS.has(executable) || lib.resolveCommand(executable)) return tool;
+  const fallback = missingToolFallback(executable);
+  return `${tool} (not installed → skill fresh-pc-setup${fallback ? `; meanwhile ${fallback}` : ''})`;
 }
 
 // Reads the heredoc operator at `index` (`<<`): the whole delimiter word, quotes and backslashes removed.
@@ -2301,24 +2441,69 @@ function packageWords(name, args, extraValueFlags = []) {
   return name === 'yarn' && words[0] === 'workspace' ? words.slice(2) : words;
 }
 
-function isDevServer(name, args) {
+// The script a package manager command runs (npm run dev, yarn dev), or undefined.
+function packageScript(name, args) {
+  const scriptWords = packageWords(name, args);
+  const scriptIndex = scriptWords[0] === 'run' || scriptWords[0] === 'run-script' ? 1 : 0;
+  return scriptWords[scriptIndex];
+}
+
+// Runs that watch for changes and never end: vitest watch, cargo watch, a *:watch script, webpack -w.
+function isWatchRun(name, args) {
   const words = args.filter(arg => !arg.startsWith('-'));
-  if (PACKAGE_RUNNERS.has(name)) {
-    const scriptWords = packageWords(name, args);
-    const scriptIndex = scriptWords[0] === 'run' || scriptWords[0] === 'run-script' ? 1 : 0;
-    return DEV_SCRIPTS.has(scriptWords[scriptIndex]);
+  if (PACKAGE_RUNNERS.has(name)) return WATCH_SCRIPT.test(packageScript(name, args) || '');
+  if (WATCH_SUBCOMMANDS.has(name)) return WATCH_SUBCOMMANDS.get(name).has(words[0]);
+  return WATCH_SHORT_FLAG_COMMANDS.has(name) && args.includes('-w');
+}
+
+// Whether `dotnet run` starts a server or a window (a web SDK project, a launchSettings.json with an applicationUrl, a
+// WinExe project) or the project cannot be read: a console project runs to its end and is allowed.
+function dotnetRunNeverEnds(args, cwd) {
+  const beforeSeparator = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  const flagIndex = beforeSeparator.indexOf('--project');
+  const flagged = beforeSeparator.find(arg => arg.startsWith('--project='));
+  const named = flagged ? flagged.slice('--project='.length) : beforeSeparator[flagIndex + 1];
+  const target = path.resolve(cwd || process.cwd(), flagIndex >= 0 || flagged ? named || '' : '.');
+  try {
+    const projectFile = DOTNET_PROJECT_FILE.test(target) ? target : dotnetProjectIn(target);
+    if (!projectFile) return true;
+    if (fs.statSync(projectFile).size > DOTNET_PROJECT_MAX_BYTES) return true;
+    const projectText = fs.readFileSync(projectFile, 'utf8');
+    if (DOTNET_WEB_SDK.test(projectText) || DOTNET_WINDOW_OUTPUT.test(projectText)) return true;
+    const launchSettings = path.join(path.dirname(projectFile), 'Properties', 'launchSettings.json');
+    return fs.existsSync(launchSettings) && /"applicationUrl"/.test(fs.readFileSync(launchSettings, 'utf8'));
+  } catch {
+    return true;
   }
+}
+
+// The one project file in a folder, or null when there are none or several (dotnet run itself refuses several).
+function dotnetProjectIn(folder) {
+  const projects = fs.readdirSync(folder).filter(entry => DOTNET_PROJECT_FILE.test(entry));
+  return projects.length === 1 ? path.join(folder, projects[0]) : null;
+}
+
+function isDevServer(name, args, cwd) {
+  const words = args.filter(arg => !arg.startsWith('-'));
+  if (PACKAGE_RUNNERS.has(name)) return DEV_SCRIPTS.has(packageScript(name, args));
   if (name === 'vite') return words.length === 0 || ['dev', 'serve', 'preview'].includes(words[0]);
   if (['next', 'nuxt', 'astro'].includes(name)) return words[0] === 'dev';
   if (name === 'ng' || name === 'webpack') return words[0] === 'serve';
   if (ALWAYS_SERVERS.has(name)) return true;
-  if (['python', 'python3', 'py'].includes(name)) return args[args.indexOf('-m') + 1] === 'http.server' && args.includes('-m');
-  if (name === 'php') return args.includes('-S');
-  if (name === 'dotnet' || name === 'flask') return words[0] === 'run';
+  if (['python', 'python3', 'py'].includes(name)) {
+    const runsManage = /(^|[\\/])manage\.py$/.test(words[0] || '') && words[1] === 'runserver';
+    return runsManage || (args[args.indexOf('-m') + 1] === 'http.server' && args.includes('-m'));
+  }
+  if (name === 'php') return args.includes('-S') || (words[0] === 'artisan' && words[1] === 'serve');
+  if (name === 'hugo') return words[0] === 'server';
+  if (name === 'django-admin') return words[0] === 'runserver';
+  if (name === 'dotnet') return words[0] === 'run' && dotnetRunNeverEnds(args, cwd);
+  if (name === 'flask') return words[0] === 'run';
   return false;
 }
 
 function isBrowserTestRun(name, args) {
+  if (args.some(arg => INFORMATION_FLAGS.has(arg))) return false;
   if (name === 'lighthouse') return true;
   if (name === 'playwright') return args[0] === 'test';
   if (name === 'pnpm') return args[0] === 'exec' && commandName(args[1] || '') === 'playwright' && args[2] === 'test';
@@ -3089,17 +3274,19 @@ function splitParameter(word) {
   return colon < 0 ? { name: lower, value: null } : { name: lower.slice(0, colon), value: lower.slice(colon + 1) };
 }
 
-// Get-ChildItem walks the tree with -Recurse (any prefix, unless -Recurse:$false) or with -Depth above 0.
-function listsRecursively(args) {
-  return args.some((arg, index) => {
+// Get-ChildItem walks the tree with -Recurse (any prefix, unless -Recurse:$false) or with -Depth above 0: the name of
+// the parameter that does, else ''.
+function recursiveListingParameter(args) {
+  for (const [index, arg] of args.entries()) {
     const { name, value: ownValue } = splitParameter(arg);
     // -Recurse: $false and -Depth: 2 put the value in the next word, as -Depth 2 does
     const value = ownValue === '' ? (args[index + 1] || '').toLowerCase() : ownValue;
-    if (name.length >= 2 && '-recurse'.startsWith(name)) return value !== '$false';
-    if (name.length < DEPTH_MIN_LENGTH || !'-depth'.startsWith(name)) return false;
+    if (name.length >= 2 && '-recurse'.startsWith(name) && value !== '$false') return '-Recurse';
+    if (name.length < DEPTH_MIN_LENGTH || !'-depth'.startsWith(name)) continue;
     const depth = value === null ? args[index + 1] : value;
-    return depth !== '0';
-  });
+    if (depth !== '0') return '-Depth';
+  }
+  return '';
 }
 
 // Index of the code word after the interpreter's own options: node -e/-p/--eval=; -1 when there is none. The first
@@ -3161,7 +3348,7 @@ function stopGitBashTmp(dialect) {
 // Select-String (sls only in PowerShell: in bash it is the serverless CLI), --no-verify, dotnet watch and an
 // interactive test UI (--headed, --ui, show-report) as the words of a command, not as text an rg or echo holds.
 function checkCommandWords(name, args, dialect) {
-  if (name === 'select-string' || (name === 'sls' && dialect === 'powershell')) stop('Select-String is blocked', 'rg');
+  if (name === 'select-string' || (name === 'sls' && dialect === 'powershell')) stop('Select-String is blocked', withInstallHint('rg'));
   if (TEXT_ARGUMENT_COMMANDS.has(name)) return;
   const lowerArgs = args.map(arg => arg.toLowerCase());
   if (lowerArgs.some(arg => arg === '--no-verify' || arg.startsWith('--no-verify='))) stop('--no-verify skips the hooks', 'fix the hook failure');
@@ -3176,27 +3363,28 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   const shortFlags = args.filter(arg => /^-[^-]/.test(arg));
   const tmpPattern = name === 'pwsh' || name === 'powershell' ? GIT_BASH_TMP_PATH_PWSH : GIT_BASH_TMP_PATH;
   if (codeStringsOf(name, argTokens).some(code => tmpPattern.test(code))) stopGitBashTmp(context.dialect);
-  if (name === 'find') stop('find is blocked', withInstallHint('fd'));
+  // cmd's find is the text finder (find /c /v "" counts lines): rg does that, fd does not
+  if (name === 'find') stop('find is blocked', withInstallHint(context.dialect === 'cmd' ? 'rg' : 'fd'));
   if (name === 'tree') stop('tree is blocked', withInstallHint('eza -T'));
-  if (name === 'ls' && (shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag))
+  // PowerShell's ls is Get-ChildItem, whose -ReadOnly is no -R: its own check below
+  if (name === 'ls' && ((context.dialect !== 'powershell' && shortFlags.some(flag => /^-[A-Za-z]*R[A-Za-z]*$/.test(flag)))
     || lowerArgs.some(arg => arg.length >= LS_RECURSIVE_MIN_LENGTH && '--recursive'.startsWith(arg)))) {
     stop('ls -R is blocked', withInstallHint('eza -T'));
   }
   if (name === 'dir' && lowerArgs.includes('/s')) stop('dir /s is blocked', withInstallHint('fd'));
   // PowerShell dir/ls/gci/Get-ChildItem -Recurse (any prefix, any case, not :$false) or -Depth above 0 walks the
   // tree like Get-ChildItem
-  if (context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name) && listsRecursively(args)) {
-    stop('Get-ChildItem -Recurse is blocked', withInstallHint('fd'));
-  }
+  const walkingParameter = context.dialect === 'powershell' && POWERSHELL_LIST_COMMANDS.has(name) ? recursiveListingParameter(args) : '';
+  if (walkingParameter) stop(`Get-ChildItem ${walkingParameter} is blocked`, withInstallHint('fd'));
   if (['grep', 'egrep', 'fgrep'].includes(name)
     && (shortFlags.some(flag => /[rR]/.test(flag))
       || lowerArgs.some((arg, index) => arg === '--recursive' || arg === '--dereference-recursive'
         || arg === '--directories=recurse' || (arg === '-d' && lowerArgs[index + 1] === 'recurse')))) {
-    stop('recursive grep is blocked', 'rg');
+    stop('recursive grep is blocked', withInstallHint('rg'));
   }
   if (name === 'wc') stop('wc is blocked', `rg -c '' <file> or <command> | rg -c '' (line count), ${withInstallHint('tokei')} (code stats)`);
   if (name === 'cloc') stop('cloc is blocked', withInstallHint('tokei'));
-  if (name === 'findstr') stop('findstr is blocked', 'rg');
+  if (name === 'findstr') stop('findstr is blocked', withInstallHint('rg'));
   if (name === 'fzf' && !args.some(arg => arg === '-f' || /^-f./.test(arg) || arg.startsWith('--filter'))) stop('fzf is human-only', "fzf -f '<query>' as a filter, or rg");
   if (name === 'bat' && !args.some(arg => arg === '--show-all' || /^-[A-Za-z]*A/.test(arg))) stop('bat is human-only', `the ${TOOL_NAMES.read} tool, or bat -A -pp for invisible characters`);
   if (name === 'delta') stop('delta is human-only', 'git diff --stat or git diff');
@@ -3204,7 +3392,6 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   checkCommandWords(name, args, context.dialect);
-  if (name === 'tsc' && args.includes('-w')) stop('watch mode never ends', 'tsc once (no -w)');
   if (!SECRET_SAFE_COMMANDS.has(name) && secretReadCandidates(name, args).some(isSecretFile)) secretReadBlocked();
   if (name === 'git') checkGit(args, context, inputUnknown, prefixWords);
   // fd -x git add {}: the names come from fd's output
@@ -3212,7 +3399,8 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   if (execAt >= 0 && commandName(args[execAt + 1] || '') === 'git') checkGit(args.slice(execAt + 2), context, true);
   if (stopsProcessByName(name, args, context.dialect)) stopByNameBlocked();
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
-  if (isDevServer(name, args)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
+  if (isWatchRun(name, args)) stop('watch mode never ends', 'run once');
+  if (isDevServer(name, args, context.cwd || context.inputCwd)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
   if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
   if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
   // Remembered, not answered yet: a later block in the same command line must still win.
@@ -3487,8 +3675,9 @@ function recordStatementAssignments(command, context) {
   const words = command.words.map(token => token.value);
   if (words.length === 0) return;
   const powershellTarget = POWERSHELL_ENV_TARGET.exec(words[0]);
-  if (context.dialect === 'powershell' && powershellTarget && words[1] === '=' && words.length === 3) {
-    recordAssignments([`${powershellTarget[1]}=${words[2]}`], context.profileVariables);
+  if (context.dialect === 'powershell' && powershellTarget && words[1] === '=' && words.length >= 3) {
+    // $env:TEMP = Join-Path $env:TEMP '<temp>\browser-profiles': the expression's text names the folder
+    recordAssignments([`${powershellTarget[1]}=${words.slice(2).join(' ')}`], context.profileVariables);
     return;
   }
   const name = commandName(words[0]);
@@ -3507,7 +3696,8 @@ function checkBrowserProfile(prefixWords, context) {
   const profileVariables = new Set(context.profileVariables);
   recordAssignments(prefixWords, profileVariables);
   if (!PROFILE_VARIABLES.every(name => profileVariables.has(name))) {
-    stop('browser run without the profile folder', 'run with TEMP and TMP set to <temp>/browser-profiles');
+    const assignment = context.dialect === 'powershell' ? "; first: $env:TEMP = '<temp>\\browser-profiles'; $env:TMP = $env:TEMP" : '';
+    stop('browser run without the profile folder', `run with TEMP and TMP set to <temp>/browser-profiles${assignment}`);
   }
 }
 

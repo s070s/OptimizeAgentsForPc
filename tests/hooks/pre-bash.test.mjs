@@ -260,6 +260,65 @@ describeEachClient(BASH_CLIENTS, target => {
     if (process.env.APPDATA) checkResult(runHook(`echo x > "${process.env.APPDATA.replace(/\\/g, '/')}/probe.txt"`), 2, 'shell writes to');
   });
 
+  // dotnet run: a console project runs to its end; a web SDK, WinExe or launchSettings.json applicationUrl project, or
+  // one that cannot be read, is a server or a window (G4G5-03)
+  test('dotnet run is refused for a web, window or unreadable project and allowed for a console project', () => {
+    const scratch = makeScratchTemp('pre-bash-dotnet');
+    const projects = {
+      console: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>',
+      web: '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>',
+      window: '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType></PropertyGroup></Project>',
+      launch: '<Project Sdk="Microsoft.NET.Sdk"></Project>',
+    };
+    for (const [name, text] of Object.entries(projects)) {
+      fs.mkdirSync(path.join(scratch, name), { recursive: true });
+      fs.writeFileSync(path.join(scratch, name, `${name}.csproj`), text);
+    }
+    fs.mkdirSync(path.join(scratch, 'launch', 'Properties'));
+    fs.writeFileSync(path.join(scratch, 'launch', 'Properties', 'launchSettings.json'), '{"profiles":{"x":{"applicationUrl":"http://localhost:5000"}}}');
+    fs.mkdirSync(path.join(scratch, 'empty'));
+    const root = scratch.replace(/\\/g, '/');
+    const REFUSAL = 'dev servers are not started from';
+    checkResult(runHook(`dotnet run --project ${root}/console -- --help`), 0);
+    checkResult(runHook(`dotnet run --project=${root}/console/console.csproj`), 0);
+    checkResult(runHook('dotnet run -c Release', { cwd: `${root}/console` }), 0);
+    checkResult(runHook(`dotnet run --project ${root}/web`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/window`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/launch`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/empty`), 2, REFUSAL);
+    checkResult(runHook(`dotnet run --project ${root}/missing`), 2, REFUSAL);
+    checkResult(runHook('dotnet run', { cwd: `${root}/web` }), 2, REFUSAL);
+  });
+
+  // The refusals name rg, fd and tokei: on a PC without them the hint says how to install them and what to use meanwhile
+  // (Z6-05, G4G5-10)
+  test('a refusal that names a missing tool says how to install it and what to use meanwhile', () => {
+    const emptyPath = makeScratchTemp('pre-bash-no-tools');
+    const withoutTools = { PATH: emptyPath };
+    const INSTALL_NOTE = 'not installed';
+    checkResult(runHook('grep -r foo .', { env: withoutTools }), 2, `Use: rg (${INSTALL_NOTE}`);
+    checkResult(runHook('grep -r foo .', { env: withoutTools }), 2, 'meanwhile git grep -n');
+    checkResult(runHook('findstr foo x.txt', { env: withoutTools }), 2, `Use: rg (${INSTALL_NOTE}`);
+    checkResult(runHook('find . -name x', { env: withoutTools }), 2, `Use: fd (${INSTALL_NOTE} → skill fresh-pc-setup; meanwhile git ls-files)`);
+    checkResult(runHook('wc -l a.txt', { env: withoutTools }), 2, `tokei (${INSTALL_NOTE}`);
+    checkResult(runHook('grep -r foo .'), 2, 'Use: rg.');
+  });
+
+  // The refusal of a sleep holds no loop or curl advice; a loop holds the tail advice, and the curl advice only when
+  // it names a request tool (G4G5-06)
+  test('the wait refusals are short for a sleep and name curl only for a loop that requests', () => {
+    const MAX_SLEEP_HINT_BYTES = 150;
+    const sleepRefusal = runHook('sleep 40');
+    checkResult(sleepRefusal, 2, 'wait for the job itself');
+    assert.doesNotMatch(sleepRefusal.stderr, /curl|tail -n 20/);
+    const hint = sleepRefusal.stderr.slice(sleepRefusal.stderr.indexOf('Use: '));
+    assert.ok(Buffer.byteLength(hint) < MAX_SLEEP_HINT_BYTES, hint);
+    const plainLoop = runHook('while true; do sleep 1; done');
+    checkResult(plainLoop, 2, 'tail -n 20');
+    assert.doesNotMatch(plainLoop.stderr, /curl/);
+    checkResult(runHook('while ! curl -fs localhost:3000; do sleep 1; done'), 2, 'curl --retry 30');
+  });
+
   // Reverse-engineering targets (core/hooks/cc/re-artifacts.js): git add, stage, update-index --add, mv and commit -a
   // refuse a target of .agents/project/re/targets.json or a built-in file type, only in a repo that has .agents/project/re/.
   describe('reverse-engineering targets', () => {
