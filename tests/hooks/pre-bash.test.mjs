@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { credentialPathCases, fillPlaceholders, foreignRootCases, guardFileCases, loadCases, placeholderValues, toGitBashPath } from '../core/pre-bash-cases.mjs';
@@ -629,6 +630,13 @@ describeEachClient(BASH_CLIENTS, target => {
         }
       }
     });
+  });
+
+  // The home spellings of pre-bash.js and foreign.js come from spellings.HOME_PREFIXES: a new spelling is added once.
+  test('every HOME_PREFIXES entry matches the home alternation the guards are built from', () => {
+    const spellings = createRequire(import.meta.url)(path.join(target.treeDir, 'hooks', 'cc', 'spellings.js'));
+    const whole = new RegExp(`^(?:${spellings.HOME_ALTERNATION})$`, 'i');
+    for (const prefix of spellings.HOME_PREFIXES) assert.match(prefix, whole, prefix);
   });
 
   // A duplicate adds run time and no coverage, and hides which of two copies a later edit was meant for.

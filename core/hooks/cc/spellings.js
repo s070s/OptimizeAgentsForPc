@@ -59,6 +59,8 @@ function joinBases(prefixes, calls) {
 }
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// HOME_PREFIXES as a regular expression alternation (escaped, longest first so $homedrive$homepath is not cut at $home).
+const HOME_ALTERNATION = [...HOME_PREFIXES].sort((first, second) => second.length - first.length).map(escapeRegExp).join('|');
 
 // The pattern of a path join from one of `bases` through the folder names of `rest` ("x/y" -> x JOINER y), or null
 // without a rest.
@@ -77,6 +79,7 @@ module.exports = {
   TEMP_CALLS,
   TEMP_PREFIXES,
   escapeRegExp,
+  HOME_ALTERNATION,
   joinBases,
   joinPattern,
   variableSpellings,

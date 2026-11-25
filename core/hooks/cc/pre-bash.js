@@ -6,6 +6,7 @@ const path = require('path');
 
 const HOOK = 'pre-bash';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
+const spellings = require('./spellings');
 const foreign = lib.foreign;
 // The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
 // rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
@@ -1433,7 +1434,7 @@ function readSubstitution(text, index, escapeChar) {
 }
 
 // A command whose whole output is the home folder: echo ~, cygpath -u ~, realpath "$HOME", Resolve-Path ~, ...
-const HOME_REFERENCE = String.raw`(['"]?)(?:~|\$home|\$\{home\}|\$env:userprofile|\$\{env:userprofile\}|\$userprofile|\$\{userprofile\})\1`;
+const HOME_REFERENCE = String.raw`(['"]?)(?:${spellings.HOME_ALTERNATION})\1`;
 const HOME_PRINTING = new RegExp(String.raw`^\s*(?:(?:echo|cygpath(?:\s+-[a-z]+)*|realpath(?:\s+-[a-z]+)*|readlink\s+-[a-z]*f[a-z]*`
   + String.raw`|resolve-path|convert-path|rvpa|cvpa|get-item|gi)(?:\s+-(?:path|literalpath|lp))?\s+)?${HOME_REFERENCE}\s*$`, 'i');
 // The same command in PowerShell parentheses, with the member that holds the path: (Resolve-Path ~).Path
