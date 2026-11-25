@@ -39,7 +39,7 @@ function isValidAskEntry(entry) {
   const isModule = module => isPlainObject(module) && isStringList(module.names) && typeof module.then === 'string';
   if (!isOptional(entry.module, isModule)) return false;
   if (!isOptional(entry.argPattern, isPattern) || !isOptional(entry.unless, isStringList)) return false;
-  if (!isOptional(entry.argNotLast, flag => typeof flag === 'boolean')) return false;
+  if (!isOptional(entry.argNotLast, flag => typeof flag === 'boolean') || !isOptional(entry.skipBefore, isStringList)) return false;
   return isOptional(entry.options, options => isPlainObject(options)
     && isOptional(options.exact, isStringList) && isOptional(options.withValue, isStringList)
     && isOptional(options.prefixOf, isStringList)
@@ -2784,24 +2784,36 @@ function stopsProcessByName(name, args, dialect) {
 // The words an ask entry's "words" are compared with, and the arguments its "options" are looked for in: for git the
 // subcommand (global flags skipped) and the arguments after it; for a package manager its words from the subcommand on
 // (see packageWords); for any other command its arguments that do not start with '-', and all of its arguments.
+// rg flags whose next word is the text to search for
+const PATTERN_VALUE_FLAGS = new Set(['-e', '--regexp']);
+
 function policyWords(name, args) {
   if (name === 'git') {
     // the subcommand, then the words after it that are no flags (git worktree remove)
     const index = gitSubcommandIndex(args);
     const rest = args.slice(index + 1);
     const words = [...args.slice(index, index + 1), ...rest.filter(arg => !arg.startsWith('-'))];
-    return { words, readings: [words], options: rest };
+    return { words, readings: [words], options: rest, flagArgs: rest };
   }
   // npm --registry x install y, gh --repo o/r pr merge: a --flag the hook does not know may take the next word as its
   // value, so the words are read both ways and either reading counts
   const unknownLongFlags = args.filter(arg => /^--[^=]+$/.test(arg) && arg !== '--');
   if (PACKAGE_RUNNERS.has(name)) {
     const words = packageWords(name, args);
-    return { words, readings: [words, packageWords(name, args, unknownLongFlags)], options: args };
+    return { words, readings: [words, packageWords(name, args, unknownLongFlags)], options: args, flagArgs: args };
   }
   const words = args.filter(arg => !arg.startsWith('-'));
   const valueFlags = new Set([...(COMMAND_VALUE_FLAGS.get(name) || []), ...unknownLongFlags]);
-  return { words, readings: [words, positionals(args, valueFlags)], options: args };
+  return { words, readings: [words, positionals(args, valueFlags)], options: args, flagArgs: flagArguments(name, args) };
+}
+
+// The arguments of a command that can be its flags: those before a -- (what follows is a file or a pattern), without
+// the value of rg -e/--regexp (rg -e --pre x searches for the text --pre).
+function flagArguments(name, args) {
+  const end = args.indexOf('--');
+  const beforeEnd = end < 0 ? args : args.slice(0, end);
+  if (name !== 'rg') return beforeEnd;
+  return beforeEnd.filter((arg, index) => !PATTERN_VALUE_FLAGS.has(beforeEnd[index - 1]));
 }
 
 // True when one argument is one of the entry's options: an exact flag, a long flag alone or as --flag=value, a
@@ -2860,10 +2872,13 @@ function hasNoPolicyWords(args, parsed) {
 // at all, a python module, and none of its `unless` arguments.
 function matchesPolicyEntry(entry, args, parsed) {
   if (matchingWords(entry, parsed) === null) return false;
-  if (entry.options && !hasPolicyOption(entry.options, parsed.options)) return false;
+  if (entry.options && !hasPolicyOption(entry.options, parsed.flagArgs || parsed.options)) return false;
   // argNotLast: the last argument is where cp writes, so cp x /dev/null copies into nothing and empties no file
   const patternArgs = entry.argNotLast ? parsed.options.slice(0, -1) : parsed.options;
-  if (entry.argRegExp && !patternArgs.some(arg => entry.argRegExp.test(arg))) return false;
+  const patternIndex = entry.argRegExp ? patternArgs.findIndex(arg => entry.argRegExp.test(arg)) : 0;
+  if (patternIndex < 0) return false;
+  // skipBefore: node --check land.mjs only reads the script, so these flags before the matching argument end the ask
+  if (entry.skipBefore && patternArgs.slice(0, patternIndex).some(arg => entry.skipBefore.includes(arg))) return false;
   if (entry.noArgs && !hasNoPolicyWords(args, parsed)) return false;
   if (entry.module && !runsPolicyModule(entry.module, args)) return false;
   if (entry.unless && args.some(arg => entry.unless.includes(arg))) return false;
@@ -2876,14 +2891,22 @@ function policyReason(entry, name, parsed) {
   return entry.reason.replace('{command}', name).replace('{word}', words[0]);
 }
 
+// pip3.14 is pip, and python3.12 or pythonw is python, for the ask list: the name an entry lists, for a command whose
+// own name no entry lists.
+function policyCommandName(name) {
+  if (/^pip\d+(\.\d+)*$/.test(name)) return 'pip';
+  if (/^pythonw?\d*(\.\d+)*$/.test(name)) return 'python';
+  return name;
+}
+
 // Commands that need your confirmation outside bypassPermissions mode (the "ask" list of policy/shell-policy.json, the
 // first matching entry of the command); null when none is needed. Without a usable list every command needs it.
 function confirmationReason(name, args) {
   const askEntries = askEntriesByCommand();
   if (askEntries === null) return POLICY_UNREADABLE_REASON;
-  const entries = askEntries.get(name);
+  const entries = askEntries.get(name) || askEntries.get(policyCommandName(name));
   if (!entries) return null;
-  const parsed = policyWords(name, args);
+  const parsed = policyWords(policyCommandName(name), args);
   const entry = entries.find(candidate => matchesPolicyEntry(candidate, args, parsed));
   if (!entry) return null;
   return policyReason(entry, name, parsed);
@@ -2903,7 +2926,8 @@ function hasEmbeddedExpansion(word, dialect) {
 // The ask a command with a computed name ($g push, & $g push, & (Get-Command git) push) would need for its arguments:
 // the reason of the first ask entry with words, options or a module whose conditions the arguments meet, named with
 // the computed name; null when none fits. Entries that ask for any arguments (rm, Remove-Item) or for none (yarn) are
-// left out: they would make every computed call ask. Arguments in a form git refuses (reset --hard, clean -f,
+// left out: they would make every computed call ask; delete-style arguments (-rf, -Recurse, -Force with a path) ask as
+// rm or Remove-Item. Arguments in a form git refuses (reset --hard, clean -f,
 // checkout -- ., stash) ask too: the name may be git.
 function computedCommandReason(target, args) {
   const gitForm = refusedGitForm(args);
@@ -2919,7 +2943,14 @@ function computedCommandReason(target, args) {
       return `${reason} (run through ${target}, a command name the hook cannot see)`;
     }
   }
+  if (hasDeleteStyleArguments(args)) return `rm or Remove-Item (run through ${target}, a command name the hook cannot see)`;
   return null;
+}
+
+// -r, -rf, -fr, -Recurse, -Force or --recursive with a path: the arguments of rm and Remove-Item.
+function hasDeleteStyleArguments(args) {
+  const hasFlag = args.some(arg => /^(-(r|rf|fr)|--?(recurse|recursive|force))$/i.test(arg));
+  return hasFlag && args.some(arg => !arg.startsWith('-'));
 }
 
 // An ask command whose policy word is computed (git $c, git $('push'), git @('push'), gh pr $x): the word the ask
@@ -2927,7 +2958,8 @@ function computedCommandReason(target, args) {
 // command's last word: a PowerShell $( or ( right there is the next word, a computed one.
 function computedPolicyWordReason(name, args, after, dialect = 'posix') {
   const askEntries = askEntriesByCommand();
-  const wordEntries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.words);
+  const wordEntries = askEntries === null ? []
+    : (askEntries.get(name) || askEntries.get(policyCommandName(name)) || []).filter(entry => entry.words);
   if (wordEntries.length === 0) return null;
   const neededWords = Math.max(...wordEntries.map(entry => entry.words.length));
   const words = policyWords(name, args).words.slice(0, neededWords);
@@ -4778,7 +4810,8 @@ function writtenWordsReason(command, callsName, context) {
 function computedArgReason(name, args, after, dialect = 'posix', context = null) {
   const askEntries = askEntriesByCommand();
   // cp $x y (argNotLast) overwrites y with whatever $x is, /dev/null or not: an unknown source adds nothing to ask
-  const entries = askEntries === null ? [] : (askEntries.get(name) || []).filter(entry => entry.argRegExp && !entry.argNotLast);
+  const entries = askEntries === null ? []
+    : (askEntries.get(name) || askEntries.get(policyCommandName(name)) || []).filter(entry => entry.argRegExp && !entry.argNotLast);
   if (entries.length === 0) return null;
   const allArgs = GROUP_OPENERS.has(after) ? [...args, '$(...)'] : args;
   // node runs its script word: the words after it are the script's own (node x.mjs $y runs x.mjs)

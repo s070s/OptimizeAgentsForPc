@@ -3,7 +3,7 @@
 // that Codex would treat as one opaque command (no rule matches it, so it would run without a question).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { caseOnlyMatch, isCovered, promptPrefixes, scriptCommands } from '../../clients/codex/files/hooks/codex-asks.mjs';
+import { caseOnlyMatch, isCovered, promptPrefixes, scriptCommands, startsLikeRule } from '../../clients/codex/files/hooks/codex-asks.mjs';
 import { codexPromptPrefixes, codexShellRules, expandArgv, readShellPolicy } from '../../tools/generators.mjs';
 
 const PREFIXES = promptPrefixes(codexShellRules());
@@ -33,10 +33,10 @@ test('scriptCommands gives null for every script Codex keeps as one opaque comma
 
 test('isCovered: a plain chain is covered when one command starts with a prompt prefix, in the exact letters', () => {
   for (const script of ['git push', 'git push origin main', 'git status; git push', 'git branch -D old', 'npm install', 'npm i lodash',
-    'rm -r build', 'Remove-Item x', 'del x', 'python -m pip install x', 'uv pip install x', 'gh pr merge 3 --squash', 'mise use -g node']) {
+    'rm -r build', 'Remove-Item x', 'del x', 'python -m pip install x', 'py -m pip install x', 'uv pip install x', 'gh pr merge 3 --squash', 'mise use -g node']) {
     assert.ok(isCovered(script, PREFIXES), script);
   }
-  for (const script of ['git status', 'git push2', 'remove-item x', 'Git push', 'git.exe push', 'yarn', 'py -m pip install x', 'npm --prefix x install',
+  for (const script of ['git status', 'git push2', 'remove-item x', 'Git push', 'git.exe push', 'yarn', 'npm --prefix x install',
     'git -C . push', 'cmd /c git push', 'pwsh -Command git push',
     // @ is no plain-word letter here: whether Codex's PowerShell parsing keeps node@22 one plain word is unverified
     'mise use -g node@22', ...OPAQUE_SCRIPTS]) {
@@ -60,6 +60,34 @@ test('promptPrefixes reads only well-formed prompt rules of the generated form',
   ].join('\r\n');
   assert.deepEqual(promptPrefixes(text), [['git', 'push']]);
   assert.deepEqual(promptPrefixes(''), []);
+});
+
+// The words-only entries (pre-bash asks for their command and words, nothing else) get a prompt rule for every spelling
+// the matcher knows, so Codex asks for pnpm i and python3 -m pip install instead of the adapter refusing them.
+test('every commands x words spelling of a words-only entry is a prompt rule (G3X2-03)', () => {
+  const policy = readShellPolicy();
+  const wordsOnly = policy.ask.filter(entry => entry.words && !['options', 'module', 'argPattern', 'noArgs', 'unless', 'argNotLast']
+    .some(key => entry[key] !== undefined) && entry.native.some(item => Array.isArray(item.argv)));
+  assert.ok(wordsOnly.length > 10);
+  for (const entry of wordsOnly) {
+    for (const words of expandArgv([entry.commands, ...entry.words])) {
+      assert.ok(PREFIXES.some(prefix => JSON.stringify(prefix) === JSON.stringify(words)), `${entry.id}: ${words.join(' ')}`);
+    }
+  }
+  for (const command of ['pnpm i', 'pnpm i react', 'bun i', 'bun a x', 'npm it', 'npm ic', 'npm cit', 'npm clean-install', 'npm install-test',
+    'npm install-ci-test', 'python3 -m pip install x', 'py -m pip install x', 'unlink x', 'npm update', 'uv sync']) {
+    assert.ok(isCovered(command, PREFIXES), command);
+  }
+});
+
+test('startsLikeRule: the first word, and the second where the rule has one, must match', () => {
+  const prefixes = [['git', 'push'], ['rm'], ['yarn', 'add']];
+  assert.equal(startsLikeRule('git push --force', prefixes), true);
+  assert.equal(startsLikeRule('echo a; rm x', prefixes), true);
+  assert.equal(startsLikeRule('git diff --output x', prefixes), false);
+  assert.equal(startsLikeRule('yarn', prefixes), false);
+  assert.equal(startsLikeRule('rsync --delete a b', prefixes), false);
+  assert.equal(startsLikeRule('git "push"', prefixes), false, 'not plain words');
 });
 
 test('the generated rules hold every argv prefix of the shell policy, except a one-word ask that asks only bare', () => {

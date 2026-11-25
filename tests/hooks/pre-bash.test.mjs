@@ -636,6 +636,11 @@ describeEachClient(ALL_CLIENTS, target => {
       policy.ask[0].argNotLast = 'yes';
       return JSON.stringify(policy);
     }],
+    ['malformed (skipBefore is no list of words)', text => {
+      const policy = JSON.parse(text);
+      policy.ask[0].skipBefore = '--check';
+      return JSON.stringify(policy);
+    }],
   ];
   for (const [label, edit] of BROKEN_POLICIES) {
     test(`a ${label} shell-policy.json: every block still runs and every command needs confirmation`, () => {

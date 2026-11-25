@@ -183,6 +183,19 @@ test('post-tool stops within its deadline and names each file it had no time to 
   assert.ok(notes[0].includes(path.join(PROJECT_DIR, 'one.txt')) && notes[0].includes('time ran out'), notes[0]);
 });
 
+test('askAnswer sends a command no prompt rule starts like straight to the user, whatever its spelling (G3X2-04)', () => {
+  for (const command of ['rsync -a --delete a b', 'robocopy a b /MIR', 'yarn', 'node scripts/land.mjs', 'dd if=a of=b', 'git diff --output x']) {
+    const refusal = adapter.askAnswer(command, 'needs your confirmation', PREFIXES).hookSpecificOutput.permissionDecisionReason;
+    assert.ok(refusal.includes(adapter.NO_RULE_HINT), `${command}: ${refusal}`);
+    assert.ok(!refusal.includes('that plain form'), `${command}: ${refusal}`);
+  }
+  // a command a rule starts keeps the plain-form hint, and so does a form that is not plain words
+  for (const command of ['git worktree remove x --force', 'git push && echo done', 'git push "origin"']) {
+    const refusal = adapter.askAnswer(command, 'needs your confirmation', PREFIXES).hookSpecificOutput.permissionDecisionReason;
+    assert.ok(refusal.includes(adapter.ASK_HINT), `${command}: ${refusal}`);
+  }
+});
+
 test('askAnswer leaves a covered command to Codex and refuses any other form with the hint and the exact spelling', () => {
   assert.equal(adapter.askAnswer('git push origin main', 'git push needs your confirmation', PREFIXES), null);
   const refusal = adapter.askAnswer('remove-item x', 'Remove-Item needs your confirmation', PREFIXES).hookSpecificOutput.permissionDecisionReason;
@@ -640,6 +653,30 @@ const POWERSHELL_ASKS = {
   'robocopy-mirror': ['robocopy a b /MIR', 'robocopy a b /purge'],
   'land-push': ['node land.mjs --message x', 'node C:/x/scripts/land.mjs'],
   'gated-push': ['node gated-push.mjs', 'node C:/x/gated-ship/scripts/gated-push.mjs --remote origin'],
+  'uv-sync': ['uv sync'],
+  'uv-pip-sync': ['uv pip sync r.txt'],
+  'uv-tool-install': ['uv tool install ruff'],
+  'uv-publish': ['uv publish'],
+  'pipx-install': ['pipx install x', 'pipx upgrade-all'],
+  'system-installer': ['winget install x', 'scoop install x', 'choco install x', 'choco.exe upgrade x'],
+  'cargo-install': ['cargo add x', 'cargo install x', 'cargo publish'],
+  'dotnet-add-package': ['dotnet add package x'],
+  'dotnet-tool-install': ['dotnet tool install -g x'],
+  'dotnet-nuget-push': ['dotnet nuget push x.nupkg'],
+  'go-install': ['go install x@latest', 'go get x'],
+  'gem-install': ['gem install x'],
+  'powershell-module-install': ['Install-Module x', 'Install-PSResource x'],
+  'twine-upload': ['twine upload dist/x'],
+  'docker-push': ['docker push img'],
+  'npm-unpublish': ['npm unpublish x'],
+  'deploy-cli': ['vercel deploy', 'netlify deploy --prod', 'firebase deploy'],
+  'vercel-bare': ['vercel --prod'],
+  'butler-push': ['butler push a b'],
+  'gh-repo-delete': ['gh repo delete o/r'],
+  'gh-release-delete': ['gh release delete v1'],
+  'gh-pr-close': ['gh pr close 3'],
+  'gh-api-write': ['gh api -X DELETE repos/o/r', 'gh api repos/o/r/issues -f title=x'],
+  'git-config-global': ['git config --global user.name x'],
 };
 // The ids whose native forms are globs only: Codex has no prompt rule for them, so the adapter refuses every form.
 const GLOB_ONLY_ASKS = new Set(readShellPolicy().ask
@@ -679,6 +716,7 @@ const BASH_ONLY_ASKS = {
   'git commit -m "$(cat <<\'EOF\'\nFix it, don\'t stop\nEOF\n)" && git push': 'PowerShell has no heredoc: its < is reserved, so the line is a parse error',
   'start "" git push --force': 'PowerShell\'s start is Start-Process, which refuses an empty file path',
   '$c reset --hard': 'a variable without & runs nothing in PowerShell',
+  '$X -rf src': 'a variable without & runs nothing in PowerShell',
   '$(printf %s gi)t reset --hard': 'in PowerShell a $( ) at the start is an expression: the word glued to it is a parse error',
   '$g stash': 'a variable without & runs nothing in PowerShell',
   "sh <(printf 'git push --force')": 'PowerShell has no process substitution: its < is reserved, so the line is a parse error',
@@ -693,7 +731,7 @@ function assertAskHandled(command, cwd = PROJECT_DIR) {
     return 'covered';
   }
   const reason = result.answer.hookSpecificOutput.permissionDecisionReason;
-  assert.ok(reason.includes(adapter.ASK_HINT), `${command}: ${reason}`);
+  assert.ok(reason.includes(adapter.ASK_HINT) || reason.includes(adapter.NO_RULE_HINT), `${command}: ${reason}`);
   return 'refused';
 }
 
