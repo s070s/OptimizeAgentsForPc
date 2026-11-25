@@ -2,8 +2,9 @@
 // follows them into real folders), retries, mirrors an empty folder over it for paths longer than 260 characters,
 // and when files are locked, lists the processes whose command line mentions the folder (it never kills them).
 // A --path that is itself a junction/symlink is unlinked only; its target is never touched.
-// Refuses a drive root, the home folder or any folder above it, a folder holding the current directory, and a main
-// repo checkout (a folder with a .git directory; worktrees have a .git file and stay removable).
+// Refuses a drive root, the home folder or any folder above it (the Users folder), the Windows, Program Files and
+// ProgramData folders, a folder holding the current directory, and a main repo checkout (a folder with a .git
+// directory; worktrees have a .git file and stay removable).
 // Usage: node remove-folder.mjs --path <folder> [--path <folder2>]...
 // Exit 0 = every path is gone; 1 = something was refused or is still there (see the "refused"/"locked" lines).
 import { spawnSync } from "node:child_process";
@@ -27,15 +28,22 @@ function unlinkLink(path) {
 }
 
 // Returns { count, stuck }: links unlinked, and links that could not be unlinked.
+// The entry types come with the directory listing (one call per folder); lstat runs only for a link (a cloud
+// placeholder is also reported as a link, but lstat says it is a real folder) or for an entry of unknown type.
 function unlinkLinks(folder, stuck = []) {
   let count = 0;
   let entries = [];
-  try { entries = readdirSync(folder); } catch (error) { if (error.code !== "ENOENT") stuck.push(folder); return { count, stuck }; }
-  for (const name of entries) {
-    const path = join(folder, name);
-    let stats; try { stats = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") stuck.push(path); continue; }
-    if (stats.isSymbolicLink()) { if (unlinkLink(path)) count++; else stuck.push(path); continue; }
-    if (stats.isDirectory()) count += unlinkLinks(path, stuck).count;
+  try { entries = readdirSync(folder, { withFileTypes: true }); } catch (error) { if (error.code !== "ENOENT") stuck.push(folder); return { count, stuck }; }
+  for (const entry of entries) {
+    if (entry.isFile()) continue;
+    const path = join(folder, entry.name);
+    let isLink = false; let isFolder = entry.isDirectory();
+    if (entry.isSymbolicLink() || !isFolder) {
+      let stats; try { stats = lstatSync(path); } catch (error) { if (error.code !== "ENOENT") stuck.push(path); continue; }
+      isLink = stats.isSymbolicLink(); isFolder = stats.isDirectory();
+    }
+    if (isLink) { if (unlinkLink(path)) count++; else stuck.push(path); continue; }
+    if (isFolder) count += unlinkLinks(path, stuck).count;
   }
   return { count, stuck };
 }
@@ -63,10 +71,19 @@ function likelyHolders(folder) {
   return (result.stdout || "").split("\n").map((line) => line.trim()).filter(Boolean);
 }
 
+// The Windows system folders (the folder itself or one above it; a folder inside, such as an old program's, may go).
+function systemFolderRefusal(full) {
+  const protectedFolders = { "the Windows folder": process.env.SystemRoot, "the Program Files folder": process.env.ProgramFiles, "the Program Files (x86) folder": process.env["ProgramFiles(x86)"], "the ProgramData folder": process.env.ProgramData };
+  for (const [label, folder] of Object.entries(protectedFolders)) if (folder && isInside(resolve(folder), full)) return `${label} or a folder above it`;
+  return null;
+}
+
 function refusal(full) {
   const home = resolve(homedir());
   if (full === parse(full).root) return "a drive root";
-  if (isInside(home, full)) return "the home folder or a folder above it";
+  if (isInside(home, full)) return "the home folder or a folder above it (the Users folder too)";
+  const systemRefusal = systemFolderRefusal(full);
+  if (systemRefusal) return systemRefusal;
   if (isInside(resolve(process.cwd()), full)) return "it holds the current directory; cd out first";
   try { if (lstatSync(join(full, ".git")).isDirectory()) return "a main repo checkout (.git directory)"; } catch { /* no .git */ }
   return null;

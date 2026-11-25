@@ -25,19 +25,38 @@ export function colourTools() {
   const luminance = (c) => 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
   const ratio = (one, two) => { const [high, low] = [luminance(one), luminance(two)].sort((x, y) => y - x); return (high + 0.05) / (low + 0.05); };
   const hex = (c) => "#" + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
-  // Background = the stack of ancestor background colours blended over white. A photo or gradient anywhere in the
-  // stack makes it unknowable: returns null (the caller counts it as "not judged").
-  const backgroundOf = (element) => {
-    const stack = [];
-    for (let node = element; node; node = node.parentElement) {
+  // Opacity below 1 (the element's and every ancestor's) fades what is painted: text at opacity .7 is measured faded.
+  const opacityOf = (element) => { let product = 1; for (let node = element; node; node = node.parentElement) product *= Number(getComputedStyle(node).opacity); return product; };
+  // What the user sees for the element's text: { text, background } as opaque colours, or null when the text colour
+  // is not a colour. CSS opacity fades a node's whole group (its text and its own background together) over what lies
+  // behind it, so: first the backgrounds of the stack blended over white with no opacity ("inside" each node), then
+  // from the element up to the root every node with opacity below 1 mixes the text and the background with what
+  // lies behind that node. A photo or gradient anywhere in the stack makes the background unknowable: background null
+  // (the caller counts it as "not judged").
+  const paintOf = (element) => {
+    const chain = [];
+    for (let node = element; node; node = node.parentElement) chain.unshift(node);
+    const white = { r: 255, g: 255, b: 255, a: 1 };
+    const inside = []; let known = true;
+    for (const node of chain) {
       const style = getComputedStyle(node);
-      if (style.backgroundImage !== "none") return null;
+      if (style.backgroundImage !== "none") known = false;
       const colour = toRgb(style.backgroundColor);
-      if (colour && colour.a > 0) stack.push(colour);
+      const behind = inside.length ? inside[inside.length - 1] : white;
+      inside.push(colour && colour.a > 0 ? blend(colour, behind) : behind);
     }
-    let result = { r: 255, g: 255, b: 255, a: 1 };
-    for (const colour of stack.reverse()) result = blend(colour, result);
-    return result;
+    const textColour = toRgb(getComputedStyle(element).color);
+    if (!textColour) return null;
+    const mix = (colour, behind, amount) => ({ r: colour.r * amount + behind.r * (1 - amount), g: colour.g * amount + behind.g * (1 - amount), b: colour.b * amount + behind.b * (1 - amount), a: 1 });
+    let text = blend(textColour, inside[inside.length - 1]);
+    let background = inside[inside.length - 1];
+    for (let index = chain.length - 1; index >= 0; index--) {
+      const amount = Number(getComputedStyle(chain[index]).opacity);
+      if (amount >= 1) continue;
+      const behind = index ? inside[index - 1] : white;
+      text = mix(text, behind, amount); background = mix(background, behind, amount);
+    }
+    return { text, background: known ? background : null };
   };
-  window.__colour = { toRgb, blend, luminance, ratio, hex, backgroundOf };
+  window.__colour = { toRgb, blend, luminance, ratio, hex, opacityOf, paintOf };
 }

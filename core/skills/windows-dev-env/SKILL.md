@@ -40,7 +40,8 @@ there a system Chrome. Write the profile and continue.
 - **Remove a stubborn folder:** `node "{{agents:skills-dir}}/windows-dev-env/scripts/remove-folder.mjs" --path <folder>`
   — a `--path` that is itself a junction is unlinked only (target untouched); junctions inside are unlinked before
   the delete; long paths are emptied by mirroring; locks are reported with the likely holder. It refuses a drive
-  root, the home folder, a main repo checkout and a folder holding the cwd; exit 1 = something refused or still
+  root, the home folder (and the Users folder), the Windows, Program Files and ProgramData folders, a main repo
+  checkout and a folder holding the cwd; exit 1 = something refused or still
   there. Never leave your shell's cwd inside a folder you remove.
 - **Servers:** one dev server per checkout; never `build` in a checkout while its dev server or production server
   runs (the build replaces files under it). {{agents:windows-dev-env-1}}; worktree dev servers need cwd inside

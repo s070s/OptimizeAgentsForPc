@@ -15,8 +15,10 @@ import { join } from "node:path";
 import { compare, safeName } from "./compare.mjs";
 import { guardContext, launchBrowser, pagePaths, readArguments, visit } from "./browser.mjs";
 
-const SETTLE_MS = 1200; // let carousels/fonts settle after network idle
-const SCHEMA = 3; // bump when collect() changes, so older live caches are fetched again
+const SETTLE_MS = 1200; // most a page may take to settle (carousels, font swaps) after network idle
+const SETTLE_MIN_MS = 300; // always wait this long after the fonts are ready: a late swap must not be missed
+const SETTLE_STEP_MS = 150; // the page is settled when its layout is the same at two checks this far apart
+const SCHEMA = 4; // bump when collect() changes, so older live caches are fetched again (4: the cache names its live site)
 const options = readArguments(process.argv.slice(2));
 if (!options.live || !options.local || !options.out) { console.error("usage: --live <url> --local <url> --out <folder>"); process.exit(2); }
 const live = String(options.live).replace(/\/$/, "");
@@ -64,6 +66,31 @@ function collect() {
   return { rows, lines, attributes: [...attributes, ...images], title: document.title, rootVariables, bodyBg: getComputedStyle(document.body).backgroundColor, htmlBg: rootStyle.backgroundColor, height: document.documentElement.scrollHeight };
 }
 
+// A number that changes when any element moves or resizes, so two equal numbers mean the layout stopped moving.
+function layoutSignature() {
+  let sum = document.documentElement.scrollHeight;
+  for (const element of document.body.querySelectorAll("*")) {
+    const rect = element.getBoundingClientRect();
+    sum = (sum * 31 + Math.round(rect.left) * 7 + Math.round(rect.top + window.scrollY) * 13 + Math.round(rect.width) * 17 + Math.round(rect.height)) % 1000000007;
+  }
+  return sum;
+}
+
+// Waits until the fonts are ready and the layout is the same at two checks in a row, at most SETTLE_MS in total;
+// a page that never stops moving is grabbed after that time, as before.
+async function settle(page) {
+  const deadline = Date.now() + SETTLE_MS;
+  await page.evaluate(() => document.fonts.ready).catch(() => { /* no font API: the checks below still run */ });
+  await page.waitForTimeout(SETTLE_MIN_MS);
+  let previous = await page.evaluate(layoutSignature).catch(() => null);
+  while (Date.now() + SETTLE_STEP_MS < deadline) {
+    await page.waitForTimeout(SETTLE_STEP_MS);
+    const current = await page.evaluate(layoutSignature).catch(() => null);
+    if (current === previous) return;
+    previous = current;
+  }
+}
+
 const emptyData = () => ({ rows: [], lines: [], attributes: [], title: "", rootVariables: {}, bodyBg: "", htmlBg: "", height: 0 });
 
 async function grab(browser, base, path, width, shotFile) {
@@ -76,7 +103,7 @@ async function grab(browser, base, path, width, shotFile) {
   const answer = await visit(page, base + path + cacheBust);
   let data = emptyData();
   if (answer.status) {
-    await page.waitForTimeout(SETTLE_MS);
+    await settle(page);
     data = await page.evaluate(collect).catch(() => emptyData());
     if (shotFile) await page.screenshot({ path: shotFile, fullPage: true }).catch(() => {});
   }
@@ -84,6 +111,7 @@ async function grab(browser, base, path, width, shotFile) {
   data.status = answer.status; // 0 = no answer (timeout, server down)
   data.error = answer.error;
   data.schema = SCHEMA;
+  data.base = base; // a cache made for another --live site (staging vs production) is never reused
   await context.close();
   return data;
 }
@@ -97,7 +125,7 @@ try {
     let before = null;
     if (existsSync(cacheFile) && !options["refresh-live"]) {
       try { before = JSON.parse(readFileSync(cacheFile, "utf8")); } catch { before = null; }
-      if (!before || before.schema !== SCHEMA || !loaded(before.status)) before = null; // old format or a failed grab: fetch again
+      if (!before || before.schema !== SCHEMA || before.base !== live || !loaded(before.status)) before = null; // old format, other live site or a failed grab: fetch again
     }
     if (!before) { before = await grab(browser, live, path, width); if (loaded(before.status)) writeFileSync(cacheFile, JSON.stringify(before)); }
     const after = await grab(browser, local, path, width);

@@ -1,12 +1,16 @@
 // Checks the helper scripts of the skills that can run without a browser or a network: the browser launch options
-// (TEMP/TMP of the browser only), the page-compare comparison, text_health.py, gdrive_tree.py's title sanitizing,
+// (TEMP/TMP of the browser and, while it launches, of this process), the Chrome candidates, the sitemap reader, the
+// page-compare comparison, serve-static, wait-live, repo-fingerprint, contrast-scan (one real page), text_health.py,
+// gdrive_tree.py's title sanitizing and listing,
 // verdict.sh's 0-test failure and repeat_run.sh's stop of noise copies with their children, in a
 // scratch folder. Tests that need python or a POSIX bash skip with a reason when it is missing.
 // It runs against the scratch render of every client (tests/support/rendered-clients.mjs).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/rendered-clients.mjs';
@@ -101,6 +105,65 @@ describeEachClient(ALL_CLIENTS, target => {
     });
   }
 
+  for (const scriptsDir of [SAFE_DEPLOY_SCRIPTS, QUALITY_AUDIT_SCRIPTS]) {
+    const skillName = path.basename(path.dirname(scriptsDir));
+
+    test(`${skillName}: while the browser launches this process uses the profiles folder as TEMP/TMP, then gets its own back`, async () => {
+      const { withBrowserTemp } = await import(pathToFileURL(path.join(scriptsDir, 'browser.mjs')).href);
+      const savedTemp = process.env.TEMP;
+      const savedTmp = process.env.TMP;
+      const scratchTemp = makeFolder(`temp-launch-${skillName}`);
+      process.env.TEMP = scratchTemp;
+      process.env.TMP = scratchTemp;
+      const expected = path.join(scratchTemp, target.tempName, 'browser-profiles');
+      try {
+        await withBrowserTemp(async () => {
+          assert.equal(process.env.TEMP, expected);
+          assert.equal(process.env.TMP, expected);
+          assert.equal(os.tmpdir(), expected, 'a profile folder made now lands in browser-profiles');
+        });
+        assert.equal(process.env.TEMP, scratchTemp);
+        assert.equal(process.env.TMP, scratchTemp);
+        await assert.rejects(withBrowserTemp(async () => { throw new Error('launch failed'); }), /launch failed/);
+        assert.equal(process.env.TEMP, scratchTemp, 'restored after an error too');
+      } finally {
+        restoreVariable('TEMP', savedTemp);
+        restoreVariable('TMP', savedTmp);
+      }
+    });
+
+    test(`${skillName}: Chrome and Edge are looked for under the ProgramFiles of this Windows first, the C: folders last`, async () => {
+      const { chromeCandidates } = await import(pathToFileURL(path.join(scriptsDir, 'browser.mjs')).href);
+      const candidates = chromeCandidates({ ProgramFiles: 'D:/Program Files', 'ProgramFiles(x86)': 'D:/Program Files (x86)', LOCALAPPDATA: 'D:/Users/me/AppData/Local' });
+      const at = (...parts) => candidates.indexOf(path.join(...parts));
+      assert.ok(at('D:/Program Files', 'Google/Chrome/Application/chrome.exe') >= 0, 'machine-wide Chrome on D:');
+      assert.ok(at('D:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe') >= 0, 'Edge (x86) on D:');
+      assert.ok(at('D:/Users/me/AppData/Local', 'Google/Chrome/Application/chrome.exe') >= 0, 'per-user Chrome');
+      assert.ok(at('D:/Program Files', 'Google/Chrome/Application/chrome.exe') < at('C:/Program Files', 'Google/Chrome/Application/chrome.exe'), 'the C: fallback comes after');
+      assert.ok(at('C:/Program Files', 'Microsoft/Edge/Application/msedge.exe') >= 0, 'the C: literals stay as a fallback');
+    });
+
+    test(`${skillName}: a sitemap index gives the pages of its child sitemaps, and an unreadable child fails`, async () => {
+      const { sitemapPaths } = await import(pathToFileURL(path.join(scriptsDir, 'browser.mjs')).href);
+      const folder = makeFolder(`sitemaps-${skillName}`);
+      const urlSet = (...paths) => `<urlset>${paths.map((page) => `<url><loc>https://live.example${page}</loc></url>`).join('')}</urlset>`;
+      fs.writeFileSync(path.join(folder, 'sitemap-0.xml'), urlSet('/a', '/b'));
+      fs.writeFileSync(path.join(folder, 'sitemap-1.xml'), urlSet('/b', '/el/c'));
+      const index = path.join(folder, 'sitemap.xml');
+      fs.writeFileSync(index, '<sitemapindex><sitemap><loc>https://live.example/sitemap-0.xml</loc></sitemap><sitemap><loc>https://live.example/sitemap-1.xml</loc></sitemap></sitemapindex>');
+      assert.deepEqual(await sitemapPaths(index), ['/a', '/b', '/el/c']);
+      assert.deepEqual(await sitemapPaths(index, '/el'), ['/el/c']);
+      fs.mkdirSync(path.join(folder, 'sitemap'));
+      fs.writeFileSync(path.join(folder, 'sitemap', '0.xml'), urlSet('/deep'));
+      fs.writeFileSync(path.join(folder, 'nested-index.xml'), '<sitemapindex><sitemap><loc>https://live.example/sitemap/0.xml</loc></sitemap></sitemapindex>');
+      assert.deepEqual(await sitemapPaths(path.join(folder, 'nested-index.xml')), ['/deep'], 'a child in a subfolder is read from there');
+      fs.writeFileSync(path.join(folder, 'broken.xml'), '<sitemapindex><sitemap><loc>https://live.example/missing.xml</loc></sitemap></sitemapindex>');
+      await assert.rejects(sitemapPaths(path.join(folder, 'broken.xml')), /file not found/);
+      fs.writeFileSync(path.join(folder, 'plain.xml'), urlSet('/only'));
+      assert.deepEqual(await sitemapPaths(path.join(folder, 'plain.xml')), ['/only'], 'a plain sitemap is unchanged');
+    });
+  }
+
   test('both browser.mjs copies stay identical', () => {
     const safeDeploy = fs.readFileSync(path.join(SAFE_DEPLOY_SCRIPTS, 'browser.mjs'), 'utf8');
     const qualityAudit = fs.readFileSync(path.join(QUALITY_AUDIT_SCRIPTS, 'browser.mjs'), 'utf8');
@@ -171,6 +234,106 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.equal(compare('/', 1280, snapshot(), moved, { layout: false }).identical, true);
   });
 
+  test('page-compare: a huge changed block is reported without building the full table', async () => {
+    const { sequenceDiff } = await import(pathToFileURL(path.join(SAFE_DEPLOY_SCRIPTS, 'compare.mjs')).href);
+    const before = Array.from({ length: 20000 }, (_, index) => `old ${index}`);
+    const after = Array.from({ length: 20000 }, (_, index) => `new ${index}`);
+    const started = Date.now();
+    const result = sequenceDiff(before, after);
+    assert.ok(Date.now() - started < 1000, 'finished within a second');
+    assert.equal(result.onlyBefore.length, 20000);
+    assert.equal(result.onlyAfter.length, 20000);
+    assert.deepEqual(sequenceDiff(['a', 'b', 'c'], ['a', 'x', 'c']), { onlyBefore: ['b'], onlyAfter: ['x'] }, 'small pages still get the exact diff');
+  });
+
+  // ---- serve-static, wait-live, repo-fingerprint, contrast-scan ----------------------------------------------------
+
+  function freePort() {
+    return new Promise((resolve, reject) => {
+      const probe = net.createServer();
+      probe.on('error', reject);
+      probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+    });
+  }
+
+  // Starts serve-static on a folder; stop() ends the server by its handle (its pid).
+  async function startServeStatic(root) {
+    const port = await freePort();
+    const child = spawn(process.execPath, [path.join(SAFE_DEPLOY_SCRIPTS, 'serve-static.mjs'), '--root', root, '--port', String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('serve-static did not start')), RUN_TIMEOUT_MS);
+      child.stdout.on('data', (chunk) => { if (String(chunk).includes('serving')) { clearTimeout(timer); resolve(); } });
+      child.on('error', reject);
+      child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`serve-static exited with ${code}`)); });
+    });
+    return { base: `http://127.0.0.1:${port}`, stop: () => { child.removeAllListeners('exit'); child.kill(); } };
+  }
+
+  test('serve-static sends module scripts, wasm, maps, pdf and fonts with their own content types', async () => {
+    const root = makeFolder('static-types');
+    const expected = { 'a.mjs': 'text/javascript', 'a.wasm': 'application/wasm', 'a.js.map': 'application/json', 'a.pdf': 'application/pdf', 'a.otf': 'font/otf', 'a.csv': 'text/csv; charset=utf-8', 'a.unknown': 'application/octet-stream' };
+    for (const name of Object.keys(expected)) fs.writeFileSync(path.join(root, name), 'x');
+    const server = await startServeStatic(root);
+    try {
+      for (const [name, type] of Object.entries(expected)) {
+        const response = await fetch(`${server.base}/${name}`);
+        assert.equal(response.headers.get('content-type'), type, name);
+        await response.arrayBuffer();
+      }
+    } finally {
+      server.stop();
+    }
+  });
+
+  test('wait-live refuses an interval or timeout that is not a number of seconds, at once', () => {
+    const WAIT_LIVE = path.join(SAFE_DEPLOY_SCRIPTS, 'wait-live.mjs');
+    for (const extra of [['--interval', '20s'], ['--interval', 'abc'], ['--timeout', '15m'], ['--interval', '0'], ['--timeout', '-5']]) {
+      const result = run(process.execPath, [WAIT_LIVE, '--url', 'http://127.0.0.1:9/version.json', '--expect', 'abcdef1', ...extra], { timeout: 20000 });
+      assert.equal(result.status, 2, `${extra.join(' ')}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stderr, /positive numbers of seconds/);
+    }
+  });
+
+  test('repo-fingerprint --repo . names its files after the folder, not "."', () => {
+    const repo = makeFolder('fingerprint-repo');
+    const gitIn = (...args) => run('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args], { cwd: repo });
+    assert.equal(gitIn('init', '-q').status, 0);
+    fs.writeFileSync(path.join(repo, 'file.txt'), 'x\n');
+    assert.equal(gitIn('add', 'file.txt').status, 0);
+    assert.equal(gitIn('commit', '-q', '-m', 'one').status, 0);
+    const out = path.join(scratchDir, 'fingerprint-out');
+    const result = run(process.execPath, [path.join(SAFE_DEPLOY_SCRIPTS, 'repo-fingerprint.mjs'), '--repo', '.', '--out', out], { cwd: repo });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(fs.readdirSync(out).sort(), ['fingerprint-repo-git.txt', 'fingerprint-repo-sha256.txt']);
+  });
+
+  test('contrast-scan measures text at its opacity, scrolls first, and counts hidden text', async (t) => {
+    const root = makeFolder('contrast-site');
+    fs.writeFileSync(path.join(root, 'index.html'), [
+      '<!doctype html><meta charset="utf-8"><body style="margin:0;background:#fff">',
+      '<p id="faded" style="opacity:.5;color:#595959">Faded paragraph</p>',
+      '<div style="height:3000px"></div>',
+      '<p id="reveal" style="opacity:0;color:#cccccc">Revealed on scroll</p>',
+      '<p style="display:none">Hidden menu text</p>',
+      '<div style="opacity:0"><p style="color:#000">Inactive slide</p></div>',
+      '<p id="group" style="opacity:.5;background:#808080;color:#000;font-size:30px;margin:0">Faded group</p>',
+      '<script>addEventListener("scroll", () => { document.getElementById("reveal").style.opacity = 1; });</script>',
+    ].join('\n'));
+    const server = await startServeStatic(root);
+    try {
+      const result = run(process.execPath, [path.join(QUALITY_AUDIT_SCRIPTS, 'contrast-scan.mjs'), '--base', server.base, '--paths', '/index.html', '--widths', '800'], { env: { ...process.env, TEMP: scratchDir, TMP: scratchDir } });
+      if (/playwright-core not found|no Chrome\/Edge found/.test(result.stderr)) return t.skip('no playwright-core or Chrome here');
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /#acacac on #ffffff/, 'the faded #595959 is measured as #acacac, not at full strength');
+      assert.match(result.stdout, /#cccccc on #ffffff/, 'the text revealed by scrolling is measured');
+      assert.match(result.stdout, /hidden or zero-size text \(not judged\) 2;/, 'display:none text and text inside an opacity:0 ancestor');
+      assert.doesNotMatch(result.stdout, / 1:1 /, 'no invented 1:1 failure for the inactive slide');
+      assert.match(result.stdout, /2\.1[67]:1 < WCAG AA 3:1 \(large text\)/, 'a faded element with its own background fades as one group');
+    } finally {
+      server.stop();
+    }
+  });
+
   // ---- text_health.py ---------------------------------------------------------------------------------------------
 
   const MOJIBAKE_TEXT = 'caf\u00c3\u00a9\n';
@@ -213,6 +376,53 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.doesNotMatch(emptyResult.stdout, /BAD/);
   });
 
+  test('text_health exits 2 for a missing path and for no path at all, and prints one total line', (t) => {
+    if (!pythonPath) return t.skip('python is not available');
+    const missing = runPython([TEXT_HEALTH, path.join(scratchDir, 'no-such-folder')]);
+    assert.equal(missing.status, 2, missing.stdout + missing.stderr);
+    assert.match(missing.stderr, /path does not exist/);
+    const nothing = runPython([TEXT_HEALTH]);
+    assert.equal(nothing.status, 2, nothing.stdout + nothing.stderr);
+    const folder = makeFolder('health-clean');
+    fs.writeFileSync(path.join(folder, 'a.md'), 'fine\n');
+    const clean = runPython([TEXT_HEALTH, folder]);
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    assert.equal(clean.stdout.trim(), 'checked 1 text files, 0 with problems', 'no per-file line without --verbose');
+    assert.match(runPython([TEXT_HEALTH, folder, '--verbose']).stdout, /^ok {2}LF {3}.*a\.md/m);
+  });
+
+  test('text_health skips binary files and build folders, and does not flag its own skill folder', (t) => {
+    if (!pythonPath) return t.skip('python is not available');
+    const folder = makeFolder('health-binary');
+    fs.writeFileSync(path.join(folder, 'image.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe]));
+    fs.writeFileSync(path.join(folder, 'a.md'), 'fine\n');
+    for (const skipped of ['dist', 'build', '.next']) {
+      fs.mkdirSync(path.join(folder, skipped));
+      fs.writeFileSync(path.join(folder, skipped, 'bad.txt'), 'a\r\nb\n');
+    }
+    const result = runPython([TEXT_HEALTH, folder]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(result.stdout.trim(), 'checked 1 text files, 0 with problems, 1 binary skipped');
+    const ownFolder = runPython([TEXT_HEALTH, path.dirname(path.dirname(TEXT_HEALTH))]);
+    assert.equal(ownFolder.status, 0, ownFolder.stdout + ownFolder.stderr);
+  });
+
+  test('text_health --staged looks only at the staged files under the given paths', (t) => {
+    if (!pythonPath) return t.skip('python is not available');
+    const repo = makeFolder('staged-paths');
+    const git = (...args) => run('git', args, { cwd: repo });
+    assert.equal(git('init', '-q').status, 0);
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.mkdirSync(path.join(repo, 'docs'));
+    fs.writeFileSync(path.join(repo, 'src', 'bad.md'), MOJIBAKE_TEXT);
+    fs.writeFileSync(path.join(repo, 'docs', 'good.md'), 'fine\n');
+    assert.equal(git('add', '-A').status, 0);
+    assert.equal(runPython([TEXT_HEALTH, '--staged'], { cwd: repo }).status, 1);
+    const docsOnly = runPython([TEXT_HEALTH, '--staged', 'docs'], { cwd: repo });
+    assert.equal(docsOnly.status, 0, docsOnly.stdout + docsOnly.stderr);
+    assert.equal(docsOnly.stdout.trim(), 'checked 1 text files, 0 with problems');
+  });
+
   // ---- gdrive_tree.py ---------------------------------------------------------------------------------------------
 
   test('gdrive_tree turns remote titles into one safe path component', (t) => {
@@ -238,6 +448,40 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.ok(name.length > 0, label);
     });
     assert.equal(safe.at(-1), 'Photo 01.jpg', 'a normal title is kept');
+  });
+
+  // Runs gdrive_tree's main() with fetch() returning one fixed page per folder id; entries are [id, link kind, title].
+  function runGdriveTree(pages, extraArguments = []) {
+    const entry = ([id, kind, title]) => `<div class="flip-entry" id="entry-${id}"><a href="https://drive.google.com/${kind}/${id}/view"><div class="flip-entry-title">${title}</div></a></div>`;
+    const rendered = Object.fromEntries(Object.entries(pages).map(([id, entries]) => [id, entries.map(entry).join('')]));
+    const script = [
+      'import json, sys',
+      `sys.path.insert(0, ${JSON.stringify(GDRIVE_TREE_DIR)})`,
+      'import gdrive_tree',
+      'given = json.loads(sys.stdin.read())',
+      'gdrive_tree.fetch = lambda folder_id: given["pages"].get(folder_id, "")',
+      'gdrive_tree.time.sleep = lambda seconds: None',
+      'sys.argv = ["gdrive_tree.py", "top"] + given["arguments"]',
+      'gdrive_tree.main()',
+    ].join('\n');
+    return runPython(['-c', script], { input: JSON.stringify({ pages: rendered, arguments: extraArguments }) });
+  }
+
+  test('gdrive_tree gives files with the same path different paths, and warns about an empty or too deep folder', (t) => {
+    if (!pythonPath) return t.skip('python is not available');
+    const duplicates = runGdriveTree({ top: [['AAAAAA111', 'file/d', 'Same.fbx'], ['BBBBBB222', 'file/d', 'Same.fbx'], ['CCCCCC333', 'file/d', 'same.FBX'], ['DDDDDD444', 'file/d', 'a/b'], ['EEEEEE555', 'file/d', 'a_b']] });
+    assert.equal(duplicates.status, 0, duplicates.stderr);
+    const paths = duplicates.stdout.trim().split('\n').map((line) => line.split('\t')[0]);
+    assert.equal(paths.length, 5);
+    assert.equal(new Set(paths.map((entryPath) => entryPath.toLowerCase())).size, 5, `unique paths: ${paths}`);
+    assert.deepEqual(paths.slice(0, 2), ['Same.fbx', 'Same~BBBBBB.fbx']);
+
+    const empty = runGdriveTree({ top: [] });
+    assert.equal(empty.status, 3, empty.stdout + empty.stderr);
+    assert.match(empty.stderr, /no file found/);
+
+    const deep = runGdriveTree({ top: [['F1', 'drive/folders', 'one']], F1: [['F2', 'drive/folders', 'two']], F2: [['FILE1', 'file/d', 'x.txt']] }, ['--max-depth', '1']);
+    assert.match(deep.stderr, /--max-depth 1 reached, skipped folder one\/two\//);
   });
 
   // ---- verdict.sh and repeat_run.sh -------------------------------------------------------------------------------

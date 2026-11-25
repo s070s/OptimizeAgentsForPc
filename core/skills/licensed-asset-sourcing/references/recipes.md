@@ -29,7 +29,7 @@ Plus `OWNER_DOWNLOADS.md` in the staging folder: what is still missing, file nam
 **Public Google Drive folders** (no API key, no account):
 - list: `curl -sSL "https://drive.google.com/embeddedfolderview?id=<FOLDER_ID>"`, parse `flip-entry` entries (id + title; a link containing `/drive/folders/<id>` is a subfolder: recurse). `scripts/gdrive_tree.py <FOLDER_ID>` prints `path<TAB>file_id` lines.
 - filter to the formats you need (e.g. FBX/glTF, not Blend/OBJ duplicates), then per file:
-  `curl -sSLf -o "$path" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"`
+  `curl -sSLf --create-dirs -o "$path" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"`
 - verify: `rg -uu -il "<html" <dir>` must print nothing (an HTML file = quota or virus-scan interstitial). Long runs (>10 min): run in the background with a results file.
 
 **Freesound** (originals need login): the user signs in themselves in the in-app browser. Per sound: open the page, check the license in-page (`/Creative Commons 0/.test(document.body.innerText)`), click "Download sound", wait ~6 s between clicks (human pace, avoids bot flags); the browser shows a native Save dialog that **the user** confirms. Partially saved files can appear as `<guid>.tmp` in Downloads: wait until the size is stable, then rename by the page id. Move files from Downloads into the staging folder. Prefer this over asking the user to fetch 24 files by hand.
