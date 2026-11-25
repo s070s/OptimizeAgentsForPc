@@ -136,14 +136,14 @@ test('every re-* skill has a name matching its folder and a description', () => 
   }
 });
 
-test('the re-start routing table and tools.md name every re-* skill and every tool the skills name', () => {
+test('the re-start routing table names every re-* skill and tools.md has the game and emulator rows', () => {
   const routing = fs.readFileSync(path.join(SKILLS_DIR, 're-start', 'SKILL.md'), 'utf8');
   for (const skill of RE_SKILLS.filter(name => name !== 're-start')) {
     assert.ok(routing.includes('`' + skill + '`'), `re-start routing does not name ${skill}`);
   }
   const toolsCatalogue = fs.readFileSync(path.join(SKILLS_DIR, 're-start', 'tools.md'), 'utf8');
   for (const tool of ['UndertaleModTool', 'unrpa', 'unrpyc', 'blutter', 'Mesen', 'mGBA', 'DuckStation', 'melonDS', 'ares', 'BlastEm']) {
-    assert.ok(toolsCatalogue.includes(tool), `tools.md does not name ${tool}`);
+    assert.match(toolsCatalogue, new RegExp('\\b' + tool + '\\b'), `tools.md does not name ${tool}`);
   }
 });
 
