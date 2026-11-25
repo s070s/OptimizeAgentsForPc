@@ -140,8 +140,7 @@ function projectFolderRoot(top, commonDir) {
   return fs.existsSync(path.join(mainTop, '.agents', 'project')) ? mainTop : top;
 }
 
-function resumeTaskLine(cwd, commonDir) {
-  const projectRoot = commonDir ? projectFolderRoot(cwd, commonDir) : cwd;
+function resumeTaskLine(projectRoot) {
   const indexFile = path.join(projectRoot, '.agents', 'project', 'tasks', 'index.json');
   try {
     if (fs.statSync(indexFile).size > RESUME_INDEX_MAX_BYTES) return null;
@@ -153,6 +152,19 @@ function resumeTaskLine(cwd, commonDir) {
     const task = Array.isArray(index.tasks) ? index.tasks.find(entry => entry && entry.task_id === index.resume_task_id) : null;
     const title = task && typeof task.title === 'string' ? ` ${oneLine(task.title)}` : '';
     return `project tasks, resume (${label}): ${oneLine(index.resume_task_id)}${title}`.slice(0, RESUME_LINE_MAX_CHARS);
+  } catch (error) {
+    return null;
+  }
+}
+
+// One line naming the project memory index when it holds entries (a "- " line each), so a fact an agent recorded
+// there is found in the next session; null when the file is missing, unreadable, over 1 MB or has no entry.
+function projectMemoryLine(projectRoot) {
+  const memoryFile = path.join(projectRoot, '.agents', 'project', 'memory', 'MEMORY.md');
+  try {
+    if (fs.statSync(memoryFile).size > RESUME_INDEX_MAX_BYTES) return null;
+    const entries = fs.readFileSync(memoryFile, 'utf8').split(/\r?\n/).filter(line => line.startsWith('- ')).length;
+    return entries === 0 ? null : `project memory: ${entries} ${entries === 1 ? 'entry' : 'entries'} in .agents/project/memory/MEMORY.md`;
   } catch (error) {
     return null;
   }
@@ -191,8 +203,11 @@ lib.main('session-start', input => {
   const workflow = workflowLine(cwd);
   if (workflow) lines.push(workflow);
   // the task index sits under the repo top (scripts/tasks.mjs), whatever folder the session was launched in
-  const resumeLine = resumeTaskLine(top || cwd, top ? commonDir : null);
+  const projectRoot = top ? projectFolderRoot(top, commonDir) : cwd;
+  const resumeLine = resumeTaskLine(projectRoot);
   if (resumeLine) lines.push(resumeLine);
+  const memoryLine = projectMemoryLine(projectRoot);
+  if (memoryLine) lines.push(memoryLine);
 
   if (top) {
     // what is already uncommitted in this repo now, so the Stop hook only blocks for changes made later; one file per

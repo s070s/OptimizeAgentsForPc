@@ -46,6 +46,7 @@ hooks/guard-core.mjs
 opencode.json
 plugins/guards.js
 project/README.md
+project/ROWS.md
 project/task-template.jsonc
 scripts/browser-gate.mjs
 scripts/heavy.mjs

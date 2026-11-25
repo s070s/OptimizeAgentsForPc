@@ -236,6 +236,19 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /^project tasks, resume \(next task\): T-9 From main$/m);
   });
 
+  test('session-start names the project memory index when it has entries, also from a subfolder (W1456-12)', () => {
+    const memory = '# Project memory\n\nOne line per memory file.\n- [Build](build.md) - how to build\n- [Deploy](deploy.md) - how to deploy\n';
+    const result = runSessionStart({ '.agents/project/memory/MEMORY.md': memory }, { subdirectory: 'sub' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^project memory: 2 entries in \.agents\/project\/memory\/MEMORY\.md$/m);
+  });
+
+  test('session-start prints no memory line for a header-only index or none (W1456-12)', () => {
+    const headerOnly = runSessionStart({ '.agents/project/memory/MEMORY.md': '# Project memory\n\nOne line per memory file.\n' });
+    assert.doesNotMatch(headerOnly.stdout, /project memory/);
+    assert.doesNotMatch(runSessionStart().stdout, /project memory/);
+  });
+
   test('session-start says when every project task is done', () => {
     const result = runSessionStart({ [TASK_INDEX]: JSON.stringify({ resume_task_id: null, resume_label: 'all done', tasks: [] }) });
     assert.match(result.stdout, /^project tasks: all done$/m);

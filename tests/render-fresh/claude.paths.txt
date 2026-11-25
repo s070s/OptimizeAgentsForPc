@@ -30,6 +30,7 @@ hooks/cc/waitloop.js
 hooks/cc/wip.js
 plugins.json
 project/README.md
+project/ROWS.md
 project/task-template.jsonc
 rules/csharp.md
 rules/justfile.md
