@@ -3,15 +3,15 @@
 # An inventory MCP server this PC did not choose is left out; a table the PC defines itself wins over the repo's.
 
 [agents.searcher]
-description = "Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing)."
+description = "Cheapest model (set per PC), low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing)."
 config_file = "agents/searcher.toml"
 
 [agents.implementer]
-description = "Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates."
+description = "Mid model (set per PC), medium effort: routine implementation, tests, refactors with a clear plan, doc updates."
 config_file = "agents/implementer.toml"
 
 [agents.reviewer]
-description = "Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work."
+description = "Strongest model (set per PC), high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work."
 config_file = "agents/reviewer.toml"
 
 [mcp_servers.playwright]

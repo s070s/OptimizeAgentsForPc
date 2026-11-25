@@ -759,10 +759,24 @@ function Get-ListText([string[]]$Names) {
     return $Names -join ', '
 }
 
+# The optional tools that install on their own (winget, mise) and answer on PATH although this PC did not choose them
+# (installed by hand or by an earlier set-up): the machine rules name them, so an agent uses them instead of asking
+# before an install. The command is the tool's id unless the table below says otherwise; a tool whose command differs
+# from its id is not seen (a missing mention only costs a question).
+$OptionalToolCommand = @{ 'dotnet-sdk' = 'dotnet'; 'llvm' = 'clang' }
+function Get-PresentOptionalTool($Inventory, [string[]]$ChosenNames) {
+    $present = foreach ($tool in @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' -and $_['kind'] -in @('winget', 'mise') -and $_['id'] -notin $ChosenNames })) {
+        $command = if ($OptionalToolCommand.ContainsKey($tool['id'])) { $OptionalToolCommand[$tool['id']] } else { $tool['id'] }
+        if (Get-Command $command -ErrorAction SilentlyContinue) { $tool['id'] }
+    }
+    return @($present)
+}
+
 function Get-MachineRuleText($PcProfile, $Inventory, [string[]]$ChosenNames) {
     $groupIds = @($Inventory['groups'] | ForEach-Object { $_['id'] })
     $chosenGroups = @($ChosenNames | Where-Object { $_ -in $groupIds })
     $chosenItems = @($ChosenNames | Where-Object { $_ -notin $groupIds })
+    $presentItems = @(Get-PresentOptionalTool $Inventory $ChosenNames)
     $ramText = if ($PcProfile.ramGb -gt 0) { "$($PcProfile.ramGb) GB RAM" } else { "RAM $UnknownValue" }
     return @(
         '# This PC'
@@ -772,7 +786,7 @@ function Get-MachineRuleText($PcProfile, $Inventory, [string[]]$ChosenNames) {
         "- $($PcProfile.os), $($PcProfile.cpu) $($PcProfile.cores)C/$($PcProfile.threads)T, $ramText; drives: $($PcProfile.drives); home on $($PcProfile.homeDrive). pwsh $($PcProfile.pwsh) default."
         "- Heavy slots: $($PcProfile.heavySlots) (CPU-heavy jobs, and agents that build or test, at once PC-wide). Free-RAM floor: $($PcProfile.freeRamFloorGb) GB."
         "- Antivirus: $($PcProfile.antivirus)."
-        "- Optional toolkit chosen here (skill fresh-pc-setup's inventory.json, with the runtimes they need): groups $(Get-ListText $chosenGroups); single items $(Get-ListText $chosenItems). Any other optional item is not installed: ask me before installing one."
+        "- Optional toolkit chosen here (skill fresh-pc-setup's inventory.json, with the runtimes they need): groups $(Get-ListText $chosenGroups); single items $(Get-ListText $chosenItems). Optional items not chosen but already on this PC (use them, no question): $(Get-ListText $presentItems). Any other optional item is not chosen and may be missing: ask me before installing one."
         ''
     ) -join "`n"
 }

@@ -19,7 +19,8 @@
 //                                         [--error text] [--note text] [--date YYYY-MM-DD]
 //                                         [--result AC-001=pass:evidence ...] [--force]
 //                                         blocked_owner also needs --reason, --action and --resume (unless the file has them);
-//                                         done needs a passing result for every criterion; doing and done need done dependencies
+//                                         done needs a passing result for every criterion; doing and done need done dependencies;
+//                                         doing is refused once attempt_count reaches retry_policy.max_attempts (--force)
 //   node tasks.mjs check                                validate everything; exit 1 on any problem
 //   node tasks.mjs coverage                             every live REQUIREMENTS.md ID is named by a task; exit 1 if not
 //   node tasks.mjs requirements                         validate REQUIREMENTS.md itself (IDs, targets, guards, methods, sources)
@@ -1015,6 +1016,19 @@ function requireKnownCommit(root, optionName, sha) {
   if (!isCommit) fail(`${optionName} ${sha} is not a commit of this repository`);
 }
 
+// The task's retry limit (execution.failure_handling.retry_policy.max_attempts, counting the first attempt): another
+// `set doing` past it is refused, so a task that keeps failing goes to blocked or the owner instead of looping.
+function requireAttemptsLeft(task, options) {
+  if (options.force === true) return;
+  const maxAttempts = task.execution?.failure_handling?.retry_policy?.max_attempts;
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) return;
+  const attemptCount = task.tracking.execution_history.attempt_count;
+  if (attemptCount < maxAttempts) return;
+  fail(
+    `${task.task_id}: ${attemptCount} attempts used, max_attempts is ${maxAttempts}: analyse the failure and set it blocked (--error <why>) or blocked_owner instead; --force allows one more attempt, or raise execution.failure_handling.retry_policy.max_attempts in the task file`,
+  );
+}
+
 function commandSet(paths, taskId, status, options) {
   if (!STATUSES.includes(status)) fail(`status must be one of ${STATUSES.join(", ")}`);
   if (options.date !== undefined && !DATE_OR_TIMESTAMP.test(options.date)) fail("--date must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ");
@@ -1026,6 +1040,7 @@ function commandSet(paths, taskId, status, options) {
   if (tracking.status === DROPPED_STATUS) fail(`${taskId} is dropped: add a new task instead`);
   const results = parseResultOptions(options.result, task);
   if (status === "doing" || status === "done") requireDependenciesClosed(paths, task, options);
+  if (status === "doing") requireAttemptsLeft(task, options);
   // A task that leaves done loses its results: the next done needs fresh ones.
   if (tracking.status === "done" && status !== "done") asList(task.acceptance_criteria).forEach((criterion) => (criterion.result = null));
   applyResults(task, results);
