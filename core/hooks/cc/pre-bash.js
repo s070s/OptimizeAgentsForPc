@@ -202,19 +202,28 @@ const GIT_BASH_ROOT_NAMES = ['tmp', ...'abcdefghijklmnopqrstuvwxyz'];
 // More matched entries than this in one search root glob is refused instead of checked one by one.
 const MAX_GLOB_MATCHES = 500;
 const NULL_TARGETS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '$null', '&1', '&2']);
+// PowerShell has no /dev: there /dev/null means C:\dev\null, so only these are null targets.
+const POWERSHELL_NULL_TARGETS = new Set(['$null', '&1', '&2']);
 // The client's temp folder name (client.json tempName), lower case as the prefixes are compared.
 const TEMP_NAME = lib.client.tempName.toLowerCase();
-const TEMP_PREFIXES = [`/tmp/${TEMP_NAME}/`, '$tmpc/', '${tmpc}/', `$temp/${TEMP_NAME}/`, `\${temp}/${TEMP_NAME}/`,
-  `$env:temp/${TEMP_NAME}`, `$tmp/${TEMP_NAME}/`, `\${tmp}/${TEMP_NAME}/`, `$env:tmp/${TEMP_NAME}`];
+// /tmp and the $temp/$tmp variables are Git Bash's: in PowerShell /tmp is C:\tmp and $temp is unset.
+const POSIX_TEMP_PREFIXES = [`/tmp/${TEMP_NAME}/`, `$temp/${TEMP_NAME}/`, `\${temp}/${TEMP_NAME}/`, `$tmp/${TEMP_NAME}/`,
+  `\${tmp}/${TEMP_NAME}/`];
+const TEMP_PREFIXES = [`$env:temp/${TEMP_NAME}`, `$env:tmp/${TEMP_NAME}`];
 // The real temp folder as an absolute Windows path (C:/Users/x/AppData/Local/Temp/<temp name>/), lowercase.
 const TEMP_DIR_PREFIX = `${lib.normalizeSlashes(lib.TEMP_DIR).toLowerCase()}/`;
-const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content']);
-const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'new-item', 'out-file', 'set-content', 'add-content']);
+const WRITE_COMMANDS = new Set(['tee', 'tee-object', 'set-content', 'out-file', 'add-content', 'export-csv', 'epcsv',
+  'export-clixml', 'start-transcript']);
+const PATH_ARG_COMMANDS = new Set(['touch', 'mkdir', 'cp', 'mv', 'ln', 'new-item', 'out-file', 'set-content', 'add-content']);
+// A folder tar -C/--directory and unzip -d make or enter: a reserved device name there is as bad as in a file name.
+const DIRECTORY_OPTIONS = new Map([['tar', /^(?:-C|--directory=)(.*)$/], ['unzip', /^-d(.*)$/]]);
+// [IO.File]::WriteAllText('path', ...): the call and its first argument are one word.
+const DOTNET_WRITE_WORD = /^\[(?:system\.)?io\.file\]::(?:write|append)all(?:text|lines|bytes)\((['"]?)([^'",)]*)\1/i;
 // Parameters of the PowerShell write commands that name the file (with their aliases), and the ones that take any
 // other value, so that value is not taken for the file. Each may be shortened or given as -Name:value.
 const PATH_PARAMETERS = ['-filepath', '-path', '-literalpath', '-pspath', '-lp'];
 const WRITE_VALUE_PARAMETERS = ['-encoding', '-value', '-variable', '-width', '-inputobject', '-filter', '-include',
-  '-exclude', '-credential', '-stream'];
+  '-exclude', '-credential', '-stream', '-itemtype', '-name'];
 // cmd's own null device (cmd /c "dir 2>nul"); elsewhere a file named nul is created that Windows cannot delete
 const CMD_NULL_DEVICE = 'nul';
 const GIT_SAFE_FLAGS = new Set(['-b', '-B', '--orphan', '--track', '--detach']);
@@ -333,6 +342,10 @@ const FD_VALUE_FLAGS = new Set(['-e', '-E', '-t', '-d', '-j', '-c', '-S', '--ext
   '--max-depth', '--min-depth', '--exact-depth', '--changed-within', '--changed-before', '--max-results', '--threads',
   '--color', '--size', '--owner', '--format', '--ignore-file']);
 const FD_ROOT_FLAGS = new Set(['--search-path', '--base-directory']);
+// a drive root as foreign.directoryOf gives it (c: or c:/), or Git Bash's / (the drives lie below it)
+const DRIVE_ROOT_FOLDER = /^(?:[a-z]:\/?|\/)$/i;
+const FD_ROOT_FLAG_VALUE = /^--(search-path|base-directory)=(.*)$/;
+const FD_ABSOLUTE_ROOT = /^([a-z]:|[\\/]|~|\$|%)/i;
 const FD_STOP_FLAGS = new Set(['-x', '-X', '--exec', '--exec-batch']);
 const AST_GREP_VALUE_FLAGS = new Set(['-p', '-l', '-r', '-c', '-j', '--pattern', '--lang', '--rewrite', '--config',
   '--selector', '--strictness', '--threads', '--globs', '--rule', '--inline-rules']);
@@ -1771,7 +1784,7 @@ function opensQuotedSubstitution(text, index, dialect) {
 // `opensBefore` and `closesAfter` count the posix ( ) subshells that open right before a command and close right
 // after it (a 'mixed' link hides them).
 function splitCommands(tokens, dialect = 'posix') {
-  const newCommand = () => ({ words: [], redirectTargets: [], inputs: [], heredocs: [], hereStrings: [], before: 'start',
+  const newCommand = () => ({ words: [], redirectTargets: [], redirectTokens: [], inputs: [], heredocs: [], hereStrings: [], before: 'start',
     after: 'end', opensBefore: 0, closesAfter: 0 });
   const all = [];
   let current = newCommand();
@@ -1827,6 +1840,7 @@ function splitCommands(tokens, dialect = 'posix') {
       const target = tokens[index + 1];
       if (target && target.type === 'word') {
         current.redirectTargets.push(target.value);
+        current.redirectTokens.push(target);
         index++;
       }
     } else if (token.type === 'op' && token.value === 'input') {
@@ -2241,10 +2255,19 @@ function searchRoots(name, args) {
   }
   if (name === 'fd') {
     const roots = [];
+    const bases = [];
     args.forEach((arg, index) => {
-      if (FD_ROOT_FLAGS.has(arg) && args[index + 1]) roots.push(args[index + 1]);
+      const glued = FD_ROOT_FLAG_VALUE.exec(arg);
+      const flag = glued ? `--${glued[1]}` : arg;
+      const value = glued ? glued[2] : args[index + 1];
+      if (!(glued || FD_ROOT_FLAGS.has(arg)) || !value) return;
+      roots.push(value);
+      if (flag === '--base-directory') bases.push(value);
     });
-    return roots.concat(positionals(args, new Set([...FD_VALUE_FLAGS, ...FD_ROOT_FLAGS]), FD_STOP_FLAGS, true).slice(1));
+    // fd enters the --base-directory first: its relative roots start there, not in the working directory
+    const positionalRoots = positionals(args, new Set([...FD_VALUE_FLAGS, ...FD_ROOT_FLAGS]), FD_STOP_FLAGS, true).slice(1);
+    const underBase = root => (bases.length === 0 || FD_ABSOLUTE_ROOT.test(root) ? [root] : bases.map(base => `${base}/${root}`));
+    return roots.concat(positionalRoots.flatMap(underBase));
   }
   const words = positionals(args, AST_GREP_VALUE_FLAGS, new Set(), true);
   return AST_GREP_SUBCOMMANDS.has(words[0]) ? words.slice(1) : words;
@@ -2258,7 +2281,8 @@ function checkSearchRoots(name, args, context) {
   if (roots.some(root => BAD_SEARCH_ROOT.test(root))) stop('search root is a drive root or home', 'scope the search to the project folder');
   // fd lists names only; rg and grep read every file's contents, so the home folder (C:/Users/x, or cd ~ first) is
   // no exemption for them
-  const homeExempt = name === 'fd';
+  // ... unless its names are handed on (fd | xargs cat reads every file it lists)
+  const homeExempt = name === 'fd' && !context.fdNamesHandedOn;
   for (const root of roots.length > 0 ? roots : ['.']) {
     stopWhenOutOfTime();
     // bash makes /{tmp,x} into /tmp and /x without checking that they exist
@@ -2268,8 +2292,16 @@ function checkSearchRoots(name, args, context) {
       const folders = SEARCH_GLOB_CHARACTER.test(alternative)
         ? globPaths(lib.normalizeSlashes(alternative), context.pathDirectories, { left: MAX_GLOB_MATCHES })
         : [foreign.directoryOf(alternative, context.pathDirectories)];
-      if (folders.some(folder => folder && (foreign.foreignRootBelow(folder, homeExempt) || foreign.foreignRootOfPath(folder)))) {
-        refuseForeign(root);
+      // a drive root also when it is spelled D:/. or D:/x/.., or is the working directory
+      if (folders.some(folder => folder && DRIVE_ROOT_FOLDER.test(lib.normalizeSlashes(folder)))) {
+        stop('search root is a drive root or home', 'scope the search to the project folder');
+      }
+      for (const folder of folders.filter(Boolean)) {
+        if (foreign.foreignRootOfPath(folder)) refuseForeign(root);
+        // the root only holds another client's folders: the search is too wide, it is no foreign path
+        if (foreign.foreignRootBelow(folder, homeExempt)) {
+          stop(`search root ${root} holds another agent client's folders`, 'scope the search to the project folder');
+        }
       }
     }
   }
@@ -2332,17 +2364,22 @@ function globPaths(text, directories, budget) {
   return kept.flatMap(entry => globPaths([`${base}${entry.name}`, ...rest].join('/'), directories, budget));
 }
 
-function isUnderTemp(target, cwd) {
+function isNullTarget(target, dialect) {
+  return (dialect === 'powershell' ? POWERSHELL_NULL_TARGETS : NULL_TARGETS).has(target.toLowerCase());
+}
+
+function isUnderTemp(target, cwd, dialect) {
   const lowered = lib.normalizeSlashes(target).toLowerCase();
-  if (NULL_TARGETS.has(lowered)) return true;
+  if (isNullTarget(lowered, dialect)) return true;
   // resolve `..` before the prefix test, so /tmp/<temp name>/../../x does not count as temp
   const normalized = path.posix.normalize(lowered);
-  if (TEMP_PREFIXES.some(prefix => normalized.startsWith(prefix))) return true;
+  const prefixes = dialect === 'powershell' ? TEMP_PREFIXES : [...POSIX_TEMP_PREFIXES, ...TEMP_PREFIXES];
+  if (prefixes.some(prefix => normalized.startsWith(prefix))) return true;
   // only the real temp folder counts (C:/..., /c/..., ~/...), never a temp/<temp name> folder elsewhere
   if (lib.normalizeSlashes(toWindowsPath(normalized)).toLowerCase().startsWith(TEMP_DIR_PREFIX)) return true;
   const isRelative = !/^([a-z]:|\/|~|\$|%)/i.test(lowered);
   if (!isRelative || !cwd) return false;
-  return isUnderTemp(`${lib.normalizeSlashes(cwd)}/${normalized}`, null);
+  return isUnderTemp(`${lib.normalizeSlashes(cwd)}/${normalized}`, null, dialect);
 }
 
 // Git Bash and shell paths as Windows paths: /c/Users/x -> C:/Users/x, ~ and $HOME -> the home folder.
@@ -2355,9 +2392,15 @@ function toWindowsPath(text) {
   return normalized.replace(/^\/([a-z])(?=\/|$)/i, (match, drive) => `${drive.toUpperCase()}:`);
 }
 
-function checkReservedName(target) {
-  const lastSegment = lib.normalizeSlashes(target).split('/').pop();
-  if (RESERVED_NAME.test(lastSegment)) stop(`"${lastSegment}" is a reserved device name`, '/dev/null');
+// Every folder and file name of the path is tested (out/con/x, /tmp/x/aux/). The hint for a write names the way to
+// discard output in the shell's own dialect; `discards` false (cp, mv, mkdir: the name is a real file) asks for
+// another name.
+function checkReservedName(target, dialect = 'posix', discards = true) {
+  const reserved = lib.normalizeSlashes(target).split('/').filter(Boolean).find(segment => RESERVED_NAME.test(segment));
+  if (reserved === undefined) return;
+  const discard = dialect === 'powershell' ? '$null' : '/dev/null';
+  const hint = discards && !reserved.includes('.') ? discard : `another file name (${discard} discards output)`;
+  stop(`"${reserved}" is a reserved device name`, hint);
 }
 
 // The existing folder a write target lands in when that folder is outside every git work tree and outside this
@@ -2400,15 +2443,32 @@ function isProtectedFolder(directory) {
 
 // Both readings must be safe: a backslash is a path separator for Windows tools and an escape for bash,
 // where /tmp/<temp name>/\.\./x means /tmp/<temp name>/../x.
-function checkWriteTarget(target, cwd) {
+function checkWriteTarget(target, cwd, dialect = 'posix') {
   const bashTarget = target.replace(/\\(.)/g, '$1');
-  checkReservedName(target);
-  checkReservedName(bashTarget);
+  checkReservedName(target, dialect);
+  checkReservedName(bashTarget, dialect);
+  if (dialect === 'powershell' && NULL_TARGETS.has(target.toLowerCase()) && !isNullTarget(target, dialect)) {
+    stop(`${target} is no PowerShell path (it means C:\\dev there)`, '$null discards output');
+  }
   const bashClimbs = bashTarget.split('/').includes('..');
-  const allowed = candidate => isUnderTemp(candidate, cwd) || isFreeWorkFolderTarget(candidate, cwd);
+  const allowed = candidate => isUnderTemp(candidate, cwd, dialect) || isFreeWorkFolderTarget(candidate, cwd);
   if (!allowed(target) || (bashClimbs && !allowed(bashTarget))) {
     stop(`shell writes to ${target} (a repo, this client's own files, or a home, app-data or program folder)`, `${TOOL_NAMES.edit} tool, or redirect into <temp> or a work folder outside every repo`);
   }
+}
+
+// The folder values of tar -C x / --directory=x and unzip -d x (also glued: -Cx, -dx), which make or enter that folder.
+function directoryOptionValues(name, args) {
+  const pattern = DIRECTORY_OPTIONS.get(name);
+  if (!pattern) return [];
+  const values = [];
+  args.forEach((arg, index) => {
+    const match = pattern.exec(arg);
+    if (!match) return;
+    const separate = match[1] === '' && !arg.startsWith('--directory=');
+    values.push(separate ? args[index + 1] : match[1]);
+  });
+  return values.filter(value => value);
 }
 
 // Every file a write command writes: bash tee writes each file it names; the PowerShell commands (tee there is
@@ -2827,7 +2887,7 @@ function checkSecretNamesHandedOn(command, name, args, words, start, context) {
   const execs = name === 'fd' && args.some(arg => FD_STOP_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg));
   const handedOn = context.outputHandedOn || pipe.reachesPathUser || SUBSTITUTION_OPENERS.has(command.before)
     || assignsOutput(words, start, dialect) || callsItem || (powershell && isArgumentGroup(command)) || execs;
-  const writesNames = command.redirectTargets.some(target => !NULL_TARGETS.has(target.toLowerCase())
+  const writesNames = command.redirectTargets.some(target => !isNullTarget(target, dialect)
     && !isCmdNullDevice(target, dialect));
   if (namesSecret && (handedOn || writesNames)) secretReadBlocked();
   if (!namesSecret && handedOn && listsSecretFile(name, args, context)) secretReadBlocked();
@@ -2844,7 +2904,9 @@ function followNamesPipe(command, dialect) {
     const nextStart = commandStart(nextWords, null, dialect);
     const nextName = commandName(nextWords[nextStart] || '');
     const nextArgs = nextWords.slice(nextStart + 1);
-    if (!NAME_ONLY_FILTERS.has(nextName)) return { reachesPathUser: true, filterNamesSecret };
+    // xargs rg x: the names become rg's file arguments, so rg reads them instead of filtering them
+    const viaXargs = nextWords.slice(0, nextStart).some(word => commandName(word) === 'xargs');
+    if (viaXargs || !NAME_ONLY_FILTERS.has(nextName)) return { reachesPathUser: true, filterNamesSecret };
     if (nextArgs.some(isSecretFile)) filterNamesSecret = true;
     const searchesFiles = (nextName === 'grep' || nextName === 'rg')
       && secretReadCandidates(nextName, nextArgs).some(arg => !arg.startsWith('-'));
@@ -3401,8 +3463,13 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   if (['fd', 'rg', 'ast-grep', 'sg'].includes(name)) checkSearchRoots(name, args, context);
   if (isWatchRun(name, args)) stop('watch mode never ends', 'run once');
   if (isDevServer(name, args, context.cwd || context.inputCwd)) stop(DEV_SERVER_HINT.rule, DEV_SERVER_HINT.use);
-  if (WRITE_COMMANDS.has(name)) writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd));
-  if (PATH_ARG_COMMANDS.has(name)) args.filter(arg => !arg.startsWith('-')).forEach(checkReservedName);
+  if (WRITE_COMMANDS.has(name) || (name === 'new-item' && args.some(arg => psParameterPrefix(arg, '-value')))) {
+    writeCommandTargets(name, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd, context.dialect));
+  }
+  if (PATH_ARG_COMMANDS.has(name)) {
+    args.filter(arg => !arg.startsWith('-')).forEach(arg => checkReservedName(arg, context.dialect, WRITE_COMMANDS.has(name)));
+  }
+  directoryOptionValues(name, args).forEach(value => checkReservedName(value, context.dialect, false));
   // Remembered, not answered yet: a later block in the same command line must still win.
   if (!context.confirmation) context.confirmation = confirmationReason(name, args);
 }
@@ -4342,7 +4409,7 @@ function checkSedScripts(args, context, depth) {
     if (actions.runsInput) stopComputedText('sed e (or the s///e flag)');
     for (const file of [...actions.reads, ...actions.writes]) if (isForeign(file)) refuseForeign(file);
     if (actions.reads.some(isSecretFile)) secretReadBlocked();
-    actions.writes.filter(file => !SED_SPECIAL_FILES.has(file)).forEach(file => checkWriteTarget(file, context.cwd));
+    actions.writes.filter(file => !SED_SPECIAL_FILES.has(file)).forEach(file => checkWriteTarget(file, context.cwd, context.dialect));
     actions.runs.forEach(text => analyzeText(text, context, depth + 1, 'posix'));
   }
 }
@@ -5239,6 +5306,14 @@ function checkSleepWords(command, words, start, context) {
   if (unknown || context.sleepSeconds > MAX_FOREGROUND_SLEEP_SECONDS) stop(FOREGROUND_WAIT_RULE, FOREGROUND_WAIT_USE);
 }
 
+// The redirect target with the variables the line set put in ("$W/out.txt" after W=/tmp/x), so a target in temp is
+// judged by where it lands; the written text when a value stays unknown or the word splits into several.
+function resolvedRedirectTarget(token, written, context) {
+  if (!token || !token.refs || token.refs.length === 0) return written;
+  const resolved = resolveWord(token, context, context.dialect);
+  return !resolved.unresolved && resolved.fields.length === 1 ? resolved.value : written;
+}
+
 function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   stopWhenOutOfTime();
   // the command line's context: TEMP=x before bash -c gives the nested text a copy (withPrefixAssignments)
@@ -5248,8 +5323,10 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   const start = commandStart(words, wrapped, context.dialect);
   // first, so a write into another client's folder names that folder rather than the write
   const candidates = checkForeignRoots(command, words, start, wrapped, context);
-  command.redirectTargets.filter(target => !isCmdNullDevice(target, context.dialect))
-    .forEach(target => checkWriteTarget(target, context.cwd));
+  command.redirectTargets.forEach((target, index) => {
+    if (isCmdNullDevice(target, context.dialect)) return;
+    checkWriteTarget(resolvedRedirectTarget(command.redirectTokens[index], target, context), context.cwd, context.dialect);
+  });
   checkInstalledGuards(candidates, command, context);
   // < .env feeds the secret to any command
   if (command.inputs.some(isSecretFile)) secretReadBlocked();
@@ -5259,6 +5336,9 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
   if (dotNetRun && dotNetRun.unknownProcess && !context.confirmation) {
     context.confirmation = `${dotNetRun.form} (it starts a process the hook cannot see; the command may need confirmation)`;
   }
+  // [IO.File]::WriteAllText('core/x.txt', ...) writes a file as Set-Content does
+  const dotNetWrite = context.dialect === 'powershell' && start < words.length ? DOTNET_WRITE_WORD.exec(words[start]) : null;
+  if (dotNetWrite) checkWriteTarget(dotNetWrite[2], context.cwd, context.dialect);
   if (dotNetRun) withOwnKnownValues(context, () => analyzeText(dotNetRun.text, context, depth + 1, 'powershell'));
   // New-Object System.Diagnostics.ProcessStartInfo 'git','push': the program and arguments Process.Start runs
   const startInfo = context.dialect === 'powershell' ? processStartInfoText(words) : null;
@@ -5276,12 +5356,15 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     if (name === '.' && context.dialect === 'powershell' && start + 1 < words.length) {
       // fail closed: a long run of dots would recurse until the stack overflows
       if (dotSources >= MAX_NESTING) stop(`the command chains more than ${MAX_NESTING} dot-source operators`, 'run the inner command directly');
-      const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], inputs: [], heredocs: [],
+      const dotSourced = { ...command, words: command.words.slice(start + 1), redirectTargets: [], redirectTokens: [], inputs: [], heredocs: [],
         hereStrings: [] };
       analyzeCommand(dotSourced, runsAsScript, context, depth, dotSources + 1);
       return;
     }
     const args = words.slice(start + 1);
+    // fd's names go to a command that reads them (| xargs cat, $(fd ...)): checkSearchRoots keeps home closed then
+    context.fdNamesHandedOn = name === 'fd' && Boolean(context.outputHandedOn || SUBSTITUTION_OPENERS.has(command.before)
+      || followNamesPipe(command, context.dialect).reachesPathUser);
     checkCommand(name, args, context, command.words.slice(start + 1), Boolean(command.xargsInputUnknown),
       words.slice(0, start));
     checkSecretNamesHandedOn(command, name, args, words, start, context);
