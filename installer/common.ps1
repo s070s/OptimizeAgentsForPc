@@ -936,6 +936,25 @@ function Merge-Dictionary($Existing, $Incoming) {
     return $merged
 }
 
+# The positions of the list items a meta file (copilot.meta.json, opencode.meta.json) records as secret under a list
+# path: ListPath mcpServers.ctx.args, meta paths mcpServers.ctx.args.2 -> 2.
+function Get-SecretListIndex([string]$MetaPath, [string]$MetaKey, [string]$ListPath) {
+    $meta = Read-JsonFile $MetaPath
+    if (-not $meta -or -not $meta.Contains($MetaKey)) { return @() }
+    $pattern = '^' + [regex]::Escape($ListPath) + '\.(\d+)$'
+    return @(@($meta[$MetaKey] | Where-Object { $_ -match $pattern }) | ForEach-Object { [int]([regex]::Match($_, $pattern).Groups[1].Value) })
+}
+
+# The list a merge writes: the PC's own when sync took secret items out of it (their positions in $SecretIndex) and,
+# without them, it is the repo's list, so install keeps the PC's key; else the repo's list.
+function Resolve-SecretList($PcList, $RepoList, [int[]]$SecretIndex) {
+    if (@($SecretIndex).Count -eq 0 -or $PcList -isnot [System.Collections.IList]) { return $RepoList }
+    $rest = @(for ($index = 0; $index -lt $PcList.Count; $index++) { if ($index -notin $SecretIndex) { $PcList[$index] } })
+    $sameAsRepo = (ConvertTo-Json -InputObject $rest -Compress -Depth 50) -ceq (ConvertTo-Json -InputObject @($RepoList) -Compress -Depth 50)
+    if ($sameAsRepo) { return $PcList }
+    return $RepoList
+}
+
 function Merge-UniqueList($Existing, $Incoming) {
     $list = [System.Collections.Generic.List[object]]::new()
     foreach ($item in @($Existing) + @($Incoming)) { if ($null -ne $item -and -not $list.Contains($item)) { $list.Add($item) } }

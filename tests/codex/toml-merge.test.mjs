@@ -310,6 +310,18 @@ test('exportManagedBlock leaves out an argument list that passes a secret after 
   assert.ok(result.text.includes('"--from", "git+https://example.test/x@0123456789abcdef0123456789abcdef01234567"'), 'a flag without a secret name keeps its value');
 });
 
+test('exportManagedBlock keeps an argument list whose secret-named flag only holds a reference or is an on/off switch', () => {
+  const template = '[mcp_servers.ctx]\ncommand = "npx"\n';
+  const liveBlock = '[mcp_servers.ctx]\ncommand = "npx"\nargs = ["mcp-remote", "https://x", "--header", "Authorization: Bearer {env:TOKEN}"]\n\n'
+    + '[mcp_servers.switch]\ncommand = "x"\nargs = ["--no-auth", "C:/data", "--use-keyring", "serve", "--token={env:TOKEN}"]\n\n'
+    + '[mcp_servers.real]\ncommand = "x"\nargs = ["--header", "Authorization: Bearer abcdefgh12345678"]\n';
+  const live = mergeManagedBlock('', liveBlock).text;
+  const result = exportManagedBlock(live, template, { paths: [], secrets: REAL_SECRETS });
+  assert.deepEqual(result.secretPaths, ['mcp_servers.real.args']);
+  assert.ok(result.text.includes('"--header", "Authorization: Bearer {env:TOKEN}"'), 'a reference is no secret');
+  assert.ok(result.text.includes('"--no-auth", "C:/data", "--use-keyring", "serve", "--token={env:TOKEN}"'), 'an on/off flag takes no value');
+});
+
 test('exportManagedBlock writes an MCP server\'s enabled switch as the repo template has it, not as this PC set it', () => {
   const live = mergeManagedBlock('', BLOCK).text.replace('enabled = false', 'enabled = true');
   const result = exportManagedBlock(live, BLOCK, { paths: [], secrets: REAL_SECRETS });
@@ -340,6 +352,17 @@ test('merge and remove of a large config with a single line ending stay fast and
   assert.equal(merged.state, 'merged');
   assert.ok(!/[^\r]\n/.test(merged.text), 'every line keeps CRLF');
   assert.equal(removeManagedBlock(merged.text).text, own.replace(/\n/g, '\r\n'));
+});
+
+test('merge and remove of a large config that mixes line endings give the file back exactly and stay fast', () => {
+  const tables = Array.from({ length: 3000 }, (_, index) => `[projects."C:/work/p${index}"]\ntrust_level = "trusted"\n`).join('\n');
+  // CRLF everywhere except one LF line before the tables
+  const own = `model = "x"\r\nmodel_provider = "y"\n\r\n${tables.replace(/\n/g, '\r\n')}`;
+  const started = Date.now();
+  const merged = mergeManagedBlock(own, BLOCK);
+  assert.equal(merged.state, 'merged');
+  assert.equal(removeManagedBlock(merged.text).text, own);
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
 });
 
 test('removeManagedBlock gives back the PC\'s own text, in its line endings, as it was before the merge', () => {

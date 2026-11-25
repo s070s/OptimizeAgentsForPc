@@ -123,12 +123,17 @@ function Get-PortablePlugin {
     $pluginIds = [string[]]@($portablePlugins | ForEach-Object { $_['id'] })
     [Array]::Sort($pluginIds, $portablePlugins, [StringComparer]::Ordinal)
     $document = [ordered]@{ marketplaces = @($portableMarketplaces); plugins = @($portablePlugins) }
+    $marketplaceNames = @($portableMarketplaces | ForEach-Object { $_['name'] })
     $secretPaths = [System.Collections.Generic.List[string]]::new()
     Clear-TokenValue -Node $document -Path '' -Removed $secretPaths
     Clear-IncompleteListItem $document @($secretPaths)
+    # a marketplace is named, not numbered, so another PC's install can say which one to add by hand
+    $namedSecretPaths = foreach ($path in $secretPaths) {
+        if ($path -match '^marketplaces\.(\d+)\.(.+)$') { "marketplaces.$($marketplaceNames[[int]$Matches[1]]).$($Matches[2])" } else { $path }
+    }
     $text = (($document | ConvertTo-Json -Depth 10) + "`n") -replace "`r`n", "`n"
     $summary = "$(@($document.marketplaces).Count) marketplace(s), $(@($document.plugins).Count) plugin(s), $($secretPaths.Count) secret value(s) left out"
-    return [ordered]@{ text = $text; summary = $summary; secretPaths = @($secretPaths | Sort-Object -Unique) }
+    return [ordered]@{ text = $text; summary = $summary; secretPaths = @($namedSecretPaths | Sort-Object -Unique) }
 }
 
 function Get-ClientExport {

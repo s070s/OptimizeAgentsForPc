@@ -306,3 +306,44 @@ test('install claude shows a kept permissions.ask rule as a note on every run, n
     assert.ok(readJson(path.join(layout.claude, 'settings.json')).permissions.ask.includes(ownAskRule), 'the rule stays');
   }
 });
+
+test('install claude -SkipPlugins records the repo files as installed except plugins.json', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'skip-plugins-record');
+  const result = installClaude(layout);
+  assert.equal(result.status, 0, result.output);
+  const recorded = readJson(path.join(path.dirname(layout.selection), 'sync-state.json'));
+  const filesFolder = path.join(REPO_DIR, 'clients', 'claude', 'files');
+  assert.ok(recorded[path.join(filesFolder, 'settings.json').toLowerCase()], 'settings.json is recorded');
+  assert.ok(!(path.join(filesFolder, 'plugins.json').toLowerCase() in recorded), 'plugins.json was not applied, so it is not recorded');
+});
+
+// Install-Plugin run on its own with a fake `claude` function: a marketplace whose address holds a token (named in
+// settings.meta.json secretPluginKeys) is a manual step and its plugins wait; the other marketplace is added.
+test('install claude names a private marketplace as a manual step and skips its plugins', { skip: noPwsh }, () => {
+  const treeDir = writeTree(path.join(scratchRoot, 'private-marketplace-tree'), {
+    'plugins.json': JSON.stringify({ marketplaces: [{ name: 'market', source: 'github', repo: 'owner/market' }], plugins: [] }),
+    'settings.meta.json': JSON.stringify({ secretPluginKeys: ['marketplaces.private.url'] }),
+  });
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'claude', 'install.ps1')}'`,
+    'function claude {}',
+    'function Invoke-ClaudeJson { @() }',
+    '$DryRun = $true',
+    `$ClientTree = '${treeDir}'`,
+    "$Inventory = [ordered]@{ plugins = @([ordered]@{ id = 'tool@private' }, [ordered]@{ id = 'other@market' }) }",
+    "$Selection = [ordered]@{ pluginIds = @('tool@private', 'other@market') }",
+    '$ManualSteps = [System.Collections.Generic.List[string]]::new()',
+    '$Issues = [System.Collections.Generic.List[string]]::new()',
+    '$script:InstalledPluginList = @()',
+    '$lines = @(Install-Plugin)',
+    '[ordered]@{ lines = $lines; steps = @($ManualSteps) } | ConvertTo-Json -Depth 5 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const { lines, steps } = JSON.parse(result.stdout);
+  assert.deepEqual(steps.map(step => step.replace(/ \(.*$/, '')), ['add marketplace private by hand']);
+  assert.ok(lines.includes('dry-run: claude plugin install other@market --scope user --json'), lines.join('\n'));
+  assert.ok(!lines.some(line => line.includes('tool@private')), 'a plugin of the private marketplace waits');
+});

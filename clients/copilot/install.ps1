@@ -149,9 +149,14 @@ function Get-InventoryServer {
 }
 
 # One server: the repo wins per key it sets (command, args, type); the PC's other keys stay, and so do its headers and
-# env entries (they hold its tokens, which sync.ps1 keeps out of the repo).
-function Merge-CopilotServer($Existing, $Incoming) {
+# env entries (they hold its tokens, which sync.ps1 keeps out of the repo), and so does its args list holding such a token.
+function Merge-CopilotServer([string]$Name, $Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing $Incoming
+    # an args list that sync took a key out of stays the PC's own, key included
+    if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains('args') -and $Incoming.Contains('args')) {
+        $secretIndex = Get-SecretListIndex (Join-Path $ClientTree 'copilot.meta.json') 'secretConfigKeys' "mcpServers.$Name.args"
+        $merged['args'] = Resolve-SecretList $Existing['args'] $Incoming['args'] $secretIndex
+    }
     foreach ($mapName in @('headers', 'env')) {
         $existingMap = if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains($mapName)) { $Existing[$mapName] } else { $null }
         if ($existingMap -isnot [System.Collections.IDictionary] -or -not $Incoming.Contains($mapName)) { continue }
@@ -175,7 +180,7 @@ function Merge-CopilotMcpConfig($Existing, $Incoming) {
         $startsDisabled = $inventoryServers.ContainsKey($name) -and $inventoryServers[$name].Contains('disabled') -and $inventoryServers[$name]['disabled']
         if (-not $servers.Contains($name) -and $startsDisabled) { $newlyDisabled.Add($name) }
         $existingServer = if ($servers.Contains($name)) { $servers[$name] } else { $null }
-        $servers[$name] = Merge-CopilotServer $existingServer $incomingServers[$name]
+        $servers[$name] = Merge-CopilotServer $name $existingServer $incomingServers[$name]
     }
     foreach ($name in @($servers.Keys)) {
         if ($inventoryServers.ContainsKey($name) -and $name -notin $Selection.mcpIds) { $servers.Remove($name) }
@@ -307,12 +312,14 @@ function Install-CopilotHook {
     Install-GeneratedFile -Path (Join-Path $ConfigDir $HookFileRelativePath) -Text $text -Label ($HookFileRelativePath.Replace('\', '/'))
 }
 
-# True when the dotted path (mcpServers.x.headers.Authorization) names a value in a parsed config.
+# True when the dotted path (mcpServers.x.headers.Authorization, mcpServers.x.args.2) names a value in a parsed config.
 function Test-ConfigPathSet($Config, [string]$DottedPath) {
     $node = $Config
     foreach ($part in $DottedPath -split '\.') {
-        if ($node -isnot [System.Collections.IDictionary] -or -not $node.Contains($part)) { return $false }
-        $node = $node[$part]
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
     }
     return $true
 }

@@ -944,18 +944,31 @@ function innerKeyNames(value) {
   return Object.keys(value).flatMap(name => [name, ...innerKeyNames(value[name])]);
 }
 
+// On/off flags (--no-auth, --use-keyring): the item after one is an ordinary argument, not its value.
+const SWITCH_FLAG = /^(no|use|enable|disable|with|without|skip)-/i;
+// {env:NAME} and {file:path} only name where a value comes from; they hold no secret themselves.
+const REFERENCE = /\{(env|file):[^}]*\}/g;
+
+// True when the value of a secret-named argument is more than a reference, a header name before it (Authorization:)
+// or a Bearer/Basic word.
+function isSecretArgumentValue(value) {
+  const rest = value.replace(REFERENCE, '').trim().replace(/^[A-Za-z0-9-]+:\s*/, '').trim().replace(/^(Bearer|Basic)/i, '').trim();
+  return rest.length > 0;
+}
+
 // True when an argument list of the value, at any depth, passes a secret: a flag with a secret name followed by its
-// value (["--api-key", "..."]) or a name=value item with a secret name (["--token=..."]).
+// value (["--api-key", "..."]) or a name=value item with a secret name (["--token=..."]); not an on/off flag
+// (--no-auth) and not a value that is only a reference.
 function hasSecretArgument(value, namePattern) {
   if (isTable(value)) return Object.values(value).some(item => hasSecretArgument(item, namePattern));
   if (!Array.isArray(value)) return false;
   return value.some((item, index) => {
     if (typeof item !== 'string') return hasSecretArgument(item, namePattern);
     const nameValue = NAME_VALUE_ITEM.exec(item);
-    if (nameValue && namePattern.test(nameValue[1])) return true;
+    if (nameValue) return namePattern.test(nameValue[1]) && !SWITCH_FLAG.test(nameValue[1]) && isSecretArgumentValue(item.slice(nameValue[0].length));
     const flag = FLAG_ITEM.exec(item);
     const next = value[index + 1];
-    return Boolean(flag) && namePattern.test(flag[1]) && typeof next === 'string' && !next.startsWith('-');
+    return Boolean(flag) && namePattern.test(flag[1]) && !SWITCH_FLAG.test(flag[1]) && typeof next === 'string' && !next.startsWith('-') && isSecretArgumentValue(next);
   });
 }
 
@@ -966,7 +979,11 @@ function hasSecretArgument(value, namePattern) {
 function isSecretPair(statementText, key, secrets, sectionKey) {
   const namePattern = toRegExp(secrets.namePattern);
   const value = statementText.slice(statementText.indexOf('=') + 1);
-  if (secrets.valuePatterns.some(pattern => toRegExp(pattern).test(value))) return true;
+  // a {env:NAME}/{file:path} reference holds no secret: each text sees the patterns without it, as sync.ps1 does
+  // (per quoted text, so the closing quote does not stand after "Bearer")
+  const texts = quotedTexts(value).length > 0 ? quotedTexts(value) : [value];
+  const withoutReferences = texts.map(text => text.replace(REFERENCE, '').trim());
+  if (secrets.valuePatterns.some(pattern => withoutReferences.some(text => toRegExp(pattern).test(text)))) return true;
   if ([...sectionKey, ...key].some(segment => NAMES_ONLY_KEY.test(segment))) return false;
   // the value as TOML, so names come from its tables' keys and never from the text of a string
   let parsedValue = parseToml(ensureNewline(statementText)).data;

@@ -43,6 +43,8 @@ test('uninstall of every set-up leaves only the PC\'s own settings, keys and tex
   fs.writeFileSync(path.join(layout.codex, 'config.toml'), 'model = "my-model"\n');
   fs.writeFileSync(path.join(layout.codex, 'AGENTS.md'), 'My own rule.\n');
   install(layout, 'all');
+  const syncStatePath = path.join(path.dirname(layout.selection), 'sync-state.json');
+  fs.writeFileSync(syncStatePath, '{}\n');
 
   const result = uninstall(layout, ['-Clients', 'all', '-Parts', 'setup,backups,temp']);
   assert.equal(result.status, 0, result.output);
@@ -66,6 +68,8 @@ test('uninstall of every set-up leaves only the PC\'s own settings, keys and tex
   for (const client of ['claude', 'copilot', 'opencode', 'codex']) assert.ok(!fs.existsSync(path.join(layout.temp, client)), `temp folder of ${client}`);
   assert.ok(!fs.existsSync(layout.clientsFile) && !fs.existsSync(layout.selection), 'clients.json and selection.json went');
   assert.ok(trashCount(layout) > 0, 'what went is in the trash');
+  assert.ok(!fs.existsSync(syncStatePath), 'sync-state.json went');
+  assert.ok(!fs.existsSync(path.dirname(layout.selection)), 'the OptimizeAgentsForPc folder went');
 });
 
 test('uninstall of one client\'s set-up leaves the other client as it was and still listed', { skip: noPwsh }, () => {

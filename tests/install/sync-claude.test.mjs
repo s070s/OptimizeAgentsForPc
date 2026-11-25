@@ -236,7 +236,7 @@ for (const name of ['settings.json', 'plugins.json']) {
     const refused = runSync(scratch);
     assert.notEqual(refused.status, 0, refused.output);
     // pwsh wraps a long error message onto lines that start with "|"
-    assert.match(refused.output, new RegExp(`newer than the live copy.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
+    assert.match(refused.output, new RegExp(`changed in the repo since this PC last.*overwrite:[\\s|]*${name.replace('.', '\\.')}`, 's'));
     assert.equal(fs.readFileSync(repoPath, 'utf8'), repoText);
     const dryRun = runSync(scratch, ['-DryRun']);
     assert.equal(dryRun.status, 0, dryRun.output);
@@ -262,7 +262,7 @@ test('sync claude: refuses a repo file changed since this PC last synced it, eve
   setModifiedTime(repoPath, 2 * HOUR_MS);
   const refused = runSync(scratch);
   assert.notEqual(refused.status, 0, refused.output);
-  assert.match(refused.output, /newer than the live copy.*overwrite:[\s|]*settings\.json/s);
+  assert.match(refused.output, /changed in the repo since this PC last.*overwrite:[\s|]*settings\.json/s);
   assert.equal(fs.readFileSync(repoPath, 'utf8'), pulled);
   const forced = runSync(scratch, ['-Force']);
   assert.equal(forced.status, 0, forced.output);
@@ -285,7 +285,7 @@ test('sync claude: leaves a marketplace whose address holds a token out of plugi
   const pluginsText = fs.readFileSync(path.join(scratch.repoFiles, 'plugins.json'), 'utf8');
   assert.ok(!pluginsText.includes(token), 'the token reached the repo');
   assert.deepEqual(JSON.parse(pluginsText).marketplaces.map(marketplace => marketplace.name), ['market']);
-  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.meta.json')).secretPluginKeys, ['marketplaces.1.url']);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.meta.json')).secretPluginKeys, ['marketplaces.private.url']);
   assert.match(result.output, /plugins\.json exported \(1 marketplace\(s\), 1 plugin\(s\), 1 secret value\(s\) left out\)/);
 });
 

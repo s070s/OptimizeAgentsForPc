@@ -26,7 +26,7 @@ param(
     # The repo the config is written into; default: this script's repo.
     [string]$RepoDir = $PSScriptRoot,
     [switch]$DryRun,
-    # Overwrite repo files that are newer than the live copy (changes install.ps1 has not applied yet).
+    # Overwrite repo files that changed in the repo since this PC last installed or synced them (changes install.ps1 has not applied yet).
     [switch]$Force
 )
 # 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
@@ -149,43 +149,60 @@ function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List
     }
 }
 
+# On/off flags (--no-auth, --use-keyring): the item after one is an ordinary argument, not its value.
+$SwitchFlagPattern = '(?i)^(no|use|enable|disable|with|without|skip)-'
+
+# True when the value of a secret-named flag or name=value item is more than a reference: {env:NAME}/{file:path}
+# hold no secret, nor do a header name before them (Authorization:) or a Bearer/Basic word.
+function Test-SecretArgumentValue([string]$Value) {
+    $rest = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
+    $rest = ($rest -replace '^[A-Za-z0-9-]+:\s*', '').Trim()
+    $rest = ($rest -replace '(?i)^(Bearer|Basic)\b', '').Trim()
+    return $rest.Length -gt 0
+}
+
 # True when the list item at $Index is a flag with a secret name (--api-key) followed by its value (a string that is no
-# flag itself).
+# flag itself and holds more than a reference).
 function Test-SecretFlag($List, [int]$Index) {
     $flag = [regex]::Match($List[$Index], $FlagItemPattern)
-    if (-not $flag.Success -or $flag.Groups[1].Value -notmatch $SecretNamePattern) { return $false }
+    if (-not $flag.Success -or $flag.Groups[1].Value -notmatch $SecretNamePattern -or $flag.Groups[1].Value -match $SwitchFlagPattern) { return $false }
     $next = if ($Index + 1 -lt $List.Count) { $List[$Index + 1] } else { $null }
-    return $next -is [string] -and -not $next.StartsWith('-')
+    return $next -is [string] -and -not $next.StartsWith('-') -and (Test-SecretArgumentValue $next)
 }
 
-# True when a list item is name=value with a secret name (--token=..., API_KEY=...).
+# True when a list item is name=value with a secret name (--token=..., API_KEY=...) and a value that is no reference.
 function Test-SecretNameValue([string]$Item) {
     $nameValue = [regex]::Match($Item, $NameValueItemPattern)
-    return $nameValue.Success -and $nameValue.Groups[1].Value -match $SecretNamePattern
+    if (-not $nameValue.Success -or $nameValue.Groups[1].Value -notmatch $SecretNamePattern -or $nameValue.Groups[1].Value -match $SwitchFlagPattern) { return $false }
+    return Test-SecretArgumentValue $Item.Substring($nameValue.Length)
 }
 
-# A copy of a list without its string items that carry a token (a permissions.allow rule with a Bearer token, a
-# --token=... argument, or a secret flag and the value after it); their dotted paths (the index in the original list)
-# go to $Removed, and the other items are walked as Clear-TokenValue does, with their index in the copy, so
-# Clear-IncompleteListItem finds them in it after an earlier item went.
+# Stands in a list for an item that carried a token, so every later item keeps its index (the paths in $Removed and in
+# the meta files name the live positions); Clear-IncompleteListItem takes it out.
+$RemovedListItem = [object]::new()
+
+# A list with a placeholder ($RemovedListItem) for each string item that carries a token (a permissions.allow rule with
+# a Bearer token, a --token=... argument, or a secret flag and the value after it); their dotted paths go to $Removed,
+# and the other items are walked as Clear-TokenValue does. Clear-IncompleteListItem takes the placeholders out.
 function Get-TokenFreeList($List, [string]$Path, [System.Collections.Generic.List[string]]$Removed) {
     $kept = [System.Collections.Generic.List[object]]::new()
     for ($index = 0; $index -lt $List.Count; $index++) {
         $item = $List[$index]
         $itemPath = "$Path.$index"
-        $keptPath = "$Path.$($kept.Count)"
         if ($item -is [string]) {
-            if ((Test-SecretValue $item $false) -or (Test-SecretNameValue $item)) { $Removed.Add($itemPath.TrimStart('.')); continue }
+            if ((Test-SecretValue $item $false) -or (Test-SecretNameValue $item)) { $Removed.Add($itemPath.TrimStart('.')); $kept.Add($RemovedListItem); continue }
             if (Test-SecretFlag $List $index) {
                 # the flag goes with its value: alone it would take the next argument as its value on other PCs
                 $Removed.Add($itemPath.TrimStart('.'))
                 $Removed.Add("$Path.$($index + 1)".TrimStart('.'))
+                $kept.Add($RemovedListItem)
+                $kept.Add($RemovedListItem)
                 $index++
                 continue
             }
         }
-        elseif ($item -is [System.Collections.IList]) { $item = Get-TokenFreeList -List $item -Path $keptPath -Removed $Removed }
-        else { Clear-TokenValue -Node $item -Path $keptPath -Removed $Removed }
+        elseif ($item -is [System.Collections.IList]) { $item = Get-TokenFreeList -List $item -Path $itemPath -Removed $Removed }
+        else { Clear-TokenValue -Node $item -Path $itemPath -Removed $Removed }
         $kept.Add($item)
     }
     return , $kept
@@ -208,24 +225,35 @@ function Get-PathListItem($Document, [string]$DottedPath) {
     return , $found
 }
 
-# Lists without the given items, at every depth (reference equality: two equal hook entries are not one).
+# A list without the given items, at every depth (reference equality: two equal hook entries are not one).
+function Get-ListWithout($List, [System.Collections.Generic.HashSet[object]]$Items) {
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $List) {
+        if ($Items.Contains($item)) { continue }
+        if ($item -is [System.Collections.IList]) { $item = Get-ListWithout $item $Items }
+        else { Clear-ListItem $item $Items }
+        $kept.Add($item)
+    }
+    return , [object[]]$kept.ToArray()
+}
+
+# Every list under a document without the given items.
 function Clear-ListItem($Node, [System.Collections.Generic.HashSet[object]]$Items) {
     if ($Node -isnot [System.Collections.IDictionary]) { return }
     foreach ($key in @($Node.Keys)) {
         $value = $Node[$key]
-        if ($value -is [System.Collections.IList]) {
-            $Node[$key] = [object[]]@($value | Where-Object { -not $Items.Contains($_) })
-            foreach ($item in $Node[$key]) { Clear-ListItem $item $Items }
-        }
+        if ($value -is [System.Collections.IList]) { $Node[$key] = Get-ListWithout $value $Items }
         else { Clear-ListItem $value $Items }
     }
 }
 
 # A token removed inside a list item leaves that item incomplete (a hook handler without its command, an OpenCode
 # permission rule without its resource), so the item goes too, and so does an item whose list that empties (a hook
-# entry without handlers). The PC keeps its own copy: install.ps1 keeps the PC's own values.
+# entry without handlers). The PC keeps its own copy: install.ps1 keeps the PC's own values. Also takes out the
+# placeholders Get-TokenFreeList left, so it runs after every Clear-TokenValue.
 function Clear-IncompleteListItem($Document, [string[]]$SecretPaths) {
     $incomplete = [System.Collections.Generic.HashSet[object]]::new()
+    [void]$incomplete.Add($RemovedListItem)
     foreach ($dottedPath in $SecretPaths) {
         $listItems = Get-PathListItem $Document $dottedPath
         for ($index = $listItems.Count - 1; $index -ge 0; $index--) {
@@ -233,7 +261,7 @@ function Clear-IncompleteListItem($Document, [string[]]$SecretPaths) {
             if (@($listItems[$index].list | Where-Object { -not $incomplete.Contains($_) }).Count -gt 0) { break }
         }
     }
-    if ($incomplete.Count -gt 0) { Clear-ListItem $Document $incomplete }
+    if ($SecretPaths.Count -gt 0) { Clear-ListItem $Document $incomplete }
 }
 
 # The repo copy of a file sync rebuilds (what the last sync wrote, or a pull); $null when there is none.
@@ -441,7 +469,7 @@ finally {
 $syncState = Read-SyncState
 $repoAhead = @($exports | Where-Object { Test-RepoAheadExport $_ $syncState } | ForEach-Object { $_.name })
 if ($repoAhead.Count -gt 0) {
-    $message = "$($repoAhead.Count) repo file(s) are newer than the live copy; run install.ps1 -Clients $Client first, or -Force to overwrite: $($repoAhead -join ', ')"
+    $message = "$($repoAhead.Count) repo file(s) changed in the repo since this PC last installed or synced them; run install.ps1 -Clients $Client first, or -Force to overwrite: $($repoAhead -join ', ')"
     if (-not $Force -and -not $DryRun) { throw $message }
     Write-Warning $message
 }

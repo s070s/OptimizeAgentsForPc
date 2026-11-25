@@ -108,9 +108,11 @@ function Save-ClientFolder([string[]]$Clients) {
 
 # Records the repo's client files (the top level of clients/<client>/files, which holds the files sync.ps1 rebuilds) as
 # this PC now has them installed, so a later sync.ps1 tells a pull from this PC's own changes (sync-state.json).
+# plugins.json is left out of a run that skipped the plugin step: this PC has not applied it.
 function Save-InstalledRepoState([string]$Client) {
     $texts = [ordered]@{}
     foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $RepoDir "clients\$Client\files") -File)) {
+        if ($ClientOptions.SkipPlugins -and $file.Name -eq 'plugins.json') { continue }
         $texts[$file.FullName] = [IO.File]::ReadAllText($file.FullName)
     }
     Save-SyncState $texts

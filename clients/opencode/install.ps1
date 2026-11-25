@@ -343,10 +343,16 @@ function Get-McpServerMap($Mcp) {
 }
 
 # One server: the repo wins per key it sets (type, command, url); the PC's other keys stay, and so do its environment
-# and headers entries (they hold its tokens, which sync.ps1 keeps out of the repo) and its disabled choice.
-function Merge-McpServer($Existing, $Incoming) {
+# and headers entries and a command list holding such a token (they hold its tokens, which sync.ps1 keeps out of the
+# repo) and its disabled choice.
+function Merge-McpServer([string]$Name, $Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing $Incoming
     if ($Existing -isnot [System.Collections.IDictionary]) { return $merged }
+    # a command list that sync took a key out of stays the PC's own, key included
+    if ($Existing['command'] -is [System.Collections.IList] -and $Incoming['command'] -is [System.Collections.IList]) {
+        $secretIndex = Get-SecretListIndex (Join-Path $ClientTree 'opencode.meta.json') 'secretConfigKeys' "mcp.servers.$Name.command"
+        $merged['command'] = Resolve-SecretList $Existing['command'] $Incoming['command'] $secretIndex
+    }
     foreach ($mapName in @('environment', 'headers')) {
         if ($Existing[$mapName] -isnot [System.Collections.IDictionary] -or $Incoming[$mapName] -isnot [System.Collections.IDictionary]) { continue }
         $merged[$mapName] = Merge-Dictionary $Existing[$mapName] $Incoming[$mapName]
@@ -362,7 +368,7 @@ function Merge-McpConfig($Existing, $Incoming) {
     $incomingServers = if ($Incoming -is [System.Collections.IDictionary] -and $Incoming.Contains('servers')) { $Incoming['servers'] } else { [ordered]@{} }
     $servers = Merge-Dictionary $existingServers ([ordered]@{})
     foreach ($name in @($incomingServers.Keys)) {
-        $servers[$name] = Merge-McpServer $(if ($servers.Contains($name)) { $servers[$name] }) $incomingServers[$name]
+        $servers[$name] = Merge-McpServer $name $(if ($servers.Contains($name)) { $servers[$name] }) $incomingServers[$name]
     }
     $inventoryServerIds = @($(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) | ForEach-Object { $_['id'] })
     foreach ($name in @($servers.Keys)) {
@@ -517,12 +523,14 @@ function Add-MissingSecretStep {
     }
 }
 
-# True when the dotted path (mcp.servers.github.headers.Authorization) names a value in a parsed config.
+# True when the dotted path (mcp.servers.github.headers.Authorization, mcp.servers.x.command.3) names a value in a parsed config.
 function Test-ConfigPathSet($Config, [string]$DottedPath) {
     $node = $Config
     foreach ($part in $DottedPath -split '\.') {
-        if ($node -isnot [System.Collections.IDictionary] -or -not $node.Contains($part)) { return $false }
-        $node = $node[$part]
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
     }
     return $true
 }

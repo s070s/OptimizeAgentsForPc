@@ -100,7 +100,7 @@ test('sync copilot: leaves out a secret flag with its value, name=value argument
   assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.json')).statusChecks, [{ name: 'disk', command: 'df' }], 'the item without its command goes whole');
   const meta = readJson(path.join(scratch.repoFiles, 'copilot.meta.json'));
   assert.deepEqual(meta.secretConfigKeys, ['mcpServers.ctx.args.2', 'mcpServers.ctx.args.3', 'mcpServers.ctx.args.4', 'mcpServers.ctx.env.Authorization']);
-  assert.deepEqual(meta.secretSettingKeys, ['statusChecks.0', 'statusChecks.0.command']);
+  assert.deepEqual(meta.secretSettingKeys, ['statusChecks.0', 'statusChecks.1.command']);
 });
 
 test('sync copilot keeps the repo\'s secret names of a file it did not export, and writes no meta file without any export', { skip: noPwsh }, () => {
