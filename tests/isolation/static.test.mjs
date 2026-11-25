@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { REPO_DIR, readManifest, renderClient } from '../../tools/render.mjs';
 
@@ -24,7 +25,11 @@ const alternation = texts => texts.map(escapeRegex).join('|');
 // What may stand before a home-relative or temp-relative folder: the folder itself in every spelling the rules,
 // scripts and shells use (any text ending in temp or tmp counts, so AppData/Local/Temp/x does too). The text is
 // searched lower-cased with backslashes turned into slashes.
-const HOME_SPELLINGS = `(?:${alternation([...spellings.HOME_PREFIXES, ...spellings.HOME_CALLS])})`;
+// This PC's home folder written out (c:/users/<name> and the Git Bash form /c/users/<name>): a rule or script may name
+// a folder by its absolute path instead of through a variable.
+const HOME_ABSOLUTE = os.homedir().toLowerCase().replace(/\\+/g, '/');
+const HOME_ABSOLUTE_SPELLINGS = [HOME_ABSOLUTE, HOME_ABSOLUTE.replace(/^([a-z]):/, '/$1')];
+const HOME_SPELLINGS = `(?:${alternation([...spellings.HOME_PREFIXES, ...spellings.HOME_CALLS, ...HOME_ABSOLUTE_SPELLINGS])})`;
 const TEMP_SPELLINGS = `(?:${alternation([...spellings.TEMP_PREFIXES, ...spellings.TEMP_CALLS])}|te?mp)`;
 // Between the base and the folder: a slash (after a template's }, a call's ) or a +), the next argument of a path
 // join, or a whitespace-separated argument (Join-Path $HOME .x).
