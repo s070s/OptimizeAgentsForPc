@@ -449,3 +449,53 @@ test('a client installed at a custom path is refused by the other client\'s inst
   const unknown = runGuard('pre-read.js', { tool_name: 'Read', tool_input: { file_path: path.join(customCodex, 'config.toml') } });
   assert.equal(unknown.status, 0, `${unknown.stderr} (without clients.json only the built-in roots apply)`);
 });
+
+// LIVE-07: machine.md said "Any other optional item is not installed" although just, direnv and others were on the PC.
+test('the machine rules list optional tools that are on PATH but not chosen, and say the rest is not chosen', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'machine-present');
+  fs.mkdirSync(layout.bin, { recursive: true });
+  fs.writeFileSync(path.join(layout.bin, 'just.cmd'), '@echo off\r\n');
+  fs.writeFileSync(path.join(layout.bin, 'hyperfine.cmd'), '@echo off\r\n');
+  const inventory = {
+    groups: [{ id: 'shell-automation' }],
+    tools: [
+      { id: 'just', tier: 'optional', kind: 'winget' },
+      { id: 'hyperfine', tier: 'optional', kind: 'winget' },
+      { id: 'tool-not-on-this-pc-zz', tier: 'optional', kind: 'winget' },
+      { id: 'node-not-chosen-but-essential', tier: 'essential', kind: 'winget' },
+    ],
+  };
+  const result = runCommon(layout, [
+    `$Inventory = ConvertFrom-Json ${quotePwsh(JSON.stringify(inventory))} -AsHashtable`,
+    '$PcProfile = [ordered]@{ os = "Windows"; cpu = "cpu"; cores = 1; threads = 1; ramGb = 8; drives = "C:"; homeDrive = "C:"; pwsh = "7"; antivirus = "none"; heavySlots = 1; freeRamFloorGb = 4 }',
+    '"MACHINE-START"; Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames @("hyperfine")',
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /single items hyperfine\./);
+  assert.match(result.output, /already on this PC \(use them, no question\): just\./);
+  assert.doesNotMatch(result.output, /tool-not-on-this-pc-zz/);
+  assert.match(result.output, /Any other optional item is not chosen and may be missing: ask me/);
+  assert.doesNotMatch(result.output, /is not installed: ask me/);
+});
+
+// A tool of a chosen group (or one a chosen tool needs) is chosen, not "already on this PC but not chosen".
+test('the machine rules do not list the members of a chosen group or the tools they need as not chosen', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'machine-group');
+  fs.mkdirSync(layout.bin, { recursive: true });
+  for (const name of ['just', 'direnv', 'hyperfine']) fs.writeFileSync(path.join(layout.bin, `${name}.cmd`), '@echo off\r\n');
+  const inventory = {
+    groups: [{ id: 'shell-automation' }],
+    tools: [
+      { id: 'just', tier: 'optional', kind: 'winget', groups: ['shell-automation'], needs: 'direnv' },
+      { id: 'direnv', tier: 'optional', kind: 'winget' },
+      { id: 'hyperfine', tier: 'optional', kind: 'winget' },
+    ],
+  };
+  const result = runCommon(layout, [
+    `$Inventory = ConvertFrom-Json ${quotePwsh(JSON.stringify(inventory))} -AsHashtable`,
+    '$PcProfile = [ordered]@{ os = "Windows"; cpu = "cpu"; cores = 1; threads = 1; ramGb = 8; drives = "C:"; homeDrive = "C:"; pwsh = "7"; antivirus = "none"; heavySlots = 1; freeRamFloorGb = 4 }',
+    '"MACHINE-START"; Get-MachineRuleText -PcProfile $PcProfile -Inventory $Inventory -ChosenNames @("shell-automation")',
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /groups shell-automation; single items none\. .*already on this PC \(use them, no question\): hyperfine\./);
+});

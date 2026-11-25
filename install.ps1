@@ -43,6 +43,8 @@ param(
     # OpenCode: the model (provider/model-id, optionally #variant) and per-agent models (searcher=provider/model,...).
     [string]$Model,
     [string[]]$AgentModel,
+    # Codex: per-role models (-CodexAgentModel searcher=gpt-5.5,reviewer=gpt-5.5; roles searcher, implementer, reviewer).
+    [string[]]$CodexAgentModel,
     # Tests: install this already-rendered tree instead of rendering one (exactly one client).
     [string]$TreeDir
 )
@@ -71,7 +73,7 @@ $ClientsFilePath = Get-ClientsFilePath
 # %TEMP% may be an 8.3 short path (C:\Users\LONGSE~1\...): the staging path is spelled in full.
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\install-$Timestamp"
 # What the client steps read besides the shared state.
-$script:ClientOptions = [ordered]@{ SkipPlugins = [bool]$SkipPlugins; SkipApp = [bool]$SkipApp; SkipCli = [bool]$SkipCli; Model = $Model; AgentModel = @($AgentModel) }
+$script:ClientOptions = [ordered]@{ SkipPlugins = [bool]$SkipPlugins; SkipApp = [bool]$SkipApp; SkipCli = [bool]$SkipCli; Model = $Model; AgentModel = @($AgentModel); CodexAgentModel = @($CodexAgentModel) }
 
 # Names of tools, plugins and MCP servers this selection installs (essentials plus the chosen ones).
 function Get-SelectedId($Items, [string[]]$ChosenOptional) {

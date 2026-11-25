@@ -227,6 +227,48 @@ test('install codex keeps the model line of a PC\'s role file when it rewrites t
   assert.equal(parseToml(readText(rolePath)).data.model, 'x', again.output);
 });
 
+// OXPCFG-05: the role files fixed only the effort, so every role ran the session's model.
+test('install codex -CodexAgentModel writes model = "<id>" into the role files, replaces a model line already there, and keeps the others', { skip: noPwsh }, () => {
+  const layout = newCodexHome('agent-model');
+  const first = installCodex(layout, ['-CodexAgentModel', 'searcher=gpt-small,reviewer=gpt-big']);
+  assert.equal(first.status, 0, first.output);
+  const roleOf = name => parseToml(readText(path.join(layout.codex, 'agents', `${name}.toml`))).data;
+  assert.equal(roleOf('searcher').model, 'gpt-small');
+  assert.equal(roleOf('searcher').model_reasoning_effort, 'low');
+  assert.equal(roleOf('reviewer').model, 'gpt-big');
+  assert.equal(roleOf('implementer').model, undefined);
+  assert.match(first.output, /set: the model line of agents\/searcher\.toml/);
+  assert.match(first.output, /-CodexAgentModel <role>=<model id>/);
+  // without the option the next install keeps the lines; a new value replaces the old one (one line, not two)
+  const again = installCodex(layout);
+  assert.equal(again.status, 0, again.output);
+  assert.equal(roleOf('searcher').model, 'gpt-small');
+  const changed = installCodex(layout, ['-CodexAgentModel', 'searcher=gpt-other']);
+  assert.equal(changed.status, 0, changed.output);
+  assert.equal(roleOf('searcher').model, 'gpt-other');
+  assert.equal(readText(path.join(layout.codex, 'agents', 'searcher.toml')).match(/^model = /gm).length, 1);
+  assert.equal(roleOf('reviewer').model, 'gpt-big');
+});
+
+test('install codex -CodexAgentModel refuses an unknown role and a model id that could break the TOML, before writing anything', { skip: noPwsh }, () => {
+  const layout = newCodexHome('agent-model-bad');
+  const typo = installCodex(layout, ['-CodexAgentModel', 'reviwer=gpt-big']);
+  assert.notEqual(typo.status, 0);
+  assert.match(typo.output, /-CodexAgentModel names role 'reviwer'/);
+  const quote = installCodex(layout, ['-CodexAgentModel', 'searcher=x"y']);
+  assert.notEqual(quote.status, 0);
+  assert.match(quote.output, /must be a model id/);
+  assert.ok(!fs.existsSync(path.join(layout.codex, 'agents')), 'nothing was written');
+});
+
+// -AgentModel is the OpenCode option (provider/model#variant): Codex ignores it, so one command can install both clients.
+test('install codex ignores -AgentModel (the OpenCode option) and writes no model line', { skip: noPwsh }, () => {
+  const layout = newCodexHome('agent-model-opencode-value');
+  const result = installCodex(layout, ['-AgentModel', 'searcher=anthropic/x#high,build=p/m']);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(parseToml(readText(path.join(layout.codex, 'agents', 'searcher.toml'))).data.model, undefined);
+});
+
 test('install codex -DryRun writes nothing in a fresh home or over an existing set-up', { skip: noPwsh }, () => {
   const fresh = newCodexHome('dry-fresh');
   const result = installCodex(fresh, ['-DryRun']);

@@ -1,5 +1,5 @@
 # Codex role layer of the implementer agent (config.toml [agents.implementer] names this file); install.ps1 rewrites it.
-# The model is per PC: a top-level model = "..." line in this file (install.ps1 keeps it when it rewrites the file); without one, agents.default_subagent_model in config.toml applies.
+# The model is per PC: a top-level model = "..." line in this file (install.ps1 keeps it when it rewrites the file); without one, agents.default_subagent_model in config.toml applies. install.ps1 -CodexAgentModel <role>=<model id> sets the line.
 model_reasoning_effort = "medium"
 developer_instructions = '''
 {{agents:codex-agent-implementer-instructions}}

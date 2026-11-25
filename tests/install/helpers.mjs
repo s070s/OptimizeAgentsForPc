@@ -79,6 +79,8 @@ export function scratchEnv(layout, extra = {}) {
     TMP: layout.temp,
     AGENTS_INSTALL_TEST: '1',
     PATH: `${layout.bin};${process.env.PATH || process.env.Path || ''}`,
+    // the machine rules list the optional tools found here, not on the host's PATH (installer/common.ps1)
+    AGENTS_OPTIONAL_TOOL_PATH: layout.bin,
     ...extra,
   };
 }

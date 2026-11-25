@@ -170,34 +170,69 @@ function Clear-CodexInstruction {
     Save-ReducedText -Path $targetPath -Text ($bom + $before + $rest) -Label $InstructionFileName
 }
 
-# The tree copy rewrites agents/<role>.toml whole, so a PC's own top-level `model = "..."` line of a role file would be
-# lost: it is read from the backup the copy made and written back, which lets the three tiers differ per PC. A role
-# file without a model line gets a manual step.
+# The roles -CodexAgentModel may name: the three role files of clients/codex/files/agent-roles.
+$CodexRoleNames = @('searcher', 'implementer', 'reviewer')
+# A model id as Codex takes it (letters, digits and . _ : / - only, so it cannot break out of the TOML string).
+$CodexModelPattern = '^[A-Za-z0-9][A-Za-z0-9._:/-]*$'
+
+# -CodexAgentModel searcher=model-id,reviewer=model-id (pwsh -File passes "a,b" as one string); Codex model ids carry no
+# provider prefix or variant.
+function Get-CodexRequestedAgentModel {
+    $requested = [ordered]@{}
+    foreach ($pair in @($ClientOptions.CodexAgentModel | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        $name, $value = $pair -split '=', 2
+        $requested[$name.Trim()] = "$value".Trim()
+    }
+    return $requested
+}
+
+# install.ps1, before anything is written: -CodexAgentModel may name only the three roles and a plain model id.
+function Test-ClientOption {
+    $requested = Get-CodexRequestedAgentModel
+    foreach ($roleName in @($requested.Keys)) {
+        if ($roleName -notin $CodexRoleNames) { throw "-CodexAgentModel names role '$roleName', which Codex does not have here: $($CodexRoleNames -join ', ')" }
+        if ($requested[$roleName] -notmatch $CodexModelPattern) { throw "-CodexAgentModel model '$($requested[$roleName])' of $roleName must be a model id such as gpt-5.5 (letters, digits and . _ : / - only)" }
+    }
+}
+
+# The tree copy rewrites agents/<role>.toml whole, so the role's model line is set here: -CodexAgentModel's model wins, else
+# a PC's own top-level `model = "..."` line is read from the backup the copy made and written back, which lets the
+# three tiers differ per PC. A role file without a model line gets a manual step.
 function Restore-CodexRoleModel {
     if ($DryRun) { return }
     $modelLinePattern = '(?m)^model[ \t]*=[ \t]*"[^"\r\n]*"[^\r\n]*$'
+    $requested = Get-CodexRequestedAgentModel
     $withoutModel = [System.Collections.Generic.List[string]]::new()
-    foreach ($roleName in @('searcher', 'implementer', 'reviewer')) {
+    foreach ($roleName in $CodexRoleNames) {
         $rolePath = Join-Path $ConfigDir "agents\$roleName.toml"
         if (-not (Test-Path -LiteralPath $rolePath)) { continue }
         $roleText = [IO.File]::ReadAllText($rolePath)
-        if ($roleText -notmatch $modelLinePattern) {
+        $isRequested = $requested.Contains($roleName)
+        $modelLine = $null
+        if ($isRequested) {
+            $modelLine = "model = `"$($requested[$roleName])`""
+        }
+        elseif ($roleText -match $modelLinePattern) { continue }
+        else {
             $backupPath = "$rolePath.bak-$Timestamp"
             $backupMatch = if (Test-Path -LiteralPath $backupPath) { [regex]::Match([IO.File]::ReadAllText($backupPath), $modelLinePattern) } else { $null }
-            if ($backupMatch -and $backupMatch.Success) {
-                # a top-level key must come before any table, so it goes in front of the effort line
-                $restored = [regex]::new('(?m)^model_reasoning_effort').Replace($roleText, "$($backupMatch.Value.TrimEnd())`n`$0", 1)
-                if ($restored -ne $roleText) {
-                    Write-Utf8LfFile $rolePath $restored
-                    Write-Output "kept: the model line of agents/$roleName.toml"
-                    continue
-                }
-            }
-            $withoutModel.Add("agents/$roleName.toml")
+            if ($backupMatch -and $backupMatch.Success) { $modelLine = $backupMatch.Value.TrimEnd() }
         }
+        if ($modelLine) {
+            # a top-level key must come before any table, so it goes in front of the effort line; a line already there
+            # is replaced
+            $withoutOldLine = [regex]::new("$modelLinePattern\r?\n?").Replace($roleText, '')
+            $restored = [regex]::new('(?m)^model_reasoning_effort').Replace($withoutOldLine, "$modelLine`n`$0", 1)
+            if ($restored -ne $roleText) {
+                Write-Utf8LfFile $rolePath $restored
+                Write-Output "$(if ($isRequested) { 'set' } else { 'kept' }): the model line of agents/$roleName.toml"
+                continue
+            }
+        }
+        $withoutModel.Add("agents/$roleName.toml")
     }
     if ($withoutModel.Count -gt 0) {
-        $ManualSteps.Add("set a top-level 'model = ...' line in $($withoutModel -join ', ') in $ConfigDir if the role should run another model than agents.default_subagent_model (install.ps1 keeps that line when it rewrites the file)")
+        $ManualSteps.Add("set a top-level 'model = ...' line in $($withoutModel -join ', ') in $ConfigDir (or run install.ps1 -CodexAgentModel <role>=<model id>) if the role should run another model than agents.default_subagent_model (install.ps1 keeps that line when it rewrites the file)")
     }
 }
 

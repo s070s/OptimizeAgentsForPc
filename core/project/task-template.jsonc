@@ -464,8 +464,8 @@
       // Retry configuration.
       "retry_policy": {
 
-        // Maximum number of attempts, including the first attempt. A limit for the agent to follow: `set doing`
-        // counts attempts in execution_history.attempt_count but does not refuse a further one.
+        // Maximum number of attempts, including the first attempt. A limit `set doing` enforces: once
+        // execution_history.attempt_count reaches it, `set doing` is refused (set the task blocked or blocked_owner; --retry allows one more).
         "max_attempts": 3,
 
         // Analyze the failure before retrying.

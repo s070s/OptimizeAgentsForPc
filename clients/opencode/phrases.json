@@ -18,7 +18,7 @@
   "agent-implementer-wait": "Run a long job in one foreground `heavy.mjs` call whose timeout covers it, never in a polling loop; stop every process you started before reporting.",
   "global-frontmatter": "",
   "agent-implementer-frontmatter": [
-    "description: \"Mid tier, medium effort: routine implementation, tests, refactors with a clear plan, doc updates.\"",
+    "description: \"Mid model (set per PC), medium effort: routine implementation, tests, refactors with a clear plan, doc updates.\"",
     "mode: subagent",
     "# model and reasoning variant are per PC: set agents.implementer.model to \"provider/model#variant\" in opencode.json",
     "permissions:",
@@ -27,7 +27,7 @@
     "  - { action: websearch, resource: \"*\", effect: deny }"
   ],
   "agent-reviewer-frontmatter": [
-    "description: \"Strongest tier, high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work.\"",
+    "description: \"Strongest model (set per PC), high effort: plans/architecture, hard debugging, cross-cutting or security-sensitive changes, reviewing/verifying other agents' work.\"",
     "mode: subagent",
     "# model and reasoning variant are per PC: set agents.reviewer.model to \"provider/model#variant\" in opencode.json",
     "permissions:",
@@ -37,7 +37,7 @@
     "  - { action: websearch, resource: \"*\", effect: deny }"
   ],
   "agent-searcher-frontmatter": [
-    "description: \"Cheapest tier, low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing).\"",
+    "description: \"Cheapest model (set per PC), low effort: read-only search, finding files, summarizing logs/tool output, exact old/new text for mechanical edits spelled out in the brief (it edits nothing).\"",
     "mode: subagent",
     "# model and reasoning variant are per PC: set agents.searcher.model to \"provider/model#variant\" in opencode.json",
     "permissions:",
