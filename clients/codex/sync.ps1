@@ -4,7 +4,6 @@
 # Codex writes are never read into the repo. Secret-looking keys and values are left out (their dotted paths go to
 # codex.meta.json), this PC's config dir and temp folder become <CFG> and <TEMP>. Uses sync.ps1's state:
 # $ConfigDir, $ConfigDirForms, $Target, $ToolkitStaging, $SecretNamePattern, $SecretValuePatterns, $LongWordPattern,
-# $LongPathPiecePattern,
 # ConvertTo-ExportRecord.
 
 $LiveCodexConfigPath = Join-Path $ConfigDir 'config.toml'
@@ -35,7 +34,6 @@ function Get-PortableCodexConfig {
         namePattern     = ConvertTo-ScriptPattern $SecretNamePattern
         valuePatterns   = @($SecretValuePatterns | ForEach-Object { ConvertTo-ScriptPattern $_ })
         longWordPattern = ConvertTo-ScriptPattern $LongWordPattern
-        longPathPiecePattern = ConvertTo-ScriptPattern $LongPathPiecePattern
     }
     $spec = [ordered]@{ paths = Get-CodexPathToken; secrets = $secrets }
     $specPath = Join-Path $ToolkitStaging 'codex-export-spec.json'

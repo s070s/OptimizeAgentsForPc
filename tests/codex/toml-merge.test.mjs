@@ -263,20 +263,6 @@ test('exportManagedBlock leaves out a long random word in an inline table or an 
   assert.ok(result.text.includes('PLAIN = "C:/tools/bin"'));
 });
 
-// SECRETS-10: a long slash path is no random word; a long mixed piece inside a path still is
-test('exportManagedBlock keeps a long path in an env table and leaves out a path holding a long random piece', () => {
-  const template = '[mcp_servers.svc]\ncommand = "x"\n';
-  const longPath = '/opt/tools/project-with-a-long-folder-name-2025/bin';
-  const keyInPath = `/data/${'a1b2c3d4e5f6'.repeat(3)}/x`;
-  const liveBlock = `[mcp_servers.svc]\ncommand = "x"\n\n[mcp_servers.svc.env]\nTOOLS_HOME = "${longPath}"\nDATA_DIR = "${keyInPath}"\n\n`;
-  const live = mergeManagedBlock('', liveBlock).text;
-  const spec = { paths: [], secrets: { namePattern: 'x^', valuePatterns: [],
-    longWordPattern: '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$', longPathPiecePattern: '[A-Za-z0-9+=_-]{32,}' } };
-  const result = exportManagedBlock(live, template, spec);
-  assert.deepEqual(result.secretPaths, ['mcp_servers.svc.env.DATA_DIR']);
-  assert.ok(result.text.includes(`TOOLS_HOME = "${longPath}"`));
-});
-
 test('removeManagedBlock gives back the PC\'s own text, in its line endings, as it was before the merge', () => {
   const own = 'model = "x"\n\n[tui]\nnotifications = true\n';
   const merged = mergeManagedBlock(own, BLOCK).text;

@@ -40,7 +40,6 @@ module.exports = {
   readPcProfile: paths.readPcProfile,
   readStartSeconds: timefmt.readStartSeconds,
   remainingMs: proc.remainingMs,
-  requireOrNull: fsutil.requireOrNull,
   resolveCommand: proc.resolveCommand,
   run: proc.run,
   secrets,

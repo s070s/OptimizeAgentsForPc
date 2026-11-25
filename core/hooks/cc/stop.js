@@ -320,24 +320,12 @@ function hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath) {
   return changed;
 }
 
-// The effective workflow `commit` value (scripts/workflow.mjs, project file read from cwd; root is the repo top); null
-// when the script is missing or fails, so the hook then behaves as if commit=auto. Read in this process (a node start
-// costs about 125 ms); a Node that cannot load the script as a module gets the `show --json` command instead.
-function workflowCommitValue(cwd, root) {
+// The effective workflow `commit` value (scripts/workflow.mjs show --json, project file read from cwd); null when the
+// script is missing or fails, so the hook then behaves as if commit=auto.
+function workflowCommitValue(cwd) {
   const configDir = lib.configDir();
   const script = path.join(configDir, 'scripts', 'workflow.mjs');
   if (!fs.existsSync(script) || !fs.existsSync(cwd)) return null;
-  const workflow = lib.requireOrNull(script);
-  if (!workflow || typeof workflow.workflowCommitValue !== 'function') return commitValueFromCommand(script, configDir, cwd);
-  try {
-    const value = workflow.workflowCommitValue({ cwd, configDir, root });
-    return typeof value === 'string' ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function commitValueFromCommand(script, configDir, cwd) {
   const result = lib.run(process.execPath, [script, 'show', '--json', '--config-dir', configDir], { cwd, timeout: WORKFLOW_TIMEOUT_MS });
   if (result.status !== 0) return null;
   try {
@@ -398,7 +386,7 @@ lib.main(HOOK, input => {
     // one block for both: the block exits, so the uncommitted files would stay hidden until the wip memory is gone
     // workflow commit=off: the user commits themselves, so the uncommitted files are expected and not named
     const hasChanges = Boolean(root) && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath);
-    const commitSetting = hasChanges ? workflowCommitValue(cwd, root) : null;
+    const commitSetting = hasChanges ? workflowCommitValue(cwd) : null;
     const uncommitted = hasChanges && commitSetting !== 'off';
     lib.block(HOOK, uncommitted ? 'wip memory exists; uncommitted changes' : 'wip memory exists', wipAdvice(wipFile, uncommitted, commitSetting));
   }
@@ -408,7 +396,7 @@ lib.main(HOOK, input => {
   // workflow commit=off: the user commits themselves, so uncommitted files are expected; commit=ask: the agent asks first
   // The setting is read only when there is something to commit, so a clean stop starts no extra process.
   if (!waitingForAnswer && hasChangesSinceSnapshot(cwd, root, sessionId, transcriptPath)) {
-    const commitSetting = workflowCommitValue(cwd, root);
+    const commitSetting = workflowCommitValue(cwd);
     if (commitSetting !== 'off') {
       lib.block(HOOK, 'uncommitted changes', commitSetting === 'ask' ? ASK_BEFORE_COMMIT_ADVICE : COMMIT_ADVICE);
     }

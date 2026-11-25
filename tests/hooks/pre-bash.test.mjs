@@ -231,20 +231,6 @@ describeEachClient(BASH_CLIENTS, target => {
     }
   });
 
-  // L4-04: pre-bash and the sweep read the wait-loop words from one module (hooks/cc/waitloop.js), so they cannot drift
-  test('the wait-loop words are the shared waitloop.js ones: a loop around [Threading.Thread]::Sleep counts as a wait loop', () => {
-    const hooksDir = path.join(TREE_DIR, 'hooks', 'cc');
-    for (const hookName of ['pre-bash.js', 'sweep.js']) {
-      const source = fs.readFileSync(path.join(hooksDir, hookName), 'utf8');
-      assert.match(source, /require\('\.\/waitloop'\)/, `${hookName} requires waitloop.js`);
-      assert.doesNotMatch(source, /const STATEMENT_START\s*=/, `${hookName} keeps no copy of the statement start`);
-    }
-    const loop = 'while ($true) { [Threading.Thread]::Sleep(1000) }';
-    const result = runHook(loop, { tool: 'PowerShell', background: true });
-    assert.equal(result.status, 2, result.stdout + result.stderr);
-    assert.match(result.stderr, /wait loop/);
-  });
-
   // Shell writes outside the temp folder: allowed into an existing work folder outside every git work tree, refused
   // inside a repo, into a folder that does not exist, or into this client's own config dir.
   test('a shell write into a work folder outside every repo -> 0; into a repo, a missing folder or the config dir -> 2', () => {

@@ -899,7 +899,7 @@ const quotedTexts = value => [...value.matchAll(QUOTED_TEXT)].map(match => match
 
 // A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }) or its value looks secret; a value of
 // a map table, or of an inline table, is secret as one long random word too
-// (secrets: { namePattern, valuePatterns[], longWordPattern?, longPathPiecePattern? }).
+// (secrets: { namePattern, valuePatterns[], longWordPattern? }).
 function isSecretPair(statementText, key, secrets, sectionKey) {
   const namePattern = toRegExp(secrets.namePattern);
   const value = statementText.slice(statementText.indexOf('=') + 1);
@@ -910,16 +910,8 @@ function isSecretPair(statementText, key, secrets, sectionKey) {
   // the table holding the value: the section, or the table a dotted key names inside it (env.OTHER = "...")
   const parentName = String([...sectionKey, ...key.slice(0, -1)].at(-1) || '');
   const isMapValue = value.trim().startsWith('{') || MAP_TABLE.test(parentName);
-  return isMapValue && quotedTexts(value).some(text => isLongSecretWord(text.trim(), secrets));
-}
-
-// A long random word. A text that starts with a slash is a path (sweep.js maskLongWord, sync.ps1 Test-LongWord): a
-// secret only when a piece between its slashes (secrets.longPathPiecePattern) is a long mixed word of its own.
-function isLongSecretWord(text, secrets) {
-  if (!toRegExp(secrets.longWordPattern).test(text)) return false;
-  if (!text.startsWith('/') || !secrets.longPathPiecePattern) return true;
-  const pieces = text.match(new RegExp(toRegExp(secrets.longPathPiecePattern).source, 'g')) || [];
-  return pieces.some(piece => /\d/.test(piece) && /[A-Za-z]/.test(piece));
+  const longWord = toRegExp(secrets.longWordPattern);
+  return isMapValue && quotedTexts(value).some(text => longWord.test(text.trim()));
 }
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

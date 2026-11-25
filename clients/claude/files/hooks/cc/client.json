@@ -44,7 +44,7 @@
     "rule": "dev servers are not started from a shell",
     "use": ".claude/launch.json or preview tools"
   },
-  "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions", "projectSettingsFiles": [".claude/settings.json", ".claude/settings.local.json"] },
+  "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions" },
   "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
   "foreignRoots": [
     "~/.config/opencode", "$XDG_CONFIG_HOME/opencode", "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode",

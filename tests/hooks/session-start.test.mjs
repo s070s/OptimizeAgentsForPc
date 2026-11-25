@@ -120,18 +120,6 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.doesNotMatch(result.stdout, /Context was compacted/);
   });
 
-  test('session-start prints the full status when a project settings file switches the native git block off (nativeGitStatus)', { skip: nativeSkip }, () => {
-    const off = runSessionStart({ 'untracked.txt': 'x', '.claude/settings.json': '{"includeGitInstructions": false}' }, { seedCommit: true });
-    assert.match(off.stdout, /^\?\? untracked\.txt$/m, 'the file list is printed: the native block is off');
-    // the later file wins: settings.local.json turns it on again
-    const backOn = runSessionStart({ 'untracked.txt': 'x', '.claude/settings.json': '{"includeGitInstructions": false}',
-      '.claude/settings.local.json': '{"includeGitInstructions": true}' }, { seedCommit: true });
-    assert.doesNotMatch(backOn.stdout, /^\?\? untracked\.txt$/m, 'the file list stays in the native block');
-    // an unreadable project file is ignored
-    const broken = runSessionStart({ 'untracked.txt': 'x', '.claude/settings.json': '{not json' }, { seedCommit: true });
-    assert.doesNotMatch(broken.stdout, /^\?\? untracked\.txt$/m);
-  });
-
   test('session-start prints the project resume task when the session starts in a subfolder of the repo (L123-02)', () => {
     const index = { resume_task_id: 'T-9', resume_label: 'next task', tasks: [{ task_id: 'T-9', title: 'Top level task', status: 'todo' }] };
     const result = runSessionStart({ [TASK_INDEX]: JSON.stringify(index) }, { subdirectory: 'sub/deeper' });

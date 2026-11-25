@@ -144,12 +144,12 @@ def same_content(data_a: bytes, data_b: bytes, tolerance: float) -> bool:
 
 
 def scratch_root() -> str:
-    """<temp>/{{agents:temp-name}}/re: %TEMP% on Windows, else $TMPDIR or /tmp."""
+    """<temp>/claude/re: %TEMP% on Windows, else $TMPDIR or /tmp."""
     if os.name == "nt":
         base = os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir()
     else:
         base = os.environ.get("TMPDIR") or "/tmp"
-    root = os.path.join(base, "{{agents:temp-name}}", "re")
+    root = os.path.join(base, "claude", "re")
     os.makedirs(root, exist_ok=True)
     return root
 

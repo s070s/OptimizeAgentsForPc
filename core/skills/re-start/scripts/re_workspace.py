@@ -7,7 +7,7 @@ What `init` does (safe to run again):
   - .agents/project/re/ in the repo (default: the current folder) gets STATE.md, FINDINGS.md, CONTRACT.md
     and PARITY.md from ../templates; a file that exists is never overwritten.
   - <temp>/re/<target-name>/ is created for copies, dumps and decompiled code
-    (<temp> = %TEMP%\\{{agents:temp-name}} on Windows, $TMPDIR/{{agents:temp-name}} elsewhere).
+    (<temp> = %TEMP%\\claude on Windows, $TMPDIR/claude elsewhere).
   - The SHA-256 of the target (a file; for a folder, a hash over its relative paths and file hashes) is
     recorded in .agents/project/re/targets.json: {"targets": [{"name", "sha256", "patterns": [...]}]}.
   - The target's ignore patterns are added to the repo's .gitignore (each line only once): `/<repo-relative path>`
@@ -35,7 +35,7 @@ def temp_root() -> str:
         base = os.environ.get("TEMP") or os.environ.get("TMP") or tempfile.gettempdir()
     else:
         base = os.environ.get("TMPDIR") or "/tmp"
-    return os.path.join(base, "{{agents:temp-name}}")
+    return os.path.join(base, "claude")
 
 
 def sha256_of_file(path: str) -> str:

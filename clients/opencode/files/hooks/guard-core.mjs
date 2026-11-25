@@ -767,11 +767,13 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     }
   }
 
-  // Compaction: the wip note (client.json compactNote; no guard script is run for it) goes into the compaction request,
-  // so the summary keeps it; the session-start facts are gathered again for the compacted session.
+  // Compaction: the wip note goes into the compaction request, so the summary keeps it; the session-start facts are
+  // gathered again for the compacted session.
   async function compaction(event) {
     try {
-      if (client.compactNote) event.system.push({ type: 'text', text: client.compactNote });
+      const result = await run('session-start.js', [], { session_id: event.sessionID, cwd: directory, source: 'compact' });
+      const note = result.stdout.split('\n').find(line => line.startsWith('Context was compacted'));
+      if (note) event.system.push({ type: 'text', text: note });
       sessionState(event.sessionID).startText = '';
     } catch (error) {
       log(`compaction: ${describeError(error)}`);

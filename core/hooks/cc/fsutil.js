@@ -63,17 +63,7 @@ function touchSessionFiles(sessionId) {
   }
 }
 
-// The module at this path, or null when it cannot be loaded (a missing file, a syntax error, a Node too old to require it).
-function requireOrNull(file) {
-  try {
-    return require(file);
-  } catch {
-    return null;
-  }
-}
-
 module.exports = {
-  requireOrNull,
   touchFile,
   touchSessionFiles,
   writeFileAtomic,

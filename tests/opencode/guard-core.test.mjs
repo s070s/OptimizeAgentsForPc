@@ -582,20 +582,6 @@ test('compaction adds the wip note to the compaction request', async () => {
   assert.match(event.system[0].text, /Context was compacted: read wip\.md in the OpenCode memory folder/);
 });
 
-// L123-06: the note is client.json's compactNote; no session-start.js run (about 0.65 s) is spent on it
-test('compaction runs no guard script: the note comes from client.json', async () => {
-  const noScriptsConfig = path.join(testDir, 'config-compaction-no-scripts');
-  fs.cpSync(configDir, noScriptsConfig, { recursive: true });
-  fs.rmSync(path.join(noScriptsConfig, 'hooks', 'cc', 'session-start.js'));
-  const guards = await newGuards({ configDir: noScriptsConfig });
-  const event = { sessionID: 'compact-no-script', agent: 'compaction', system: [], messages: [], tools: {}, options: {} };
-  const logSizeBefore = hookLogSize();
-  await guards.hooks['session.compaction'](event);
-  const client = JSON.parse(fs.readFileSync(path.join(configDir, 'hooks', 'cc', 'client.json'), 'utf8'));
-  assert.deepEqual(event.system, [{ type: 'text', text: client.compactNote }]);
-  assertNoGuardCrashSince(logSizeBefore);
-});
-
 test('buildTranscript keeps the last entries in the shape stop.js reads', () => {
   const text = core.buildTranscript([
     { role: 'user', text: 'fix it' },

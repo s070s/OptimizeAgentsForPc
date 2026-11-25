@@ -183,31 +183,6 @@ test('post-tool stops within its deadline and names each file it had no time to 
   assert.ok(notes[0].includes(path.join(PROJECT_DIR, 'one.txt')) && notes[0].includes('time ran out'), notes[0]);
 });
 
-// L5-02: the adapter names the moment it kills the guard, so a guard that runs a slow child ends that child first
-test('runGuard gives the guard its kill moment: a slow child ends before the adapter would kill the guard', () => {
-  const pidFile = path.join(SCRATCH_DIR, 'slow-child.pid');
-  fs.writeFileSync(path.join(TREE_DIR, 'hooks', 'cc', 'zz-slow-probe.js'), [
-    "const lib = require('./lib');",
-    "lib.main('zz-slow-probe', () => {",
-    "  const started = Date.now();",
-    "  const child = \"require('fs').writeFileSync(process.env.PROBE_PID_FILE, String(process.pid)); setTimeout(() => {}, 30000);\";",
-    "  lib.run(process.execPath, ['-e', child], { timeout: 60000 });",
-    "  console.log(Date.now() - started);",
-    "});",
-    '',
-  ].join('\n'));
-  process.env.PROBE_PID_FILE = pidFile;
-  // sets the event's deadline: 6 s are left of the 30 s, less the margin
-  adapter.handleEvent('pre-tool', { hook_event_name: 'PreToolUse', session_id: 'late', cwd: PROJECT_DIR, tool_name: 'other_tool', tool_input: {} }, Date.now() - 21000);
-  const started = Date.now();
-  const result = adapter.runGuard('zz-slow-probe.js', [], {}, PROJECT_DIR);
-  const elapsedMs = Date.now() - started;
-  assert.equal(result.status, 0, result.stderr + result.error);
-  assert.ok(elapsedMs < 5900, `the guard ended itself in ${elapsedMs} ms, before the adapter's kill at about 6000`);
-  const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
-  assert.throws(() => process.kill(childPid, 0), { code: 'ESRCH' }, 'no child is left running');
-});
-
 test('askAnswer leaves a covered command to Codex and refuses any other form with the hint and the exact spelling', () => {
   assert.equal(adapter.askAnswer('git push origin main', 'git push needs your confirmation', PREFIXES), null);
   const refusal = adapter.askAnswer('remove-item x', 'Remove-Item needs your confirmation', PREFIXES).hookSpecificOutput.permissionDecisionReason;

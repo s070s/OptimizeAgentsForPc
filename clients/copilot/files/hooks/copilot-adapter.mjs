@@ -332,14 +332,12 @@ export function runGuard(scriptName, args, payload, cwd) {
     log(`${key}: not run, ${OUT_OF_TIME}`);
     return { status: -1, stdout: '', stderr: '', error: OUT_OF_TIME };
   }
-  // The guard gets the moment it is killed, so it ends its own children before that (proc.js limitToAdapterDeadline).
-  const timeoutMs = Math.min(budgetMs(key) + KILL_MARGIN_MS, timeLeft);
   const result = spawnSync(process.execPath, [path.join(GUARDS_DIR, scriptName), ...args], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
-    env: { ...childEnvironment(), AGENT_HOOK_DEADLINE_MS: String(Date.now() + timeoutMs) },
-    timeout: timeoutMs,
+    env: childEnvironment(),
+    timeout: Math.min(budgetMs(key) + KILL_MARGIN_MS, timeLeft),
     windowsHide: true,
   });
   if (result.error) log(`${key}: ${result.error.message}`);
