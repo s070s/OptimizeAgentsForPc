@@ -787,6 +787,103 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(fs.statSync(marker).mtimeMs > recent.getTime(), 'an outdated marker is claimed again');
   });
 
+  // audit3 Z1-01, L4-03: --quick runs beside pre-bash.js on every Claude Code shell call, so it ends before lib.js and its
+  // modules load (a node start and one stat).
+  test('sweep: --quick claims the throttle without loading lib.js', () => {
+    const copy = path.join(testDir, `quick-copy-${crypto.randomBytes(4).toString('hex')}`);
+    fs.cpSync(path.join(target.treeDir, 'hooks', 'cc'), copy, { recursive: true });
+    fs.rmSync(path.join(copy, 'lib.js'));
+    const marker = clientTempFile('sweep.last');
+    fs.rmSync(marker, { force: true });
+    const result = runHook(path.join(copy, 'sweep.js'), ['--quick']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.ok(fs.existsSync(marker), 'the run was claimed without lib.js');
+  });
+
+  // The Copilot and Codex adapters and the OpenCode plugin claim in their own process and start the run themselves.
+  test('sweep: quickRunDue() is true for one call per interval, and false under AGENT_SWEEP_NO_CHILD', () => {
+    const quickSweep = path.join(target.treeDir, 'hooks', 'cc', 'quick-sweep.js');
+    const marker = clientTempFile('sweep.last');
+    const due = changes => spawnSync(process.execPath, ['-e', 'process.stdout.write(String(require(process.argv[1]).quickRunDue()))', quickSweep],
+      { env: { ...testEnvironment(), ...changes }, encoding: 'utf8', timeout: RUN_TIMEOUT_MS }).stdout;
+    fs.rmSync(marker, { force: true });
+    assert.equal(due({ AGENT_SWEEP_NO_CHILD: '' }), 'true');
+    assert.equal(due({ AGENT_SWEEP_NO_CHILD: '' }), 'false', 'a second call within the interval');
+    fs.rmSync(marker, { force: true });
+    assert.equal(due({}), 'false', 'tests start no detached run');
+    assert.ok(fs.existsSync(marker), 'the claim is recorded all the same');
+  });
+
+  // audit3 K1-05: Codex's tool shell runs `pwsh.exe -Command '<script>'` (docs/CLIENT-FACTS.md, Codex "Shell on Windows");
+  // only Codex's client.json names that form, so a user's own loop in it is never stopped where Codex is not installed.
+  test('sweep: an orphaned PowerShell wait loop is stopped only in a form its client.json names', () => {
+    resetReports();
+    const age = 30 * MINUTE_MS;
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe';
+    const loop = 'while (-not (Test-Path done.txt)) { Start-Sleep -Seconds 5 }';
+    writeState([
+      processInfo(601, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${loop}"` }),
+      processInfo(602, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -Command '${loop}'` }),
+      // the user's own forms: typed in PowerShell (double quotes), in cmd (bare pwsh), with -NoProfile first
+      processInfo(603, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `"${pwsh}" -Command "${loop}"` }),
+      processInfo(604, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `pwsh -Command '${loop}'` }),
+      processInfo(605, MISSING_PARENT, 'pwsh.exe', age, { p: pwsh, c: `pwsh.exe -NoProfile -Command '${loop}'` }),
+    ]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const stopped = target.id === 'codex' ? [601, 602] : [601];
+    assert.deepEqual(stoppedIds(result.stdout), stopped);
+    const queued = JSON.parse(fs.readFileSync(clientTempFile('busy-orphans.json'), 'utf8')).map(entry => Number(entry.split(' ')[0]));
+    assert.deepEqual(queued.sort(), [602, 603, 604, 605].filter(id => !stopped.includes(id)), 'the others are reported');
+  });
+
+  test('sweep: a client.json wait-loop form that is no expression, or matches every command line, is logged and left out', () => {
+    resetReports();
+    const copy = path.join(testDir, `forms-copy-${crypto.randomBytes(4).toString('hex')}`);
+    fs.cpSync(path.join(target.treeDir, 'hooks', 'cc'), copy, { recursive: true });
+    const clientFile = path.join(copy, 'client.json');
+    fs.writeFileSync(clientFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(clientFile, 'utf8')), agentWaitLoopForms: ['(unclosed', '.*'] }));
+    const age = 30 * MINUTE_MS;
+    writeState([processInfo(611, MISSING_PARENT, 'pwsh.exe', age, { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+      c: 'pwsh -NoProfile -NonInteractive -Command "while ($true) { Start-Sleep 5 }"' })]);
+    const result = runHook(path.join(copy, 'sweep.js'), ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(stoppedIds(result.stdout), [], 'reported, not stopped');
+    const log = fs.readFileSync(clientTempFile('hooks.log'), 'utf8');
+    assert.match(log, /agentWaitLoopForms: left out "\(unclosed"/);
+    assert.match(log, /agentWaitLoopForms: left out "\.\*"/);
+  });
+
+  // audit3 LIVE-11: a test run killed before its cleanup leaves its scratch folders in <temp>/claude.
+  test('sweep: the 7-day cleanup deletes the scratch folders of killed test runs, and nothing else', () => {
+    writeState([]);
+    const old = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
+    const leftovers = ['hook-lib-temp-Ab12Cd', 'hook-lib-git-bin-x1Y2z3', 'pre-bash-temp-N6nv7v', 'pre-bash-temp-codex-3-Qw12Er'];
+    const kept = ['hook-lib-temp', 'pre-bash-work-Ab12Cd', 'my-hook-lib-temp-Ab12Cd', 'hook-lib-temp-Ab12Cd.txt'];
+    for (const name of [...leftovers, ...kept]) {
+      fs.mkdirSync(path.join(clientTempFile(name), 'inner'), { recursive: true });
+      fs.writeFileSync(path.join(clientTempFile(name), 'inner', 'file.txt'), 'x');
+      fs.utimesSync(clientTempFile(name), old, old);
+    }
+    fs.mkdirSync(clientTempFile('hook-lib-tree-Fresh1'), { recursive: true });
+    const end = runHook(SWEEP, []);
+    assert.equal(end.status, 0, end.stderr);
+    assert.deepEqual(leftovers.filter(name => fs.existsSync(clientTempFile(name))), [], 'the old test folders are gone');
+    assert.deepEqual(kept.filter(name => !fs.existsSync(clientTempFile(name))), [], 'other names stay');
+    assert.ok(fs.existsSync(clientTempFile('hook-lib-tree-Fresh1')), 'the folder of a run still going stays');
+  });
+
+  // audit3 L4-08: the switches the tests set still work (a test file run without --test must stay dry), but a run that
+  // sees one says so, so one left set in a client's environment is not silent.
+  test('sweep: a run with test switches set names them in hooks.log', () => {
+    writeState([]);
+    const result = runHook(SWEEP, ['--orphans']);
+    assert.equal(result.status, 0, result.stderr);
+    const lines = fs.readFileSync(clientTempFile('hooks.log'), 'utf8').split('\n').filter(line => line.includes('test switches set'));
+    assert.match(lines.at(-1), /sweep: test switches set: AGENT_SWEEP_STATE_FILE, AGENT_SWEEP_MSYS_FILE, AGENT_SWEEP_DRY, AGENT_SWEEP_NO_CHILD /);
+  });
+
   // The process query (pwsh, then powershell.exe) can fail or run out of time on a loaded PC: the sweep then does nothing,
   // and the hook log says why.
   function runSweepWithShells(shellFolder, extra = {}) {

@@ -3,7 +3,7 @@
 // (the decision code every client shares, unchanged), then turns their answer into what Codex understands
 // (docs/CLIENT-FACTS.md, Codex):
 //   pre-tool       PreToolUse. The shell tool (tool_name "Bash", tool_input.command = the PowerShell script) goes to
-//                  pre-bash.js as a PowerShell command (then sweep.js --quick, started detached), run from its workdir when the input
+//                  pre-bash.js as a PowerShell command (then the quick sweep's throttle, see preShell), run from its workdir when the input
 //                  names one (after pre-read.js checked another folder than the session's); a shell other than
 //                  PowerShell, an apply_patch through the shell whose patch is not in the command or sits in an expanding
 //                  string with $ or a backtick (apply_patch as a word of rg, grep or git log/show/commit is no call),
@@ -76,9 +76,12 @@ try {
 
 let client = null;
 let paths = null;
+// the quick sweep's throttle (hooks/cc/quick-sweep.js), claimed in this process: no shell call starts a sweep process
+let quickSweep = null;
 try {
   client = require('./cc/client.js');
   paths = require('./cc/paths.js');
+  quickSweep = require('./cc/quick-sweep.js');
 } catch {
   // the guard scripts report a missing or invalid client.json themselves (they refuse every guarded call)
 }
@@ -532,8 +535,8 @@ function preShell(payload, guardBase) {
     const answer = askAnswer(command, verdict.reason, prefixes);
     if (answer) return answer;
   }
-  // the quick sweep only claims a throttle and starts its own run: no shell call waits for it
-  startDetached('sweep.js', ['--quick']);
+  // one file create or stat here; only the call that claims the interval's run starts sweep.js --orphans, detached
+  if (quickSweep && quickSweep.quickRunDue()) startDetached('sweep.js', ['--orphans']);
   return null;
 }
 

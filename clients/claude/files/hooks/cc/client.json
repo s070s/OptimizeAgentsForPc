@@ -44,6 +44,7 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "tool-name",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
   "toolNames": { "edit": "Write/Edit", "read": "Read" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell",

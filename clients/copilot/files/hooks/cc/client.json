@@ -32,6 +32,7 @@
     "sweep.js --orphans": 60000
   },
   "shellDialect": "powershell",
+  "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
   "toolNames": { "edit": "edit/create", "read": "view" },
   "devServerHint": {
     "rule": "dev servers are not started from a shell (the shell tool waits for the process)",

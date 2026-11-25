@@ -31,11 +31,14 @@ let client = null;
 let paths = null;
 // the patch parser every client shares (hooks/cc/patch.js); a missing file turns the guards off visibly, as client.json does
 let patch = null;
+// the quick sweep's throttle (hooks/cc/quick-sweep.js), claimed in this process: no shell call starts a sweep process
+let quickSweep = null;
 let clientError = null;
 try {
   client = require('./cc/client.js');
   paths = require('./cc/paths.js');
   patch = require('./cc/patch.js');
+  quickSweep = require('./cc/quick-sweep.js');
 } catch (error) {
   clientError = error;
 }
@@ -197,23 +200,24 @@ export function runGuardScript(configDir, scriptName, args, payload, options = {
   });
 }
 
-// sweep.js --report in a process of its own that OpenCode does not wait for; failures only go to the log, and the
-// callback hears about a start failure.
-export function startDetachedSweep(configDir, onSpawnError = () => {}, nodeCommand = null) {
+// sweep.js in a process of its own that OpenCode does not wait for, its output going nowhere: a plain run at the start
+// (only a plain run queues what it finds for the next prompt; --report prints it), --orphans for the quick sweep.
+// Failures only go to the log, and the callback hears about a start failure.
+export function startDetachedSweep(configDir, onSpawnError = () => {}, nodeCommand = null, args = []) {
   try {
-    const child = spawn(nodeCommand || nodeExecutable(), [path.join(configDir, 'hooks', 'cc', 'sweep.js'), '--report'], {
+    const child = spawn(nodeCommand || nodeExecutable(), [path.join(configDir, 'hooks', 'cc', 'sweep.js'), ...args], {
       stdio: 'ignore',
       detached: true,
       windowsHide: true,
       env: { ...process.env, [CONFIG_DIR_ENV]: configDir },
     });
     child.on('error', error => {
-      log(`startup sweep: ${error.message}`);
+      log(`sweep ${args.join(' ')}: ${error.message}`);
       onSpawnError(error.code || 'ERROR');
     });
     child.unref();
   } catch (error) {
-    log(`startup sweep: ${error}`);
+    log(`sweep ${args.join(' ')}: ${error}`);
   }
 }
 
@@ -566,6 +570,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // until that call's permission evaluation of the same action turns them into a dialog
   const pendingAsks = new Map();
   let nodeMissing = false;
+  const noteSweepStartFailure = code => { if (code === 'ENOENT') nodeMissing = true; };
   // OpenCode reads its config once at start, and so does the plugin. null when the dialect is unknown (a config file
   // that cannot be read or parsed): every command is then checked as both, the stricter answer winning.
   let shellDialect = null;
@@ -700,8 +705,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   // A shell call's refusal, or null: a workdir other than the project folder is checked as a path by pre-read.js
   // (another client's folder is no place to run from), the command by pre-bash.js from that folder; background: true
-  // is pre-bash's background run. The checks and the quick sweep run at once (as Claude Code runs its hooks); the
-  // workdir's refusal comes first, and the sweep decides nothing. An ask waits for the call's permission evaluation.
+  // is pre-bash's background run. The checks run at once; the workdir's refusal comes first. The quick sweep decides
+  // nothing and is claimed here (one file create or stat): only the call that claims the interval's run starts
+  // sweep.js --orphans, detached. An ask waits for the call's permission evaluation.
   async function shellRefusal(event, input, mode) {
     const dialects = shellDialects();
     if (dialects === null) return OTHER_SHELL_REFUSAL;
@@ -724,10 +730,11 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     const workdirCheck = checksWorkdir
       ? run('pre-read.js', [], { tool_name: 'Read', tool_input: { path: workdir }, cwd: directory, session_id: event.sessionID })
       : null;
-    const sweep = run('sweep.js', ['--quick'], payloads[0]);
+    if (quickSweep && quickSweep.quickRunDue()) {
+      startDetachedSweep(configDir, noteSweepStartFailure, nodeCommand, ['--orphans']);
+    }
     const results = await Promise.all(payloads.map(payload => run('pre-bash.js', [], payload)));
     const workdirResult = await workdirCheck;
-    await sweep;
     if (workdirResult) {
       const workdirRefusal = failureOf('pre-read.js', workdirResult) || refusalOf(workdirResult);
       if (workdirRefusal) return workdirRefusal;
@@ -988,7 +995,7 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   // Once per OpenCode start: clean the leftovers of closed sessions and queue busy orphans for the next prompt note.
   // Started and left alone (the plugin must not hold up OpenCode's start for the process listing).
-  startDetachedSweep(configDir, code => { if (code === 'ENOENT') nodeMissing = true; }, nodeCommand);
+  startDetachedSweep(configDir, noteSweepStartFailure, nodeCommand);
 
   await ctx.tool.hook('execute.before', beforeTool);
   await ctx.tool.hook('execute.after', afterTool);

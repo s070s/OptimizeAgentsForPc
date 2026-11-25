@@ -730,13 +730,14 @@ function renderStubSweepTree(name) {
   return tree;
 }
 
-// The adapter of the stub tree, run once: how long it took and what the stub has logged by the time it returned.
-function runStubAdapter(tree, eventName, payload) {
+// The adapter of the stub tree, run once (with the environment changes given): how long it took and what the stub has
+// logged by the time it returned.
+function runStubAdapter(tree, eventName, payload, changes = {}) {
   const logFile = path.join(SCRATCH_DIR, `stub-sweep-${crypto.randomBytes(4).toString('hex')}.log`);
   const started = Date.now();
   const result = spawnSync(process.execPath, [path.join(tree, 'hooks', 'codex-adapter.mjs'), eventName], {
     input: JSON.stringify(payload), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
-    env: { ...process.env, STUB_SWEEP_LOG: logFile },
+    env: { ...process.env, STUB_SWEEP_LOG: logFile, ...changes },
   });
   return { result, logFile, loggedAtReturn: fs.existsSync(logFile), elapsedMs: Date.now() - started };
 }
@@ -751,14 +752,20 @@ function waitForStubLine(logFile, expected) {
   assert.fail(`the stub sweep logged nothing (expected "${expected}")`);
 }
 
-test('pre-tool answers a shell call without waiting for the quick sweep (ADAPT-02)', () => {
+// audit3 Z1-01, L4-03: the throttle is claimed in the adapter's own process (a fresh temp folder, so no earlier call of
+// this file holds the interval), and only the claiming call starts a process: the detached orphans-only run.
+test('pre-tool claims the quick sweep itself and starts sweep.js --orphans without waiting for it (ADAPT-02, Z1-01)', () => {
   const tree = renderStubSweepTree('stub-sweep-pre-tool');
+  const freshTemp = path.join(SCRATCH_DIR, 'stub-sweep-pre-tool-temp');
+  fs.mkdirSync(freshTemp, { recursive: true });
   const run = runStubAdapter(tree, 'pre-tool', { hook_event_name: 'PreToolUse', session_id: 'test', turn_id: 't', cwd: PROJECT_DIR,
-    permission_mode: 'default', tool_name: 'Bash', tool_input: { command: 'git status' } });
+    permission_mode: 'default', tool_name: 'Bash', tool_input: { command: 'git status' } },
+  { TEMP: freshTemp, TMP: freshTemp, AGENT_SWEEP_NO_CHILD: '' });
   assert.equal(run.result.status, 0, run.result.stderr);
   assert.equal(run.result.stdout, '');
+  assert.ok(fs.existsSync(path.join(freshTemp, 'codex', 'sweep.last')), 'the adapter claimed the interval');
   assert.equal(run.loggedAtReturn, false, `the adapter waited for the sweep (${run.elapsedMs} ms)`);
-  assert.deepEqual(waitForStubLine(run.logFile, '--quick'), ['--quick']);
+  assert.deepEqual(waitForStubLine(run.logFile, '--orphans'), ['--orphans']);
 });
 
 test('a startup starts a plain sweep, which queues what it finds for the next prompt (ADAPT-03, not --report)', () => {

@@ -585,16 +585,38 @@ test('permission-request leaves the user\'s own decisions alone: the question to
   assertAllowed(permissionRequest('Exit_Plan_Mode', {}));
 });
 
-test('permission-request does not run sweep.js --quick, which pre-tool does for a shell call', () => {
+test('permission-request does not claim the quick sweep, which pre-tool does for a shell call', () => {
   const marker = path.join(TEMP_DIR, 'copilot', 'sweep.last');
   fs.rmSync(marker, { force: true });
   assertApproved(permissionRequest('powershell', { command: 'git status' }));
-  assert.equal(fs.existsSync(marker), false, 'permission-request ran the quick sweep');
+  assert.equal(fs.existsSync(marker), false, 'permission-request claimed the quick sweep');
   assertAllowed(preTool('powershell', { command: 'git status' }));
-  // the quick sweep runs in a process of its own, so its marker comes a moment after the answer
-  const deadline = Date.now() + 15000;
-  while (!fs.existsSync(marker) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  // the adapter claims the interval in its own process, before it answers
   assert.equal(fs.existsSync(marker), true, 'pre-tool no longer leaves the sweep marker: this test proves nothing');
+});
+
+// audit3 Z1-01, L4-03: the throttle is claimed in the adapter's own process (a fresh temp folder, so no earlier call of
+// this file holds the interval), and only the claiming call starts a process: the detached orphans-only run.
+test('pre-tool claims the quick sweep itself and starts sweep.js --orphans without waiting for it', () => {
+  const stubTree = path.join(SCRATCH_DIR, 'stub-sweep-quick-tree');
+  renderTo('copilot', stubTree);
+  const logFile = path.join(SCRATCH_DIR, 'stub-sweep-quick.log');
+  const freshTemp = path.join(SCRATCH_DIR, 'stub-sweep-quick-temp');
+  fs.mkdirSync(freshTemp, { recursive: true });
+  fs.writeFileSync(path.join(stubTree, 'hooks', 'cc', 'sweep.js'),
+    "setTimeout(() => require('fs').appendFileSync(process.env.STUB_SWEEP_LOG, process.argv.slice(2).join(' ') + '\\n'), 3000);\n");
+  const result = spawnSync(process.execPath, [path.join(stubTree, 'hooks', 'copilot-adapter.mjs'), 'pre-tool'], {
+    input: JSON.stringify({ toolName: 'powershell', toolArgs: { command: 'git status' }, cwd: PROJECT_DIR }), encoding: 'utf8',
+    timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+    env: { ...process.env, STUB_SWEEP_LOG: logFile, TEMP: freshTemp, TMP: freshTemp, AGENT_SWEEP_NO_CHILD: '' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.ok(fs.existsSync(path.join(freshTemp, 'copilot', 'sweep.last')), 'the adapter claimed the interval');
+  assert.equal(fs.existsSync(logFile), false, 'the adapter waited for the sweep');
+  const deadline = Date.now() + 30000;
+  while (!fs.existsSync(logFile) && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  assert.equal(fs.readFileSync(logFile, 'utf8'), '--orphans\n');
 });
 
 test('permission-request logs one line per approval with the tool name and never the arguments', () => {

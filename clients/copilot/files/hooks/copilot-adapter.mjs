@@ -3,7 +3,7 @@
 // for each hook event, and this file hands the payload to the guard scripts in hooks/cc/ (the decision code every
 // client shares, unchanged), then turns their answer into what Copilot understands (docs/CLIENT-FACTS.md, Copilot):
 //   pre-tool     PreToolUse (Claude-shaped payload: tool_name Bash/Read/Edit/Grep/Glob, tool_input). Shell commands go
-//                to pre-bash.js (then sweep.js --quick, started detached); the keys write_powershell (or any tool whose input names a
+//                to pre-bash.js (then the quick sweep's throttle, see preShell); the keys write_powershell (or any tool whose input names a
 //                shell id) types are turned into text first, and keys that edit the line, a line left without Enter
 //                and a call that starts an interpreter bare (python, node, pwsh) are refused, since what is
 //                later typed into it cannot be checked as PowerShell. Edits go to pre-edit-write.js (one payload per
@@ -65,9 +65,12 @@ try {
 
 let client = null;
 let paths = null;
+// the quick sweep's throttle (hooks/cc/quick-sweep.js), claimed in this process: no shell call starts a sweep process
+let quickSweep = null;
 try {
   client = require('./cc/client.js');
   paths = require('./cc/paths.js');
+  quickSweep = require('./cc/quick-sweep.js');
 } catch {
   // the guard scripts report a missing or invalid client.json themselves (they refuse every guarded call)
 }
@@ -497,7 +500,7 @@ function patchDeletion(toolInput, directory) {
   return `hook pre-edit-write: deleting ${targets} needs the user's confirmation. ${ASK_HINT}.`;
 }
 
-// runSweep = false: pre-tool runs sweep.js for every shell call; permission-request does not repeat it
+// runSweep = false: pre-tool claims the quick sweep for every shell call; permission-request does not repeat it
 function preShell(payload, base, runSweep) {
   const keystrokes = isKeystrokeCall(payload.tool_name, payload.tool_input);
   if (keystrokes) {
@@ -517,8 +520,8 @@ function preShell(payload, base, runSweep) {
   const shellPayload = { ...base, tool_name: 'PowerShell', tool_input: runsAsync ? { command, run_in_background: true } : { command } };
   const refusal = guardVerdict('pre-bash.js', shellPayload, payload.cwd);
   if (refusal) return deny(refusal);
-  // the quick sweep only claims a throttle and starts its own run: no shell call waits for it
-  if (runSweep) startDetachedSweep(['--quick']);
+  // one file create or stat here; only the call that claims the interval's run starts sweep.js --orphans, detached
+  if (runSweep && quickSweep && quickSweep.quickRunDue()) startDetachedSweep(['--orphans']);
   return null;
 }
 
