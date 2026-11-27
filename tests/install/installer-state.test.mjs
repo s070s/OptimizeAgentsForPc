@@ -200,7 +200,7 @@ test('a backup holding this PC\'s own edit of a repo file survives the next inst
   fs.writeFileSync(ruleFile, 'older repo text\n');
   assert.equal(installClaude(layout).status, 0);
   const backups = backupsOf(directory, 'tests.md').map(name => fs.readFileSync(path.join(directory, name), 'utf8')).sort();
-  assert.deepEqual(backups, ['my own edit\n', 'older repo text\n'], 'the own edit stays');
+  assert.deepEqual(backups, ['my own edit\n'], 'the own edit stays; the installer\'s own older text gets no backup');
   assert.equal(fs.readFileSync(ruleFile, 'utf8'), installedText);
 });
 
