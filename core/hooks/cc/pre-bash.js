@@ -99,7 +99,7 @@ function bracketDepth(text) {
   }
   return deepest;
 }
-const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', ')', '{', '}']);
+const SEPARATOR_OPS = new Set([';', '&&', '||', '|', '|&', '&', '\n', '$(', '(', '@(', ')', '{', '}']);
 // A PowerShell hashtable key and its = right before a glued {: @{e={...}}, or e={...} after a ; inside @{ }.
 const HASHTABLE_KEY_START = /^(?:@\{)?[A-Za-z_]\w*=$/;
 // cmd //c is the Git Bash spelling of cmd /c (a single / would be turned into a path)
@@ -118,7 +118,7 @@ const CMD_TEXT_FLAG = /^\/\/?[ck]/i;
 const BASE64_TEXT = /^[A-Za-z0-9+/]+={0,2}$/;
 const BASE64_GROUP_LENGTH = 4;
 // The operators that open and close a ( ), $( ) or { } group in splitCommands' operator lists, and the pipes.
-const GROUP_OPEN_OPERATORS = new Set(['(', '$(', '{']);
+const GROUP_OPEN_OPERATORS = new Set(['(', '@(', '$(', '{']);
 const GROUP_CLOSE_OPERATORS = new Set([')', '}']);
 const PIPE_OPERATORS = new Set(['|', '|&']);
 // cmd /cTEXT, //cTEXT (Git Bash) and /kTEXT: the command text glued to the flag (group 1)
@@ -546,7 +546,7 @@ const WORD_LIST_EXPANSION = /\$(?:[@*]|\{[^}]*\[[@*]\]\})/;
 // The word that stands for what xargs reads from an input the hook cannot see.
 const XARGS_INPUT_WORD = '$(xargs input)';
 // A PowerShell $( ) or ( ) right after a command's last word is that command's next word.
-const GROUP_OPENERS = new Set(['$(', '(']);
+const GROUP_OPENERS = new Set(['$(', '(', '@(']);
 // Variables of the system and the shell itself that the hook leaves as written in a command's words (the path checks
 // read them): they are no text a command of the same line computed.
 const READABLE_VARIABLES = new Set(['home', 'userprofile', 'temp', 'tmp', 'tmpdir', 'pwd', 'oldpwd', 'user', 'username',
@@ -1857,6 +1857,13 @@ function lex(text, dialect) {
         index++;
         pushOp(')');
       }
+    } else if (char === '@' && next === '(' && dialect === 'powershell' && !inWord && !startsProcessCommand(tokens)) {
+      // a PowerShell array @( ) is a command group like ( ); glued to a word (a@(1)) it stays text, and so does the
+      // @('stash') of Start-Process, whose argument list startProcessInner splits from the word
+      openGroup('group');
+      pushOp('@(');
+      masked += next;
+      index++;
     } else if (char === '(' && !posix && !inWord && (powershellHomeEnd = takeHomeSubstitution(index, index)) >= 0) {
       // PowerShell (Resolve-Path ~) and (Resolve-Path ~).Path print the home folder: ~ in the word
       index = powershellHomeEnd - 1;
@@ -1886,6 +1893,13 @@ function lex(text, dialect) {
   position = text.length;
   pushWord();
   return { tokens, masked, aligned: alignedMask(masked, maskShifts), substitutions };
+}
+
+// True when the tokens since the last operator are the words of a Start-Process (saps) command.
+function startsProcessCommand(tokens) {
+  const lastOperator = tokens.findLastIndex(token => token.type === 'op');
+  const first = tokens[lastOperator + 1];
+  return Boolean(first) && first.type === 'word' && START_PROCESS_COMMANDS.has(commandName(first.value));
 }
 
 // A single < (no heredoc or here-string <<) is input redirection in bash and cmd; PowerShell has none.
@@ -1943,7 +1957,7 @@ function splitCommands(tokens, dialect = 'posix') {
       current = newCommand();
       glueNextWord = false;
       glueRedirect = null;
-      if (token.value === '$(' || token.value === '(') {
+      if (token.value === '$(' || token.value === '(' || token.value === '@(') {
         const redirect = substitution && pendingRedirect ? { command: pendingRedirect.command, slot: pendingRedirect.slot } : null;
         commandNameGroups.push({ namesCommand, outer: substitution && !namesCommand && !redirect ? outer : null, glued: token.glued, redirect });
         pendingRedirect = null;
@@ -2101,9 +2115,9 @@ function subshellTracker() {
     },
     operator(value, previousOp) {
       const frame = frames[frames.length - 1];
-      if (value === '(' || value === '$(') {
+      if (value === '(' || value === '@(' || value === '$(') {
         // the second ( of $(( belongs to the substitution
-        const subshell = value === '(' && previousOp !== '$(';
+        const subshell = (value === '(' || value === '@(') && previousOp !== '$(';
         frames.push({ subshell, openCases: 0 });
         if (subshell) opensPending++;
         return;
@@ -3202,7 +3216,7 @@ function followNamesPipe(command, context) {
 // not one that starts the statement ((Get-Item .env).Length) or a condition (if ((gi x).Length -gt 0)).
 function isArgumentGroup(command) {
   const operators = command.beforeOperators || [];
-  if (!command.previous || operators.length === 0 || !operators.every(operator => operator === '(' || operator === '$(')) {
+  if (!command.previous || operators.length === 0 || !operators.every(operator => operator === '(' || operator === '@(' || operator === '$(')) {
     return false;
   }
   const previousWords = command.previous.words.map(token => token.value);
@@ -6722,6 +6736,20 @@ function isUnsafeKill(command, commands, index, dialect, literalPids = new Set()
   return targets.length === 0 || targets.some(target => !isLiteral(target));
 }
 
+// The number of open PowerShell @{ } hashtables after a command's words: a word that starts with @{ opens one, and
+// its braces and the later unquoted words with braces balance it (the tokenizer keeps @{ and a } after a block as words).
+function hashtableDepthAfter(tokens, depth, dialect) {
+  if (dialect !== 'powershell') return 0;
+  let open = depth;
+  tokens.filter(token => !token.quoted).forEach(token => {
+    if (open === 0 && !token.value.startsWith('@{')) return;
+    const opens = token.value.split('{').length - 1;
+    const closes = token.value.split('}').length - 1;
+    open = Math.max(0, open + opens - closes);
+  });
+  return open;
+}
+
 // A kill fed by a process lookup stops processes by name. Two shapes block:
 // a pipeline lookup reaching a stop (pgrep node | xargs kill, Get-Process node | Stop-Process, also inside the script
 // block of a ForEach-Object or Where-Object it reaches), and a by-name lookup co-occurring with an unsafe kill
@@ -6730,6 +6758,9 @@ function isUnsafeKill(command, commands, index, dialect, literalPids = new Set()
 // $( ) hands them on. A kill whose PIDs are literals or a file read, and a bare listing without a name, do not count.
 function checkStopsByLookup(commands, dialect) {
   let pipelineLooksUp = false;
+  // how many PowerShell @{ } hashtables are open: the ; inside one (Select-Object @{ n='x'; e={ $_.Id } }) separates
+  // its keys, not statements, so it does not end the pipeline
+  let hashtableDepth = 0;
   // one entry per open ( { or $( : what pipelineLooksUp was before it, and whether it is the script block of a
   // ForEach-Object/Where-Object (its pipeline is the one before it)
   const openGroups = [];
@@ -6752,6 +6783,8 @@ function checkStopsByLookup(commands, dialect) {
     const operators = command.beforeOperators || [];
     const opensItemBlock = operators[0] === '{' && (FOREACH_COMMANDS.has(previousName) || PROCESS_FILTER_COMMANDS.has(previousName));
     const pipelineGoesOn = pipeFollowsLastClose(operators);
+    const insideHashtable = hashtableDepth > 0;
+    hashtableDepth = hashtableDepthAfter(command.words, hashtableDepth, dialect);
     operators.forEach((operator, operatorIndex) => {
       if (GROUP_OPEN_OPERATORS.has(operator)) {
         const isItemBlock = opensItemBlock && operatorIndex === 0;
@@ -6764,19 +6797,23 @@ function checkStopsByLookup(commands, dialect) {
       if (!GROUP_CLOSE_OPERATORS.has(operator) || !top || (operator === '}') !== (top.operator === '{')) return;
       closeGroup(openGroups.pop());
     });
-    if (!pipelineGoesOn && !(opensItemBlock && operators.length === 1)) pipelineLooksUp = false;
+    if (!pipelineGoesOn && !insideHashtable && !(opensItemBlock && operators.length === 1)) pipelineLooksUp = false;
     const stops = STOP_PROCESS_COMMANDS.has(name) || name === 'taskkill' || CIM_METHOD_COMMANDS.has(name) || callsKillMethod;
     if (pipelineLooksUp && stops) stopByNameBlocked();
     const filtersListing = continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name)
       && isProcessListing(previousName, dialect);
-    const handsOn = command.before === '$(' || (dialect === 'powershell' && command.before === '(');
+    // PowerShell: Get-Process | Where-Object { ... } filters the listing by a property, which is how Stop-Process -Id
+    // (Get-Process | Where-Object { $_.Name -eq 'node' }).Id picks its PIDs
+    const filtersLookup = dialect === 'powershell' && pipelineLooksUp && continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name);
+    const handsOn = command.before === '$(' || (dialect === 'powershell' && (command.before === '(' || command.before === '@('));
     const listingHandedOn = isProcessListing(name, dialect) && handsOn;
     if (looksUpProcessesByName(name, args, dialect)) pipelineLooksUp = true;
-    if (isByNameLookup(name, args, dialect) || filtersListing || listingHandedOn) byNameLookup = true;
+    if (isByNameLookup(name, args, dialect) || filtersListing || filtersLookup || listingHandedOn) byNameLookup = true;
     if (isUnsafeKill(command, commands, index, dialect, literalPids)) unsafeKill = true;
-    // a } the tokenizer left as a word (after @(1).Count) still closes the script block; a quoted '}' is text
+    // a } the tokenizer left as a word (after @(1).Count) still closes the script block; a quoted '}' is text, and a
+    // } that closes a hashtable is not a block's
     const lastToken = command.words.at(-1);
-    if (lastToken && !lastToken.quoted && lastToken.value === '}' && openGroups.at(-1)?.operator === '{') closeGroup(openGroups.pop());
+    if (lastToken && !lastToken.quoted && lastToken.value === '}' && !insideHashtable && openGroups.at(-1)?.operator === '{') closeGroup(openGroups.pop());
     previous = command;
     previousName = name;
   });
