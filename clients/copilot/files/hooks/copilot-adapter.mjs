@@ -130,7 +130,7 @@ const KEEP_OPEN_FLAGS = new Set(['-i', '-noexit', '-interactive', '--interactive
 // a remote or WSL shell with no command of its own: the flags that take a value, so the value is no command
 const REMOTE_VALUE_FLAGS = {
   // ssh flags are case-sensitive (-f goes to the background and takes no value, -F names a config file)
-  ssh: new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q',
+  ssh: new Set(['-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-P', '-p', '-Q',
     '-R', '-S', '-W', '-w']),
   wsl: new Set(['-d', '--distribution', '-u', '--user', '--cd']),
 };
@@ -397,6 +397,17 @@ function bareStartOf(command) {
 
 const isInteractiveFlag = word => INTERACTIVE_FLAGS.has(word.toLowerCase()) || INTERACTIVE_FLAGS_CASED.has(word) || LAUNCHER_VERSION_FLAG.test(word);
 
+// True for a group of ssh flags (-fN, -Nf) with -f in it: ssh goes to the background, so it opens no shell. Reading stops at
+// a flag that takes a value (-o StrictHostKeyChecking=no holds an f that is no flag).
+function sshFlagGroupBackgrounds(word, valueFlags) {
+  if (!/^-[^-]/.test(word)) return false;
+  for (const letter of word.slice(1)) {
+    if (letter === 'f') return true;
+    if (valueFlags.has(`-${letter}`)) return false;
+  }
+  return false;
+}
+
 // ssh or wsl with a host or distribution and no command to run: it opens a shell that reads later input. Flags and
 // their values are skipped; wsl may name the home folder (~).
 function hasNoRemoteCommand(program, words) {
@@ -405,6 +416,7 @@ function hasNoRemoteCommand(program, words) {
   for (let index = 0; index < words.length; index += 1) {
     if (program === 'ssh' && SSH_PRINT_AND_EXIT_FLAGS.has(words[index])) return false;
     const flag = program === 'ssh' ? words[index] : words[index].toLowerCase();
+    if (program === 'ssh' && sshFlagGroupBackgrounds(words[index], valueFlags)) return false;
     if (valueFlags.has(flag)) index += 1;
     else rest.push(words[index]);
   }

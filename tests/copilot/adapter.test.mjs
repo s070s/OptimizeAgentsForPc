@@ -224,6 +224,8 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
   bare.push('py -3', 'py -3.12', 'python -u', 'python -B -E', 'node --interactive', 'cmd /q', 'ipython', 'wsl', 'wsl -d Ubuntu', 'wsl ~',
     'ssh me@host', 'ssh -p 2222 -i key.pem me@host', 'Enter-PSSession', 'Enter-PSSession -ComputerName box');
   bare.push('ssh -F config me@host', 'ssh -4 -A me@host');
+  // range review round 2: -B and -P take a value, so the host is the only word left
+  bare.push('ssh -B eth0 host', 'ssh -P tag host', 'ssh -oStrictHostKeyChecking=no host');
   for (const command of bare) assert.ok(adapter.bareInterpreterOf(command), command);
   const chained = ['Set-Location tests; python', 'Set-Location tests\npython', 'Set-Location tests\r\npython\r\n', 'python;', 'git status && node',
     'git status || python -u', 'Set-Location tests{enter}python'.replace('{enter}', '\n'), 'echo "a;b"; ssh host'];
@@ -235,6 +237,8 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
     "Write-Output @'\npython\n'@", 'git status; npm test', 'git status && git log',
     // RR-AD-02: ssh flags are case-sensitive and -V, -G, -Q print and exit
     'ssh -V', 'ssh -G github.com', 'ssh -Q cipher', 'ssh -f backup-host uptime',
+    // range review round 2: -f in any flag group backgrounds ssh
+    'ssh -fN host', 'ssh -Nf host', 'ssh -f host',
     // RR-AD-03: an apostrophe inside a here-string opens no quote, and its lines are no commands
     "$m = @'\nfix: don't break\nnode\n'@\ngit status"];
   for (const command of notBare) assert.equal(adapter.bareInterpreterOf(command), null, JSON.stringify(command));
