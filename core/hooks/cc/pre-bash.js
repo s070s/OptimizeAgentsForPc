@@ -3061,6 +3061,14 @@ function namesSecretFile(word, context) {
   return secretDirectories(context).some(folder => isSecretFile(word, folder));
 }
 
+// Refuses the read when the word names a secret file in any folder the command line may be in, with the hint of the
+// store it names.
+function refuseSecretWord(word, context) {
+  const folders = secretDirectories(context);
+  const matched = folders.findIndex(folder => isSecretFile(word, folder));
+  if (matched >= 0) secretReadBlocked(word, folders[matched]);
+}
+
 // The folders a relative word of a command may be relative to, as Windows paths: the working directory when the hook
 // knows it, else (after cd ~ ; ..., a newline, ||, a subshell or pushd) the start folder and every folder the line
 // changed to. Never empty: a word is then read against the hook's own folder.
@@ -3107,9 +3115,9 @@ function secretReadCandidates(name, args) {
 // ${C:.env} reads a file through PowerShell's drive provider; [IO.File]::ReadAllText('.env') and the other .NET reads,
 // opens, copies and moves take the path as their first argument.
 function checkPowershellSecretReads(text, context) {
-  for (const match of text.matchAll(PROVIDER_PATH_WORD)) if (namesSecretFile(match[1], context)) secretReadBlocked();
+  for (const match of text.matchAll(PROVIDER_PATH_WORD)) refuseSecretWord(match[1], context);
   for (const pattern of [DOTNET_FILE_READ, DOTNET_FILE_CAST, DOTNET_FILE_NEW_OBJECT]) {
-    for (const match of text.matchAll(pattern)) if (namesSecretFile(match[2], context)) secretReadBlocked();
+    for (const match of text.matchAll(pattern)) refuseSecretWord(match[2], context);
   }
 }
 
@@ -3124,9 +3132,9 @@ function checkInterpreterSecretReads(name, args, command, context) {
     if (CODE_DEFAULT_ENV_READ.test(code)) secretReadBlocked();
     for (const match of code.matchAll(CODE_READ_CALL)) {
       const writes = match[4] !== undefined && CODE_WRITE_MODE.test(match[4]);
-      if (!writes && namesSecretFile(match[2], context)) secretReadBlocked();
+      if (!writes) refuseSecretWord(match[2], context);
     }
-    for (const match of code.matchAll(CODE_PATH_READ)) if (namesSecretFile(match[2], context)) secretReadBlocked();
+    for (const match of code.matchAll(CODE_PATH_READ)) refuseSecretWord(match[2], context);
   }
 }
 
@@ -3139,7 +3147,8 @@ function checkSecretNamesHandedOn(command, name, args, words, start, context) {
   if (!NAME_PRINTERS.has(name)) return;
   const { dialect } = context;
   const pipe = followNamesPipe(command, context);
-  const namesSecret = args.some(arg => namesSecretFile(arg, context)) || pipe.filterNamesSecret;
+  const secretArg = args.find(arg => namesSecretFile(arg, context));
+  const namesSecret = secretArg !== undefined || pipe.filterNamesSecret;
   const powershell = dialect === 'powershell';
   const callsItem = powershell && command.after === ')' && !readsMember(command.next);
   const execs = name === 'fd' && args.some(arg => FD_STOP_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg));
@@ -3147,7 +3156,10 @@ function checkSecretNamesHandedOn(command, name, args, words, start, context) {
     || assignsOutput(words, start, dialect) || callsItem || (powershell && isArgumentGroup(command)) || execs;
   const writesNames = command.redirectTargets.some(target => !isNullTarget(target, dialect)
     && !isCmdNullDevice(target, dialect));
-  if (namesSecret && (handedOn || writesNames)) secretReadBlocked();
+  if (namesSecret && (handedOn || writesNames)) {
+    if (secretArg !== undefined) refuseSecretWord(secretArg, context);
+    secretReadBlocked();
+  }
   if (!namesSecret && handedOn && listsSecretFile(name, args, context)) secretReadBlocked();
 }
 
@@ -4832,7 +4844,7 @@ function checkSedScripts(args, context, depth) {
     const actions = sedScriptActions(args[index]);
     if (actions.runsInput) stopComputedText('sed e (or the s///e flag)');
     for (const file of [...actions.reads, ...actions.writes]) if (isForeign(file)) refuseForeign(file);
-    if (actions.reads.some(file => namesSecretFile(file, context))) secretReadBlocked();
+    actions.reads.forEach(file => refuseSecretWord(file, context));
     actions.writes.filter(file => !SED_SPECIAL_FILES.has(file)).forEach(file => checkWriteTarget(file, context.cwd, context.dialect));
     actions.runs.forEach(text => analyzeText(text, context, depth + 1, 'posix'));
   }
@@ -6856,6 +6868,8 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     followedCd = changed !== null && CD_FOLLOWABLE_BEFORE.has(command.before) && command.after === '&&';
     context.cwd = followedCd ? changed : null;
   });
+  // a cd inside the text moves the folder its own .NET reads name their file from
+  if (dialect === 'powershell') checkPowershellSecretReads(text, { ...context, cwd: null });
   context.cwd = startCwd;
   context.dialect = startDialect;
   context.depth = startDepth;
