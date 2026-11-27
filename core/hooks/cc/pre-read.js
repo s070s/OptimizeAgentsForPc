@@ -62,11 +62,12 @@ const LISTING_MAX_MS = 5000;
 // A clean listing (no secret file) is kept with the change times of the folders it covers and of the ignore files that
 // shaped it, one file per search in pre-read-listings/ next to this hook (<config dir>/hooks/cc/ when installed). That
 // folder lies in the installed guards, so the agent cannot write there (pre-edit-write and pre-bash refuse it): in the
-// temp folder it could forge an entry and switch the secret check off. A Grep of the same folder, glob and type within LISTING_CACHE_MS whose folders
-// and ignore files are all unchanged reuses it instead of walking the tree again: a file added, removed or renamed
-// changes its folder's time, an edited ignore file its own. Not seen: a file added in a folder that held no listed
-// file (an empty one), and a change above the searched folder (an ignore file there, a .git removed, git's global
-// excludes file), so the time limit stays short.
+// temp folder it could forge an entry and switch the secret check off. A Grep of the same folder within LISTING_CACHE_MS
+// whose folders and ignore files are all unchanged reuses it instead of walking the tree again: a file added, removed
+// or renamed changes its folder's time, an edited ignore file its own. Only a Grep with no glob, include or type is
+// kept: a narrowed one lists too few files to stamp every folder. Not seen: a file added in a folder that held no
+// listed file (an empty one, or one whose files are all ignored), and a change above the searched folder (an ignore
+// file there, a .git removed, git's global excludes file), so the time limit stays short.
 const LISTING_CACHE_FOLDER = path.join(__dirname, 'pre-read-listings');
 const LISTING_CACHE_MS = 60000;
 // a listing of more folders than this is not kept: checking their times would cost about as much as the walk
@@ -206,8 +207,9 @@ function secretFilesSearched(folder, toolInput) {
   const type = typeof toolInput.type === 'string' ? toolInput.type : '';
   const args = ['--files', '--hidden', ...grepGlobs(search.glob).flatMap(glob => ['--glob', glob])];
   if (type !== '') args.push('--type', type);
-  // a folder relative to the hook's own folder has no stable meaning: its listing is not kept
-  const cacheKey = path.isAbsolute(search.folder)
+  // a folder relative to the hook's own folder has no stable meaning: its listing is not kept; neither is one narrowed by
+  // a glob or type, whose few listed files stamp too few folders to see a secret file added in another one
+  const cacheKey = path.isAbsolute(search.folder) && search.glob === '' && type === ''
     ? JSON.stringify([foreign.comparable(path.resolve(search.folder)), search.glob, type]) : null;
   if (cacheKey && keptListingIsClean(cacheKey, search.folder)) return [];
   const timeout = Math.min(LISTING_MAX_MS, lib.remainingMs() - LISTING_RESERVE_MS);

@@ -434,6 +434,17 @@ describeEachClient(BASH_CLIENTS, target => {
       for (const command of allowed) checkResult(runHook(command, { cwd: repo }), 0);
     });
 
+    // RR-FG-03: a commit with paths takes only those paths, so a target staged earlier is no reason to refuse it; -i or a
+    // plain commit takes the index, so it is.
+    test('git commit with paths ignores a staged target it would not commit, but not with -i or without paths', () => {
+      const repo = makeRepo('commit-paths', { files: { ...SOURCES, 'game.ISO': 'x' }, tracked: ['src/app.ts'], reFolder: true, targets: TARGETS });
+      fs.writeFileSync(path.join(repo, 'src/app.ts'), 'changed');
+      assert.equal(git(repo, 'add', '-f', 'game.ISO').status, 0);
+      for (const command of ['git commit -m x src/app.ts', 'git commit -m x -- src/app.ts']) checkResult(runHook(command, { cwd: repo }), 0);
+      for (const command of ['git commit -m x', 'git commit -i -m x src/app.ts', 'git commit --include -m x src/app.ts', 'git commit -m x game.ISO',
+        'git commit -am x']) checkResult(runHook(command, { cwd: repo }), 2, REFUSAL);
+    });
+
     test('a repo whose changes are sources only, or without .agents/project/re/, takes the same files', () => {
       const clean = makeRepo('clean', { files: SOURCES, tracked: ['src/app.ts'], reFolder: true, targets: TARGETS });
       fs.writeFileSync(path.join(clean, 'src/app.ts'), 'changed');

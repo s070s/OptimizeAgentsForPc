@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readClient } from '../core/pre-bash-cases.mjs';
+import { credentialPathCases, readClient } from '../core/pre-bash-cases.mjs';
 import { REPO_DIR, SCRATCH_BASE, ALL_CLIENTS, describeEachClient, hookEnvironment, makeScratchTemp } from '../support/rendered-clients.mjs';
 
 describeEachClient(ALL_CLIENTS, target => {
@@ -254,6 +254,22 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.equal(result.status, expect, result.stderr || '(no stderr)');
       if (expect === 2) assert.match(result.stderr, GUARD_REFUSAL);
     });
+  }
+
+  // RR-FG-01: a Write of a credential store spelled through an unset variable and .. is refused like the plain path
+  const CREDENTIALS_ROOT = makeScratchTemp('pre-edit-write-credentials');
+  const credentialStores = new Map(credentialPathCases(target.treeDir, CREDENTIALS_ROOT).map(testCase => [testCase.file, testCase]));
+  for (const { file, env } of credentialStores.values()) {
+    // a file inside the client's own config dir is allowed to be written (checked before the secret guard)
+    if (file.startsWith(env[CLIENT.configDirEnv])) continue;
+    for (const spelling of ['$NOPE_X', '%NOPE_X%']) {
+      test(`credential store ${path.relative(CREDENTIALS_ROOT, file)} written through ${spelling}/.. -> 2`, () => {
+        const spelled = `${path.dirname(file).replace(/\\/g, '/')}/${spelling}/../${path.basename(file)}`;
+        const result = runHook({ file_path: spelled, content: '{}\n' }, env);
+        assert.equal(result.status, 2, result.stderr || '(no stderr)');
+        assert.match(result.stderr, /secret file/);
+      });
+    }
   }
 
   // client.json readOnlyModes (Claude Code's plan mode, where every dialog is approved): an edit outside the client's
