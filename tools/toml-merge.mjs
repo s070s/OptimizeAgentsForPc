@@ -744,8 +744,10 @@ function mergeText(liveText, blockTemplate, omit) {
     const lookup = lookUp(userData, section.key);
     if (!lookup.found && !lookup.blocked) return true;
     // a table that exists only through a deeper header of the PC ([mcp_servers.x.env] alone) is not the PC's own:
-    // the block's [mcp_servers.x] still defines it (a header may come before its sub-tables' headers)
-    if (lookup.found && isTable(lookup.value) && TABLE_KINDS.get(lookup.value) === 'implicit') return true;
+    // the block's [mcp_servers.x] still defines it (a header may come before its sub-tables' headers), unless a key of
+    // the block's table is already one of the PC's sub-tables ([shell_environment_policy.set] against `set = { ... }`)
+    const implicit = lookup.found && isTable(lookup.value) && TABLE_KINDS.get(lookup.value) === 'implicit';
+    if (implicit && !pairsOf(section).some(pair => hasKey(lookup.value, pair.key[0]))) return true;
     kept.push(section.key.join('.'));
     return false;
   });

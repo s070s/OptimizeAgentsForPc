@@ -204,6 +204,17 @@ test('a sub-table the user adds below a block table does not make the block tabl
   assert.equal(plain(parseToml(withoutBlock.text).data).mcp_servers.playwright.command, 'npx');
 });
 
+test('a block table whose key is already a sub-table of the PC ([x.set] against set = { ... }) is kept as the PC\'s, not refused', () => {
+  const template = '[agents.searcher]\ndescription = "s"\n\n[shell_environment_policy]\nset = { CI = "true" }\n';
+  const live = 'model = "x"\n\n[shell_environment_policy.set]\nFOO = "1"\n';
+  const result = mergeManagedBlock(live, template);
+  assert.equal(result.state, 'merged');
+  assert.deepEqual(result.kept, ['shell_environment_policy']);
+  const data = plain(parseToml(result.text).data);
+  assert.deepEqual(data.shell_environment_policy, { set: { FOO: '1' } });
+  assert.equal(data.agents.searcher.description, 's');
+});
+
 test('a BOM and CRLF line endings are kept', () => {
   const live = '\uFEFFmodel = "gpt-5"\r\n\r\n[profiles.fast]\r\nmodel = "y"\r\n';
   const result = mergeManagedBlock(live, BLOCK.replace(/\n/g, '\r\n'));
