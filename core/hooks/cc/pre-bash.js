@@ -174,6 +174,8 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // is the assignment operator; the command after it must still be checked.
 const POWERSHELL_ASSIGNMENT_TARGET = /^\$[\w:{}]+$/;
 const POWERSHELL_ASSIGNMENT_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=']);
+// the target and operator glued to the command of its value: $p=Start-Process
+const POWERSHELL_GLUED_ASSIGNMENT_PREFIX = /^\$(?:[\w:]+|\{[^}]*\})[+\-*/%]?=(?=.)/;
 // PowerShell cast of a parenthesised command, e.g. [void](git stash): the [type] glued before a ( opens a group.
 const POWERSHELL_CAST_WORD = /^\[[\w.]+\]$/;
 // Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
@@ -1536,6 +1538,8 @@ function lex(text, dialect) {
     groups.pop();
     return groupOpeners.pop() || null;
   };
+  // the @( ) lists of Start-Process still open: they stay text, the ) included (see startsProcessCommand)
+  let textArrayDepth = 0;
   const inExpansion = () => groups.some(group => group !== 'group' && group !== 'block');
   // where the current word starts in the text, and the index the loop is at (the word ends there): for waitScanText
   let wordStart = 0;
@@ -1834,18 +1838,23 @@ function lex(text, dialect) {
       word += char;
       inWord = true;
     } else if (char === '{' && !inExpansion() && (!inWord || (dialect === 'powershell' && !wordQuoted
-      && (word === '.' || HASHTABLE_KEY_START.test(word))))
+      && (word === '.' || HASHTABLE_KEY_START.test(word) || opensScriptBlock(word))))
       && (dialect === 'powershell' || next === undefined || /\s/.test(next))) {
       // a command group or script block: { git stash; } in bash, ForEach-Object { git stash } in PowerShell.
       // A glued { (brace expansion {a,b}, a PowerShell @{ } hashtable) stays part of the word; PowerShell's .{ } is
       // the dot-source operator before a script block, as . { } is, and a hashtable key's ={ opens one
-      // (Select-Object @{n='x';e={Remove-Item $_}} runs it for each item).
+      // (Select-Object @{n='x';e={Remove-Item $_}} runs it for each item); so does a { glued to ForEach-Object, Where-Object,
+      // % or ? (Where-Object{ ... }, %{ ... }).
       openGroup('block');
       pushOp('{');
     } else if (char === '}' && groups[groups.length - 1] === 'block') {
       // pushOp first flushes the pending word, so git stash} closes the block after the stash word
       closeGroup();
       pushOp('}');
+    } else if (char === ')' && textArrayDepth > 0) {
+      textArrayDepth--;
+      word += char;
+      inWord = true;
     } else if (char === ')') {
       const closesArithmetic = groups[groups.length - 1] === 'arithmetic' && next === ')';
       const opener = closeGroup();
@@ -1858,10 +1867,17 @@ function lex(text, dialect) {
         pushOp(')');
       }
     } else if (char === '@' && next === '(' && dialect === 'powershell' && !inWord && !startsProcessCommand(tokens)) {
-      // a PowerShell array @( ) is a command group like ( ); glued to a word (a@(1)) it stays text, and so does the
-      // @('stash') of Start-Process, whose argument list startProcessInner splits from the word
+      // a PowerShell array @( ) is a command group like ( ); glued to a word (a@(1)) it stays text
       openGroup('group');
       pushOp('@(');
+      masked += next;
+      index++;
+    } else if (char === '@' && next === '(' && dialect === 'powershell' && !inWord) {
+      // the @('stash') list of Start-Process (startsProcessCommand): one word with its ), so that the words after it
+      // (-FilePath git) stay the command's and startProcessInner splits the list
+      textArrayDepth++;
+      word += '@(';
+      inWord = true;
       masked += next;
       index++;
     } else if (char === '(' && !posix && !inWord && (powershellHomeEnd = takeHomeSubstitution(index, index)) >= 0) {
@@ -1895,11 +1911,39 @@ function lex(text, dialect) {
   return { tokens, masked, aligned: alignedMask(masked, maskShifts), substitutions };
 }
 
-// True when the tokens since the last operator are the words of a Start-Process (saps) command.
+// A PowerShell word that takes a script block glued to it: Where-Object{, ForEach-Object{, %{, ?{.
+function opensScriptBlock(word) {
+  const name = commandName(word);
+  return FOREACH_COMMANDS.has(name) || PROCESS_FILTER_COMMANDS.has(name);
+}
+
+// True when the statement the tokens end in is a Start-Process (saps) command: its words, past any ( ) group already
+// closed in it (Start-Process (Get-Command git).Source @(...)) and past a group still open (Start-Process git
+// -ArgumentList (@('stash'))). A leading assignment ($p = Start-Process ..., $p=saps ..., $p += ...) is skipped, the
+// command is its value.
 function startsProcessCommand(tokens) {
-  const lastOperator = tokens.findLastIndex(token => token.type === 'op');
-  const first = tokens[lastOperator + 1];
-  return Boolean(first) && first.type === 'word' && START_PROCESS_COMMANDS.has(commandName(first.value));
+  let words = [];
+  let closedGroups = 0;
+  for (let index = tokens.length - 1; index >= 0; index--) {
+    const token = tokens[index];
+    const isOperator = token.type === 'op';
+    if (isOperator && token.value === ')') closedGroups++;
+    else if (closedGroups > 0 && isOperator && GROUP_OPENERS.has(token.value)) closedGroups--;
+    else if (closedGroups === 0 && !isOperator) words.unshift(token);
+    else if (closedGroups === 0 && isOperator) {
+      if (statementStartsProcess(words)) return true;
+      if (!GROUP_OPENERS.has(token.value)) return false;
+      words = [];
+    }
+  }
+  return statementStartsProcess(words);
+}
+
+function statementStartsProcess(words) {
+  const wordTokens = words.filter(token => token.type === 'word');
+  const assignment = powershellAssignment(wordTokens);
+  const first = assignment ? assignment.valueTokens[0] : wordTokens[0];
+  return Boolean(first) && START_PROCESS_COMMANDS.has(commandName(first.value));
 }
 
 // A single < (no heredoc or here-string <<) is input redirection in bash and cmd; PowerShell has none.
@@ -2219,7 +2263,7 @@ function commandStart(words, wrapped = null, dialect = 'posix') {
       index++;
     } else if (heavyStart >= 0) {
       index = heavyStart;
-    } else if (dialect === 'powershell' && START_PROCESS_COMMANDS.has(commandName(word))) {
+    } else if (dialect === 'powershell' && START_PROCESS_COMMANDS.has(commandName(word.replace(POWERSHELL_GLUED_ASSIGNMENT_PREFIX, '')))) {
       if (wrapped) {
         const inner = startProcessInner(words, index);
         if (inner) Object.assign(wrapped, { text: inner, dialect: 'powershell' });
@@ -2354,9 +2398,23 @@ function splitArgumentList(word) {
   return text.split(',').map(part => part.trim()).filter(Boolean);
 }
 
+// An @( ) list with a space around a comma (@('reset', '--hard')) arrives as several words, and its closing ) is an
+// operator the words do not hold: the words are rejoined while a comma ends one or starts the next.
+function joinArrayWords(words) {
+  const joined = [];
+  for (let position = 0; position < words.length; position++) {
+    let word = words[position];
+    if (word.startsWith('@(')) {
+      while (position + 1 < words.length && (word.endsWith(',') || words[position + 1].startsWith(','))) word += ` ${words[++position]}`;
+    }
+    joined.push(word);
+  }
+  return joined;
+}
+
 // Start-Process git -ArgumentList 'stash' -Wait: the inner command text (the file then its arguments), or null.
 function startProcessInner(words, index) {
-  const rest = words.slice(index + 1);
+  const rest = joinArrayWords(words.slice(index + 1));
   let filePath = null;
   const argumentWords = [];
   const positionals = [];
@@ -5603,7 +5661,10 @@ function recordKnownValues(command, context, dialect) {
     const single = operator === '=' && valueTokens.length === 1 && !GROUP_OPENERS.has(command.after) && !uncertain;
     const home = single && !valueTokens[0].quoted && POWERSHELL_HOME_VARIABLE.test(valueTokens[0].value);
     const literal = single && !valueTokens[0].unresolved && (valueTokens[0].quoted || valueTokens[0].value === '~');
-    const known = home ? '~' : literal ? valueTokens[0].value : null;
+    // $a = @('reset', '--hard'): the literals of the group right after the = (the group is the next command)
+    const listed = operator === '=' && valueTokens.length === 0 && command.after === '@(' && !uncertain
+      && command.afterOperators[0] === '@(' ? arrayLiteralValue(command.next) : null;
+    const known = home ? '~' : literal ? valueTokens[0].value : listed;
     context.knownValues.set(`ps:${target.toLowerCase().replace(/^\{|\}$/g, '')}`, known);
     return;
   }
@@ -5767,6 +5828,13 @@ function forLoopGlobs(words) {
   const isPlain = token => !token.unresolved && !token.variants && !token.quoted;
   if (list.length === 0 || list.length > MAX_LOOP_VALUES || !list.every(isPlain)) return null;
   return list.some(token => /[*?[]/.test(token.value)) ? { globs: list.map(token => token.value) } : null;
+}
+
+// The value of an @( ) group of quoted literals ($a = @('reset', '--hard') holds reset,--hard), or null.
+function arrayLiteralValue(group) {
+  if (!group || (group.afterOperators || [])[0] !== ')') return null;
+  const tokens = groupLiteralTokens(group, true);
+  return tokens && tokens.length > 0 ? tokens.map(token => token.value).join(',') : null;
 }
 
 // A PowerShell assignment in any spacing ($x = 'v', $x='v', $x= 'v', $x ='v'): { target, operator, valueTokens } with
@@ -6083,7 +6151,15 @@ function dotNetWriteTarget(command, start, context) {
   return (known || written)[2];
 }
 
+// A PowerShell command is checked as written, then again with the literals of the group after it as its arguments
+// (the first ask it finds, a computed word, keeps its reason).
 function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
+  analyzeCommandWords(command, runsAsScript, context, depth, dotSources);
+  const grouped = context.dialect === 'powershell' ? withGroupArguments(command) : command;
+  if (grouped !== command) analyzeCommandWords(grouped, runsAsScript, context, depth, dotSources);
+}
+
+function analyzeCommandWords(command, runsAsScript, context, depth, dotSources) {
   stopWhenOutOfTime();
   // the command line's context: TEMP=x before bash -c gives the nested text a copy (withPrefixAssignments)
   const lineContext = context;
@@ -6231,6 +6307,40 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     lineContext.confirmation = lineContext.confirmation || context.confirmation;
     lineContext.definesFunction = lineContext.definesFunction || context.definesFunction;
   }
+}
+
+// The quoted literals of a PowerShell group's words ('.env', @('a', 'b') as a, b), as tokens; null when the group holds
+// a word that is no literal (a command, a variable) and `onlyLiterals` asks for none.
+function groupLiteralTokens(group, onlyLiterals = false) {
+  const tokens = [];
+  for (const token of group.words) {
+    const isComma = /^,+$/.test(token.value);
+    if (!token.quoted && !isComma) {
+      if (onlyLiterals) return null;
+      continue;
+    }
+    const parts = powershellIdParts(token.value);
+    tokens.push(...parts.map(part => ({ ...token, value: part })));
+  }
+  return tokens;
+}
+
+// PowerShell: a ( ), $( ) or @( ) right after a command's words is one of its arguments. Its quoted literals are
+// handed to the command as words, so the path, secret, write and argument checks read them (Get-Content ('.env'),
+// Set-Content ('x.txt') y, Start-Process git -ArgumentList (@('stash'))); and Start-Process (Get-Command git).Source
+// -ArgumentList 'stash' runs the program the Get-Command names, with the words after .Source.
+function withGroupArguments(command) {
+  const group = command.next;
+  if (!group || group.previous !== command || !isArgumentGroup(group)) return command;
+  const extra = groupLiteralTokens(group);
+  const startsProcess = command.words.some(token => START_PROCESS_COMMANDS.has(commandName(token.value)));
+  const lookup = group.words.map(token => token.value);
+  const memberRead = group.next && group.next.previous === group && (group.next.words[0]?.value || '').startsWith('.');
+  if (startsProcess && memberRead && /^(?:get-command|gcm)$/i.test(lookup[0] || '')) {
+    const program = group.words.slice(1).find(token => !token.value.startsWith('-'));
+    if (program) extra.push(program, ...group.next.words.slice(1));
+  }
+  return extra.length === 0 ? command : { ...command, words: [...command.words, ...extra] };
 }
 
 // A word that is one $( ) printing shell set-up ("$(ssh-agent -s)", "$(mise activate bash)"), from a tool the line
@@ -6741,7 +6851,8 @@ function isUnsafeKill(command, commands, index, dialect, literalPids = new Set()
 function hashtableDepthAfter(tokens, depth, dialect) {
   if (dialect !== 'powershell') return 0;
   let open = depth;
-  tokens.filter(token => !token.quoted).forEach(token => {
+  // a word that starts with @{ counts although it holds a quoted value (@{n='x'): its braces are the hashtable's
+  tokens.filter(token => !token.quoted || token.value.startsWith('@{')).forEach(token => {
     if (open === 0 && !token.value.startsWith('@{')) return;
     const opens = token.value.split('{').length - 1;
     const closes = token.value.split('}').length - 1;
@@ -6768,6 +6879,8 @@ function checkStopsByLookup(commands, dialect) {
   const closeGroup = group => {
     pipelineLooksUp = group.isItemBlock ? group.lookedUp : group.lookedUp || pipelineLooksUp;
   };
+  // a process listing filtered by a Where-Object-like command in the pipeline being read
+  let filteredPipeline = false;
   let byNameLookup = false;
   let unsafeKill = false;
   let previous = null;
@@ -6797,14 +6910,22 @@ function checkStopsByLookup(commands, dialect) {
       if (!GROUP_CLOSE_OPERATORS.has(operator) || !top || (operator === '}') !== (top.operator === '{')) return;
       closeGroup(openGroups.pop());
     });
-    if (!pipelineGoesOn && !insideHashtable && !(opensItemBlock && operators.length === 1)) pipelineLooksUp = false;
+    if (!pipelineGoesOn && !insideHashtable && !(opensItemBlock && operators.length === 1)) {
+      pipelineLooksUp = false;
+      filteredPipeline = false;
+    }
     const stops = STOP_PROCESS_COMMANDS.has(name) || name === 'taskkill' || CIM_METHOD_COMMANDS.has(name) || callsKillMethod;
-    if (pipelineLooksUp && stops) stopByNameBlocked();
+    if ((pipelineLooksUp || filteredPipeline) && stops) stopByNameBlocked();
     const filtersListing = continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name)
       && isProcessListing(previousName, dialect);
     // PowerShell: Get-Process | Where-Object { ... } filters the listing by a property, which is how Stop-Process -Id
-    // (Get-Process | Where-Object { $_.Name -eq 'node' }).Id picks its PIDs
-    const filtersLookup = dialect === 'powershell' && pipelineLooksUp && continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name);
+    // (Get-Process | Where-Object { $_.Name -eq 'node' }).Id picks its PIDs. The filtered listing is handed on from a ( ),
+    // $( ) or @( ) that is open (( ).Id, $ids = ( ... )); one filtered in a statement of its own only reaches a stop
+    // that the same pipeline goes on to
+    const filtersProcesses = dialect === 'powershell' && pipelineLooksUp && continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name);
+    const insideListGroup = openGroups.some(group => group.operator !== '{');
+    const filtersLookup = filtersProcesses && insideListGroup;
+    if (filtersProcesses && !insideListGroup) filteredPipeline = true;
     const handsOn = command.before === '$(' || (dialect === 'powershell' && (command.before === '(' || command.before === '@('));
     const listingHandedOn = isProcessListing(name, dialect) && handsOn;
     if (looksUpProcessesByName(name, args, dialect)) pipelineLooksUp = true;
