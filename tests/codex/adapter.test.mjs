@@ -999,3 +999,22 @@ for (const testCase of CASES.filter(candidate => candidate.tool === 'PowerShell'
     checkPreBash(runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
   });
 }
+
+// RR-LC-01: the guard learns the moment the adapter kills it (AGENT_HOOK_DEADLINE_MS), so proc.js ends its own children
+// before it and none is left running
+test('pre-tool gives the guard script the kill moment of the adapter in AGENT_HOOK_DEADLINE_MS (RR-LC-01)', () => {
+  const tree = path.join(SCRATCH_DIR, 'deadline-tree');
+  renderTo('codex', tree);
+  const recordFile = path.join(SCRATCH_DIR, 'deadline-seen.txt');
+  fs.writeFileSync(path.join(tree, 'hooks', 'cc', 'pre-bash.js'),
+    `require('fs').writeFileSync(${JSON.stringify(recordFile)}, String(process.env.AGENT_HOOK_DEADLINE_MS));\n`);
+  const before = Date.now();
+  const result = spawnSync(process.execPath, [path.join(tree, 'hooks', 'codex-adapter.mjs'), 'pre-tool'], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'test', cwd: PROJECT_DIR, permission_mode: 'default', turn_id: 't', tool_name: 'Bash', tool_input: { command: 'git status' } }),
+    encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const deadline = Number(fs.readFileSync(recordFile, 'utf8'));
+  assert.ok(deadline > before, 'the deadline lies in the future');
+  assert.ok(deadline <= before + HOOK_TIMEOUT_MS * 4, 'and within the time of the event');
+});

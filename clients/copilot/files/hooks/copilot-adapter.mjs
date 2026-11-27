@@ -129,9 +129,13 @@ const LAUNCHER_VERSION_FLAG = /^-\d(\.\d+)?$/;
 const KEEP_OPEN_FLAGS = new Set(['-i', '-noexit', '-interactive', '--interactive']);
 // a remote or WSL shell with no command of its own: the flags that take a value, so the value is no command
 const REMOTE_VALUE_FLAGS = {
-  ssh: new Set(['-p', '-i', '-l', '-o', '-j', '-f', '-r', '-d', '-b', '-c', '-m', '-e', '-s', '-w']),
+  // ssh flags are case-sensitive (-f goes to the background and takes no value, -F names a config file)
+  ssh: new Set(['-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-P', '-p', '-Q',
+    '-R', '-S', '-W', '-w']),
   wsl: new Set(['-d', '--distribution', '-u', '--user', '--cd']),
 };
+// ssh flags that print something and exit without opening a shell
+const SSH_PRINT_AND_EXIT_FLAGS = new Set(['-V', '-G', '-Q']);
 // Enter-PSSession opens a remote prompt whatever its arguments
 const ALWAYS_INTERACTIVE = new Set(['enter-pssession']);
 const PYTHON_VERSIONED = /^python3(\.\d+)?$/;
@@ -348,7 +352,14 @@ function commandSegments(script) {
   let quote = '';
   for (let index = 0; index < script.length; index += 1) {
     const char = script[index];
-    if (char === '`' && quote !== "'") {
+    const closingIndex = quote === '' && char === '@' && (script[index + 1] === "'" || script[index + 1] === '"')
+      ? hereStringClosingIndex(script, index) : null;
+    if (closingIndex !== null) {
+      // a here-string is one literal block: its lines and quotes belong to the current command
+      const blockEnd = closingIndex === -1 ? script.length : closingIndex + 1;
+      current += script.slice(index, blockEnd);
+      index = blockEnd - 1;
+    } else if (char === '`' && quote !== "'") {
       current += script.slice(index, index + 2);
       index += 1;
     } else if (quote === '' && (char === '\n' || char === '\r' || char === ';' || script.startsWith('&&', index) || script.startsWith('||', index))) {
@@ -386,13 +397,27 @@ function bareStartOf(command) {
 
 const isInteractiveFlag = word => INTERACTIVE_FLAGS.has(word.toLowerCase()) || INTERACTIVE_FLAGS_CASED.has(word) || LAUNCHER_VERSION_FLAG.test(word);
 
+// True for a group of ssh flags (-fN, -Nf) with -f in it: ssh goes to the background, so it opens no shell. Reading stops at
+// a flag that takes a value (-o StrictHostKeyChecking=no holds an f that is no flag).
+function sshFlagGroupBackgrounds(word, valueFlags) {
+  if (!/^-[^-]/.test(word)) return false;
+  for (const letter of word.slice(1)) {
+    if (letter === 'f') return true;
+    if (valueFlags.has(`-${letter}`)) return false;
+  }
+  return false;
+}
+
 // ssh or wsl with a host or distribution and no command to run: it opens a shell that reads later input. Flags and
 // their values are skipped; wsl may name the home folder (~).
 function hasNoRemoteCommand(program, words) {
   const valueFlags = REMOTE_VALUE_FLAGS[program];
   const rest = [];
   for (let index = 0; index < words.length; index += 1) {
-    if (valueFlags.has(words[index].toLowerCase())) index += 1;
+    if (program === 'ssh' && SSH_PRINT_AND_EXIT_FLAGS.has(words[index])) return false;
+    const flag = program === 'ssh' ? words[index] : words[index].toLowerCase();
+    if (program === 'ssh' && sshFlagGroupBackgrounds(words[index], valueFlags)) return false;
+    if (valueFlags.has(flag)) index += 1;
     else rest.push(words[index]);
   }
   if (program === 'wsl') return rest.every(word => word === '~');
@@ -426,12 +451,14 @@ export function runGuard(scriptName, args, payload, cwd) {
     log(`${key}: not run, ${OUT_OF_TIME}`);
     return { status: -1, stdout: '', stderr: '', error: OUT_OF_TIME };
   }
+  // the hook ends its own children before this moment (proc.js), so a kill at it leaves none running
+  const timeoutMs = Math.min(budgetMs(key) + KILL_MARGIN_MS, timeLeft);
   const result = spawnSync(process.execPath, [path.join(GUARDS_DIR, scriptName), ...args], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     cwd: cwd && fs.existsSync(cwd) ? cwd : undefined,
-    env: childEnvironment(),
-    timeout: Math.min(budgetMs(key) + KILL_MARGIN_MS, timeLeft),
+    env: { ...childEnvironment(), AGENT_HOOK_DEADLINE_MS: String(Date.now() + timeoutMs) },
+    timeout: timeoutMs,
     windowsHide: true,
   });
   if (result.error) log(`${key}: ${result.error.message}`);

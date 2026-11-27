@@ -321,6 +321,33 @@ test('exportManagedBlock leaves out an argument list that passes a secret after 
   assert.ok(result.text.includes('"--from", "git+https://example.test/x@0123456789abcdef0123456789abcdef01234567"'), 'a flag without a secret name keeps its value');
 });
 
+// RR-INST-01: a token inside a URL or an argument string is a secret although the name is no key of the table.
+test('exportManagedBlock leaves out a token written inside a URL or an argument string (RR-INST-01)', () => {
+  const template = '[mcp_servers.exa]\ncommand = "x"\n';
+  const token = 'f0'.repeat(16);
+  const liveBlock = `[mcp_servers.exa]\nurl = "https://mcp.exa.ai/mcp?exaApiKey=${token}"\n\n`
+    + `[mcp_servers.remote]\ncommand = "npx"\nargs = ["mcp-remote", "https://x/mcp?token=${token}"]\n\n`
+    + '[mcp_servers.page]\nurl = "https://x/mcp?page=2&mode=fast&token={env:TOKEN}"\n';
+  const result = exportManagedBlock(mergeManagedBlock('', liveBlock).text, template, { paths: [], secrets: REAL_SECRETS });
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.exa.url', 'mcp_servers.remote.args']);
+  assert.ok(!result.text.includes(token));
+  assert.ok(result.text.includes('page=2&mode=fast&token={env:TOKEN}'), 'a reference and a plain parameter stay');
+});
+
+// Range review round 2, items 1 and 7: a value stops at ? # and ,; a name must end in the secret word.
+test('exportManagedBlock leaves out a token after --url= or #access_token=, and keeps ?tokenizer= and ?keyword=', () => {
+  const template = '[mcp_servers.a]\ncommand = "x"\n';
+  const token = 'f0'.repeat(16);
+  const liveBlock = `[mcp_servers.a]\ncommand = "x"\nargs = ["x", "--url=https://x/mcp?token=${token}"]\n\n`
+    + `[mcp_servers.b]\nurl = "https://x/cb#access_token=${token}"\n\n`
+    + '[mcp_servers.c]\nurl = "https://x/?tokenizer=bpe"\n\n[mcp_servers.d]\nurl = "https://x/?keyword=x"\n\n'
+    + `[mcp_servers.e]\nurl = "https://x/mcp?auth=${token}"\n\n[mcp_servers.f]\nargs = ["x", "https://x/?pwd=${token}"]\n`;
+  const result = exportManagedBlock(mergeManagedBlock('', liveBlock).text, template, { paths: [], secrets: REAL_SECRETS });
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.a.args', 'mcp_servers.b.url', 'mcp_servers.e.url', 'mcp_servers.f.args']);
+  assert.ok(!result.text.includes(token));
+  assert.ok(result.text.includes('?tokenizer=bpe') && result.text.includes('?keyword=x'));
+});
+
 test('exportManagedBlock keeps an argument list whose secret-named flag only holds a reference or is an on/off switch', () => {
   const template = '[mcp_servers.ctx]\ncommand = "npx"\n';
   const liveBlock = '[mcp_servers.ctx]\ncommand = "npx"\nargs = ["mcp-remote", "https://x", "--header", "Authorization: Bearer {env:TOKEN}"]\n\n'

@@ -103,12 +103,27 @@ function Get-LongPath([string]$Path) {
     return $buffer.ToString()
 }
 
-# Written to a temp file next to the target and moved over it, so an interrupted write never leaves half a file.
+# Written to a temp file next to the target and moved over it, so an interrupted write never leaves half a file. A
+# symlinked config is written at the file the link names (the temp file next to that file), and a hard-linked one in
+# place, so the link to the person's own copy (dotfiles) stays.
 function Write-Utf8LfFile([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
-    $temporaryPath = "$Path.tmp-$PID"
-    [IO.File]::WriteAllText($temporaryPath, ($Text -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($temporaryPath, $Path, $true)
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Text -replace "`r`n", "`n"))
+    $existing = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($existing -and $existing.LinkType -eq 'HardLink') {
+        [IO.File]::WriteAllBytes($Path, $bytes)
+        return
+    }
+    $realPath = $Path
+    if ($existing -and $existing.LinkType -eq 'SymbolicLink' -and $existing.ResolvedTarget) { $realPath = $existing.ResolvedTarget }
+    $temporaryPath = "$realPath.tmp-$PID"
+    try {
+        [IO.File]::WriteAllBytes($temporaryPath, $bytes)
+        [IO.File]::Move($temporaryPath, $realPath, $true)
+    }
+    finally {
+        Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Test-SameByte([string]$PathA, [string]$PathB) {
@@ -117,19 +132,21 @@ function Test-SameByte([string]$PathA, [string]$PathB) {
     return (Get-FileHash -LiteralPath $PathA -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $PathB -Algorithm SHA256).Hash
 }
 
-# Backs a file up next to itself as <file>.bak-<timestamp>; only the newest backup of a file is kept (older ones that
-# an earlier run made are removed), so repeated installs do not pile up copies.
-function Backup-File([string]$Path) {
+# Backs a file up next to itself as <file>.bak-<timestamp>. Older backups of it that an earlier run made are removed so
+# repeated installs do not pile up copies: all of them, or with -OwnHash only those that hold a text this installer
+# wrote (a backup that differs holds this PC's own edit and stays).
+function Backup-File([string]$Path, [string[]]$OwnHash = @(), [switch]$KeepOwnEdit) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     if ($DryRun) { return }
     Copy-Item -LiteralPath $Path -Destination "$Path.bak-$Timestamp" -Force
-    Clear-OlderBackup $Path
+    Clear-OlderBackup $Path -OwnHash $OwnHash -KeepOwnEdit:$KeepOwnEdit
 }
 
-function Clear-OlderBackup([string]$Path) {
+function Clear-OlderBackup([string]$Path, [string[]]$OwnHash = @(), [switch]$KeepOwnEdit) {
     $newestName = "$(Split-Path -Leaf $Path).bak-$Timestamp"
     $backupPattern = '^' + [regex]::Escape((Split-Path -Leaf $Path)) + '\.bak-\d{8}-\d{6}-\d{3}-\d+$'
     foreach ($backup in @(Get-ChildItem -LiteralPath (Split-Path -Parent $Path) -File -Force | Where-Object { $_.Name -match $backupPattern -and $_.Name -ne $newestName })) {
+        if ($KeepOwnEdit -and (Get-FileHash -LiteralPath $backup.FullName -Algorithm SHA256).Hash -notin $OwnHash) { continue }
         Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue
     }
 }
@@ -313,6 +330,18 @@ function Save-SyncState([System.Collections.IDictionary]$Texts) {
     $state = Read-SyncState
     foreach ($path in @($Texts.Keys)) { $state[(Get-SyncStateKey $path)] = Get-TextHash $Texts[$path] }
     Write-Utf8LfFile (Get-SyncStatePath) (($state | ConvertTo-Json -Depth 3) + "`n")
+}
+
+# Drops repo files' records; a missing record file is left missing.
+function Clear-SyncState([string[]]$Paths) {
+    if (-not (Test-Path -LiteralPath (Get-SyncStatePath))) { return }
+    $state = Read-SyncState
+    $removed = 0
+    foreach ($path in $Paths) {
+        $key = Get-SyncStateKey $path
+        if ($state.Contains($key)) { $state.Remove($key); $removed++ }
+    }
+    if ($removed -gt 0) { Write-Utf8LfFile (Get-SyncStatePath) (($state | ConvertTo-Json -Depth 3) + "`n") }
 }
 
 # A client.json ownedPaths entry (~/<path>, <temp>/<path>, $NAME[/<path>]) as an absolute path; '' for an unset variable.
@@ -867,13 +896,17 @@ function Install-ClientTree {
     $roots = Get-ClientRoot $ClientManifest $ConfigDir
     # per root: relative path -> SHA-256 of the file as installed (the record repo-files.json keeps)
     $hashesByRoot = @{}
-    foreach ($root in $roots) { $hashesByRoot[$root.dir] = [ordered]@{} }
+    $previousByRoot = @{}
+    foreach ($root in $roots) {
+        $hashesByRoot[$root.dir] = [ordered]@{}
+        $previousByRoot[$root.dir] = Read-OwnJsonFile (Join-Path $root.dir $OwnManifestName)
+    }
     foreach ($file in $files) {
         $installedPath = [IO.Path]::GetRelativePath($treeRoot, $file.FullName)
         # The first root whose prefix matches; the config dir (prefix '') comes last and takes the rest.
         $root = @($roots | Where-Object { $installedPath.StartsWith($_.prefix, [StringComparison]::OrdinalIgnoreCase) })[0]
         $relativePath = $installedPath.Substring($root.prefix.Length)
-        Copy-TreeFile -SourcePath $file.FullName -TargetPath (Join-Path $root.dir $relativePath) -Label $installedPath -Record $hashesByRoot[$root.dir] -RecordKey $relativePath
+        Copy-TreeFile -SourcePath $file.FullName -TargetPath (Join-Path $root.dir $relativePath) -Label $installedPath -Record $hashesByRoot[$root.dir] -RecordKey $relativePath -PreviousHash $(if ($previousByRoot[$root.dir] -and $previousByRoot[$root.dir].Contains($relativePath)) { $previousByRoot[$root.dir][$relativePath] } else { '' })
     }
     foreach ($root in $roots) {
         # A merged file (written by the client's own merge step) is never retired, even if an older record lists it.
@@ -882,24 +915,34 @@ function Install-ClientTree {
     }
 }
 
-# Puts the SHA-256 of the source into $Record[$RecordKey]: it is the target's hash after the copy (the source is hashed once).
-function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label, [System.Collections.IDictionary]$Record, [string]$RecordKey) {
-    $sourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash
+# Puts the SHA-256 of the file as installed into $Record[$RecordKey] (the source is hashed once). A client may define
+# Get-ClientTreeFileText <source> <target>: for a file it installs with a per-PC change it returns @{ Text; Note }
+# (the text to install and a line to print when it is written), else $null; the copy then compares and writes that text.
+# $PreviousHash: what the earlier run recorded for the file; a backup of the file is pruned only when it holds that
+# text or the repo's (anything else in it is this PC's own edit); a target that still holds that text gets no backup.
+function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label, [System.Collections.IDictionary]$Record, [string]$RecordKey, [string]$PreviousHash = '') {
+    $override = if (Get-Command Get-ClientTreeFileText -CommandType Function -ErrorAction SilentlyContinue) { Get-ClientTreeFileText $SourcePath $TargetPath } else { $null }
+    $sourceHash = if ($override) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($override.Text))) } else { (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash }
     $Record[$RecordKey] = $sourceHash
     $targetExists = Test-Path -LiteralPath $TargetPath
     # a different length means different content: the target is hashed only when the lengths match
-    if ($targetExists -and (Get-Item -LiteralPath $SourcePath).Length -eq (Get-Item -LiteralPath $TargetPath).Length -and (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash -eq $sourceHash) {
+    $sourceLength = if ($override) { [Text.UTF8Encoding]::new($false).GetByteCount($override.Text) } else { (Get-Item -LiteralPath $SourcePath).Length }
+    if ($targetExists -and $sourceLength -eq (Get-Item -LiteralPath $TargetPath).Length -and (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash -eq $sourceHash) {
         $Counts.unchanged++
         return
     }
     $state = if ($targetExists) { 'replaced' } else { 'created' }
-    Backup-File $TargetPath
+    # A target that still holds the installer's own earlier text (in git history) needs no backup: nothing of the PC is in it.
+    $holdsOwnText = $targetExists -and $PreviousHash -and (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash -eq $PreviousHash
+    if (-not $holdsOwnText) { Backup-File $TargetPath -OwnHash @($PreviousHash, $sourceHash) -KeepOwnEdit }
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force (Split-Path -Parent $TargetPath) | Out-Null
-        Copy-Item -LiteralPath $SourcePath -Destination $TargetPath -Force
+        if ($override) { [IO.File]::WriteAllText($TargetPath, $override.Text, [Text.UTF8Encoding]::new($false)) }
+        else { Copy-Item -LiteralPath $SourcePath -Destination $TargetPath -Force }
     }
     $Counts[$state]++
     Write-Change $state $Label
+    if ($override -and $override.Note -and -not $DryRun) { Write-Output $override.Note }
 }
 
 # Each target folder's repo-files.json records each repo file installed there with its hash, so a later run touches
@@ -923,7 +966,7 @@ function Move-RetiredRepoFile([string]$TargetDir, [System.Collections.IDictionar
             }
             if (-not $DryRun) {
                 Move-Item -LiteralPath $targetPath -Destination "$targetPath.bak-$Timestamp" -Force
-                Clear-OlderBackup $targetPath
+                Clear-OlderBackup $targetPath -OwnHash @($previous[$relativePath]) -KeepOwnEdit
             }
             Write-Change 'removed (backed up)' $relativePath
         }

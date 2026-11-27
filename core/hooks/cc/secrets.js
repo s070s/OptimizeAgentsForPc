@@ -191,15 +191,18 @@ function withoutStream(text) {
   return colon < 0 || isDrive ? text : text.slice(0, colon);
 }
 
-// A path as the absolute path Windows opens: ~ and set variables expanded, relative to `directory` (else the hook's own
-// folder), an NTFS stream and the separators, dots and spaces that end it dropped; null when a variable is not set.
-function openedAbsolute(filePath, directory) {
+// The absolute paths Windows may open for a path: relative to `directory` (else the hook's own folder), an NTFS stream
+// and the separators, dots and spaces that end it dropped. One reading is the text as written (`..` resolved by text,
+// so `dir/$UNSET/../auth.json` is `dir/auth.json`), one has ~ and set variables expanded; a variable that is not set
+// leaves only the text reading.
+function openedAbsolutes(filePath, directory) {
   const trimmed = String(filePath).replace(TRAILING_SEPARATORS_DOTS_SPACES, '');
   const plain = withoutStream(trimmed).replace(TRAILING_SEPARATORS_DOTS_SPACES, '');
-  const expanded = foreign.expandWord(plain);
-  if (!expanded) return null;
   const base = directory ? foreign.expandWord(String(directory)) || String(directory) : '.';
-  return path.resolve(base, expanded);
+  const readings = [path.resolve(base, plain)];
+  const expanded = foreign.expandWord(plain);
+  if (expanded) readings.push(path.resolve(base, expanded));
+  return readings;
 }
 
 // The credentialPaths entry a path names, else null. Only a path whose file name is a store's name is resolved, so a
@@ -211,9 +214,7 @@ function credentialEntryOf(filePath, directory, knownNames) {
   const names = knownNames || namesOf(filePath, directory);
   const stores = credentialStoresOf().filter(store => names.includes(store.name));
   if (stores.length === 0) return null;
-  const absolute = openedAbsolute(filePath, directory);
-  if (!absolute) return null;
-  const forms = comparableForms(absolute);
+  const forms = openedAbsolutes(filePath, directory).flatMap(comparableForms);
   const store = stores.find(candidate => candidate.forms.some(form => forms.includes(form)));
   return store ? store.entry : null;
 }

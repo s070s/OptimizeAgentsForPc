@@ -223,6 +223,9 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
   // a REPL or remote shell started with other flags, a host or after another command (ADAPT-04)
   bare.push('py -3', 'py -3.12', 'python -u', 'python -B -E', 'node --interactive', 'cmd /q', 'ipython', 'wsl', 'wsl -d Ubuntu', 'wsl ~',
     'ssh me@host', 'ssh -p 2222 -i key.pem me@host', 'Enter-PSSession', 'Enter-PSSession -ComputerName box');
+  bare.push('ssh -F config me@host', 'ssh -4 -A me@host');
+  // range review round 2: -B and -P take a value, so the host is the only word left
+  bare.push('ssh -B eth0 host', 'ssh -P tag host', 'ssh -oStrictHostKeyChecking=no host');
   for (const command of bare) assert.ok(adapter.bareInterpreterOf(command), command);
   const chained = ['Set-Location tests; python', 'Set-Location tests\npython', 'Set-Location tests\r\npython\r\n', 'python;', 'git status && node',
     'git status || python -u', 'Set-Location tests{enter}python'.replace('{enter}', '\n'), 'echo "a;b"; ssh host'];
@@ -231,8 +234,18 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
     'pwsh -File x.ps1', 'cmd /c dir', 'bash -lc "ls"', 'bash <<< "ls"', 'Get-Content x.py | python',
     'sqlite3 x.db', 'psql -U me db', 'Write-Output python', 'git status', 'npm test', 'py -3 x.py', 'python -u x.py', 'ssh host ls',
     'ssh -i key.pem host uptime', 'wsl ls', 'wsl -d Ubuntu -e ls', 'ipython x.py', 'git commit -m "fix; python"', 'echo "x\npython"',
-    "Write-Output @'\npython\n'@", 'git status; npm test', 'git status && git log'];
+    "Write-Output @'\npython\n'@", 'git status; npm test', 'git status && git log',
+    // RR-AD-02: ssh flags are case-sensitive and -V, -G, -Q print and exit
+    'ssh -V', 'ssh -G github.com', 'ssh -Q cipher', 'ssh -f backup-host uptime',
+    // range review round 2: -f in any flag group backgrounds ssh
+    'ssh -fN host', 'ssh -Nf host', 'ssh -f host',
+    // RR-AD-03: an apostrophe inside a here-string opens no quote, and its lines are no commands
+    "$m = @'\nfix: don't break\nnode\n'@\ngit status"];
   for (const command of notBare) assert.equal(adapter.bareInterpreterOf(command), null, JSON.stringify(command));
+});
+
+test('a REPL started after a here-string that holds an apostrophe is still found (RR-AD-03)', () => {
+  assert.equal(adapter.bareInterpreterOf("@'\ndon't\n'@\npython"), 'python');
 });
 
 test('pre-tool refuses an async shell call that starts a REPL after another command, whatever the line break', () => {
@@ -1041,4 +1054,23 @@ describe('cases', { concurrency: CASE_CONCURRENCY }, () => {
       checkPreBash(await runPreBash(command, { ...testCase, cwd }), testCase.expect, testCase.reason);
     });
   }
+});
+
+// RR-LC-01: the guard learns the moment the adapter kills it (AGENT_HOOK_DEADLINE_MS), so proc.js ends its own children
+// before it and none is left running
+test('pre-tool gives the guard script the kill moment of the adapter in AGENT_HOOK_DEADLINE_MS (RR-LC-01)', () => {
+  const tree = path.join(SCRATCH_DIR, 'deadline-tree');
+  renderTo('copilot', tree);
+  const recordFile = path.join(SCRATCH_DIR, 'deadline-seen.txt');
+  fs.writeFileSync(path.join(tree, 'hooks', 'cc', 'pre-bash.js'),
+    `require('fs').writeFileSync(${JSON.stringify(recordFile)}, String(process.env.AGENT_HOOK_DEADLINE_MS));\n`);
+  const before = Date.now();
+  const result = spawnSync(process.execPath, [path.join(tree, 'hooks', 'copilot-adapter.mjs'), 'pre-tool'], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'test', cwd: PROJECT_DIR, tool_name: 'Bash', tool_input: { command: 'git status' } }),
+    encoding: 'utf8', timeout: HOOK_TIMEOUT_MS, cwd: PROJECT_DIR,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const deadline = Number(fs.readFileSync(recordFile, 'utf8'));
+  assert.ok(deadline > before, 'the deadline lies in the future');
+  assert.ok(deadline <= before + HOOK_TIMEOUT_MS * 4, 'and within the time of the event');
 });

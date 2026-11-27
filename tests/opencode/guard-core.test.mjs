@@ -1231,6 +1231,43 @@ test('a session lookup that never answers lets the call go on after its time lim
   assert.match(fs.readFileSync(HOOK_LOG_FILE, 'utf8'), /session stalled-lookup: lookup failed: .*no answer in 2000 ms/);
 });
 
+// Range review round 2, item 5: a lookup that timed out and then failed stayed a settled promise, so it was never asked again.
+test('a session lookup that times out and then fails is asked again by the next call', async () => {
+  const guards = await newGuards();
+  const LATE_FAILURE_MS = 2600;
+  let lookups = 0;
+  guards.ctx.session.get = () => {
+    lookups += 1;
+    return lookups === 1
+      ? new Promise((resolve, reject) => setTimeout(() => reject(new Error('late failure')), LATE_FAILURE_MS))
+      : Promise.resolve({ id: 'late-failure', agent: 'general' });
+  };
+  await beforeCall(guards, 'read', { path: 'readme.md' }, { sessionID: 'late-failure' });
+  assert.equal(lookups, 1);
+  await new Promise(resolve => setTimeout(resolve, LATE_FAILURE_MS));
+  assert.match(fs.readFileSync(HOOK_LOG_FILE, 'utf8'), /session late-failure: lookup failed after its time limit: .*late failure/);
+  await beforeCall(guards, 'read', { path: 'readme.md' }, { sessionID: 'late-failure' });
+  assert.equal(lookups, 2, 'the failed lookup is tried again');
+});
+
+// RR-AD-01: a lookup slower than its time limit made a plan session's child writable for the rest of its life.
+test('a session lookup that answers after its time limit keeps the session out of project edits, and its late answer still counts', async () => {
+  const guards = await newGuards();
+  const SLOW_ANSWER_MS = 2600;
+  guards.ctx.session.get = ({ sessionID }) => new Promise(resolve => setTimeout(() => resolve(
+    sessionID === 'slow-child' ? { id: sessionID, parentID: 'slow-plan', agent: 'general' } : { id: sessionID, agent: 'plan' }), SLOW_ANSWER_MS));
+  const projectFile = path.join(projectDir, 'notes.md');
+  // before the answer: the lineage is unknown, so only scratch files may be edited
+  await assert.rejects(beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' }), /parent is not known yet \(OpenCode's session lookup has not answered\)/);
+  await beforeCall(guards, 'write', { path: path.join(tempDir, 'opencode', 'unknown-lineage.md'), content: 'x' }, { sessionID: 'slow-child', agent: 'general' });
+  // after the late answers (the parent is looked up by the next call, and answers late too): a plan session's child
+  await new Promise(resolve => setTimeout(resolve, 2 * SLOW_ANSWER_MS));
+  await assert.rejects(beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' }), /parent is not known yet/);
+  await new Promise(resolve => setTimeout(resolve, 2 * SLOW_ANSWER_MS));
+  await assert.rejects(beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' }), /plan mode is read-only/);
+  await assert.rejects(beforeCall(guards, 'shell', { command: 'git push origin main' }, { sessionID: 'slow-child', agent: 'general' }), /plan mode is read-only/);
+});
+
 // Every tool call's whole input stayed in memory, in subagent sessions too, though the stop check reads only names.
 test('the stop check\'s transcript holds tool names, not their input', async () => {
   const folder = stubConfig('transcript-check', { 'pre-edit-write.js': stubScript(), 'stop.js': stubScript({ copyTranscript: true }) });
