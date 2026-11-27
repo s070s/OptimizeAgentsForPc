@@ -2274,5 +2274,12 @@
   { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' } | ForEach-Object { $_.Kill() }", "expect": 2, "reason": "processes are never stopped by name" },
   { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' } | Select-Object Id", "expect": 0 },
   { "tool": "Bash", "command": "node tools/x.mjs --check core/scripts/land.mjs", "expect": "ask", "reason": "land.mjs" },
-  { "tool": "Bash", "command": "f(){ sleep 25; }; for i in 1 2 3; do f && break; sleep 1; done", "expect": 2, "reason": "a sleep-based wait loop" }
+  { "tool": "Bash", "command": "f(){ sleep 25; }; for i in 1 2 3; do f && break; sleep 1; done", "expect": 2, "reason": "a sleep-based wait loop" },
+  { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -in @('node') } | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "PowerShell", "command": "Get-Process | Where-Object { ($_.Name -eq 'node') } | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' -and @(1).Count } | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' } |\n  Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "PowerShell", "command": "(Get-Process | Where-Object { $_.Name -eq 'node' }) | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "PowerShell", "command": "(Get-Process | Where-Object Name -eq node) | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "Bash", "command": "fo(){ sleep 25; }; for i in 1 2 3; do curl -fs x && break; sleep 1; done", "expect": 0 }
 ]

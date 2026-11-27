@@ -1038,7 +1038,8 @@ function loopCallsSleepingFunction(command, loopText) {
     const open = definition.index + definition[0].length - 1;
     const close = closers.get(open);
     if (close === undefined || [...command.slice(open, close).matchAll(SLEEP_STATEMENT)].length === 0) continue;
-    const callPattern = new RegExp(`${STATEMENT_START}${definition[1] || definition[2]}(?![\w-])`, 'i');
+    const functionName = (definition[1] || definition[2]).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const callPattern = new RegExp(`${STATEMENT_START}${functionName}(?![\\w-])`, 'i');
     if (callPattern.test(loopText)) return true;
   }
   return false;
@@ -6595,6 +6596,14 @@ function continuesPipeline(command) {
   return command.before === '|' || command.before === '|&';
 }
 
+// True when the operators before a command end in a | (line breaks after it do not count) that stands after the last
+// ) or } among them: the pipeline goes on after a script block or group (Get-Process | Where-Object { ... } | Stop-Process).
+function pipeFollowsLastClose(operators) {
+  const lastClose = operators.findLastIndex(operator => GROUP_CLOSE_OPERATORS.has(operator));
+  const afterClose = operators.slice(lastClose + 1).filter(operator => operator !== '\n');
+  return PIPE_OPERATORS.has(afterClose.at(-1));
+}
+
 // True when a command enumerates processes by name: pgrep/pidof and the CIM, WMI and .NET listings always,
 // Get-Process/ps (PowerShell) only with a name. A bare ps, tasklist or Get-Process (no name) and a lookup by -Id are
 // not by-name lookups (but a bash ps or tasklist filtered by name is: checkStopsByLookup).
@@ -6712,7 +6721,13 @@ function isUnsafeKill(command, commands, index, dialect, literalPids = new Set()
 // $( ) hands them on. A kill whose PIDs are literals or a file read, and a bare listing without a name, do not count.
 function checkStopsByLookup(commands, dialect) {
   let pipelineLooksUp = false;
-  let lookupBeforeBlock = false;
+  // one entry per open ( { or $( : what pipelineLooksUp was before it, and whether it is the script block of a
+  // ForEach-Object/Where-Object (its pipeline is the one before it)
+  const openGroups = [];
+  // a script block leaves the pipeline as it was before it; a group that feeds a pipe is one link of it
+  const closeGroup = group => {
+    pipelineLooksUp = group.isItemBlock ? group.lookedUp : group.lookedUp || pipelineLooksUp;
+  };
   let byNameLookup = false;
   let unsafeKill = false;
   let previous = null;
@@ -6725,15 +6740,22 @@ function checkStopsByLookup(commands, dialect) {
     const name = commandName(words[start] || '');
     const args = words.slice(start + 1);
     const callsKillMethod = allWords.some(word => KILL_METHOD.test(word));
-    const entersItemBlock = command.before === '{'
-      && (FOREACH_COMMANDS.has(previousName) || PROCESS_FILTER_COMMANDS.has(previousName));
-    // the pipeline goes on after the script block: Get-Process | Where-Object { ... } | Stop-Process
-    const leavesItemBlock = command.before === 'mixed' && (command.beforeOperators || []).slice(-2).join('') === '}|';
-    if (entersItemBlock) lookupBeforeBlock = pipelineLooksUp;
-    if (leavesItemBlock) {
-      pipelineLooksUp = lookupBeforeBlock;
-      lookupBeforeBlock = false;
-    } else if (!continuesPipeline(command) && !entersItemBlock) pipelineLooksUp = false;
+    const operators = command.beforeOperators || [];
+    const opensItemBlock = operators[0] === '{' && (FOREACH_COMMANDS.has(previousName) || PROCESS_FILTER_COMMANDS.has(previousName));
+    const pipelineGoesOn = pipeFollowsLastClose(operators);
+    operators.forEach((operator, operatorIndex) => {
+      if (GROUP_OPEN_OPERATORS.has(operator)) {
+        const isItemBlock = opensItemBlock && operatorIndex === 0;
+        openGroups.push({ operator, lookedUp: pipelineLooksUp, isItemBlock });
+        if (!isItemBlock) pipelineLooksUp = false;
+        return;
+      }
+      // a close that does not match the group on top is one the tokenizer split out of a word (@(1).Count): ignored
+      const top = openGroups.at(-1);
+      if (!GROUP_CLOSE_OPERATORS.has(operator) || !top || (operator === '}') !== (top.operator === '{')) return;
+      closeGroup(openGroups.pop());
+    });
+    if (!pipelineGoesOn && !(opensItemBlock && operators.length === 1)) pipelineLooksUp = false;
     const stops = STOP_PROCESS_COMMANDS.has(name) || name === 'taskkill' || CIM_METHOD_COMMANDS.has(name) || callsKillMethod;
     if (pipelineLooksUp && stops) stopByNameBlocked();
     const filtersListing = continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name)
@@ -6743,6 +6765,8 @@ function checkStopsByLookup(commands, dialect) {
     if (looksUpProcessesByName(name, args, dialect)) pipelineLooksUp = true;
     if (isByNameLookup(name, args, dialect) || filtersListing || listingHandedOn) byNameLookup = true;
     if (isUnsafeKill(command, commands, index, dialect, literalPids)) unsafeKill = true;
+    // a } the tokenizer left as a word (after @(1).Count) still closes the script block
+    if (allWords.at(-1) === '}' && openGroups.at(-1)?.operator === '{') closeGroup(openGroups.pop());
     previous = command;
     previousName = name;
   });
