@@ -195,40 +195,41 @@ function Test-ClientOption {
     }
 }
 
-# The tree copy rewrites agents/<role>.toml whole, so the role's model line is set here: -CodexAgentModel's model wins, else
-# a PC's own top-level `model = "..."` line is read from the backup the copy made and written back, which lets the
-# three tiers differ per PC. A role file without a model line gets a manual step.
+$CodexModelLinePattern = '(?m)^model[ \t]*=[ \t]*"[^"\r\n]*"[^\r\n]*$'
+
+# The tree copy (installer/common.ps1 Copy-TreeFile) installs agents/<role>.toml with its model line, so the file it
+# compares and writes is the one this PC keeps: -CodexAgentModel's model wins, else a PC's own top-level
+# `model = "..."` line of the installed file stays, which lets the three tiers differ per PC. $null for any other
+# file and for a role file without a model line (it is copied as it is).
+function Get-ClientTreeFileText([string]$SourcePath, [string]$TargetPath) {
+    $roleName = [IO.Path]::GetFileNameWithoutExtension($TargetPath)
+    $isRoleFile = $roleName -in $CodexRoleNames -and [IO.Path]::GetExtension($TargetPath) -eq '.toml' -and (Split-Path -Parent $TargetPath) -ieq (Join-Path $ConfigDir 'agents')
+    if (-not $isRoleFile) { return $null }
+    $requested = Get-CodexRequestedAgentModel
+    $isRequested = $requested.Contains($roleName)
+    $modelLine = $null
+    if ($isRequested) { $modelLine = "model = `"$($requested[$roleName])`"" }
+    elseif (Test-Path -LiteralPath $TargetPath) {
+        $targetMatch = [regex]::Match([IO.File]::ReadAllText($TargetPath), $CodexModelLinePattern)
+        if ($targetMatch.Success) { $modelLine = $targetMatch.Value.TrimEnd() }
+    }
+    if (-not $modelLine) { return $null }
+    # a top-level key must come before any table, so it goes in front of the effort line; a line already there is replaced
+    $sourceText = [IO.File]::ReadAllText($SourcePath)
+    $withoutOldLine = [regex]::new("$CodexModelLinePattern\r?\n?").Replace($sourceText, '')
+    $withModel = [regex]::new('(?m)^model_reasoning_effort').Replace($withoutOldLine, "$modelLine`n`$0", 1)
+    if ($withModel -eq $sourceText) { return $null }
+    return @{ Text = $withModel; Note = "$(if ($isRequested) { 'set' } else { 'kept' }): the model line of agents/$roleName.toml" }
+}
+
+# After the tree copy: a role file still without a model line gets a manual step.
 function Restore-CodexRoleModel {
     if ($DryRun) { return }
-    $modelLinePattern = '(?m)^model[ \t]*=[ \t]*"[^"\r\n]*"[^\r\n]*$'
-    $requested = Get-CodexRequestedAgentModel
     $withoutModel = [System.Collections.Generic.List[string]]::new()
     foreach ($roleName in $CodexRoleNames) {
         $rolePath = Join-Path $ConfigDir "agents\$roleName.toml"
         if (-not (Test-Path -LiteralPath $rolePath)) { continue }
-        $roleText = [IO.File]::ReadAllText($rolePath)
-        $isRequested = $requested.Contains($roleName)
-        $modelLine = $null
-        if ($isRequested) {
-            $modelLine = "model = `"$($requested[$roleName])`""
-        }
-        elseif ($roleText -match $modelLinePattern) { continue }
-        else {
-            $backupPath = "$rolePath.bak-$Timestamp"
-            $backupMatch = if (Test-Path -LiteralPath $backupPath) { [regex]::Match([IO.File]::ReadAllText($backupPath), $modelLinePattern) } else { $null }
-            if ($backupMatch -and $backupMatch.Success) { $modelLine = $backupMatch.Value.TrimEnd() }
-        }
-        if ($modelLine) {
-            # a top-level key must come before any table, so it goes in front of the effort line; a line already there
-            # is replaced
-            $withoutOldLine = [regex]::new("$modelLinePattern\r?\n?").Replace($roleText, '')
-            $restored = [regex]::new('(?m)^model_reasoning_effort').Replace($withoutOldLine, "$modelLine`n`$0", 1)
-            if ($restored -ne $roleText) {
-                Write-Utf8LfFile $rolePath $restored
-                Write-Output "$(if ($isRequested) { 'set' } else { 'kept' }): the model line of agents/$roleName.toml"
-                continue
-            }
-        }
+        if ([IO.File]::ReadAllText($rolePath) -match $CodexModelLinePattern) { continue }
         $withoutModel.Add("agents/$roleName.toml")
     }
     if ($withoutModel.Count -gt 0) {

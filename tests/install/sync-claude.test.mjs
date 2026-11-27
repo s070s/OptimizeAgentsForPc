@@ -134,6 +134,21 @@ test('sync claude: leaves token values out of settings.json everywhere, not only
   for (const token of [statusToken, helperToken, hookToken]) assert.ok(!fresh.output.includes(token), 'a secret value was printed');
 });
 
+// RR-INST-01: a token written inside a URL or an argument string is left out, not only a secret-named key.
+test('sync claude: leaves a token inside a URL or a command string out of settings.json (RR-INST-01)', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const token = 'f0'.repeat(16);
+  writeLiveSettings(scratch, {
+    statusLine: { type: 'command', command: `curl https://x.example/s?api_key=${token}`, padding: 0 },
+    apiKeyHelper: 'echo plain',
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const settingsText = fs.readFileSync(path.join(scratch.repoFiles, 'settings.json'), 'utf8');
+  assert.ok(!settingsText.includes(token), 'the URL token reached the repo');
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'settings.meta.json')).secretSettingKeys, ['statusLine.command']);
+});
+
 test('sync claude: leaves a list item that holds a token out (a permissions.allow rule), and install keeps the PC\'s own', { skip: noPwsh }, () => {
   const scratch = newCase();
   const ruleToken = `ghp${'_'}${'f'.repeat(36)}`;

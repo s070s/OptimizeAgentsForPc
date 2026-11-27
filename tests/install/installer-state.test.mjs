@@ -21,7 +21,7 @@ const installClaude = (layout, extraArgs = []) => runInstall(layout, ['-Clients'
 const sha256 = text => crypto.createHash('sha256').update(text).digest('hex').toUpperCase();
 const backupsOf = (directory, name) => fs.readdirSync(directory).filter(entry => entry.startsWith(`${name}.bak-`));
 
-test('a repo file the PC changed is backed up once and only the newest backup of it is kept', { skip: noPwsh }, () => {
+test('a repo file the PC changed is backed up once per edit, and every backup of an edit is kept (RR-INST-02)', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'backup-newest');
   assert.equal(installClaude(layout).status, 0);
   const ruleFile = path.join(layout.claude, ...RULE_FILE.split('/'));
@@ -31,11 +31,10 @@ test('a repo file the PC changed is backed up once and only the newest backup of
     const result = installClaude(layout);
     assert.equal(result.status, 0, result.output);
     const backups = backupsOf(directory, 'tests.md');
-    assert.equal(backups.length, 1, `round ${round}: ${backups.join(', ')}`);
-    assert.equal(fs.readFileSync(path.join(directory, backups[0]), 'utf8'), `edited on this PC, round ${round}\n`);
+    assert.equal(backups.length, round, `round ${round}: ${backups.join(', ')}`);
   }
   const untouched = installClaude(layout);
-  assert.deepEqual(backupsOf(directory, 'tests.md').length, 1, 'a run that changes nothing makes no backup');
+  assert.deepEqual(backupsOf(directory, 'tests.md').length, 3, 'a run that changes nothing makes no backup');
   assert.match(untouched.output, /summary \(claude\): 0 created, 0 replaced/);
 });
 
@@ -183,4 +182,56 @@ test('Claude\'s hook commands run in Git Bash even when the config dir holds a d
   // the hook ran and asked about the push: with the path unescaped bash fails before node starts (exit 1, no answer)
   assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
   assert.match(run.stdout, /"permissionDecision":"ask"/);
+});
+
+// RR-INST-02: a backup that differs from what this installer wrote holds the PC's own edit, so it is never pruned.
+test('a backup holding this PC\'s own edit of a repo file survives the next install that replaces the file (RR-INST-02)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'backup-own-edit');
+  assert.equal(installClaude(layout).status, 0);
+  const ruleFile = path.join(layout.claude, ...RULE_FILE.split('/'));
+  const directory = path.dirname(ruleFile);
+  const installedText = fs.readFileSync(ruleFile, 'utf8');
+  fs.writeFileSync(ruleFile, 'my own edit\n');
+  assert.equal(installClaude(layout).status, 0);
+  assert.equal(backupsOf(directory, 'tests.md').length, 1, 'the edit is backed up');
+  // the record names an older repo text and the file holds it: the next install replaces it and may drop that backup
+  const recordPath = path.join(layout.claude, 'repo-files.json');
+  writeJson(recordPath, { ...readJson(recordPath), [RULE_FILE.replaceAll('/', '\\')]: sha256('older repo text\n') });
+  fs.writeFileSync(ruleFile, 'older repo text\n');
+  assert.equal(installClaude(layout).status, 0);
+  const backups = backupsOf(directory, 'tests.md').map(name => fs.readFileSync(path.join(directory, name), 'utf8')).sort();
+  assert.deepEqual(backups, ['my own edit\n', 'older repo text\n'], 'the own edit stays');
+  assert.equal(fs.readFileSync(ruleFile, 'utf8'), installedText);
+});
+
+// RR-INST-03: an install that ends with an issue did not apply everything, so no record of the client stays.
+test('an install with an issue drops the client\'s sync-state records (RR-INST-03)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'issue-drops-state');
+  assert.equal(installClaude(layout).status, 0);
+  const statePath = path.join(path.dirname(layout.selection), 'sync-state.json');
+  const settingsKey = path.join(REPO_DIR, 'clients', 'claude', 'files', 'settings.json').toLowerCase();
+  assert.ok(settingsKey in readJson(statePath), 'a clean install records settings.json');
+  fs.writeFileSync(path.join(layout.claude, 'settings.json'), '{\n  // my notes\n  "model": "opus"\n}\n');
+  const result = installClaude(layout);
+  assert.match(result.output, /issue: settings\.json on this PC is not plain JSON/);
+  assert.ok(!(settingsKey in readJson(statePath)), 'the stale record is gone');
+});
+
+// RR-INST-04: a hard-linked config is written in place, so the link to the other copy stays.
+test('Write-Utf8LfFile writes through a hard link instead of replacing it (RR-INST-04)', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'hard-link');
+  const linked = path.join(layout.home, 'dotfiles.json');
+  const config = path.join(layout.home, 'settings.json');
+  fs.writeFileSync(linked, 'old\n');
+  fs.linkSync(linked, config);
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `Write-Utf8LfFile '${config}' "new\`r\`nline"`,
+  ].join('\n');
+  const result = runPwsh(['-Command', script], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(linked, 'utf8'), 'new\nline', 'the other name of the file sees the write');
+  assert.equal(fs.readFileSync(config, 'utf8'), 'new\nline');
+  assert.deepEqual(fs.readdirSync(layout.home).filter(name => name.includes('.tmp-')), [], 'no temp file is left');
 });

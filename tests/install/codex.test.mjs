@@ -403,3 +403,14 @@ test('install codex takes the adapter handler out of an event the repo no longer
   assert.ok(!('Elicitation' in merged), 'an event with only the adapter group goes');
   assert.match(result.output, /your own hooks of Notification moved in hooks\.json .* approve them again/);
 });
+
+// RR-AD-04: the role file is installed with its model line, so an install that changes nothing reports no change.
+test('install codex twice with a PC\'s own role model line reports no replaced file and no restart step (RR-AD-04)', { skip: noPwsh }, () => {
+  const layout = newCodexHome('role-model-stable');
+  assert.equal(installCodex(layout, ['-CodexAgentModel', 'searcher=gpt-small']).status, 0);
+  const again = installCodex(layout);
+  assert.equal(again.status, 0, again.output);
+  assert.doesNotMatch(again.output, /replaced: agents\//);
+  assert.doesNotMatch(again.output, /quit every running codex session/);
+  assert.equal(parseToml(readText(path.join(layout.codex, 'agents', 'searcher.toml'))).data.model, 'gpt-small');
+});
