@@ -194,7 +194,7 @@ test('a backup holding this PC\'s own edit of a repo file survives the next inst
   fs.writeFileSync(ruleFile, 'my own edit\n');
   assert.equal(installClaude(layout).status, 0);
   assert.equal(backupsOf(directory, 'tests.md').length, 1, 'the edit is backed up');
-  // the record names an older repo text and the file holds it: the next install replaces it and may drop that backup
+  // the record names an older repo text and the file holds it: the next install replaces it and makes no backup of text the installer wrote itself
   const recordPath = path.join(layout.claude, 'repo-files.json');
   writeJson(recordPath, { ...readJson(recordPath), [RULE_FILE.replaceAll('/', '\\')]: sha256('older repo text\n') });
   fs.writeFileSync(ruleFile, 'older repo text\n');
@@ -202,6 +202,23 @@ test('a backup holding this PC\'s own edit of a repo file survives the next inst
   const backups = backupsOf(directory, 'tests.md').map(name => fs.readFileSync(path.join(directory, name), 'utf8')).sort();
   assert.deepEqual(backups, ['my own edit\n', 'older repo text\n'], 'the own edit stays');
   assert.equal(fs.readFileSync(ruleFile, 'utf8'), installedText);
+});
+
+// Range review round 2, item 2: repo text v1..v4 over four installs and no PC edit leaves no pile of backups.
+test('four repo changes over four installs with no PC edit leave at most one backup', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'backup-four-versions');
+  assert.equal(installClaude(layout).status, 0);
+  const ruleFile = path.join(layout.claude, ...RULE_FILE.split('/'));
+  const recordPath = path.join(layout.claude, 'repo-files.json');
+  for (const version of [1, 2, 3, 4]) {
+    // the file holds the installer's own text of an older repo version, as the record says
+    const olderText = `repo text v${version}\n`;
+    writeJson(recordPath, { ...readJson(recordPath), [RULE_FILE.replaceAll('/', '\\')]: sha256(olderText) });
+    fs.writeFileSync(ruleFile, olderText);
+    const result = installClaude(layout);
+    assert.equal(result.status, 0, result.output);
+    assert.ok(backupsOf(path.dirname(ruleFile), 'tests.md').length <= 1, `version ${version}: ${backupsOf(path.dirname(ruleFile), 'tests.md').join(', ')}`);
+  }
 });
 
 // RR-INST-03: an install that ends with an issue did not apply everything, so no record of the client stays.

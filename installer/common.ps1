@@ -919,7 +919,7 @@ function Install-ClientTree {
 # Get-ClientTreeFileText <source> <target>: for a file it installs with a per-PC change it returns @{ Text; Note }
 # (the text to install and a line to print when it is written), else $null; the copy then compares and writes that text.
 # $PreviousHash: what the earlier run recorded for the file; a backup of the file is pruned only when it holds that
-# text or the repo's (anything else in it is this PC's own edit).
+# text or the repo's (anything else in it is this PC's own edit); a target that still holds that text gets no backup.
 function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label, [System.Collections.IDictionary]$Record, [string]$RecordKey, [string]$PreviousHash = '') {
     $override = if (Get-Command Get-ClientTreeFileText -CommandType Function -ErrorAction SilentlyContinue) { Get-ClientTreeFileText $SourcePath $TargetPath } else { $null }
     $sourceHash = if ($override) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($override.Text))) } else { (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash }
@@ -932,7 +932,9 @@ function Copy-TreeFile([string]$SourcePath, [string]$TargetPath, [string]$Label,
         return
     }
     $state = if ($targetExists) { 'replaced' } else { 'created' }
-    Backup-File $TargetPath -OwnHash @($PreviousHash, $sourceHash) -KeepOwnEdit
+    # A target that still holds the installer's own earlier text (in git history) needs no backup: nothing of the PC is in it.
+    $holdsOwnText = $targetExists -and $PreviousHash -and (Get-FileHash -LiteralPath $TargetPath -Algorithm SHA256).Hash -eq $PreviousHash
+    if (-not $holdsOwnText) { Backup-File $TargetPath -OwnHash @($PreviousHash, $sourceHash) -KeepOwnEdit }
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force (Split-Path -Parent $TargetPath) | Out-Null
         if ($override) { [IO.File]::WriteAllText($TargetPath, $override.Text, [Text.UTF8Encoding]::new($false)) }
