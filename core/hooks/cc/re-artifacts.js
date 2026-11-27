@@ -338,10 +338,14 @@ function pathsOfUpdateIndex(call) {
   return { fromGit: [], fromWords: words.flatMap(word => [word, word.slice(word.lastIndexOf(',') + 1)]) };
 }
 
-// The tracked files commit -a (or commit <paths>) would stage: the changed ones, not the deleted, from the repo top.
+// The tracked files commit -a (or commit <paths>) would stage: the changed ones, not the deleted, from the repo top. For
+// paths also what is staged under them: a commit with paths commits that content too.
 function pathsOfCommit(call, pathspecs) {
   const lines = gitLines(call, ['diff', '--name-only', '--no-relative', '--diff-filter=d', '--', ...pathspecs]);
-  return lines === null ? null : { fromGit: lines, fromWords: [] };
+  if (lines === null) return null;
+  if (pathspecs.length === 0) return { fromGit: lines, fromWords: [] };
+  const staged = gitLines(call, ['diff', '--cached', '--name-only', '--no-relative', '--diff-filter=AR', '--', ...pathspecs]);
+  return staged === null ? null : { fromGit: [...lines, ...staged], fromWords: [] };
 }
 
 // A C-quoted pathspec line ("a\tb", "caf\303\251") as the name it stands for.
@@ -398,12 +402,23 @@ function pathsOfStaged(call) {
   return lines === null ? null : { fromGit: lines, fromWords: [] };
 }
 
-// A commit: what is staged already, plus what -a or its paths would stage.
+// True when the commit takes the whole index: -a, -i/--include, or no paths and no pathspec file. A commit with paths
+// alone (git's --only) commits just those paths and leaves what else is staged out.
+function commitTakesIndex(call) {
+  if (call.commitAll) return true;
+  const words = call.flagWords || call.rest;
+  const include = words.some(word => isFlag(word, '--include', 4) || /^-[^-mFCctSu]*i/.test(word));
+  const hasPaths = call.commitPathspecs.length > 0 || pathspecFile(call.rest).present;
+  return include || !hasPaths;
+}
+
+// A commit: what it takes of the index, plus what -a or its paths would stage.
 function pathsOfCommitCall(call) {
-  const staged = pathsOfStaged(call);
-  if (staged === null) return null;
   const takes = pathsOfCommitTakes(call);
   if (takes === null) return null;
+  if (!commitTakesIndex(call)) return takes;
+  const staged = pathsOfStaged(call);
+  if (staged === null) return null;
   return { fromGit: [...staged.fromGit, ...takes.fromGit], fromWords: [...staged.fromWords, ...takes.fromWords] };
 }
 

@@ -267,6 +267,15 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.match(result.stderr, /is a secret file\. Use: /);
       assert.ok(result.stderr.includes(reason === 'never read secrets from the shell' ? 'leave secret files to me' : reason), result.stderr);
     });
+    // RR-FG-01: a variable segment followed by .. opens the store by text (Windows resolves .. before it expands anything)
+    for (const variable of ['$NOPE_X', '%NOPE_X%', '$TEMP']) {
+      test(`Read of the credential store ${path.relative(CREDENTIALS_ROOT, file)} spelled through ${variable}/.. -> 2`, () => {
+        const spelled = `${forward(path.dirname(file))}/${variable}/../${path.basename(file)}`;
+        const result = runHook('Read', { file_path: spelled }, REPO_DIR, env);
+        assert.equal(result.status, 2, result.stderr || '(no stderr)');
+        assert.match(result.stderr, /is a secret file\. Use: /);
+      });
+    }
     // the home folder itself holds the other clients' folders: a Grep there is refused for them already
     if (path.dirname(file) === path.join(CREDENTIALS_ROOT, 'home')) continue;
     const rgSkip = lookupOnPath('rg') ? false : 'rg is not installed (toolkit essential)';
@@ -303,6 +312,20 @@ describeEachClient(ALL_CLIENTS, target => {
     ['Grep there whose include reaches .env', { pattern: 'SECRET', path: OPEN_SECRETS, include: '*.env' }, REPO_DIR, 2],
   ];
   const RG_MISSING_SKIP = lookupOnPath('rg') ? false : 'rg is not installed (toolkit essential)';
+
+  // RR-FG-02: a Grep narrowed by a glob keeps no listing, so a secret file added in any subfolder is seen at once
+  test('a Grep narrowed by a glob sees a secret file added in a subfolder at once', { skip: RG_MISSING_SKIP }, () => {
+    const folder = makeScratchTemp('pre-read-narrowed');
+    fs.mkdirSync(path.join(folder, 'src', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'src', 'deep', 'a.txt'), 'line\n');
+    const search = { pattern: 'BEGIN', path: folder, glob: '*.pem' };
+    for (let run = 0; run < 2; run++) assert.equal(runHook('Grep', search).status, 0);
+    fs.writeFileSync(path.join(folder, 'src', 'deep', 'k.pem'), 'BEGIN\n');
+    const result = runHook('Grep', search);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, LISTING_REFUSAL);
+  });
+
   for (const [name, toolInput, cwd, expect] of LISTING_CASES) {
     test(`${name} -> ${expect}`, { skip: RG_MISSING_SKIP }, () => {
       const result = runHook('Grep', toolInput, cwd);
