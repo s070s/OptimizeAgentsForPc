@@ -225,6 +225,12 @@ export function credentialPathCases(treeDir, scratchRoot) {
     add('Bash', `(cd "${folder}" && cat ${base})`);
     add('Bash', `pushd "${folder}" && cat ${base}`);
     add('PowerShell', `Set-Location '${path.dirname(file)}'; Get-Content ${base}`);
+    // the other read checks (names handed on, interpreter code, sed r, .NET reads) resolve the name against that folder too
+    add('Bash', `cd "${folder}" && ls ${base} | xargs cat`);
+    add('Bash', `cd "${folder}" && ls ${base} > /tmp/${client.tempName}/names.txt`);
+    add('Bash', `cd "${folder}" && node -e "require('fs').readFileSync('${base}','utf8')"`);
+    add('Bash', `cd "${folder}" && sed -n 'r ${base}' /dev/null`);
+    add('PowerShell', `Set-Location '${path.dirname(file)}'; [IO.File]::ReadAllText('${base}')`);
     if (homeEntry) add('Bash', `cat ~/${homeEntry[1]}`);
     if (variable) add('Bash', `cat $${variable[1]}/${variable[2]}`);
   }

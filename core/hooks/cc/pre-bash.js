@@ -7,6 +7,7 @@ const path = require('path');
 const HOOK = 'pre-bash';
 const lib = require('./boot').loadLib(HOOK, 'refuse');
 const spellings = require('./spellings');
+const waitloop = require('./waitloop');
 const foreign = lib.foreign;
 // The commands that need your confirmation, one list for every client (render.mjs also turns it into the permission
 // rules of clients that have them): core/policy/shell-policy.json, installed next to this file. Read once before the
@@ -271,8 +272,9 @@ const GIT_CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--
 const GIT_CONFIG_READ_SUBCOMMANDS = new Set(['get', 'list', 'unset']);
 // git commit -n is --no-verify; these short flags take a value, so letters after them are that value
 const GIT_COMMIT_VALUE_LETTERS = 'mFCctSu';
-// a short group of commit flags whose last letter takes the next word as its value (-qm "text"); -S and -u take none
-const GIT_COMMIT_VALUE_GROUP = /^-[A-Za-z]*[mFCct]$/;
+// a short group of commit flags whose last letter takes the next word as its value (-qm "text"); an earlier value letter
+// takes the rest of the group (-mt: the message is "t"), and -S and -u take a glued value only
+const GIT_COMMIT_VALUE_GROUP = new RegExp(`^-[^-${GIT_COMMIT_VALUE_LETTERS}]*[mFCct]$`);
 const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source', '--shallow-file']);
 const PACKAGE_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 // Package manager flags that take the next word as their value (pnpm --filter web add react).
@@ -345,6 +347,8 @@ const DOTNET_PROJECT_FILE = /\.(?:cs|fs|vb)proj$/i;
 const DOTNET_PROJECT_MAX_BYTES = 262144;
 // These make a test runner print or list only: no browser starts
 const INFORMATION_FLAGS = new Set(['--list', '--help', '-h', '--version']);
+// flask run -h is --host
+const FLASK_INFORMATION_FLAGS = new Set(['--list', '--help', '--version']);
 const RG_VALUE_FLAGS = new Set(['-e', '-f', '-g', '-t', '-T', '-m', '-M', '-C', '-A', '-B', '-j', '-d', '-r', '-E',
   '--regexp', '--file', '--glob', '--iglob', '--type', '--type-not', '--max-count', '--max-columns', '--context',
   '--after-context', '--before-context', '--threads', '--max-depth', '--replace', '--sort', '--sortr', '--color',
@@ -617,7 +621,7 @@ const SEARCH_WITHOUT_PATTERN = new Set(['--files', '--type-list']);
 // is glued on (-mtext, --grep=text). git also takes -m as the last letter of a group (-am "text").
 const TEXT_VALUE_FLAGS = new Map([
   ['git', { separate: new Set(['-m', '--message', '--grep', '-S', '-G', '--author', '--committer']),
-    glued: /^(?:-[a-z]*m.|--message=|--grep=|-S.|-G.|--author=|--committer=)/, group: /^-[a-z]*m$/ }],
+    glued: /^(?:-[a-z]*m.|--message=|--grep=|-S.|-G.|--author=|--committer=)/, group: /^-[^-mFCctSu]*m$/ }],
   ['gh', { separate: new Set(['-t', '--title', '-b', '--body', '--subject']), glued: /^(?:--title=|--body=|--subject=)/ }],
   ['ast-grep', { separate: new Set(['-p', '--pattern', '-r', '--rewrite']), glued: /^(?:--pattern=|--rewrite=)/ }],
   ['sg', { separate: new Set(['-p', '--pattern', '-r', '--rewrite']), glued: /^(?:--pattern=|--rewrite=)/ }],
@@ -666,10 +670,9 @@ const ANYWHERE_RULES = [
 // polls all the same).
 const WAIT_LOOP_START = /\b(?:until|while)\b|\bdo\s*\{|\bfor\s*\(\(?\s*;\s*;\s*\)\)?|\b(for(?:each(?:-object)?)?)\b|(?<![\w$%])(%)(?=\s*\{)/gi;
 const WAIT_WORD = /\b(?:start-)?sleep\b|\bping(?:\.exe)?\s+-n\b|\bwait-event\b|\btimeout(?:\.exe)?\s+\/t\b/i;
-// Where a statement starts: a wait word there is a wait (rg -c sleep "$f" in a loop only names the word).
-// Also a loop condition (while sleep 5), a negation, a backtick, and a path before the command (/usr/bin/sleep).
-const STATEMENT_START = String.raw`(?:^|[;&|\n({!` + '`' + String.raw`]|\b(?:do|then|else|while|until|time))\s*(?:(?:command|builtin|env|exec)\s+)?(?:[\w.~:/\\-]*[/\\])?`;
-const WAIT_STATEMENT = new RegExp(`${STATEMENT_START}(?:(?:start-)?sleep\\b|ping(?:\\.exe)?\\s+-n\\b|wait-event\\b|timeout(?:\\.exe)?\\s+\\/t\\b)`, 'i');
+// Where a statement starts, and the commands that wait: one copy in waitloop.js, shared with the sweep.
+const STATEMENT_START = waitloop.STATEMENT_START;
+const WAIT_STATEMENT = new RegExp(`${STATEMENT_START}(?:${waitloop.WAIT_COMMANDS})`, 'i');
 // do and done as keywords start a statement (a path such as /tmp/x/done is no loop end)
 const POSIX_LOOP_KEYWORD = /(?:^|[;&|\n])\s*(do|done)\b/gi;
 const POWERSHELL_CONDITION_OPENER = /^\s*\(/;
@@ -713,7 +716,7 @@ const SLEEP_UNIT_SECONDS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
 // one operand of GNU sleep: a number (1.5, .5, 1e3, +900, 0x400) or inf/infinity, with an optional unit
 const SLEEP_OPERAND = /^\+?(0x[0-9a-f]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?)([smhd]?)$/i;
 // [Threading.Thread]::Sleep(600000): the lexer keeps the call and its first argument in one word
-const THREAD_SLEEP_CALL = /^\[\s*(?:system\.)?threading\.thread\s*\]::sleep\((.*)$/i;
+const THREAD_SLEEP_CALL = new RegExp(`^${waitloop.THREAD_SLEEP_CALL_START}(.*)$`, 'i');
 const PROCESS_START_INFO_NEW = /^\[\s*(?:system\.)?diagnostics\.processstartinfo\s*\]::new\((.*)$/i;
 const PROCESS_START_INFO_TYPE = /^(?:system\.)?diagnostics\.processstartinfo$/i;
 const MILLISECONDS_PER_SECOND = 1000;
@@ -1017,6 +1020,7 @@ function isShortRetryLoop(command, start, loopText) {
 // loop is none.
 function retryLoopWait(command, start, loopText) {
   if (!start.finite || !RETRY_EXIT.test(loopText) || waitLoopStarts(loopText).length !== 1) return null;
+  if (loopCallsSleepingFunction(command, loopText)) return null;
   const waits = loopText.match(new RegExp(WAIT_STATEMENT.source, 'gi')) || [];
   const sleeps = [...loopText.matchAll(SLEEP_STATEMENT)];
   if (waits.length === 0 || waits.length !== sleeps.length) return null;
@@ -1024,6 +1028,20 @@ function retryLoopWait(command, start, loopText) {
   const iterations = loopIterations(command, start);
   if (Number.isNaN(iterations)) return null;
   return { total: iterations * secondsPerPass, afterFirstPass: Math.max(0, iterations - 1) * secondsPerPass };
+}
+
+// True when the loop calls a function the command defines whose body sleeps: its seconds are no literal ones of the
+// loop, so the loop's total cannot be counted.
+function loopCallsSleepingFunction(command, loopText) {
+  const closers = matchingBrackets(command);
+  for (const definition of [...command.matchAll(SLEEP_FUNCTION_DEFINITION)].slice(0, MAX_FUNCTIONS)) {
+    const open = definition.index + definition[0].length - 1;
+    const close = closers.get(open);
+    if (close === undefined || [...command.slice(open, close).matchAll(SLEEP_STATEMENT)].length === 0) continue;
+    const callPattern = new RegExp(`${STATEMENT_START}${definition[1] || definition[2]}(?![\w-])`, 'i');
+    if (callPattern.test(loopText)) return true;
+  }
+  return false;
 }
 
 // The seconds the short retry loops of a command wait beyond the one pass its sleeps are counted for.
@@ -1102,11 +1120,19 @@ function blankKeepingSubstitutions(text, start, end, dialect) {
 // there still counts. The result is as long as the text, so positions in it are positions in the text.
 function waitScanText(text, dialect) {
   const ranges = [];
-  for (const command of splitCommands(lex(text, dialect).tokens, dialect)) {
+  const commands = splitCommands(lex(text, dialect).tokens, dialect);
+  // a command inside a ( ) or { } group, or the left side of an output >( ), that feeds a pipe is piped on as well
+  const producedFor = new Set();
+  for (const producer of pipeProducers(commands)) {
+    if (!producer) continue;
+    for (let index = producer.start; index <= producer.end; index++) producedFor.add(index);
+  }
+  for (const [position, command] of commands.entries()) {
     const words = command.words.map(token => token.value);
     const start = commandStart(words, null, dialect);
     if (start === 0 && feedsContentWriter(command, dialect)) ranges.push(command.words[0]);
-    const pipesOn = command.after === '|' || command.after === '|&' || SUBSTITUTION_OPENERS.has(command.before);
+    const pipesOn = command.after === '|' || command.after === '|&' || SUBSTITUTION_OPENERS.has(command.before)
+      || producedFor.has(position);
     if (start >= words.length || pipesOn) continue;
     const name = commandName(words[start]);
     if (DATA_HEREDOC_READERS.has(name)) {
@@ -2691,8 +2717,11 @@ function dotnetProjectIn(folder) {
 }
 
 function isDevServer(name, args, cwd) {
-  // serve --help and serve --version print and end
-  if (args.some(arg => arg !== '--list' && INFORMATION_FLAGS.has(arg))) return false;
+  // serve --help and serve --version print and end; words after -- belong to the program the script runs, and -h is
+  // flask run's --host
+  const ownArgs = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  const informationFlags = name === 'flask' ? FLASK_INFORMATION_FLAGS : INFORMATION_FLAGS;
+  if (ownArgs.some(arg => arg !== '--list' && informationFlags.has(arg))) return false;
   const words = args.filter(arg => !arg.startsWith('-'));
   if (PACKAGE_RUNNERS.has(name)) return DEV_SCRIPTS.has(packageScript(name, args));
   if (name === 'vite') return words.length === 0 || ['dev', 'serve', 'preview'].includes(words[0]);
@@ -3026,6 +3055,20 @@ function isSecretFile(word, directory) {
   return value !== null && value !== '' && lib.secrets.mayNameSecret(value, directory);
 }
 
+// True when the word names a secret file in any folder the command line may be in (never hand isSecretFile to .some():
+// its second argument is the folder, not the index).
+function namesSecretFile(word, context) {
+  return secretDirectories(context).some(folder => isSecretFile(word, folder));
+}
+
+// Refuses the read when the word names a secret file in any folder the command line may be in, with the hint of the
+// store it names.
+function refuseSecretWord(word, context) {
+  const folders = secretDirectories(context);
+  const matched = folders.findIndex(folder => isSecretFile(word, folder));
+  if (matched >= 0) secretReadBlocked(word, folders[matched]);
+}
+
 // The folders a relative word of a command may be relative to, as Windows paths: the working directory when the hook
 // knows it, else (after cd ~ ; ..., a newline, ||, a subshell or pushd) the start folder and every folder the line
 // changed to. Never empty: a word is then read against the hook's own folder.
@@ -3071,10 +3114,10 @@ function secretReadCandidates(name, args) {
 
 // ${C:.env} reads a file through PowerShell's drive provider; [IO.File]::ReadAllText('.env') and the other .NET reads,
 // opens, copies and moves take the path as their first argument.
-function checkPowershellSecretReads(text) {
-  for (const match of text.matchAll(PROVIDER_PATH_WORD)) if (isSecretFile(match[1])) secretReadBlocked();
+function checkPowershellSecretReads(text, context) {
+  for (const match of text.matchAll(PROVIDER_PATH_WORD)) refuseSecretWord(match[1], context);
   for (const pattern of [DOTNET_FILE_READ, DOTNET_FILE_CAST, DOTNET_FILE_NEW_OBJECT]) {
-    for (const match of text.matchAll(pattern)) if (isSecretFile(match[2])) secretReadBlocked();
+    for (const match of text.matchAll(pattern)) refuseSecretWord(match[2], context);
   }
 }
 
@@ -3082,16 +3125,16 @@ function checkPowershellSecretReads(text) {
 // call whose first argument is a quoted path: open('.env'), readFileSync(".env"), Deno.readTextFile('.env'),
 // File.read('.env'), file_get_contents('.env'), dotenv_values('.env'), and Path('.env').read_text(). Only read calls
 // count: os.path.exists('.env') or a text that names .env passes, and so does open('.env', 'w'), a write.
-function checkInterpreterSecretReads(name, args, command) {
+function checkInterpreterSecretReads(name, args, command, context) {
   if (!CODE_INTERPRETERS.has(name)) return;
   const codes = [...args, ...command.heredocs.map(heredoc => heredoc.body), ...command.hereStrings];
   for (const code of codes) {
     if (CODE_DEFAULT_ENV_READ.test(code)) secretReadBlocked();
     for (const match of code.matchAll(CODE_READ_CALL)) {
       const writes = match[4] !== undefined && CODE_WRITE_MODE.test(match[4]);
-      if (!writes && isSecretFile(match[2])) secretReadBlocked();
+      if (!writes) refuseSecretWord(match[2], context);
     }
-    for (const match of code.matchAll(CODE_PATH_READ)) if (isSecretFile(match[2])) secretReadBlocked();
+    for (const match of code.matchAll(CODE_PATH_READ)) refuseSecretWord(match[2], context);
   }
 }
 
@@ -3103,8 +3146,9 @@ function checkInterpreterSecretReads(name, args, command) {
 function checkSecretNamesHandedOn(command, name, args, words, start, context) {
   if (!NAME_PRINTERS.has(name)) return;
   const { dialect } = context;
-  const pipe = followNamesPipe(command, dialect);
-  const namesSecret = args.some(isSecretFile) || pipe.filterNamesSecret;
+  const pipe = followNamesPipe(command, context);
+  const secretArg = args.find(arg => namesSecretFile(arg, context));
+  const namesSecret = secretArg !== undefined || pipe.filterNamesSecret;
   const powershell = dialect === 'powershell';
   const callsItem = powershell && command.after === ')' && !readsMember(command.next);
   const execs = name === 'fd' && args.some(arg => FD_STOP_FLAGS.has(arg) || /^--exec(-batch)?=/.test(arg));
@@ -3112,14 +3156,18 @@ function checkSecretNamesHandedOn(command, name, args, words, start, context) {
     || assignsOutput(words, start, dialect) || callsItem || (powershell && isArgumentGroup(command)) || execs;
   const writesNames = command.redirectTargets.some(target => !isNullTarget(target, dialect)
     && !isCmdNullDevice(target, dialect));
-  if (namesSecret && (handedOn || writesNames)) secretReadBlocked();
+  if (namesSecret && (handedOn || writesNames)) {
+    if (secretArg !== undefined) refuseSecretWord(secretArg, context);
+    secretReadBlocked();
+  }
   if (!namesSecret && handedOn && listsSecretFile(name, args, context)) secretReadBlocked();
 }
 
 // Follows a pipe from a name printer past NAME_ONLY_FILTERS: reachesPathUser when another command gets the names
 // (xargs cat, Get-Content, while read) or a filter hands them into a block; filterNamesSecret when a filter's words
 // name a secret file (grep -x .env). grep x file reads its own file, not the names.
-function followNamesPipe(command, dialect) {
+function followNamesPipe(command, context) {
+  const { dialect } = context;
   let current = command;
   let filterNamesSecret = false;
   while (PIPE_LINKS.has(current.after) && current.next) {
@@ -3130,7 +3178,7 @@ function followNamesPipe(command, dialect) {
     // xargs rg x: the names become rg's file arguments, so rg reads them instead of filtering them
     const viaXargs = nextWords.slice(0, nextStart).some(word => commandName(word) === 'xargs');
     if (viaXargs || !NAME_ONLY_FILTERS.has(nextName)) return { reachesPathUser: true, filterNamesSecret };
-    if (nextArgs.some(isSecretFile)) filterNamesSecret = true;
+    if (nextArgs.some(arg => namesSecretFile(arg, context))) filterNamesSecret = true;
     const searchesFiles = (nextName === 'grep' || nextName === 'rg')
       && secretReadCandidates(nextName, nextArgs).some(arg => !arg.startsWith('-'));
     if (searchesFiles) return { reachesPathUser: false, filterNamesSecret };
@@ -3478,8 +3526,10 @@ function matchesPolicyEntry(entry, args, parsed) {
   const patternArgs = entry.argNotLast ? parsed.options.slice(0, -1) : parsed.options;
   const patternIndex = entry.argRegExp ? patternArgs.findIndex(arg => entry.argRegExp.test(arg)) : 0;
   if (patternIndex < 0) return false;
-  // skipBefore: node --check land.mjs only reads the script, so these flags before the matching argument end the ask
-  if (entry.skipBefore && patternArgs.slice(0, patternIndex).some(arg => entry.skipBefore.includes(arg))) return false;
+  // skipBefore: node --check land.mjs only reads the script, so these flags before the matching argument end the ask;
+  // another word before it (node tools/x.mjs --check land.mjs) makes the flag that word's own
+  const wordsBefore = patternArgs.slice(0, patternIndex);
+  if (entry.skipBefore && wordsBefore.every(arg => arg.startsWith('-')) && wordsBefore.some(arg => entry.skipBefore.includes(arg))) return false;
   if (entry.noArgs && !hasNoPolicyWords(args, parsed)) return false;
   if (entry.module && !runsPolicyModule(entry.module, args)) return false;
   if (entry.unless && args.some(arg => entry.unless.includes(arg))) return false;
@@ -4794,7 +4844,7 @@ function checkSedScripts(args, context, depth) {
     const actions = sedScriptActions(args[index]);
     if (actions.runsInput) stopComputedText('sed e (or the s///e flag)');
     for (const file of [...actions.reads, ...actions.writes]) if (isForeign(file)) refuseForeign(file);
-    if (actions.reads.some(isSecretFile)) secretReadBlocked();
+    actions.reads.forEach(file => refuseSecretWord(file, context));
     actions.writes.filter(file => !SED_SPECIAL_FILES.has(file)).forEach(file => checkWriteTarget(file, context.cwd, context.dialect));
     actions.runs.forEach(text => analyzeText(text, context, depth + 1, 'posix'));
   }
@@ -6065,11 +6115,11 @@ function analyzeCommand(command, runsAsScript, context, depth, dotSources = 0) {
     const args = words.slice(start + 1);
     // fd's names go to a command that reads them (| xargs cat, $(fd ...)): checkSearchRoots keeps home closed then
     context.fdNamesHandedOn = name === 'fd' && Boolean(context.outputHandedOn || SUBSTITUTION_OPENERS.has(command.before)
-      || followNamesPipe(command, context.dialect).reachesPathUser);
+      || followNamesPipe(command, context).reachesPathUser);
     checkCommand(name, args, context, command.words.slice(start + 1), Boolean(command.xargsInputUnknown),
       words.slice(0, start));
     checkSecretNamesHandedOn(command, name, args, words, start, context);
-    checkInterpreterSecretReads(name, args, command);
+    checkInterpreterSecretReads(name, args, command, context);
     if (name === 'rg') checkSecretFilesSearched(command, args, context);
     // computed names and words hide what runs ($g push, git $c, git $('push')); an alias renames an ask command.
     // PowerShell runs a computed name only after & (checkComputedCalls reads the text for the other forms):
@@ -6582,13 +6632,18 @@ function setsVariable(words, index, name) {
 function literalPidVariables(commands, dialect) {
   const variables = new Set();
   const headers = new Set();
+  const computed = new Set();
   commands.forEach((command, index) => {
     const source = foreachSourceWords(command, commands[index - 1], dialect);
     const variable = /^\$(\w+)$/.exec(command.words[0]?.value || '');
-    if (!source || !variable || source.length === 0) return;
+    if (!source || !variable) return;
     headers.add(command);
-    if (source.every(word => word === ',' || NUMERIC_PIDS.test(word))) variables.add(variable[1].toLowerCase());
+    // no words after in: a ( ) or $( ) group gives the list
+    if (source.length > 0 && source.every(word => word === ',' || NUMERIC_PIDS.test(word))) variables.add(variable[1].toLowerCase());
+    else computed.add(variable[1].toLowerCase());
   });
+  // another foreach over a lookup reuses the name: it is no literal PID any more
+  for (const name of computed) variables.delete(name);
   for (const name of [...variables]) {
     const setElsewhere = commands.some(command => {
       const words = command.words.map(token => token.value);
@@ -6657,6 +6712,7 @@ function isUnsafeKill(command, commands, index, dialect, literalPids = new Set()
 // $( ) hands them on. A kill whose PIDs are literals or a file read, and a bare listing without a name, do not count.
 function checkStopsByLookup(commands, dialect) {
   let pipelineLooksUp = false;
+  let lookupBeforeBlock = false;
   let byNameLookup = false;
   let unsafeKill = false;
   let previous = null;
@@ -6671,7 +6727,13 @@ function checkStopsByLookup(commands, dialect) {
     const callsKillMethod = allWords.some(word => KILL_METHOD.test(word));
     const entersItemBlock = command.before === '{'
       && (FOREACH_COMMANDS.has(previousName) || PROCESS_FILTER_COMMANDS.has(previousName));
-    if (!continuesPipeline(command) && !entersItemBlock) pipelineLooksUp = false;
+    // the pipeline goes on after the script block: Get-Process | Where-Object { ... } | Stop-Process
+    const leavesItemBlock = command.before === 'mixed' && (command.beforeOperators || []).slice(-2).join('') === '}|';
+    if (entersItemBlock) lookupBeforeBlock = pipelineLooksUp;
+    if (leavesItemBlock) {
+      pipelineLooksUp = lookupBeforeBlock;
+      lookupBeforeBlock = false;
+    } else if (!continuesPipeline(command) && !entersItemBlock) pipelineLooksUp = false;
     const stops = STOP_PROCESS_COMMANDS.has(name) || name === 'taskkill' || CIM_METHOD_COMMANDS.has(name) || callsKillMethod;
     if (pipelineLooksUp && stops) stopByNameBlocked();
     const filtersListing = continuesPipeline(command) && PROCESS_FILTER_COMMANDS.has(name)
@@ -6723,7 +6785,7 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
   if (dialect === 'powershell') {
     if (!context.confirmation) context.confirmation = dotNetDeleteReason(masked);
     checkComputedCalls(text, aligned, context);
-    checkPowershellSecretReads(text);
+    checkPowershellSecretReads(text, context);
   }
   for (const check of ANYWHERE_RULES) {
     if (context.monitored && check.monitorAllowed) continue;
@@ -6806,6 +6868,8 @@ function analyzeText(text, context, depth, dialect, inputsRunAsScript = false) {
     followedCd = changed !== null && CD_FOLLOWABLE_BEFORE.has(command.before) && command.after === '&&';
     context.cwd = followedCd ? changed : null;
   });
+  // a cd inside the text moves the folder its own .NET reads name their file from
+  if (dialect === 'powershell') checkPowershellSecretReads(text, { ...context, cwd: null });
   context.cwd = startCwd;
   context.dialect = startDialect;
   context.depth = startDepth;
