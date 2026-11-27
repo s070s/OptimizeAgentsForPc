@@ -51,7 +51,8 @@
     "use": ".claude/launch.json or preview tools"
   },
   "waitHint": "{{agents:wait-hint}}",
-  "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions" },
+  "nativeGitStatus": { "offWhenEnv": ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"], "offWhenSetting": "includeGitInstructions",
+    "projectSettingsFiles": [".claude/settings.json", ".claude/settings.local.json"] },
   "compactNote": "Context was compacted: read wip.md in Claude's project memory folder before continuing.",
   "foreignRoots": [
     "~/.config/opencode", "$XDG_CONFIG_HOME/opencode", "$OPENCODE_GUARDS_CONFIG_DIR", "~/.local/share/opencode",

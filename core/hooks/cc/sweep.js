@@ -90,8 +90,9 @@ const OLD_FILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // with the <name>.<pid>.tmp a killed lib.writeFileAtomic may leave behind, also next to the busy-orphan files, the
 // compaction marker of a client that crashed before its next prompt (<client>-compacted-<id>) and the transcript stand-ins
 // of a hook that was killed mid-run (<client>-transcript-<id>[-<pid>].jsonl), and the hooks.log.<pid>.rotating of a hook
-// killed while it rotated the log
-const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot|attributed)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp|[a-z]+-compacted-[\w-]+|[a-z]+-transcript-[\w-]+\.jsonl|hooks\.log\.\d+\.rotating)$/;
+// killed while it rotated the log, the session-<id>.post-edit.json of the post-edit guard and the <client>-allowed-<id>.json
+// remembered calls of a Copilot session that ended without sessionEnd
+const SESSION_FILE_PATTERN = /^(session-.*\.(start|snapshot|attributed|post-edit\.json)(\.\d+\.tmp)?|busy-orphans\.(json|seen)\.\d+\.tmp|[a-z]+-compacted-[\w-]+|[a-z]+-transcript-[\w-]+\.jsonl|[a-z]+-allowed-[\w-]+\.json|hooks\.log\.\d+\.rotating)$/;
 const HEAVY_LOG_PATTERN = /\.log$/;
 // What the tests set to give the sweep a fixed process list, a dry run, no detached run or a short query time: a run that
 // sees one says so in hooks.log, so one left set in a client's environment is not silent (audit3 L4-08).

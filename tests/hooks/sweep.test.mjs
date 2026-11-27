@@ -575,8 +575,9 @@ describeEachClient(ALL_CLIENTS, target => {
 
   test('sweep: the 7-day cleanup deletes old compaction markers and transcript stand-ins of any client, and keeps fresh ones', () => {
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * MINUTE_MS);
-    const old = ['copilot-compacted-abc-1', 'copilot-transcript-abc-1.jsonl', 'codex-transcript-abc-1-4242.jsonl', 'opencode-transcript-abc_1.jsonl'];
-    const fresh = ['copilot-compacted-new', 'codex-transcript-new-1.jsonl', 'notes-transcript.txt'];
+    const old = ['copilot-compacted-abc-1', 'copilot-transcript-abc-1.jsonl', 'codex-transcript-abc-1-4242.jsonl', 'opencode-transcript-abc_1.jsonl',
+      'session-abc.post-edit.json', 'copilot-allowed-abc-1.json'];
+    const fresh = ['copilot-compacted-new', 'codex-transcript-new-1.jsonl', 'notes-transcript.txt', 'session-new.post-edit.json'];
     for (const name of [...old, ...fresh]) {
       fs.writeFileSync(clientTempFile(name), 'x');
       if (old.includes(name) || name === 'notes-transcript.txt') fs.utimesSync(clientTempFile(name), eightDaysAgo, eightDaysAgo);
@@ -584,8 +585,8 @@ describeEachClient(ALL_CLIENTS, target => {
     writeState([]);
     const end = runHook(SWEEP, []);
     assert.equal(end.status, 0, end.stderr);
-    assert.deepEqual(old.map(name => fs.existsSync(clientTempFile(name))), [false, false, false, false]);
-    assert.deepEqual(fresh.map(name => fs.existsSync(clientTempFile(name))), [true, true, true], 'fresh files and other names stay');
+    assert.deepEqual(old.map(name => fs.existsSync(clientTempFile(name))), old.map(() => false));
+    assert.deepEqual(fresh.map(name => fs.existsSync(clientTempFile(name))), fresh.map(() => true), 'fresh files and other names stay');
     for (const name of fresh) fs.rmSync(clientTempFile(name), { force: true });
   });
 

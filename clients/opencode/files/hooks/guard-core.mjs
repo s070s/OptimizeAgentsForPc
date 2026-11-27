@@ -611,14 +611,14 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   }
 
   // parentID: the session that started this one (a subagent's), from its session.created event or the session lookup;
-  // lineage: that lookup, once it started. startText: the session-start text, null until gathered; startFailed: one
+  // lineage: that lookup, once it started; lineageUnknown: the lookup got no answer in time (a late answer clears it). startText: the session-start text, null until gathered; startFailed: one
   // run of it failed; startSource: the source of the next run (compact after a compaction). stopPromptSent: the stop
   // guard sent its follow-up since the last user prompt; followUpText: that follow-up's text, until it comes back
   // through the prompt hook.
   function sessionState(sessionId) {
     if (!sessions.has(sessionId)) {
       sessions.set(sessionId, {
-        agent: null, parentID: null, lineage: null, startText: null, startFailed: false, startSource: null, transcript: [],
+        agent: null, parentID: null, lineage: null, lineageUnknown: false, startText: null, startFailed: false, startSource: null, transcript: [],
         stopPromptSent: false, followUpText: null,
       });
     }
@@ -642,8 +642,9 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   // A session whose session.created the plugin never saw (it came before the plugin started, or after this call): its
   // parent and agent come from OpenCode's session lookup (ctx.session.get, docs/OPENCODE-FACTS.md section 10), once per
-  // session, and so on up its chain of parents. A failed lookup, or one with no answer within
-  // SESSION_LOOKUP_TIMEOUT_MS, is logged and the session counts as having no parent.
+  // session, and so on up its chain of parents. A failed lookup, or one with no answer within SESSION_LOOKUP_TIMEOUT_MS,
+  // is logged and the session's lineage stays unknown (editRefusal keeps its edits to scratch files); the late answer of a
+  // slow lookup still sets the parent and agent, and a lookup that failed is tried again by the next call.
   async function learnLineage(sessionId) {
     let id = sessionId;
     for (let depth = 0; depth <= MAX_PARENT_DEPTH && id; depth++) {
@@ -658,16 +659,37 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
 
   async function lookUpSession(sessionId, state) {
     if (!ctx.session || typeof ctx.session.get !== 'function') return;
-    try {
-      // a lookup that never answers would hold up every later call, prompt and request of the session
-      const info = await withTimeout(ctx.session.get({ sessionID: sessionId }), SESSION_LOOKUP_TIMEOUT_MS,
-        `no answer in ${SESSION_LOOKUP_TIMEOUT_MS} ms`);
+    const learn = info => {
       if (!info || typeof info !== 'object') return;
       if (!state.parentID && typeof info.parentID === 'string' && info.parentID !== '') state.parentID = info.parentID;
       if (!state.agent) noteAgent(state, info.agent);
+    };
+    state.lineageUnknown = true;
+    try {
+      const answer = Promise.resolve(ctx.session.get({ sessionID: sessionId }));
+      // the answer that comes after the time limit is still used
+      answer.then(info => {
+        learn(info);
+        state.lineageUnknown = false;
+      }, () => {});
+      // a lookup that never answers would hold up every later call, prompt and request of the session
+      learn(await withTimeout(answer, SESSION_LOOKUP_TIMEOUT_MS, `no answer in ${SESSION_LOOKUP_TIMEOUT_MS} ms`));
+      state.lineageUnknown = false;
     } catch (error) {
       log(`session ${sessionId}: lookup failed: ${describeError(error)}`);
+      // an answer that came as an error is tried again by the next call; one still pending is not asked twice
+      if (!error || !/^no answer in/.test(error.message)) state.lineage = null;
     }
+  }
+
+  // True while the lookup of this session or of a session on its chain of parents has not answered.
+  function isLineageUnknown(sessionId) {
+    let state = sessions.get(sessionId);
+    for (let depth = 0; depth <= MAX_PARENT_DEPTH && state; depth++) {
+      if (state.lineageUnknown) return true;
+      state = state.parentID ? sessions.get(state.parentID) : null;
+    }
+    return false;
   }
 
   // The permission mode of a call: plan for the plan agent and for every session a plan session started (a subagent
@@ -755,7 +777,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     if (edits.length === 0 || !edits.every(namesFile)) return UNREADABLE_EDIT;
     // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard keeps it to scratch
     // files in the client's temp folder
-    const inPlanChild = mode === 'plan' && modeForAgent(state.agent) !== 'plan';
+    // a session whose parent is not known yet may be a plan session's child, so it is kept to the same scratch files
+    const inPlanChild = (mode === 'plan' && modeForAgent(state.agent) !== 'plan') || isLineageUnknown(event.sessionID);
     if (inPlanChild && !edits.every(payload => isInTempFolder(payload.tool_input.file_path))) {
       return `hook guard: plan mode is read-only: this session was started from a plan session, so ${event.tool} was not `
         + `run. ${PLAN_HINT} (scratch files may go to ${TEMP_DIR})`;
