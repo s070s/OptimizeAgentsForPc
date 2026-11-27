@@ -665,20 +665,28 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
       if (!state.agent) noteAgent(state, info.agent);
     };
     state.lineageUnknown = true;
+    let timedOut = false;
     try {
       const answer = Promise.resolve(ctx.session.get({ sessionID: sessionId }));
       // the answer that comes after the time limit is still used
       answer.then(info => {
         learn(info);
         state.lineageUnknown = false;
-      }, () => {});
+      }, error => {
+        // a lookup that timed out and then failed must be asked again by the next call (the catch below saw only the timeout)
+        if (!timedOut) return;
+        state.lineage = null;
+        log(`session ${sessionId}: lookup failed after its time limit: ${describeError(error)}`);
+      });
       // a lookup that never answers would hold up every later call, prompt and request of the session
       learn(await withTimeout(answer, SESSION_LOOKUP_TIMEOUT_MS, `no answer in ${SESSION_LOOKUP_TIMEOUT_MS} ms`));
       state.lineageUnknown = false;
     } catch (error) {
       log(`session ${sessionId}: lookup failed: ${describeError(error)}`);
-      // an answer that came as an error is tried again by the next call; one still pending is not asked twice
-      if (!error || !/^no answer in/.test(error.message)) state.lineage = null;
+      // an answer that came as an error is tried again by the next call; one still pending is not asked twice, and
+      // its own failure later (above) clears the lookup then
+      if (error && /^no answer in/.test(error.message)) timedOut = true;
+      else state.lineage = null;
     }
   }
 
@@ -778,8 +786,14 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
     // the plan agent's own edit rules are OpenCode's; a session it started has none, so the guard keeps it to scratch
     // files in the client's temp folder
     // a session whose parent is not known yet may be a plan session's child, so it is kept to the same scratch files
-    const inPlanChild = (mode === 'plan' && modeForAgent(state.agent) !== 'plan') || isLineageUnknown(event.sessionID);
+    const knownPlanChild = mode === 'plan' && modeForAgent(state.agent) !== 'plan';
+    const inPlanChild = knownPlanChild || isLineageUnknown(event.sessionID);
     if (inPlanChild && !edits.every(payload => isInTempFolder(payload.tool_input.file_path))) {
+      // when only the unanswered lookup keeps the edit out, say that instead of claiming a plan session
+      if (!knownPlanChild) {
+        return `hook guard: this session's parent is not known yet (OpenCode's session lookup has not answered), so ${event.tool} was not `
+          + `run. Use: try again in a moment (scratch files may go to ${TEMP_DIR})`;
+      }
       return `hook guard: plan mode is read-only: this session was started from a plan session, so ${event.tool} was not `
         + `run. ${PLAN_HINT} (scratch files may go to ${TEMP_DIR})`;
     }
