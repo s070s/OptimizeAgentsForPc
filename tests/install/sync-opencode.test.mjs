@@ -142,6 +142,20 @@ test('sync opencode keeps a header argument that holds only an {env:} reference,
   assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretConfigKeys, []);
 });
 
+// Range review round 2, items 1 and 7.
+test('sync opencode leaves out a token after --url= or #access_token=, and keeps ?tokenizer= and ?keyword=', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const token = 'f0'.repeat(16);
+  const commands = { a: ['x', `--url=https://x/mcp?token=${token}`], b: ['x', `https://x/cb#access_token=${token}`], c: ['x', 'https://x/?tokenizer=bpe'], d: ['x', 'https://x/?keyword=x'] };
+  const servers = Object.fromEntries(Object.entries(commands).map(([name, command]) => [name, { type: 'local', command }]));
+  writeLive(scratch, 'opencode.json', { mcp: { servers } });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const text = fs.readFileSync(path.join(scratch.repoFiles, 'opencode.json'), 'utf8');
+  assert.ok(!text.includes(token), 'a token reached the repo');
+  assert.ok(text.includes('?tokenizer=bpe') && text.includes('?keyword=x'));
+});
+
 test('sync opencode keeps the repo\'s secret env names when this PC has no env.json', { skip: noPwsh }, () => {
   const scratch = newCase();
   writeJson(path.join(scratch.repoFiles, 'opencode.meta.json'), { secretEnvKeys: ['MY_API_KEY'], secretConfigKeys: [] });

@@ -974,12 +974,12 @@ function hasSecretArgument(value, namePattern) {
   });
 }
 
-// A name=value pair inside a longer text (https://x/mcp?token=..., "--api-key=... --other") after ? & ; or a space.
+// A name=value pair inside a longer text (https://x/mcp?token=..., "--api-key=... --other") after ? & ; # , or a space.
 const EMBEDDED_ASSIGNMENT = /(?:^|[?&;\s])-*([A-Za-z0-9_.-]+)=([^&\s"']+)/g;
 
 // True when a text of the value holds such a pair with a secret name and a value that is more than a reference.
 function hasEmbeddedSecret(texts, namePattern) {
-  return texts.some(text => [...text.matchAll(EMBEDDED_ASSIGNMENT)].some(pair => namePattern.test(pair[1]) && !SWITCH_FLAG.test(pair[1]) && isSecretArgumentValue(pair[2])));
+  return texts.some(text => [...text.matchAll(EMBEDDED_ASSIGNMENT)].some(pair => namePattern.test(pair[1]) && EMBEDDED_SECRET_NAME_END.test(pair[1]) && !SWITCH_FLAG.test(pair[1]) && isSecretArgumentValue(pair[2])));
 }
 
 // A pair whose key, a key inside its inline-table value (env = { TOKEN = "..." }), an argument of a list in it or its
