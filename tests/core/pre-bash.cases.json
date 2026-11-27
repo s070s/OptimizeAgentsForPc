@@ -2281,5 +2281,8 @@
   { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' } |\n  Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
   { "tool": "PowerShell", "command": "(Get-Process | Where-Object { $_.Name -eq 'node' }) | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
   { "tool": "PowerShell", "command": "(Get-Process | Where-Object Name -eq node) | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
-  { "tool": "Bash", "command": "fo(){ sleep 25; }; for i in 1 2 3; do curl -fs x && break; sleep 1; done", "expect": 0 }
+  { "tool": "Bash", "command": "fo(){ sleep 25; }; for i in 1 2 3; do curl -fs x && break; sleep 1; done", "expect": 0 },
+  { "tool": "Bash", "command": "f(){ sleep 25; }; g(){ f; }; for i in 1 2 3; do g && break; sleep 1; done", "expect": 2, "reason": "a sleep-based wait loop" },
+  { "tool": "PowerShell", "command": "Get-Process | Where-Object { Write-Output '}'; $_.Name -eq 'node' } | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" },
+  { "tool": "PowerShell", "command": "Get-Process | Where-Object { if (1) { '}' }; $_.Name -eq 'node' } | Stop-Process", "expect": 2, "reason": "processes are never stopped by name" }
 ]

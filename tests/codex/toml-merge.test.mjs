@@ -340,9 +340,10 @@ test('exportManagedBlock leaves out a token after --url= or #access_token=, and 
   const token = 'f0'.repeat(16);
   const liveBlock = `[mcp_servers.a]\ncommand = "x"\nargs = ["x", "--url=https://x/mcp?token=${token}"]\n\n`
     + `[mcp_servers.b]\nurl = "https://x/cb#access_token=${token}"\n\n`
-    + '[mcp_servers.c]\nurl = "https://x/?tokenizer=bpe"\n\n[mcp_servers.d]\nurl = "https://x/?keyword=x"\n';
+    + '[mcp_servers.c]\nurl = "https://x/?tokenizer=bpe"\n\n[mcp_servers.d]\nurl = "https://x/?keyword=x"\n\n'
+    + `[mcp_servers.e]\nurl = "https://x/mcp?auth=${token}"\n\n[mcp_servers.f]\nargs = ["x", "https://x/?pwd=${token}"]\n`;
   const result = exportManagedBlock(mergeManagedBlock('', liveBlock).text, template, { paths: [], secrets: REAL_SECRETS });
-  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.a.args', 'mcp_servers.b.url']);
+  assert.deepEqual(result.secretPaths.sort(), ['mcp_servers.a.args', 'mcp_servers.b.url', 'mcp_servers.e.url', 'mcp_servers.f.args']);
   assert.ok(!result.text.includes(token));
   assert.ok(result.text.includes('?tokenizer=bpe') && result.text.includes('?keyword=x'));
 });

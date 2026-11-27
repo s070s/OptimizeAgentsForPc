@@ -1034,15 +1034,24 @@ function retryLoopWait(command, start, loopText) {
 // loop, so the loop's total cannot be counted.
 function loopCallsSleepingFunction(command, loopText) {
   const closers = matchingBrackets(command);
+  const callPatternOf = name => new RegExp(`${STATEMENT_START}${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i');
+  const bodies = [];
   for (const definition of [...command.matchAll(SLEEP_FUNCTION_DEFINITION)].slice(0, MAX_FUNCTIONS)) {
     const open = definition.index + definition[0].length - 1;
     const close = closers.get(open);
-    if (close === undefined || [...command.slice(open, close).matchAll(SLEEP_STATEMENT)].length === 0) continue;
-    const functionName = (definition[1] || definition[2]).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const callPattern = new RegExp(`${STATEMENT_START}${functionName}(?![\\w-])`, 'i');
-    if (callPattern.test(loopText)) return true;
+    if (close !== undefined) bodies.push({ name: definition[1] || definition[2], body: command.slice(open, close) });
   }
-  return false;
+  // a function sleeps when its body sleeps or calls a function that sleeps (g(){ f; } with f(){ sleep 25; })
+  const sleeping = new Set(bodies.filter(item => [...item.body.matchAll(SLEEP_STATEMENT)].length > 0).map(item => item.name));
+  for (let added = true; added;) {
+    added = false;
+    for (const item of bodies) {
+      if (sleeping.has(item.name) || ![...sleeping].some(name => callPatternOf(name).test(item.body))) continue;
+      sleeping.add(item.name);
+      added = true;
+    }
+  }
+  return [...sleeping].some(name => callPatternOf(name).test(loopText));
 }
 
 // The seconds the short retry loops of a command wait beyond the one pass its sleeps are counted for.
@@ -6765,8 +6774,9 @@ function checkStopsByLookup(commands, dialect) {
     if (looksUpProcessesByName(name, args, dialect)) pipelineLooksUp = true;
     if (isByNameLookup(name, args, dialect) || filtersListing || listingHandedOn) byNameLookup = true;
     if (isUnsafeKill(command, commands, index, dialect, literalPids)) unsafeKill = true;
-    // a } the tokenizer left as a word (after @(1).Count) still closes the script block
-    if (allWords.at(-1) === '}' && openGroups.at(-1)?.operator === '{') closeGroup(openGroups.pop());
+    // a } the tokenizer left as a word (after @(1).Count) still closes the script block; a quoted '}' is text
+    const lastToken = command.words.at(-1);
+    if (lastToken && !lastToken.quoted && lastToken.value === '}' && openGroups.at(-1)?.operator === '{') closeGroup(openGroups.pop());
     previous = command;
     previousName = name;
   });

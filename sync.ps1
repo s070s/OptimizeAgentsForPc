@@ -44,7 +44,7 @@ $RepoDir = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\', '/')
 # Short words count only as a whole _-separated part of the name (NODE_PATH, PYTHONPATH and AUTO_CONNECT are not secrets).
 # Counts and people are no secrets: TOKENS and TOKEN_LIMIT (MAX_THINKING_TOKENS, model_auto_compact_token_limit),
 # AUTHOR (GIT_AUTHOR_NAME; AUTHORIZATION still counts) and KEYBOARD.
-$SecretNamePattern = '(?i)(KEY(?!BOARD)|TOKEN(?!S|_LIMIT)|SECRET|PASSWORD|PASSWD|CRED|AUTH(?!OR(?!I[SZ]))|HEADER|COOKIE|SESSION)|(^|_)(PAT|PWD|DSN|CONN|CONNSTR|CONNECTION)(_|$)'
+$SecretNamePattern = '(?i)(KEY(?!BOARD|WORDS?)|TOKEN(?!S|_LIMIT|I[SZ])|SECRET|PASSWORD|PASSWD|CRED|AUTH(?!OR(?!I[SZ]))|HEADER|COOKIE|SESSION)|(^|_)(PAT|PWD|DSN|CONN|CONNSTR|CONNECTION)(_|$)'
 # In a list (command arguments): a flag (--api-key, -token) whose next item is its value, and a name=value item
 # (--token=..., API_KEY=...); with a secret name the value is a secret whatever it looks like.
 $FlagItemPattern = '^-{1,2}([A-Za-z0-9_.-]+)$'
@@ -52,8 +52,6 @@ $NameValueItemPattern = '^-*([A-Za-z0-9_.-]+)='
 # A name=value pair inside a longer text: after ? & ; # , or a space (https://x/mcp?token=..., "--api-key=... --other");
 # the value stops at & ? # , a space or a quote.
 $EmbeddedAssignmentPattern = '(?:^|[?&;#,\s])-*([A-Za-z0-9_.-]+)=([^&?#,\s"'']+)'
-# Inside a text the name must end in the secret word (?tokenizer=bpe and ?keyword=x are no secrets).
-$EmbeddedSecretNameEndPattern = '(?i)(key|token|secret|password|passwd)$'
 # Matched case-sensitively; (?i) marks the patterns that ignore case.
 $SecretValuePatterns = @(
     # an Authorization value, alone or inside a header list
@@ -125,7 +123,7 @@ function ConvertTo-PortableNode($Node) {
 function Test-EmbeddedSecret([string]$Text) {
     foreach ($pair in [regex]::Matches($Text, $EmbeddedAssignmentPattern)) {
         $name = $pair.Groups[1].Value
-        if ($name -match $SecretNamePattern -and $name -match $EmbeddedSecretNameEndPattern -and $name -notmatch $SwitchFlagPattern -and (Test-SecretArgumentValue $pair.Groups[2].Value)) { return $true }
+        if ($name -match $SecretNamePattern -and $name -notmatch $SwitchFlagPattern -and (Test-SecretArgumentValue $pair.Groups[2].Value)) { return $true }
     }
     return $false
 }
