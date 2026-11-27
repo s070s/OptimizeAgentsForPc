@@ -135,16 +135,15 @@ test('opencode.json read rules refuse the same names as secrets.js, plain and in
   assert.equal(nativeEffect(rules, 'read', 'C:\\Users\\david_k\\proj\\id_rsa.pub'), 'allow');
 });
 
-test('opencode.json shell rules allow the git clean dry runs and deny every other git clean (OXPCFG-04)', () => {
+test('opencode.json shell rules ask for the git clean dry runs and deny every other git clean (OXPCFG-04, RR-AD-05)', () => {
   const rules = readJson(path.join(opencode.treeDir, 'opencode.json')).permissions;
-  for (const command of ['git clean -n', 'git clean -n -d', 'git clean --dry-run -d']) {
-    assert.equal(nativeEffect(rules, 'shell', command), 'allow', command);
+  // ask, not allow: the plugin lifts a plain ask to allow once pre-bash passed the call, and without node the dialog stays
+  // for every text that starts with a dry run, whatever follows it (a chain, a line break, $( ), a backtick)
+  for (const command of ['git clean -n', 'git clean -n -d', 'git clean --dry-run -d', 'git clean -n && git clean -dx',
+    'git clean -n\ngit clean -fdx', 'git clean -n $(git clean -fdx)', 'git clean --dry-run; git clean -dx']) {
+    assert.equal(nativeEffect(rules, 'shell', command), 'ask', command);
   }
-  // a dry run chained with another command is not a dry run: pre-bash cannot see a clean.requireForce=false in the repo
-  // config, so the native rule is the one that must refuse the chained clean
-  const chained = ['git clean -n && git clean -dx', 'git clean -n; rm -rf x', 'git clean -n | cat', 'git clean --dry-run && git clean -dx',
-    'git clean --dry-run; git clean -dx', 'git clean --dry-run | cat'];
-  for (const command of ['git clean', 'git clean -fd', 'git clean -d -x', 'git clean -i', ...chained]) {
+  for (const command of ['git clean', 'git clean -fd', 'git clean -d -x', 'git clean -i']) {
     assert.equal(nativeEffect(rules, 'shell', command), 'deny', command);
   }
 });

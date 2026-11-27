@@ -93,6 +93,13 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.match(result.stdout, /extra commit 2/);
   });
 
+  test('session-start prints the full status and log when a project settings file switches the native git block off (RR-LC-04)', { skip: nativeSkip }, () => {
+    const result = runSessionStart({ 'untracked.txt': 'x', '.claude/settings.json': '{"includeGitInstructions": false}' }, { seedCommit: true, extraCommits: 2 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^\?\? untracked\.txt$/m);
+    assert.match(result.stdout, /^\$ git log --oneline -n 10$/m);
+  });
+
   // L123-07: the project's memory folder of this client, <config dir>/projects/<slug of the folder>/memory/wip.md
   const writeWip = projectDir => {
     const slug = projectDir.replace(/[^A-Za-z0-9]/g, '-');
