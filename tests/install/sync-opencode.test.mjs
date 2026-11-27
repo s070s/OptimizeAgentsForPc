@@ -365,6 +365,12 @@ function renderShellAsks(text) {
   return text.replace(SHELL_ASK_MARKER, openCodeShellAsks());
 }
 
+// The first generated shell ask of a permission list (the template's own asks, such as git clean -n, come before them).
+function firstGeneratedAsk(permissions) {
+  const generated = new Set(JSON.parse(`[${openCodeShellAsks()}]`).map(rule => rule.resource));
+  return permissions.findIndex(rule => rule.effect === 'ask' && generated.has(rule.resource));
+}
+
 test('sync opencode right after an install of this repo gives back opencode.json and env.json byte for byte, marker line included', { skip: noPwsh }, () => {
   const scratch = newInstalledCase();
   const result = runSync(scratch);
@@ -428,7 +434,7 @@ test('sync opencode warns about a PC rule between generated asks, which moves af
   const scratch = newInstalledCase();
   const livePath = path.join(scratch.configDir, 'opencode.json');
   const live = readJson(livePath);
-  const firstAsk = live.permissions.findIndex(rule => rule.effect === 'ask');
+  const firstAsk = firstGeneratedAsk(live.permissions);
   live.permissions.splice(firstAsk + 1, 0, { action: 'shell', resource: 'my-deploy *', effect: 'ask' });
   writeJson(livePath, live);
   const result = runSync(scratch);
@@ -440,7 +446,7 @@ test('sync opencode says how many generated asks are missing on this PC and that
   const scratch = newInstalledCase();
   const livePath = path.join(scratch.configDir, 'opencode.json');
   const live = readJson(livePath);
-  const firstAsk = live.permissions.findIndex(rule => rule.effect === 'ask');
+  const firstAsk = firstGeneratedAsk(live.permissions);
   live.permissions.splice(firstAsk, 2);
   writeJson(livePath, live);
   const result = runSync(scratch);
