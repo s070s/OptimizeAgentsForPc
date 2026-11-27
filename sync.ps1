@@ -49,6 +49,8 @@ $SecretNamePattern = '(?i)(KEY(?!BOARD)|TOKEN(?!S|_LIMIT)|SECRET|PASSWORD|PASSWD
 # (--token=..., API_KEY=...); with a secret name the value is a secret whatever it looks like.
 $FlagItemPattern = '^-{1,2}([A-Za-z0-9_.-]+)$'
 $NameValueItemPattern = '^-*([A-Za-z0-9_.-]+)='
+# A name=value pair inside a longer text: after ? & ; or a space (https://x/mcp?token=..., "--api-key=... --other").
+$EmbeddedAssignmentPattern = '(?:^|[?&;\s])-*([A-Za-z0-9_.-]+)=([^&\s"'']+)'
 # Matched case-sensitively; (?i) marks the patterns that ignore case.
 $SecretValuePatterns = @(
     # an Authorization value, alone or inside a header list
@@ -115,9 +117,20 @@ function ConvertTo-PortableNode($Node) {
     return $Node
 }
 
+# True when a text holds a name=value pair with a secret name inside it (a URL's ?api_key=..., a header or argument
+# string "--token=...") and a value that is no reference.
+function Test-EmbeddedSecret([string]$Text) {
+    foreach ($pair in [regex]::Matches($Text, $EmbeddedAssignmentPattern)) {
+        $name = $pair.Groups[1].Value
+        if ($name -match $SecretNamePattern -and $name -notmatch $SwitchFlagPattern -and (Test-SecretArgumentValue $pair.Groups[2].Value)) { return $true }
+    }
+    return $false
+}
+
 function Test-SecretValue([string]$Value, [bool]$IncludeLongWord) {
     $trimmed = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
     if (@($SecretValuePatterns | Where-Object { $trimmed -cmatch $_ }).Count -gt 0) { return $true }
+    if (Test-EmbeddedSecret $trimmed) { return $true }
     return $IncludeLongWord -and $trimmed -cmatch $LongWordPattern
 }
 

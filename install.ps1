@@ -120,6 +120,12 @@ function Save-InstalledRepoState([string]$Client) {
     Save-SyncState $texts
 }
 
+# An install with an issue did not apply everything: the client's old records go, so sync.ps1 falls back to file times
+# instead of refusing against a hash of an earlier install.
+function Clear-InstalledRepoState([string]$Client) {
+    Clear-SyncState @(Get-ChildItem -LiteralPath (Join-Path $RepoDir "clients\$Client\files") -File | ForEach-Object FullName)
+}
+
 # Prints each issue collected since the last call once, as an "issue:" line.
 function Write-NewIssue {
     for ($index = $script:PrintedIssueCount; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
@@ -136,6 +142,9 @@ function Install-Client([string]$Client) {
         $script:ClientTree = Get-ClientTree $Client 'install.ps1'
         if ($ClientTree) {
             Invoke-ClientStep $Client 'Install-ClientApp'
+            # dot-sourced here (not only inside a step), so the client's Get-ClientTreeFileText is seen by the tree copy
+            $clientScript = Join-Path $RepoDir "clients\$Client\install.ps1"
+            if (Test-Path -LiteralPath $clientScript) { . $clientScript }
             Install-ClientTree
             Invoke-ClientStep $Client 'Merge-ClientConfig'
             Install-PcFile
@@ -143,7 +152,10 @@ function Install-Client([string]$Client) {
             if (-not $DryRun) { New-Item -ItemType Directory -Force $profilesDir | Out-Null }
             Invoke-ClientStep $Client 'Complete-ClientInstall'
             # only a real run from this repo that applied everything (a test tree is no repo copy)
-            if (-not $DryRun -and -not $TreeDir -and $Issues.Count -eq $issueCountBefore) { Save-InstalledRepoState $Client }
+            if (-not $DryRun -and -not $TreeDir) {
+                if ($Issues.Count -eq $issueCountBefore) { Save-InstalledRepoState $Client }
+                else { Clear-InstalledRepoState $Client }
+            }
             Write-Output "--- summary ($Client): $($Counts.created) created, $($Counts.replaced) replaced (backed up as *.bak-$Timestamp), $($Counts.merged) merged, $($Counts.unchanged) unchanged"
         }
     }
