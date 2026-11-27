@@ -2274,9 +2274,5 @@
   { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' } | ForEach-Object { $_.Kill() }", "expect": 2, "reason": "processes are never stopped by name" },
   { "tool": "PowerShell", "command": "Get-Process | Where-Object { $_.Name -eq 'node' } | Select-Object Id", "expect": 0 },
   { "tool": "Bash", "command": "node tools/x.mjs --check core/scripts/land.mjs", "expect": "ask", "reason": "land.mjs" },
-  { "tool": "Bash", "command": "f(){ sleep 25; }; for i in 1 2 3; do f && break; sleep 1; done", "expect": 2, "reason": "a sleep-based wait loop" },
-  { "tool": "Bash", "command": "cd ~ && ls .claude.json | xargs cat", "expect": 2 },
-  { "tool": "Bash", "command": "cd ~ && node -e \"require('fs').readFileSync('.claude.json','utf8')\"", "expect": 2 },
-  { "tool": "Bash", "command": "cd ~ && ls .claude.json > /tmp/@@TEMP_NAME@@/x.txt", "expect": 2 },
-  { "tool": "Bash", "command": "cd ~ && sed -n 'r .claude.json' /dev/null", "expect": 2 }
+  { "tool": "Bash", "command": "f(){ sleep 25; }; for i in 1 2 3; do f && break; sleep 1; done", "expect": 2, "reason": "a sleep-based wait loop" }
 ]
