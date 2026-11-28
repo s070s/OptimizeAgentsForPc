@@ -564,8 +564,9 @@ const PROCESS_ID = /^(\d+,?)+$|^[$%]/;
 const NUMERIC_PIDS = /^(\d+,?)+$/;
 // ForEach-Object (and its % and foreach aliases): `Get-Process node | % Kill` calls .Kill() on each process.
 const FOREACH_COMMANDS = new Set(['foreach-object', 'foreach', '%']);
-// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ) or splat @name.
-const COMPUTED_WORD = /^(\$|@[\w(]|`)/;
+// A word only known at run time: a variable or a bash $( ) kept in its word, a PowerShell array @( ), splat @name or
+// hashtable @{ } (git @{a='stash'}.a runs git stash).
+const COMPUTED_WORD = /^(\$|@[\w({]|`)/;
 // PowerShell's splat of a variable as a whole word: @params
 const POWERSHELL_SPLAT = /^@([A-Za-z_]\w*)$/;
 // a variable or $( ) inside a word ("pu$('sh')", pu$x): a policy word holding one is computed too

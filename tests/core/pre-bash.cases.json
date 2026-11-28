@@ -2436,5 +2436,10 @@
   { "tool": "Bash", "command": "pwsh -NoProfile -c 'Start-Process git -ArgumentList @((Get-Date), '\\''stash'\\'')'", "expect": 2, "reason": "never stash changes you did not make" },
   { "tool": "Bash", "command": "pwsh -NoProfile -c '$f=@(git stash)'", "expect": 2, "reason": "never stash changes you did not make" },
   { "tool": "Bash", "command": "pwsh -NoProfile -c '$p.x = git stash'", "expect": 2, "reason": "never stash changes you did not make" },
-  { "tool": "Bash", "command": "pwsh -NoProfile -c 'Get-Content @('\\''x'\\''; '\\''.env'\\'')'", "expect": 2, "reason": "never read secrets from the shell" }
+  { "tool": "Bash", "command": "pwsh -NoProfile -c 'Get-Content @('\\''x'\\''; '\\''.env'\\'')'", "expect": 2, "reason": "never read secrets from the shell" },
+  { "tool": "PowerShell", "command": "git @{a='stash'}.a", "expect": "ask", "reason": "(a computed word" },
+  { "tool": "PowerShell", "command": "Start-Process git -ArgumentList @{a='stash'}['a']", "expect": "ask", "reason": "(a computed word" },
+  { "tool": "PowerShell", "command": "Start-Process git -ArgumentList (@{a='stash'}).a", "expect": "ask", "reason": "(a computed word" },
+  { "tool": "PowerShell", "command": "git log @{a=1}", "expect": 0 },
+  { "tool": "PowerShell", "command": "Get-ChildItem | Select-Object @{n='Size';e={$_.Length}}, Name", "expect": 0 }
 ]
