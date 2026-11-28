@@ -333,8 +333,9 @@ function Add-MissingSecretStep {
         $configPath = Join-Path $ConfigDir $fileName
         # A dry run wrote nothing: the file as the merge would leave it is not on disk, so the PC's present one is read.
         $config = if (Test-Path -LiteralPath $configPath) { Read-JsonFile $configPath } else { $null }
+        $repoConfig = Read-JsonFile (Join-Path $ClientTree $fileName)
         foreach ($dottedPath in @($meta[$metaKey] | Where-Object { $_ })) {
-            if (Test-ConfigPathSet $config $dottedPath (Get-SecretListFlag $meta $dottedPath)) { continue }
+            if (Test-ConfigPathSet $config $dottedPath (Get-SecretListFlag $meta $dottedPath) $repoConfig) { continue }
             $ManualSteps.Add("set `"$dottedPath`" in $fileName on this PC; sync.ps1 keeps secret values out of the repo")
         }
     }

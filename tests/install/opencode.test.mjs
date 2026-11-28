@@ -526,7 +526,7 @@ test('install opencode finds the PC\'s key by its recorded flag when the index i
   assert.equal(found.oldMetaIndexOnly, true, 'a meta without a flag reads the index alone (as before)');
 });
 
-// Only a flag with a value that is more than a reference counts as a key sync took out: a kept {env:} pair does not.
+// A reference ({env:}) value counts as the PC's own key only when the repo copy does not hold that same pair.
 test('install opencode counts a flag as set only with a real value after it (not a reference, a flag or an empty =)', { skip: noPwsh }, () => {
   const script = [
     '$ErrorActionPreference = "Stop"',
@@ -538,11 +538,12 @@ test('install opencode counts a flag as set only with a real value after it (not
     "  flagThenFlag = Test-Command @('x', '--api-key', '--verbose')",
     "  emptyValue = Test-Command @('x', '--api-key=')",
     "  referenceValue = Test-Command @('x', '--api-key', '{env:KEY}')",
+    "  referenceSameInRepo = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = [ordered]@{ command = @('x', '--api-key', '{env:KEY}') } } } }) 'mcp.servers.ctx.command.5' '--api-key' ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = [ordered]@{ command = @('x', '--api-key', '{env:KEY}') } } } })",
     '} | ConvertTo-Json -Compress',
   ].join('\n');
   const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), { keyed: true, flagThenFlag: false, emptyValue: false, referenceValue: false });
+  assert.deepEqual(JSON.parse(result.stdout), { keyed: true, flagThenFlag: false, emptyValue: false, referenceValue: true, referenceSameInRepo: false });
 });
 
 test('install opencode finds a --flag=value key by its flag name, not by a longer flag', { skip: noPwsh }, () => {
@@ -560,4 +561,55 @@ test('install opencode finds a --flag=value key by its flag name, not by a longe
   const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { set: true, notSet: false });
+});
+
+test('install opencode keeps a PC key held as an {env:} reference and counts it as set', { skip: noPwsh }, () => {
+  const treeDir = writeTree(path.join(scratchRoot, 'ref-flag-tree'), {
+    'opencode.meta.json': JSON.stringify({
+      secretConfigKeys: ['mcp.servers.ctx.command.2', 'mcp.servers.ctx.command.3'],
+      secretListFlags: { 'mcp.servers.ctx.command.2': '--api-key', 'mcp.servers.ctx.command.3': '--api-key' },
+    }),
+    'opencode.json': JSON.stringify({ mcp: { servers: { ctx: { type: 'local', command: ['npx', '-y', 'pkg'] } } } }),
+  });
+  const own = { type: 'local', command: ['npx', '-y', 'pkg', '--api-key', '{env:KEY}'] };
+  const repo = { type: 'local', command: ['npx', '-y', 'pkg'] };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'opencode', 'install.ps1')}'`,
+    `$ClientTree = '${treeDir}'`,
+    `$own = '${JSON.stringify(own)}' | ConvertFrom-Json -AsHashtable`,
+    `$repo = '${JSON.stringify(repo)}' | ConvertFrom-Json -AsHashtable`,
+    "$repoConfig = Read-JsonFile (Join-Path $ClientTree 'opencode.json')",
+    '[ordered]@{',
+    "  kept = (Merge-McpServer 'ctx' $own $repo)['command']",
+    "  keySet = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = $own } } }) 'mcp.servers.ctx.command.2' '--api-key' $repoConfig",
+    '} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { kept: own.command, keySet: true });
+});
+
+test('install opencode does not read a NAME passthrough word (flag API_KEY, no dashes) as a pair', { skip: noPwsh }, () => {
+  const treeDir = writeTree(path.join(scratchRoot, 'name-flag-tree'), {
+    'opencode.meta.json': JSON.stringify({
+      secretConfigKeys: ['mcp.servers.ctx.command.4'],
+      secretListFlags: { 'mcp.servers.ctx.command.4': 'API_KEY' },
+    }),
+  });
+  const own = { type: 'local', command: ['run', '-e', 'API_KEY', 'image'] };
+  const repo = { type: 'local', command: ['run', '-e', 'image'] };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'opencode', 'install.ps1')}'`,
+    `$ClientTree = '${treeDir}'`,
+    `$own = '${JSON.stringify(own)}' | ConvertFrom-Json -AsHashtable`,
+    `$repo = '${JSON.stringify(repo)}' | ConvertFrom-Json -AsHashtable`,
+    "(Merge-McpServer 'ctx' $own $repo)['command'] | ConvertTo-Json -Compress",
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), own.command, 'the PC keeps its passthrough');
 });

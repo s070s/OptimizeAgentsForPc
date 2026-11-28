@@ -167,6 +167,18 @@ test('sync opencode keeps the repo\'s secret env names when this PC has no env.j
   assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretEnvKeys, ['MY_API_KEY']);
 });
 
+test('sync opencode keeps the repo\'s secretListFlags map when opencode.json is not exported', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const metaPath = path.join(scratch.repoFiles, 'opencode.meta.json');
+  const flagMap = { 'mcp.servers.ctx.command.2': '--api-key' };
+  writeJson(metaPath, { secretEnvKeys: [], secretConfigKeys: ['mcp.servers.ctx.command.2'], secretListFlags: flagMap });
+  writeLive(scratch, 'env.json', { PLAIN: 'value' });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(metaPath).secretListFlags, flagMap);
+  assert.deepEqual(readJson(metaPath).secretConfigKeys, ['mcp.servers.ctx.command.2']);
+});
+
 test('sync opencode: leaves out the per-PC keys (model, providers, shell, each agent\'s model and variant) and keeps the rest', { skip: noPwsh }, () => {
   const scratch = newCase();
   writeLive(scratch, 'opencode.json', {

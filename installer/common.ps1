@@ -1063,16 +1063,19 @@ function Test-SecretArgumentValue([string]$Value) {
 }
 
 # The positions in a list of the items a secret flag stands for: the flag and the item after it, or a --flag=value item;
-# only those whose value is more than a reference (the ones sync took out), as sync.ps1 counts them.
-function Find-SecretFlagPosition($List, [string]$Flag) {
+# only those whose value is more than a reference (the ones sync took out), as sync.ps1 counts them. -AnyValue also
+# takes a reference value ({env:NAME}): the way a PC holds its key as a reference. A word without dashes (the NAME of a
+# NAME=value item) is no flag in a pair (sync never reads it as one): the bare NAME item alone is the passthrough form.
+function Find-SecretFlagPosition($List, [string]$Flag, [switch]$AnyValue) {
     $positions = [System.Collections.Generic.List[int]]::new()
     for ($position = 0; $position -lt $List.Count; $position++) {
         if ($List[$position] -isnot [string]) { continue }
-        if ($List[$position] -ceq $Flag) {
+        if (-not $Flag.StartsWith('-') -and $List[$position] -ceq $Flag) { $positions.Add($position) }
+        elseif ($List[$position] -ceq $Flag) {
             $next = if ($position + 1 -lt $List.Count) { $List[$position + 1] } else { $null }
-            if ($next -is [string] -and -not $next.StartsWith('-') -and (Test-SecretArgumentValue $next)) { $positions.Add($position); $positions.Add($position + 1); $position++ }
+            if ($next -is [string] -and -not $next.StartsWith('-') -and ($AnyValue -or (Test-SecretArgumentValue $next))) { $positions.Add($position); $positions.Add($position + 1); $position++ }
         }
-        elseif ($List[$position].StartsWith("$Flag=", [StringComparison]::Ordinal) -and (Test-SecretArgumentValue $List[$position].Substring($Flag.Length + 1))) { $positions.Add($position) }
+        elseif ($List[$position].StartsWith("$Flag=", [StringComparison]::Ordinal) -and ($AnyValue -and $List[$position].Length -gt $Flag.Length + 1 -or (Test-SecretArgumentValue $List[$position].Substring($Flag.Length + 1)))) { $positions.Add($position) }
     }
     return $positions.ToArray()
 }
@@ -1085,7 +1088,17 @@ function Resolve-SecretList($PcList, $RepoList, $Spec) {
     $rest = @(for ($position = 0; $position -lt $PcList.Count; $position++) { if ($position -notin $secretPositions) { $PcList[$position] } })
     $sameAsRepo = (ConvertTo-Json -InputObject $rest -Compress -Depth 50) -ceq (ConvertTo-Json -InputObject @($RepoList) -Compress -Depth 50)
     if ($sameAsRepo) { return $PcList }
+    # the PC may hold its key as a reference ({env:NAME}): leave out every occurrence of the flags on both sides
+    $restWithoutFlags = Get-ListWithoutFlag $rest $Spec.flags
+    $repoWithoutFlags = Get-ListWithoutFlag @($RepoList) $Spec.flags
+    if ((ConvertTo-Json -InputObject $restWithoutFlags -Compress -Depth 50) -ceq (ConvertTo-Json -InputObject $repoWithoutFlags -Compress -Depth 50)) { return $PcList }
     return $RepoList
+}
+
+# A list without the pairs and --flag=value items of the given flags, whatever their value.
+function Get-ListWithoutFlag($List, $Flags) {
+    $positions = @($Flags | ForEach-Object { Find-SecretFlagPosition $List $_ -AnyValue })
+    return @(for ($position = 0; $position -lt $List.Count; $position++) { if ($position -notin $positions) { $List[$position] } })
 }
 
 # The flag a meta file's secretListFlags map records for a dotted path ('' for none, or an old meta).
@@ -1096,19 +1109,33 @@ function Get-SecretListFlag($Meta, [string]$DottedPath) {
 
 # True when the dotted path (mcpServers.x.headers.Authorization, mcpServers.x.args.2) names a value in a parsed config;
 # a list item path with a recorded flag counts as set when the list holds that flag with its value, wherever it stands.
-function Test-ConfigPathSet($Config, [string]$DottedPath, [string]$Flag = '') {
-    $node = $Config
+# A flag also counts as set when the list holds more occurrences of it (any non-flag value, a reference too) than the
+# repo copy of the config ($RepoConfig) does: the PC's own setting, not the repo's.
+function Test-ConfigPathSet($Config, [string]$DottedPath, [string]$Flag = '', $RepoConfig = $null) {
     $parts = @($DottedPath -split '\.')
     $lastIsIndex = $parts.Count -gt 1 -and $parts[-1] -match '^\d+$'
     $walk = if ($Flag -and $lastIsIndex) { $parts | Select-Object -SkipLast 1 } else { $parts }
-    foreach ($part in $walk) {
+    $found = Get-ConfigNode $Config $walk
+    if (-not $found.found) { return $false }
+    if (-not ($Flag -and $lastIsIndex)) { return $true }
+    $node = $found.node
+    if ($node -isnot [System.Collections.IList]) { return $false }
+    if (@(Find-SecretFlagPosition $node $Flag).Count -gt 0) { return $true }
+    $repoFound = Get-ConfigNode $RepoConfig $walk
+    $repoList = if ($repoFound.found -and $repoFound.node -is [System.Collections.IList]) { $repoFound.node } else { @() }
+    return @(Find-SecretFlagPosition $node $Flag -AnyValue).Count -gt @(Find-SecretFlagPosition $repoList $Flag -AnyValue).Count
+}
+
+# The node a list of path parts reaches in a parsed config: @{ found; node }.
+function Get-ConfigNode($Config, $Parts) {
+    $node = $Config
+    foreach ($part in @($Parts)) {
         $index = 0
         if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
         elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
-        else { return $false }
+        else { return @{ found = $false; node = $null } }
     }
-    if (-not ($Flag -and $lastIsIndex)) { return $true }
-    return $node -is [System.Collections.IList] -and @(Find-SecretFlagPosition $node $Flag).Count -gt 0
+    return @{ found = $true; node = $node }
 }
 
 function Merge-UniqueList($Existing, $Incoming) {

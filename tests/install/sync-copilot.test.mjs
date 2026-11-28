@@ -119,17 +119,31 @@ test('sync copilot: a name=value argument removed only for its token-shaped valu
   assert.ok(!JSON.stringify(meta).includes('ghp_'), 'the token-shaped text reached the meta');
 });
 
+test('sync copilot records no secretListFlags entry for a token-shaped flag word', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const tokenShapedFlag = `--ghp_${'a1b2'.repeat(5)}_KEY`;
+  writeJson(path.join(scratch.configDir, 'mcp-config.json'), {
+    mcpServers: { ctx: { type: 'local', command: 'npx', tools: ['*'], args: ['-y', tokenShapedFlag, 'value'] } },
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const meta = readJson(path.join(scratch.repoFiles, 'copilot.meta.json'));
+  assert.ok(!JSON.stringify(meta).includes('ghp_'), 'the token-shaped flag reached the meta');
+});
+
 test('sync copilot keeps the repo\'s secret names of a file it did not export, and writes no meta file without any export', { skip: noPwsh }, () => {
   const scratch = newCase();
   const metaPath = path.join(scratch.repoFiles, 'copilot.meta.json');
-  writeJson(metaPath, { secretSettingKeys: [], secretConfigKeys: ['mcpServers.remote.headers.Authorization'], tokens: {} });
+  const flagMap = { 'mcpServers.ctx.args.2': '--api-key' };
+  writeJson(metaPath, { secretSettingKeys: [], secretConfigKeys: ['mcpServers.remote.headers.Authorization', 'mcpServers.ctx.args.2'], secretListFlags: flagMap, tokens: {} });
   const nothing = runSync(scratch);
   assert.equal(nothing.status, 0, nothing.output);
   assert.deepEqual(readJson(metaPath).tokens, {}, 'no export: the meta file stays as it was');
   writeJson(path.join(scratch.configDir, 'settings.json'), { includeCoAuthoredBy: false });
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
-  assert.deepEqual(readJson(metaPath).secretConfigKeys, ['mcpServers.remote.headers.Authorization']);
+  assert.deepEqual(readJson(metaPath).secretConfigKeys, ['mcpServers.remote.headers.Authorization', 'mcpServers.ctx.args.2']);
+  assert.deepEqual(readJson(metaPath).secretListFlags, flagMap, 'the flag map of the file not exported stays');
 });
 
 // ConvertFrom-Json would read a date-like text as a DateTime and write it back in this PC's time zone

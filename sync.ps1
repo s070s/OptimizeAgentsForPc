@@ -229,8 +229,11 @@ function Get-TokenFreeList($List, [string]$Path, [System.Collections.Generic.Lis
                 # the flag goes with its value: alone it would take the next argument as its value on other PCs
                 $Removed.Add($itemPath.TrimStart('.'))
                 $Removed.Add("$Path.$($index + 1)".TrimStart('.'))
-                $SecretListFlagByPath[$itemPath.TrimStart('.')] = $item
-                $SecretListFlagByPath["$Path.$($index + 1)".TrimStart('.')] = $item
+                # a token-shaped flag word must not reach the meta, as for a name=value item
+                if (-not (Test-SecretValue $item $true)) {
+                    $SecretListFlagByPath[$itemPath.TrimStart('.')] = $item
+                    $SecretListFlagByPath["$Path.$($index + 1)".TrimStart('.')] = $item
+                }
                 $kept.Add($RemovedListItem)
                 $kept.Add($RemovedListItem)
                 $index++
