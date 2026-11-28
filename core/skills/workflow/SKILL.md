@@ -13,7 +13,7 @@ The `workflow:` line printed at session start is authoritative for the session. 
 
 | Command | Does |
 |---|---|
-| `{{agents:skill-invoke}}workflow` | show effective values and where each comes from |
+| `{{agents:skill-invoke}}workflow` | show effective values and where each comes from, then the menu below |
 | `{{agents:skill-invoke}}workflow <preset>` | write a preset (`strict`, `balanced`, `fast`, `prototype`) |
 | `{{agents:skill-invoke}}workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set tests=scoped full_suite=push` (scoped tests while working, the full suite must pass before every push) |
 | `{{agents:skill-invoke}}workflow values` | list every key with its allowed values, and every preset |
@@ -23,6 +23,13 @@ The `workflow:` line printed at session start is authoritative for the session. 
 Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|set k=v ...|reset|line|values|review-kind> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys and values given to `set` are case-insensitive; preset names and the files are lower-case. A bad key or value, a key given twice, or `tests=tdd` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
 Presets: `strict` = clarify thorough, plan full, requirements full, tasks files, implement on, tests tdd, full_suite commit, test_writing on, review strict, review_small 40, review_at task, review_push agent, commit ask, push ask, docs on, report full. `balanced` = the defaults. `fast` = clarify blockers, plan off, requirements off, tasks off, implement on, tests scoped, full_suite push, test_writing on, review self, review_small 150, review_at end, review_push agent, commit auto, push ask, docs off, report brief. `prototype` = clarify off, plan off, requirements off, tasks off, implement on, tests off, full_suite never, test_writing off, review off, review_small 80, review_at auto, review_push off, commit auto, push never, docs off, report brief. A preset sets every key except `ci` and `flow`.
+
+## Menu (no arguments)
+Only a bare `workflow` with no argument starts the menu; every typed form (`set`, a preset, `reset`, `values`, `--project`) just runs. Run `show` and print its effective values first; `show --json` gives each key's value and source. Ask with {{agents:workflow-menu-tool}}; with no such tool, use a {{agents:workflow-menu-fallback}} answered by its number. The script stays the only writer of the files: never edit them by hand.
+1. Scope: "this project only" (adds `--project`) or "default for all projects" (the user file).
+2. Choice: one of the four presets, each with its one-line meaning (`strict` = thorough, most gates; `balanced` = the defaults; `fast` = light ceremony, the full suite before a push; `prototype` = almost none, no push), or "change single settings".
+3. Single settings: ask which keys to change (several allowed). Offer `tests`, `full_suite`, `review`, `review_at`, `review_push` and `review_small` first, "more…" for the rest. Then for each picked key list its allowed values, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value. Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one.
+4. Show the command that will run (`preset <name>` or `set k=v ...`, with `--project` when chosen) and the keys that change, old value to new. After a yes, run it; then run `show` and print the new effective values. After a no, change nothing.
 
 ## What each level means
 
