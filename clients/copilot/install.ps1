@@ -164,8 +164,8 @@ function Merge-CopilotServer([string]$Name, $Existing, $Incoming) {
     $merged = Merge-Dictionary $Existing $Incoming
     # an args list that sync took a key out of stays the PC's own, key included
     if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains('args') -and $Incoming.Contains('args')) {
-        $secretIndex = Get-SecretListIndex (Join-Path $ClientTree 'copilot.meta.json') 'secretConfigKeys' "mcpServers.$Name.args"
-        $merged['args'] = Resolve-SecretList $Existing['args'] $Incoming['args'] $secretIndex
+        $secretList = Get-SecretListSpec (Join-Path $ClientTree 'copilot.meta.json') 'secretConfigKeys' "mcpServers.$Name.args"
+        $merged['args'] = Resolve-SecretList $Existing['args'] $Incoming['args'] $secretList
     }
     foreach ($mapName in @('headers', 'env')) {
         $existingMap = if ($Existing -is [System.Collections.IDictionary] -and $Existing.Contains($mapName)) { $Existing[$mapName] } else { $null }
@@ -322,18 +322,6 @@ function Install-CopilotHook {
     Install-GeneratedFile -Path (Join-Path $ConfigDir $HookFileRelativePath) -Text $text -Label ($HookFileRelativePath.Replace('\', '/'))
 }
 
-# True when the dotted path (mcpServers.x.headers.Authorization, mcpServers.x.args.2) names a value in a parsed config.
-function Test-ConfigPathSet($Config, [string]$DottedPath) {
-    $node = $Config
-    foreach ($part in $DottedPath -split '\.') {
-        $index = 0
-        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
-        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
-        else { return $false }
-    }
-    return $true
-}
-
 # A step for each secret value sync.ps1 left out of settings.json or mcp-config.json (dotted paths in
 # copilot.meta.json: secretSettingKeys, secretConfigKeys) that this PC has not set yet. Only names are printed.
 function Add-MissingSecretStep {
@@ -346,7 +334,7 @@ function Add-MissingSecretStep {
         # A dry run wrote nothing: the file as the merge would leave it is not on disk, so the PC's present one is read.
         $config = if (Test-Path -LiteralPath $configPath) { Read-JsonFile $configPath } else { $null }
         foreach ($dottedPath in @($meta[$metaKey] | Where-Object { $_ })) {
-            if (Test-ConfigPathSet $config $dottedPath) { continue }
+            if (Test-ConfigPathSet $config $dottedPath (Get-SecretListFlag $meta $dottedPath)) { continue }
             $ManualSteps.Add("set `"$dottedPath`" in $fileName on this PC; sync.ps1 keeps secret values out of the repo")
         }
     }

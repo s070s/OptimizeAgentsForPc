@@ -76,6 +76,7 @@ function Get-PortableMcpConfig {
     if (-not (Test-Path -LiteralPath $LiveMcpPath)) { return $null }
     $config = ConvertFrom-JsonText (Get-Content -LiteralPath $LiveMcpPath -Raw)
     $secretPaths = [System.Collections.Generic.List[string]]::new()
+    $SecretListFlagByPath.Clear()
     $servers = if ($config['mcpServers'] -is [System.Collections.IDictionary]) { $config['mcpServers'] } else { [ordered]@{} }
     foreach ($serverName in @($servers.Keys)) {
         $server = $servers[$serverName]
@@ -96,7 +97,7 @@ function Get-PortableMcpConfig {
     $repoServers = if ($repoLayout -and $repoLayout.document['mcpServers'] -is [System.Collections.IDictionary]) { $repoLayout.document['mcpServers'] } else { $null }
     $liveServers = if ($portable['mcpServers'] -is [System.Collections.IDictionary]) { $portable['mcpServers'] } else { [ordered]@{} }
     if ($repoServers) { $portable['mcpServers'] = Merge-RepoMcp $liveServers $repoServers }
-    return [ordered]@{ text = Format-LayoutJson -Document $portable -Template $repoLayout; secretPaths = @($secretPaths | Sort-Object -Unique) }
+    return [ordered]@{ text = Format-LayoutJson -Document $portable -Template $repoLayout; secretPaths = @($secretPaths | Sort-Object -Unique); listFlags = Get-SecretListFlagMap $secretPaths }
 }
 
 function Get-ClientExport {
@@ -114,5 +115,8 @@ function Get-ClientExport {
         secretConfigKeys  = @(if ($mcpConfig) { $mcpConfig.secretPaths } else { Get-PreviousMetaList $previous 'secretConfigKeys' })
         tokens            = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' }
     }
+    # the flag map only when a secret list item has one (a meta without it stays as it was)
+    $listFlags = if ($mcpConfig) { $mcpConfig.listFlags } else { Get-PreviousMetaMap $previous 'secretListFlags' }
+    if ($listFlags.Count -gt 0) { $meta.Insert(2, 'secretListFlags', $listFlags) }
     ConvertTo-ExportRecord 'copilot.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
 }

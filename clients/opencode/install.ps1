@@ -350,8 +350,8 @@ function Merge-McpServer([string]$Name, $Existing, $Incoming) {
     if ($Existing -isnot [System.Collections.IDictionary]) { return $merged }
     # a command list that sync took a key out of stays the PC's own, key included
     if ($Existing['command'] -is [System.Collections.IList] -and $Incoming['command'] -is [System.Collections.IList]) {
-        $secretIndex = Get-SecretListIndex (Join-Path $ClientTree 'opencode.meta.json') 'secretConfigKeys' "mcp.servers.$Name.command"
-        $merged['command'] = Resolve-SecretList $Existing['command'] $Incoming['command'] $secretIndex
+        $secretList = Get-SecretListSpec (Join-Path $ClientTree 'opencode.meta.json') 'secretConfigKeys' "mcp.servers.$Name.command"
+        $merged['command'] = Resolve-SecretList $Existing['command'] $Incoming['command'] $secretList
     }
     foreach ($mapName in @('environment', 'headers')) {
         if ($Existing[$mapName] -isnot [System.Collections.IDictionary] -or $Incoming[$mapName] -isnot [System.Collections.IDictionary]) { continue }
@@ -518,21 +518,9 @@ function Add-MissingSecretStep {
     # A dry run wrote nothing: the config as the merge would leave it is not on disk, so the PC's present one is read.
     $config = if (Test-Path -LiteralPath $configPath) { Read-JsonFile $configPath } else { $null }
     foreach ($dottedPath in @($meta['secretConfigKeys'] | Where-Object { $_ })) {
-        if (Test-ConfigPathSet $config $dottedPath) { continue }
+        if (Test-ConfigPathSet $config $dottedPath (Get-SecretListFlag $meta $dottedPath)) { continue }
         $ManualSteps.Add("set `"$dottedPath`" in opencode.json (best as a {env:NAME} reference to a user environment variable); sync.ps1 keeps secret values out of the repo")
     }
-}
-
-# True when the dotted path (mcp.servers.github.headers.Authorization, mcp.servers.x.command.3) names a value in a parsed config.
-function Test-ConfigPathSet($Config, [string]$DottedPath) {
-    $node = $Config
-    foreach ($part in $DottedPath -split '\.') {
-        $index = 0
-        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
-        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
-        else { return $false }
-    }
-    return $true
 }
 
 # The github MCP server reads its token from this variable; only a PC that chose that server needs it.
