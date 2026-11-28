@@ -5,7 +5,7 @@ description: "Turn requirements into task files. Use to plan, start, finish, res
 
 # Project tasks
 
-One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.2); `TASKS.md` and the resume point are generated. The script owns the files and the tracking; you own the cut and the wording.
+One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.3); `TASKS.md` and the resume point are generated. The script owns the files and the tracking; you own the cut and the wording.
 
 `T` below = `node "{{agents:config-dir-home}}/scripts/tasks.mjs"`. Run it anywhere inside the repo.
 
@@ -17,8 +17,8 @@ One self-contained JSON file per task in `.agents/project/tasks/` (schema 2.2); 
 5. `T requirements` (the file itself must be sound), then `T import <rows.json>` (it refuses to overwrite; `--force` only to replace your own fresh import), then `T check`. One more task later: `T add <id> --title … --objective …`.
 
 ## Work a task
-- Resume: `T next` (the resume task), then `T show <id>` for its title, objective, dependencies, files, criteria and commands; read `tasks/<id>.json` only when more is needed.
-- Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>` (refused while a dependency is open, `--force` overrides; refused once `retry_policy.max_attempts` attempts are used, `--retry` allows one more; a repeated `doing` is no new attempt).
+- Resume: `T next` (the resume task), then `T show <id>` for its title, objective, dependencies, files, criteria and commands; read `tasks/<id>.json` only when more is needed; `T show <id> --full` adds the fixed texts (rules, checks, retry limit, report format), which task files no longer hold.
+- Start: `T set <id> doing --base <short sha of HEAD> --branch <branch>` (refused while a dependency is open, `--force` overrides; refused once the template's `retry_policy.max_attempts` attempts are used, `--retry` allows one more; a repeated `doing` is no new attempt).
 - Done: after its commit, `T set <id> done --commit <sha> --result AC-001=pass:"<evidence>"`, one `--result` per acceptance criterion (a failing one: `fail:"<evidence>"`; then the task is not done).
 - Stuck: `T set <id> blocked --error "<what failed>" --note "<how to resume>"`; owner needed: `T set <id> blocked_owner --reason "<why only the owner>" --action "<what the owner does>" --resume "<when work resumes>"` (all three required unless the file has them).
 - Too big: skill task-decompose, then `T split <id> <rows.json>`.
