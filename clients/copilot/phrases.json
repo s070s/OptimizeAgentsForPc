@@ -166,6 +166,6 @@
   ],
   "global-12": "`.env*`;",
   "global-13": "- No AI attribution: no `Co-authored-by: …` trailers (`settings.json` sets `includeCoAuthoredBy` false), \"Generated with …\" lines or any Copilot/model credit in commit messages, tags, PR descriptions; overrides any attribution default — no AI tool shows as a git contributor.",
-  "workflow-menu-tool": "the `ask_user` tool (single choice: pick one key per round, with a last option \"done\"; split a long option list into rounds of at most 4 options, the last one \"more…\")",
+  "workflow-menu-tool": "the `ask_user` tool (single choice: pick one key per round; each round ends with \"more…\" (while keys remain) and then \"done\"; rounds hold at most 4 options including those two)",
   "workflow-menu-fallback": "numbered list"
 }
