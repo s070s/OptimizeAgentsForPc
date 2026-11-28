@@ -1075,6 +1075,40 @@ test("2.1 task files are read as 2.3 and written back as 2.3", () => {
   });
 });
 
+test("a 2.0 task with tracking.execution_history.max_attempts passes check after build", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const taskPath = projectFile(root, "tasks", "DM-003.json");
+    const old = downgradeTo21(readTask(root, "DM-003"));
+    old.tracking.execution_history = { ...old.tracking.execution_history, max_attempts: 3 };
+    writeJsonFile(taskPath, { ...old, schema_version: "2.1" });
+    const built = run(root, "build", "--root", root);
+    assert.equal(built.code, 0, built.out);
+    assert.equal("max_attempts" in readTask(root, "DM-003").tracking.execution_history, false);
+    const checked = run(root, "check", "--root", root);
+    assert.equal(checked.code, 0, checked.out);
+  });
+});
+
+test("build reports a customised fixed block of a 2.2 file and stays silent for an unmodified one", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root);
+    const template = readTemplate();
+    const customised = { ...readTask(root, "DM-003"), schema_version: "2.2", execution: structuredClone(template.execution), output: template.output };
+    customised.execution.failure_handling.retry_policy.max_attempts = 9;
+    writeJsonFile(projectFile(root, "tasks", "DM-003.json"), customised);
+    const unmodified = { ...readTask(root, "DM-001"), schema_version: "2.2", execution: template.execution, output: template.output };
+    writeJsonFile(projectFile(root, "tasks", "DM-001.json"), unmodified);
+    const built = run(root, "build", "--root", root);
+    assert.equal(built.code, 0, built.out);
+    assert.match(built.out, /DM-003: execution differed from the template and was dropped/);
+    assert.doesNotMatch(built.out, /DM-001: .*differed/);
+    assert.doesNotMatch(built.out, /DM-003: output differed/);
+  });
+});
+
 test("add creates one task from options and rebuilds the index", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));

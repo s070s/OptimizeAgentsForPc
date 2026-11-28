@@ -516,8 +516,23 @@ function migrateTo22(task) {
 }
 
 // Schema 2.3 dropped the fixed texts (rules, checks, execution, output): they live only in the template.
+// A fixed text that differs from the template is dropped with one stderr line, so a customisation is not lost silently.
+// 2.0 and 2.1 files also carry tracking.execution_history.max_attempts, which nothing reads any more.
 function migrateTo23(task) {
-  return { ...withoutFixedTexts(task), schema_version: TASK_SCHEMA };
+  const template = loadFullTemplate();
+  for (const keys of FIXED_TEXT_PATHS) {
+    const taskValue = keys.reduce((child, key) => (isPlainObject(child) ? child[key] : undefined), task);
+    const templateValue = keys.reduce((child, key) => child?.[key], template);
+    if (taskValue !== undefined && JSON.stringify(taskValue) !== JSON.stringify(templateValue)) {
+      process.stderr.write(`${task.task_id}: ${keys.join(".")} differed from the template and was dropped\n`);
+    }
+  }
+  const migrated = { ...withoutFixedTexts(task), schema_version: TASK_SCHEMA };
+  if (isPlainObject(task.tracking?.execution_history)) {
+    const { max_attempts: _unused, ...history } = task.tracking.execution_history;
+    migrated.tracking = { ...task.tracking, execution_history: history };
+  }
+  return migrated;
 }
 
 // Reads 2.0, 2.1 and 2.2 files as 2.3; the file changes only when a command writes the task back (every task-writing
