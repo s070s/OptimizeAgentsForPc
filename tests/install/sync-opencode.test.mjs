@@ -379,7 +379,7 @@ function renderShellAsks(text) {
   return text.replace(SHELL_ASK_MARKER, openCodeShellAsks());
 }
 
-// The first generated shell ask of a permission list (the template's own asks, such as git clean -n, come before them).
+// The first generated shell ask of a permission list (any ask of the template's own comes before them).
 function firstGeneratedAsk(permissions) {
   const generated = new Set(JSON.parse(`[${openCodeShellAsks()}]`).map(rule => rule.resource));
   return permissions.findIndex(rule => rule.effect === 'ask' && generated.has(rule.resource));

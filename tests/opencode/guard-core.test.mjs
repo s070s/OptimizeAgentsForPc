@@ -1250,19 +1250,19 @@ test('a session lookup that times out and then fails is asked again by the next 
   assert.equal(lookups, 2, 'the failed lookup is tried again');
 });
 
-// RR-AD-01: a lookup slower than its time limit made a plan session's child writable for the rest of its life.
-test('a session lookup that answers after its time limit keeps the session out of project edits, and its late answer still counts', async () => {
+// RR-AD-01: a lookup slower than its time limit made a plan session's child writable for the rest of its life. Owner's
+// choice 2026-11-28: while the lookup has not answered, edits are not held back; the late answer still counts.
+test('a session lookup that answers after its time limit does not hold edits back, and its late answer still counts', async () => {
   const guards = await newGuards();
   const SLOW_ANSWER_MS = 2600;
   guards.ctx.session.get = ({ sessionID }) => new Promise(resolve => setTimeout(() => resolve(
     sessionID === 'slow-child' ? { id: sessionID, parentID: 'slow-plan', agent: 'general' } : { id: sessionID, agent: 'plan' }), SLOW_ANSWER_MS));
   const projectFile = path.join(projectDir, 'notes.md');
-  // before the answer: the lineage is unknown, so only scratch files may be edited
-  await assert.rejects(beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' }), /parent is not known yet \(OpenCode's session lookup has not answered\)/);
-  await beforeCall(guards, 'write', { path: path.join(tempDir, 'opencode', 'unknown-lineage.md'), content: 'x' }, { sessionID: 'slow-child', agent: 'general' });
+  // before the answer: the lineage is unknown, and the edit is not held back
+  await beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' });
   // after the late answers (the parent is looked up by the next call, and answers late too): a plan session's child
   await new Promise(resolve => setTimeout(resolve, 2 * SLOW_ANSWER_MS));
-  await assert.rejects(beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' }), /parent is not known yet/);
+  await beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' });
   await new Promise(resolve => setTimeout(resolve, 2 * SLOW_ANSWER_MS));
   await assert.rejects(beforeCall(guards, 'write', { path: projectFile, content: 'x' }, { sessionID: 'slow-child', agent: 'general' }), /plan mode is read-only/);
   await assert.rejects(beforeCall(guards, 'shell', { command: 'git push origin main' }, { sessionID: 'slow-child', agent: 'general' }), /plan mode is read-only/);

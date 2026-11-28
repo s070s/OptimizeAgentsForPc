@@ -136,6 +136,9 @@ const REMOTE_VALUE_FLAGS = {
 };
 // ssh flags that print something and exit without opening a shell
 const SSH_PRINT_AND_EXIT_FLAGS = new Set(['-V', '-G', '-Q']);
+// ssh flag letters that open no shell here: -f goes to the background; -T asks for no terminal, as a login test does
+// (`ssh -T git@github.com`; owner's choice 2026-11-28 to let it run)
+const SSH_NO_SHELL_LETTERS = new Set(['f', 'T']);
 // Enter-PSSession opens a remote prompt whatever its arguments
 const ALWAYS_INTERACTIVE = new Set(['enter-pssession']);
 const PYTHON_VERSIONED = /^python3(\.\d+)?$/;
@@ -397,12 +400,12 @@ function bareStartOf(command) {
 
 const isInteractiveFlag = word => INTERACTIVE_FLAGS.has(word.toLowerCase()) || INTERACTIVE_FLAGS_CASED.has(word) || LAUNCHER_VERSION_FLAG.test(word);
 
-// True for a group of ssh flags (-fN, -Nf) with -f in it: ssh goes to the background, so it opens no shell. Reading stops at
+// True for a group of ssh flags (-fN, -Nf, -T, -Tv) with a no-shell letter in it (SSH_NO_SHELL_LETTERS). Reading stops at
 // a flag that takes a value (-o StrictHostKeyChecking=no holds an f that is no flag).
-function sshFlagGroupBackgrounds(word, valueFlags) {
+function sshFlagGroupOpensNoShell(word, valueFlags) {
   if (!/^-[^-]/.test(word)) return false;
   for (const letter of word.slice(1)) {
-    if (letter === 'f') return true;
+    if (SSH_NO_SHELL_LETTERS.has(letter)) return true;
     if (valueFlags.has(`-${letter}`)) return false;
   }
   return false;
@@ -416,7 +419,7 @@ function hasNoRemoteCommand(program, words) {
   for (let index = 0; index < words.length; index += 1) {
     if (program === 'ssh' && SSH_PRINT_AND_EXIT_FLAGS.has(words[index])) return false;
     const flag = program === 'ssh' ? words[index] : words[index].toLowerCase();
-    if (program === 'ssh' && sshFlagGroupBackgrounds(words[index], valueFlags)) return false;
+    if (program === 'ssh' && sshFlagGroupOpensNoShell(words[index], valueFlags)) return false;
     if (valueFlags.has(flag)) index += 1;
     else rest.push(words[index]);
   }

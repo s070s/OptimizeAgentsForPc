@@ -239,6 +239,8 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
     'ssh -V', 'ssh -G github.com', 'ssh -Q cipher', 'ssh -f backup-host uptime',
     // range review round 2: -f in any flag group backgrounds ssh
     'ssh -fN host', 'ssh -Nf host', 'ssh -f host',
+    // owner's choice 2026-11-28: -T (no terminal, a login test) runs
+    'ssh -T git@github.com', 'ssh -Tv host', 'ssh -vT -p 22 host',
     // RR-AD-03: an apostrophe inside a here-string opens no quote, and its lines are no commands
     "$m = @'\nfix: don't break\nnode\n'@\ngit status"];
   for (const command of notBare) assert.equal(adapter.bareInterpreterOf(command), null, JSON.stringify(command));
