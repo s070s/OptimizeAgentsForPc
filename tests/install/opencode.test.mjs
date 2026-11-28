@@ -526,6 +526,25 @@ test('install opencode finds the PC\'s key by its recorded flag when the index i
   assert.equal(found.oldMetaIndexOnly, true, 'a meta without a flag reads the index alone (as before)');
 });
 
+// Only a flag with a value that is more than a reference counts as a key sync took out: a kept {env:} pair does not.
+test('install opencode counts a flag as set only with a real value after it (not a reference, a flag or an empty =)', { skip: noPwsh }, () => {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'opencode', 'install.ps1')}'`,
+    "function Test-Command($Arguments) { Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = [ordered]@{ command = $Arguments } } } }) 'mcp.servers.ctx.command.5' '--api-key' }",
+    '[ordered]@{',
+    "  keyed = Test-Command @('x', '--api-key', 'KEYVALUE')",
+    "  flagThenFlag = Test-Command @('x', '--api-key', '--verbose')",
+    "  emptyValue = Test-Command @('x', '--api-key=')",
+    "  referenceValue = Test-Command @('x', '--api-key', '{env:KEY}')",
+    '} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { keyed: true, flagThenFlag: false, emptyValue: false, referenceValue: false });
+});
+
 test('install opencode finds a --flag=value key by its flag name, not by a longer flag', { skip: noPwsh }, () => {
   const script = [
     '$ErrorActionPreference = "Stop"',

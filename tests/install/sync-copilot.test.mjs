@@ -105,6 +105,20 @@ test('sync copilot: leaves out a secret flag with its value, name=value argument
     'the meta names the flag of each secret argument (a --token=value item as --token)');
 });
 
+test('sync copilot: a name=value argument removed only for its token-shaped value records no flag', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const tokenShapedName = `ghp_${'a1b2'.repeat(5)}_KEY`;
+  writeJson(path.join(scratch.configDir, 'mcp-config.json'), {
+    mcpServers: { ctx: { type: 'local', command: 'npx', tools: ['*'], args: ['-y', `${tokenShapedName}=value`, '--token=plain'] } },
+  });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  const meta = readJson(path.join(scratch.repoFiles, 'copilot.meta.json'));
+  assert.deepEqual(meta.secretConfigKeys, ['mcpServers.ctx.args.1', 'mcpServers.ctx.args.2']);
+  assert.deepEqual(meta.secretListFlags, { 'mcpServers.ctx.args.2': '--token' }, 'the token-shaped prefix is not in the meta');
+  assert.ok(!JSON.stringify(meta).includes('ghp_'), 'the token-shaped text reached the meta');
+});
+
 test('sync copilot keeps the repo\'s secret names of a file it did not export, and writes no meta file without any export', { skip: noPwsh }, () => {
   const scratch = newCase();
   const metaPath = path.join(scratch.repoFiles, 'copilot.meta.json');

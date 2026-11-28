@@ -1050,13 +1050,29 @@ function Get-SecretListSpec([string]$MetaPath, [string]$MetaKey, [string]$ListPa
     return $spec
 }
 
-# The positions in a list of the items a secret flag stands for: the flag and the item after it, or a --flag=value item.
+# {env:NAME} and {file:path} only name where a value comes from; they hold no secret themselves.
+$ReferencePattern = '\{(env|file):[^}]*\}'
+
+# True when the value of a secret-named flag or name=value item is more than a reference: {env:NAME}/{file:path}
+# hold no secret, nor do a header name before them (Authorization:) or a Bearer/Basic word.
+function Test-SecretArgumentValue([string]$Value) {
+    $rest = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
+    $rest = ($rest -replace '^[A-Za-z0-9-]+:\s*', '').Trim()
+    $rest = ($rest -replace '(?i)^(Bearer|Basic)\b', '').Trim()
+    return $rest.Length -gt 0
+}
+
+# The positions in a list of the items a secret flag stands for: the flag and the item after it, or a --flag=value item;
+# only those whose value is more than a reference (the ones sync took out), as sync.ps1 counts them.
 function Find-SecretFlagPosition($List, [string]$Flag) {
     $positions = [System.Collections.Generic.List[int]]::new()
     for ($position = 0; $position -lt $List.Count; $position++) {
         if ($List[$position] -isnot [string]) { continue }
-        if ($List[$position] -ceq $Flag -and $position + 1 -lt $List.Count) { $positions.Add($position); $positions.Add($position + 1); $position++ }
-        elseif ($List[$position].StartsWith("$Flag=", [StringComparison]::Ordinal)) { $positions.Add($position) }
+        if ($List[$position] -ceq $Flag) {
+            $next = if ($position + 1 -lt $List.Count) { $List[$position + 1] } else { $null }
+            if ($next -is [string] -and -not $next.StartsWith('-') -and (Test-SecretArgumentValue $next)) { $positions.Add($position); $positions.Add($position + 1); $position++ }
+        }
+        elseif ($List[$position].StartsWith("$Flag=", [StringComparison]::Ordinal) -and (Test-SecretArgumentValue $List[$position].Substring($Flag.Length + 1))) { $positions.Add($position) }
     }
     return $positions.ToArray()
 }

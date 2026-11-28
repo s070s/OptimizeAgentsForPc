@@ -66,9 +66,6 @@ $SecretValuePatterns = @(
 # One long random-looking word: letters and digits mixed, no dot (dotted model or host ids are not secrets). Used for
 # values of a name -> value map (env values, mcp headers and environment), where such a word is a token.
 $LongWordPattern = '^(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])[A-Za-z0-9+/=_-]{32,}$'
-# {env:NAME} and {file:path} only name where a value comes from; they hold no secret themselves.
-$ReferencePattern = '\{(env|file):[^}]*\}'
-
 $ClientManifest = Read-ClientManifest $Client
 if (-not $ConfigDir) { $ConfigDir = Get-ClientConfigDir $ClientManifest }
 $ConfigDirAsGiven = $ConfigDir.TrimEnd('\', '/')
@@ -166,15 +163,6 @@ function Clear-TokenValue($Node, [string]$Path, [System.Collections.Generic.List
 # On/off flags (--no-auth, --use-keyring): the item after one is an ordinary argument, not its value.
 $SwitchFlagPattern = '(?i)^(no|use|enable|disable|with|without|skip)-'
 
-# True when the value of a secret-named flag or name=value item is more than a reference: {env:NAME}/{file:path}
-# hold no secret, nor do a header name before them (Authorization:) or a Bearer/Basic word.
-function Test-SecretArgumentValue([string]$Value) {
-    $rest = ([regex]::Replace($Value, $ReferencePattern, '')).Trim()
-    $rest = ($rest -replace '^[A-Za-z0-9-]+:\s*', '').Trim()
-    $rest = ($rest -replace '(?i)^(Bearer|Basic)\b', '').Trim()
-    return $rest.Length -gt 0
-}
-
 # True when the list item at $Index is a flag with a secret name (--api-key) followed by its value (a string that is no
 # flag itself and holds more than a reference).
 function Test-SecretFlag($List, [int]$Index) {
@@ -229,7 +217,11 @@ function Get-TokenFreeList($List, [string]$Path, [System.Collections.Generic.Lis
             if ((Test-SecretValue $item $false) -or (Test-SecretNameValue $item)) {
                 $Removed.Add($itemPath.TrimStart('.'))
                 $nameValue = [regex]::Match($item, $NameValueItemPattern)
-                if ($nameValue.Success -and $nameValue.Groups[1].Value -match $SecretNamePattern) { $SecretListFlagByPath[$itemPath.TrimStart('.')] = $item.Substring(0, $nameValue.Length - 1) }
+                if (Test-SecretNameValue $item) {
+                    # only a real secret-named item records its flag; a token-shaped prefix must not reach the meta
+                    $flagName = $item.Substring(0, $nameValue.Length - 1)
+                    if (-not (Test-SecretValue $flagName $true)) { $SecretListFlagByPath[$itemPath.TrimStart('.')] = $flagName }
+                }
                 $kept.Add($RemovedListItem)
                 continue
             }
