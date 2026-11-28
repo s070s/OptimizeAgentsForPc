@@ -2,8 +2,12 @@
   // Schema version. Increment when making incompatible schema changes.
   // 2.1 replaced the .NET-only fields of 2.0 (target_frameworks, sdk_version)
   // with stack and runtime_versions. 2.2 added tracking.parent_id, the "dropped"
-  // status and a result per acceptance criterion; tasks.mjs still reads 2.0 and 2.1 files.
-  "schema_version": "2.2",
+  // status and a result per acceptance criterion. 2.3 dropped the fixed texts from task files:
+  // "constraints.repository_rules", "implementation.rules", "validation.checks",
+  // "validation.existing_test_failures", "validation.unavailable_checks", "execution" and "output"
+  // live only in this template (`tasks.mjs show <id> --full` prints them); a task file holds everything else.
+  // tasks.mjs still reads 2.0, 2.1 and 2.2 files as 2.3 and `build` rewrites them.
+  "schema_version": "2.3",
 
   // Globally unique task identifier: the project prefix, then a number or short name.
   // Example: "AUTH-001"
@@ -290,7 +294,7 @@
       "restricted_paths": []
     },
 
-    // Mandatory repository protection rules.
+    // Mandatory repository protection rules (fixed text: only in this template, not in task files).
     "repository_rules": [
       "Preserve existing functionality and public contracts unless explicitly instructed otherwise.",
       "Preserve all pre-existing uncommitted changes.",
@@ -316,7 +320,7 @@
       "{{implementation_guidance}}"
     ],
 
-    // Mandatory implementation principles.
+    // Mandatory implementation principles (fixed text: only in this template, not in task files).
     "rules": [
       "Inspect the existing implementation before modifying files.",
       "Prefer existing abstractions, components, and dependencies.",
@@ -379,7 +383,7 @@
       }
     ],
 
-    // Mandatory verification checks.
+    // Mandatory verification checks (fixed text: only in this template, not in task files).
     "checks": [
       "Verify every functional requirement.",
       "Verify every applicable non-functional requirement.",
@@ -403,6 +407,7 @@
 
   // ---------------------------------------------------------
   // 9. EXECUTION WORKFLOW AND FAILURE HANDLING
+  // Fixed text: only in this template, not in task files. tasks.mjs reads max_attempts below from here.
   // ---------------------------------------------------------
   "execution": {
 
@@ -434,7 +439,7 @@
       },
       {
         "step": "report",
-        "action": "Produce the required structured execution report with verification evidence."
+        "action": "Produce the required execution report with verification evidence."
       }
     ],
 
@@ -483,12 +488,13 @@
 
   // ---------------------------------------------------------
   // 10. EXECUTION REPORT
+  // Fixed text: only in this template, not in task files.
+  // A guide for what a final report holds; the report's wording follows the user's own report rules.
   // ---------------------------------------------------------
   "output": {
 
-    // Required report serialization format.
-    // The execution report must be strict JSON without comments.
-    "format": "json",
+    // Report format: plain language, with the fields below as its content (not a JSON document).
+    "format": "plain_language",
 
     "required_fields": {
 
@@ -580,7 +586,7 @@
 
     // Mandatory reporting rules.
     "reporting_rules": [
-      "Return valid JSON without additional Markdown formatting.",
+      "Write the report in plain language, following the project's and the user's report rules.",
       "Report only changes and results supported by actual execution evidence.",
       "Never claim that a command, build, or test succeeded unless it was executed successfully.",
       "Distinguish completed, blocked, and failed execution.",

@@ -113,6 +113,7 @@ function Get-PortableConfig {
         if ($config[$mapKey].Count -eq 0) { $config.Remove($mapKey) }
     }
     $secretPaths = [System.Collections.Generic.List[string]]::new()
+    $SecretListFlagByPath.Clear()
     $servers = Get-McpServerMap $config
     if ($servers) {
         $prefix = if ($config['mcp'].Contains('servers')) { 'mcp.servers' } else { 'mcp' }
@@ -138,7 +139,7 @@ function Get-PortableConfig {
     $repoDocument = if ($repoLayout) { $repoLayout.document } else { $null }
     Merge-RepoConfig -Portable $portable -Repo $repoDocument
     Restore-ShellAskSlot -Portable $portable -Repo $repoDocument
-    return [ordered]@{ text = Format-LayoutJson -Document $portable -Template $repoLayout; secretPaths = @($secretPaths | Sort-Object -Unique) }
+    return [ordered]@{ text = Format-LayoutJson -Document $portable -Template $repoLayout; secretPaths = @($secretPaths | Sort-Object -Unique); listFlags = Get-SecretListFlagMap $secretPaths }
 }
 
 # The rules a slot stands for, as tools/generators.mjs builds them (node runs it; install.ps1 renders with node too).
@@ -239,5 +240,8 @@ function Get-ClientExport {
         secretConfigKeys = @(if ($config) { $config.secretPaths } else { Get-PreviousMetaList $previous 'secretConfigKeys' })
         tokens           = [ordered]@{ $ForwardToken = 'config dir with forward slashes'; $BackslashToken = 'config dir with backslashes'; $HomeForwardToken = 'home dir with forward slashes'; $HomeBackslashToken = 'home dir with backslashes' }
     }
+    # the flag map only when a secret list item has one (a meta without it stays as it was)
+    $listFlags = if ($config) { $config.listFlags } else { Get-PreviousMetaMap $previous 'secretListFlags' }
+    if ($listFlags.Count -gt 0) { $meta.Insert(2, 'secretListFlags', $listFlags) }
     ConvertTo-ExportRecord 'opencode.meta.json' (($meta | ConvertTo-Json -Depth 10) + "`n") @() $false ''
 }

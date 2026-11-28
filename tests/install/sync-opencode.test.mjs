@@ -125,6 +125,8 @@ test('sync opencode: leaves a permission rule whose resource holds a token out w
   assert.deepEqual(config.mcp.servers.ctx.command, ['npx', '-y', '@upstash/context7-mcp']);
   assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretConfigKeys,
     ['mcp.servers.ctx.command.3', 'mcp.servers.ctx.command.4', 'permissions.0.resource']);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretListFlags,
+    { 'mcp.servers.ctx.command.3': '--api-key', 'mcp.servers.ctx.command.4': '--api-key' }, 'the meta names the flag next to its positions');
 });
 
 test('sync opencode keeps a header argument that holds only an {env:} reference, and the argument after an on/off flag', { skip: noPwsh }, () => {
@@ -163,6 +165,18 @@ test('sync opencode keeps the repo\'s secret env names when this PC has no env.j
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
   assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretEnvKeys, ['MY_API_KEY']);
+});
+
+test('sync opencode keeps the repo\'s secretListFlags map when opencode.json is not exported', { skip: noPwsh }, () => {
+  const scratch = newCase();
+  const metaPath = path.join(scratch.repoFiles, 'opencode.meta.json');
+  const flagMap = { 'mcp.servers.ctx.command.2': '--api-key' };
+  writeJson(metaPath, { secretEnvKeys: [], secretConfigKeys: ['mcp.servers.ctx.command.2'], secretListFlags: flagMap });
+  writeLive(scratch, 'env.json', { PLAIN: 'value' });
+  const result = runSync(scratch);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(readJson(metaPath).secretListFlags, flagMap);
+  assert.deepEqual(readJson(metaPath).secretConfigKeys, ['mcp.servers.ctx.command.2']);
 });
 
 test('sync opencode: leaves out the per-PC keys (model, providers, shell, each agent\'s model and variant) and keeps the rest', { skip: noPwsh }, () => {
