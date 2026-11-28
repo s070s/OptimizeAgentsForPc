@@ -226,6 +226,8 @@ test('bareInterpreterOf finds an interpreter started bare (only interactive flag
   bare.push('ssh -F config me@host', 'ssh -4 -A me@host');
   // range review round 2: -B and -P take a value, so the host is the only word left
   bare.push('ssh -B eth0 host', 'ssh -P tag host', 'ssh -oStrictHostKeyChecking=no host');
+  // a later -t asks for a terminal again; -l and -o take T as their value
+  bare.push('ssh -T -t host', 'ssh -Tt host', 'ssh -l T host', 'ssh -lT host', 'ssh -o T host');
   for (const command of bare) assert.ok(adapter.bareInterpreterOf(command), command);
   const chained = ['Set-Location tests; python', 'Set-Location tests\npython', 'Set-Location tests\r\npython\r\n', 'python;', 'git status && node',
     'git status || python -u', 'Set-Location tests{enter}python'.replace('{enter}', '\n'), 'echo "a;b"; ssh host'];

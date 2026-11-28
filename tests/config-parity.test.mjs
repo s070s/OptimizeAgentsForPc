@@ -144,7 +144,10 @@ test('opencode.json shell rules allow the git clean dry runs and deny every othe
   // a real git clean hidden after a dry run (a chain, a line break, $( ), a backtick) stays denied when the guards do not run
   for (const command of ['git clean', 'git clean -fd', 'git clean -d -x', 'git clean -i', 'git clean -n && git clean -dx',
     'git clean -n\ngit clean -fdx', 'git clean -n\r\ngit clean -fdx', 'git clean -n $(git clean -fdx)', 'git clean -n `git clean -fdx`',
-    'git clean -n | git clean -fdx', 'git clean --dry-run; git clean -dx', 'git clean --dry-run\ngit clean -dx', 'git clean --dry-run\r\ngit clean -dx']) {
+    'git clean -n | git clean -fdx', 'git clean --dry-run; git clean -dx', 'git clean --dry-run\ngit clean -dx', 'git clean --dry-run\r\ngit clean -dx',
+    // --no-dry-run turns the dry run off; a bracket runs a second command (PowerShell groups, bash process substitution)
+    'git clean -n --no-dry-run -fdx', 'git clean --dry-run -fdx --no-dry-run', 'git clean -n --no-dry -fdx',
+    'git clean -n (git clean -fdx)', 'git clean -n @(git clean -fdx)', 'git clean -n <(git clean -fdx)', 'git clean -n >(git clean -fdx)']) {
     assert.equal(nativeEffect(rules, 'shell', command), 'deny', command);
   }
 });

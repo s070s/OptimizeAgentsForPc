@@ -643,7 +643,8 @@ export async function createGuards({ configDir, ctx, nodeCommand = null }) {
   // A session whose session.created the plugin never saw (it came before the plugin started, or after this call): its
   // parent and agent come from OpenCode's session lookup (ctx.session.get, docs/OPENCODE-FACTS.md section 10), once per
   // session, and so on up its chain of parents. A failed lookup, or one with no answer within SESSION_LOOKUP_TIMEOUT_MS,
-  // is logged and the session's lineage stays unknown (editRefusal keeps its edits to scratch files); the late answer of a
+  // is logged; until it answers the session counts as having no parent (its edits are not held back, owner's choice
+  // 2026-11-28); the late answer of a
   // slow lookup still sets the parent and agent, and a lookup that failed is tried again by the next call.
   async function learnLineage(sessionId) {
     let id = sessionId;
