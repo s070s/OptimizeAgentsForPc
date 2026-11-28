@@ -358,9 +358,23 @@ describeEachClient(BASH_CLIENTS, target => {
       'cd ../keys\nrg BEGIN']) {
       checkResult(runHook(command, { ...inSrc, tool: 'PowerShell' }), 2, 'id_ed25519 is a secret file this search would read');
     }
+    // every folder the line changed to stays (cd -, popd and Pop-Location go back; a failed cd stays), a glued -Path:
+    // value, a quoted $( ) of fixed text and a for-loop variable are followed (final review LG-1..3)
+    for (const command of ['cd ../keys; cd ../src; cd -; rg BEGIN', 'cd ../keys; cd ../nosuch; rg BEGIN',
+      'pushd ../keys; pushd ../src; popd; rg BEGIN', "pwsh -c 'Set-Location -Path:../keys; rg BEGIN'",
+      'cd "$(printf %s ../keys)"; rg BEGIN', 'for d in ../keys; do cd "$d"; rg BEGIN; done',
+      'for d in ../src ../keys; do cd $d; rg BEGIN; done']) {
+      checkResult(runHook(command, inSrc), 2, 'id_ed25519 is a secret file this search would read');
+    }
+    for (const command of ['cd ../keys; Push-Location ../src; Pop-Location; rg BEGIN', 'Set-Location -Path:../keys; rg BEGIN',
+      'Push-Location -LiteralPath:../keys; rg BEGIN', 'Set-Location -LP:../keys; rg BEGIN', 'cd -Path:..\\keys; rg BEGIN']) {
+      checkResult(runHook(command, { ...inSrc, tool: 'PowerShell' }), 2, 'id_ed25519 is a secret file this search would read');
+    }
     checkResult(runHook('rg BEGIN', inSrc), 0);
     checkResult(runHook('cd ../src; rg BEGIN', inSrc), 0);
+    checkResult(runHook('cd ../app; cd ../src; rg BEGIN', inSrc), 0);
     checkResult(runHook('Set-Location ../src; rg BEGIN', { ...inSrc, tool: 'PowerShell' }), 0);
+    checkResult(runHook('Set-Location -PassThru ../src; rg BEGIN', { ...inSrc, tool: 'PowerShell' }), 0);
     // a followed cd to a Git Bash path (/tmp is TEMP) is searched there; a pipe after a ) still feeds rg
     const tempIsRoot = { ...inSrc, env: { TEMP: root, TMP: root } };
     checkResult(runHook('cd /tmp/keys && rg BEGIN', tempIsRoot), 2, 'id_ed25519 is a secret file this search would read');
@@ -741,6 +755,9 @@ describeEachClient(ALL_CLIENTS, target => {
     ['PowerShell', '{'.repeat(65000)],
     ['PowerShell', '{\n'.repeat(32000)],
     ['Bash', '{ '.repeat(32000)],
+    // a Start-Process list with a computed part, 3,000 items 10 deep and 15,000 flat (final review GPS-6)
+    ['PowerShell', `Start-Process git -ArgumentList ${'@('.repeat(10)}${Array(3000).fill("'a'").join(',')},(Get-Date)${')'.repeat(10)}`],
+    ['PowerShell', `Get-Content @(${Array(15000).fill("'a'").join(',')},(gd))`],
   ];
   const HANG_LIMIT_MS = 2000;
   // Milliseconds of one hook run, node start-up included.
