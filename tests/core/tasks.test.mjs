@@ -91,6 +91,12 @@ function makeProject(root) {
   return root;
 }
 
+// The commented template as JSON (it holds only whole-line // comments).
+function readTemplate() {
+  const strictText = fs.readFileSync(TEMPLATE_JSONC, "utf8").split(/\r?\n/).filter((line) => !/^\s*\/\//.test(line)).join("\n");
+  return JSON.parse(strictText);
+}
+
 function writeRows(dir, rows) {
   const rowsPath = path.join(dir, "rows.json");
   fs.writeFileSync(rowsPath, JSON.stringify(rows));
@@ -179,7 +185,7 @@ test("import, build and check pass on a valid project", () => {
     assert.ok(markdown.indexOf("**DM-002**") < markdown.indexOf("▶ RESUME HERE"));
     assert.match(markdown, /Do not edit by hand/);
     const task = readJsonFile(projectFile(root, "tasks", "DM-003.json"));
-    assert.equal(task.schema_version, "2.2");
+    assert.equal(task.schema_version, "2.3");
     assert.equal(task.validation.commands[0].command, "npm test");
     assert.equal(task.acceptance_criteria[0].verification_method, "unit_test");
     assert.deepEqual(task.context.stack, [{ name: "node", version: "24.11.0" }]);
@@ -214,13 +220,13 @@ test("set moves the resume point and keeps done fields in sync", () => {
   });
 });
 
-test("set doing is refused once retry_policy.max_attempts attempts are used, and --retry allows one more; a doing re-run is no attempt (LT1)", () => {
+test("set doing is refused once the template's retry_policy.max_attempts attempts are used, and --retry allows one more; a doing re-run is no attempt (LT1)", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     run(root, "import", "--root", root, writeRows(dir, SAMPLE_ROWS));
     const taskPath = projectFile(root, "tasks", "DM-001.json");
-    const task = readJsonFile(taskPath);
-    const maxAttempts = task.execution.failure_handling.retry_policy.max_attempts;
+    const maxAttempts = readTemplate().execution.failure_handling.retry_policy.max_attempts;
+    assert.equal("execution" in readJsonFile(taskPath), false, "a task file holds no execution block");
     for (let repeat = 1; repeat <= maxAttempts + 1; repeat += 1) {
       assert.equal(run(root, "set", "--root", root, "DM-001", "doing").code, 0, `doing repeat ${repeat}`);
     }
@@ -473,7 +479,7 @@ test("a linked worktree without its own project folder reads the main worktree's
 
 // ---------- schema 2.0 -> 2.1 ----------
 
-test("2.0 task files are read and written back as 2.2", () => {
+test("2.0 task files are read and written back as 2.3", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     run(root, "import", "--root", root, writeRows(dir, SAMPLE_ROWS));
@@ -486,7 +492,7 @@ test("2.0 task files are read and written back as 2.2", () => {
 
     assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 0);
     const migrated = readJsonFile(filePath);
-    assert.equal(migrated.schema_version, "2.2");
+    assert.equal(migrated.schema_version, "2.3");
     assert.deepEqual(migrated.context.stack, [{ name: "node", version: null }]);
     assert.deepEqual(migrated.context.runtime_versions, { sdk: "10.0.403" });
     assert.deepEqual(Object.keys(migrated.context), Object.keys(current.context));
@@ -494,20 +500,20 @@ test("2.0 task files are read and written back as 2.2", () => {
   });
 });
 
-test("migrateTask maps the 2.0 and 2.1 fields to 2.2 and leaves 2.2 tasks alone", () => {
+test("migrateTask maps the 2.0, 2.1 and 2.2 fields to 2.3 and leaves 2.3 tasks alone", () => {
   const legacy = {
     schema_version: "2.0",
     task_id: "X-1",
     context: { repository_root: ".", target_projects: ["."], target_frameworks: ["net8.0"], sdk_version: null, background: "b" },
   };
   const migrated = migrateTask(legacy);
-  assert.equal(migrated.schema_version, "2.2");
+  assert.equal(migrated.schema_version, "2.3");
   assert.equal(migrated.tracking.parent_id, null);
   assert.deepEqual(Object.keys(migrated.context), ["repository_root", "target_projects", "stack", "runtime_versions", "background"]);
   assert.deepEqual(migrated.context.stack, [{ name: "net8.0", version: null }]);
   assert.deepEqual(migrated.context.runtime_versions, {});
   assert.equal(legacy.schema_version, "2.0");
-  const current = { schema_version: "2.2", context: { stack: [] } };
+  const current = { schema_version: "2.3", context: { stack: [] } };
   assert.equal(migrateTask(current), current);
 
   // 2.1: a parent_id and a result per criterion; a task that was done gets "not_recorded", never an invented pass.
@@ -517,7 +523,7 @@ test("migrateTask maps the 2.0 and 2.1 fields to 2.2 and leaves 2.2 tasks alone"
     acceptance_criteria: [{ id: "AC-001", description: "d" }],
   };
   const upgraded = migrateTask(previous);
-  assert.equal(upgraded.schema_version, "2.2");
+  assert.equal(upgraded.schema_version, "2.3");
   assert.deepEqual(upgraded.acceptance_criteria[0].result, { status: "not_recorded", evidence: null });
   assert.equal(migrateTask({ ...previous, tracking: { status: "todo" } }).acceptance_criteria[0].result, null);
   assert.equal(previous.schema_version, "2.1");
@@ -679,7 +685,7 @@ function assertAdopts(dir, originalFolder, label) {
   const sourceTasks = fs.readdirSync(path.join(source, "tasks")).filter((name) => name !== "index.json");
   for (const name of sourceTasks) {
     const task = readJsonFile(projectFile(root, "tasks", name));
-    assert.equal(task.schema_version, "2.2", name);
+    assert.equal(task.schema_version, "2.3", name);
     assert.equal("target_frameworks" in task.context, false, name);
   }
   for (const name of ["project.json", "HANDOFF.md", "SPEC.md", "docs", "archive"]) {
@@ -924,12 +930,15 @@ test("build output is stable: same input, same bytes", () => {
   });
 });
 
-test("template writes the strict JSON form of the 2.2 template", () => {
+test("template writes the strict JSON form of the 2.3 template, fixed texts included", () => {
   withTempDir((dir) => {
     const written = run(dir, "template", "--root", dir);
     assert.equal(written.code, 0, written.out);
     const template = readJsonFile(projectFile(dir, "task-template.json"));
-    assert.equal(template.schema_version, "2.2");
+    assert.equal(template.schema_version, "2.3");
+    assert.ok(template.execution.failure_handling.retry_policy.max_attempts >= 1);
+    assert.ok(Array.isArray(template.implementation.rules));
+    assert.doesNotMatch(JSON.stringify(template.output), /strict JSON|without additional Markdown/);
     assert.deepEqual(Object.keys(template.context), [
       "repository_root",
       "target_projects",
@@ -1047,7 +1056,7 @@ function downgradeTo21(task) {
   return { ...task, schema_version: "2.1", tracking, acceptance_criteria: criteria };
 }
 
-test("2.1 task files are read as 2.2 and written back as 2.2", () => {
+test("2.1 task files are read as 2.3 and written back as 2.3", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     importSample(dir, root);
@@ -1056,7 +1065,7 @@ test("2.1 task files are read as 2.2 and written back as 2.2", () => {
     assert.equal(checked.code, 0, checked.out);
     assert.equal(run(root, "set", "--root", root, "DM-003", "doing").code, 0);
     const migrated = readTask(root, "DM-003");
-    assert.equal(migrated.schema_version, "2.2");
+    assert.equal(migrated.schema_version, "2.3");
     assert.equal(migrated.tracking.parent_id, null);
     assert.equal(migrated.acceptance_criteria[0].result, null);
     // A task that was done before 2.2 has no results to show: "not_recorded", and check accepts it.
@@ -1078,7 +1087,7 @@ test("add creates one task from options and rebuilds the index", () => {
     );
     assert.equal(added.code, 0, added.out);
     const task = readTask(root, "DM-005");
-    assert.equal(task.schema_version, "2.2");
+    assert.equal(task.schema_version, "2.3");
     assert.equal(task.tracking.execution_order, 50);
     assert.equal(task.tracking.status, "todo");
     assert.deepEqual(task.tracking.depends_on, ["DM-003", "DM-004"]);
@@ -1855,46 +1864,78 @@ test("check lists every unreadable task file; the other commands name them all; 
   });
 });
 
-test("refresh adds a missing parent object instead of crashing", () => {
+// The 2.2 shape of a 2.3 task: the fixed texts of the template are copied back in.
+function upgradeTo22(task) {
+  const template = readTemplate();
+  return {
+    ...task,
+    schema_version: "2.2",
+    constraints: { ...task.constraints, repository_rules: ["old"] },
+    implementation: { ...task.implementation, rules: ["old"] },
+    validation: { ...task.validation, checks: ["old"], existing_test_failures: "old", unavailable_checks: "old" },
+    execution: template.execution,
+    output: template.output,
+  };
+}
+
+test("a written 2.3 task file holds no output, execution or fixed rule texts", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     importSample(dir, root, [{ id: "R-1", title: "One", objective: "One." }]);
-    const taskPath = projectFile(root, "tasks", "R-1.json");
-    const original = JSON.stringify(readJsonFile(taskPath));
-    const task = readJsonFile(taskPath);
-    delete task.validation;
-    writeJsonFile(taskPath, task);
-    const refreshed = run(root, "refresh", "--root", root);
-    assert.equal(refreshed.code, 0, refreshed.out);
-    assert.doesNotMatch(refreshed.out, /TypeError/);
-    const after = readJsonFile(taskPath);
-    const before = JSON.parse(original);
-    for (const key of ["checks", "existing_test_failures", "unavailable_checks"]) assert.deepEqual(after.validation[key], before.validation[key], key);
+    const task = readTask(root, "R-1");
+    assert.equal(task.schema_version, "2.3");
+    for (const key of ["output", "execution"]) assert.equal(key in task, false, key);
+    assert.equal("repository_rules" in task.constraints, false);
+    assert.equal("rules" in task.implementation, false);
+    for (const key of ["checks", "existing_test_failures", "unavailable_checks"]) assert.equal(key in task.validation, false, key);
+    assert.equal(run(root, "check", "--root", root).code, 0);
+    const added = run(root, "add", "--root", root, "R-2", "--title", "Two", "--objective", "Two.");
+    assert.equal(added.code, 0, added.out);
+    assert.equal("output" in readTask(root, "R-2"), false);
   });
 });
 
-test("check hints at refresh for an outdated fixed text, and refresh fixes only the fixed texts", () => {
+test("build rewrites a 2.2 task file as 2.3 and check passes; show --full prints the fixed texts", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     importSample(dir, root, [{ id: "R-1", title: "One", objective: "One." }, { id: "R-2", title: "Two", objective: "Two." }]);
     const taskPath = projectFile(root, "tasks", "R-1.json");
-    const task = readJsonFile(taskPath);
-    const original = JSON.stringify(task);
-    task.implementation.rules.push("An older wording.");
-    task.execution = { ...task.execution, extra: "old key" };
-    writeJsonFile(taskPath, task);
-    const untouchedBefore = fs.readFileSync(projectFile(root, "tasks", "R-2.json"), "utf8");
-    const checked = run(root, "check", "--root", root);
-    assert.equal(checked.code, 1);
-    assert.match(checked.out, /tasks\/R-1\.json: implementation\.rules differs from the template \(run tasks\.mjs refresh\)/);
-    assert.match(checked.out, /tasks\/R-1\.json: execution differs from the template/);
-    const refreshed = run(root, "refresh", "--root", root);
-    assert.equal(refreshed.code, 0, refreshed.out);
-    assert.match(refreshed.out, /refreshed the fixed texts of 1 task file/);
+    const expected = fs.readFileSync(taskPath, "utf8");
+    writeJsonFile(taskPath, upgradeTo22(readJsonFile(taskPath)));
+    assert.ok(fs.statSync(taskPath).size > expected.length);
+    assert.equal(run(root, "check", "--root", root).code, 0, "an old file is read as 2.3");
+    const built = run(root, "build", "--root", root);
+    assert.equal(built.code, 0, built.out);
+    assert.equal(fs.readFileSync(taskPath, "utf8"), expected, "the build drops the blocks and keeps everything else");
     assert.equal(run(root, "check", "--root", root).code, 0);
-    assert.equal(JSON.stringify(readJsonFile(taskPath)), original);
-    assert.equal(fs.readFileSync(projectFile(root, "tasks", "R-2.json"), "utf8"), untouchedBefore);
-    assert.match(run(root, "refresh", "--root", root).out, /refreshed the fixed texts of 0 task file/);
+    const full = run(root, "show", "--root", root, "R-1", "--full");
+    assert.equal(full.code, 0, full.out);
+    assert.match(full.out, /fixed texts/);
+    assert.match(full.out, /"max_attempts": 3/);
+    assert.doesNotMatch(run(root, "show", "--root", root, "R-1").out, /fixed texts/);
+  });
+});
+
+test("check still catches a broken field, a stray fixed-text block and a wrong schema_version", () => {
+  withTempDir((dir) => {
+    const root = makeProject(path.join(dir, "repo"));
+    importSample(dir, root, [{ id: "R-1", title: "One", objective: "One." }]);
+    const taskPath = projectFile(root, "tasks", "R-1.json");
+    const original = readJsonFile(taskPath);
+    const cases = [
+      [(task) => { task.tracking.status = "finished"; }, /bad status finished/],
+      [(task) => { delete task.validation.commands; }, /keys differ from the template/],
+      [(task) => { task.output = { format: "json" }; }, /keys differ from the template/],
+      [(task) => { task.schema_version = "2.4"; }, /schema_version must be 2\.3/],
+    ];
+    for (const [mutate, pattern] of cases) {
+      const task = structuredClone(original);
+      mutate(task);
+      writeJsonFile(taskPath, task);
+      const checked = run(root, "check", "--root", root);
+      assert.equal(checked.code, 1, checked.out);
+      assert.match(checked.out, pattern);
+    }
   });
 });
 

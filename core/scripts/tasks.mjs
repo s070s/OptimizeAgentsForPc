@@ -4,7 +4,7 @@
 //   node tasks.mjs init [--title T] [--prefix P] [--git tracked|ignored|local]   set up .agents/project/ (never overwrites)
 //   node tasks.mjs git-mode <tracked|ignored|local>     keep .agents/project/ in git, in .gitignore, or in .git/info/exclude
 //   node tasks.mjs import <rows.json> [--force]         expand compact rows into full task files
-//   node tasks.mjs build                                write TASKS.md and tasks/index.json
+//   node tasks.mjs build                                write TASKS.md and tasks/index.json; rewrites older task files as 2.3
 //   node tasks.mjs add <task_id> --title T --objective O [--order N] [--depends-on id,id] [--files path=purpose]
 //                                         [--criteria text] [--verify method] [--requirements "FR-001=text" | text]
 //                                         one new task from options (--files, --criteria, --requirements repeat)
@@ -14,18 +14,18 @@
 //   node tasks.mjs drop <task_id> --reason text         status dropped: the task stays, covers nothing, blocks nothing
 //   node tasks.mjs split <task_id> <rows.json>          import subtasks just below the parent; the parent depends on all of them
 //   node tasks.mjs next                                 the resume task: id, title, objective, file
-//   node tasks.mjs show <task_id>                       title, status, dependencies, files, criteria, commands, stored notes and scope
+//   node tasks.mjs show <task_id> [--full]              title, status, dependencies, files, criteria, commands, stored notes and scope;
+//                                         --full adds the fixed texts of the template (rules, checks, retry limit, report format)
 //   node tasks.mjs set <task_id> <status> [--commit sha] [--base sha] [--branch name]
 //                                         [--error text] [--note text] [--date YYYY-MM-DD]
 //                                         [--result AC-001=pass:evidence ...] [--force] [--retry]
 //                                         blocked_owner also needs --reason, --action and --resume (unless the file has them);
 //                                         done needs a passing result for every criterion; doing and done need done dependencies;
-//                                         doing from another status is refused once attempt_count reaches retry_policy.max_attempts (--retry)
+//                                         doing from another status is refused once attempt_count reaches the template's retry limit (--retry)
 //   node tasks.mjs check                                validate everything; exit 1 on any problem
 //   node tasks.mjs coverage                             every live REQUIREMENTS.md ID is named by a task; exit 1 if not
 //   node tasks.mjs requirements                         validate REQUIREMENTS.md itself (IDs, targets, guards, methods, sources)
 //   node tasks.mjs template                             write task-template.json from the commented template
-//   node tasks.mjs refresh                              rewrite the fixed texts of every task file from the template
 //   node tasks.mjs adopt <handoffs project folder> [--git mode] [--force]   copy a handoffs project in (source kept)
 //
 // Every command takes --root <dir>; without it the project root is the git top-level of the current folder.
@@ -43,7 +43,8 @@ const TEMPLATE_JSONC = path.join(SCRIPT_DIR, "..", "project", "task-template.jso
 
 const PROJECT_SUBDIR = path.join(".agents", "project");
 const CONFIG_SCHEMA = "2.1";
-const TASK_SCHEMA = "2.2";
+const TASK_SCHEMA = "2.3";
+const SCHEMA_2_2 = "2.2";
 const PREVIOUS_TASK_SCHEMA = "2.1";
 const LEGACY_TASK_SCHEMA = "2.0";
 // `set` moves a task between these; "dropped" is reached only through `drop`.
@@ -88,11 +89,11 @@ const VALUE_OPTIONS = new Set([
 ]);
 // Options that may be given more than once; their values are collected into a list.
 const REPEATABLE_OPTIONS = new Set(["files", "criteria", "requirements", "result"]);
-const FLAG_OPTIONS = new Set(["force", "retry", "no-depends-on"]);
+const FLAG_OPTIONS = new Set(["force", "retry", "no-depends-on", "full"]);
 const USAGE =
-  "usage: tasks.mjs init | git-mode | import | build | add | edit | drop | split | next | show | set | check | coverage | requirements | template | refresh | adopt (see the header of tasks.mjs)";
+  "usage: tasks.mjs init | git-mode | import | build | add | edit | drop | split | next | show | set | check | coverage | requirements | template | adopt (see the header of tasks.mjs)";
 // Commands that write under .agents/project/: they run one at a time per project (see withProjectLock).
-const LOCKED_COMMANDS = new Set(["init", "git-mode", "import", "build", "add", "edit", "drop", "split", "set", "refresh", "adopt"]);
+const LOCKED_COMMANDS = new Set(["init", "git-mode", "import", "build", "add", "edit", "drop", "split", "set", "adopt"]);
 // Commands that write one task file and then rebuild the lists: a broken task file stops them before the write.
 const TASK_WRITING_COMMANDS = new Set(["add", "edit", "drop", "split", "set"]);
 const LOCK_WAIT_MS = Number(process.env.TASKS_LOCK_WAIT_MS) > 0 ? Number(process.env.TASKS_LOCK_WAIT_MS) : 10000;
@@ -343,8 +344,46 @@ function runGit(cwd, args) {
   return result.stdout.trim();
 }
 
-// The template file holds only whole-line // comments, so stripping those lines yields strict JSON.
+// The texts schema 2.3 keeps only in the template: task files carry none of them (nothing reads them from a task).
+// The other paths hold the rule and check lists that every task used to copy; "execution" and "output" are whole blocks.
+const FIXED_TEXT_PATHS = [
+  ["constraints", "repository_rules"],
+  ["implementation", "rules"],
+  ["validation", "checks"],
+  ["validation", "existing_test_failures"],
+  ["validation", "unavailable_checks"],
+  ["execution"],
+  ["output"],
+];
+
+// The retry limit comes from the template, since a task file holds no execution block.
+function retryLimit() {
+  const maxAttempts = loadFullTemplate().execution?.failure_handling?.retry_policy?.max_attempts;
+  return Number.isInteger(maxAttempts) && maxAttempts >= 1 ? maxAttempts : null;
+}
+
+// A copy of the task without the fixed texts; a parent object without the key is left as it is.
+function withoutFixedTexts(task) {
+  const stripped = { ...task };
+  for (const keys of FIXED_TEXT_PATHS) {
+    const parentKey = keys.length === 2 ? keys[0] : null;
+    if (parentKey === null) {
+      delete stripped[keys[0]];
+    } else if (isPlainObject(stripped[parentKey])) {
+      stripped[parentKey] = { ...stripped[parentKey] };
+      delete stripped[parentKey][keys[1]];
+    }
+  }
+  return stripped;
+}
+
+// The task shape every task file has: the template without its fixed texts.
 function loadTemplate() {
+  return withoutFixedTexts(loadFullTemplate());
+}
+
+// The template file holds only whole-line // comments, so stripping those lines yields strict JSON.
+function loadFullTemplate() {
   if (!fs.existsSync(TEMPLATE_JSONC)) fail(`task template not found: ${TEMPLATE_JSONC}`);
   const text = fs.readFileSync(TEMPLATE_JSONC, "utf8");
   const strictText = text
@@ -470,19 +509,26 @@ function migrateTo22(task) {
   const isDone = task.tracking?.status === "done";
   return {
     ...task,
-    schema_version: TASK_SCHEMA,
+    schema_version: SCHEMA_2_2,
     tracking: { ...task.tracking, parent_id: null },
     acceptance_criteria: asList(task.acceptance_criteria).map((criterion) => ({ ...criterion, result: emptyResult(isDone) })),
   };
 }
 
-// Reads 2.0 and 2.1 files as 2.2; the file changes only when a command writes the task back.
+// Schema 2.3 dropped the fixed texts (rules, checks, execution, output): they live only in the template.
+function migrateTo23(task) {
+  return { ...withoutFixedTexts(task), schema_version: TASK_SCHEMA };
+}
+
+// Reads 2.0, 2.1 and 2.2 files as 2.3; the file changes only when a command writes the task back (every task-writing
+// command for its own task, `build` for all).
 export function migrateTask(task) {
   let migrated = task;
   if (migrated?.schema_version === LEGACY_TASK_SCHEMA) {
     migrated = { ...migrated, schema_version: PREVIOUS_TASK_SCHEMA, context: migrateContext(migrated.context ?? {}) };
   }
   if (migrated?.schema_version === PREVIOUS_TASK_SCHEMA) migrated = migrateTo22(migrated);
+  if (migrated?.schema_version === SCHEMA_2_2) migrated = migrateTo23(migrated);
   return migrated;
 }
 
@@ -918,8 +964,19 @@ function buildProject(paths, config) {
   generatedFiles(paths, config).forEach((item) => writeText(item.file, item.text));
 }
 
+// Writes back every task file that is not in the current schema yet.
+function migrateTaskFiles(paths) {
+  for (const { file, data } of loadTaskEntries(paths.tasks)) {
+    const filePath = path.join(paths.tasks, file);
+    if (readJson(filePath).schema_version === TASK_SCHEMA) continue;
+    writeText(filePath, toJsonText(data));
+  }
+}
+
 function commandBuild(paths) {
-  buildProject(paths, loadConfig(paths));
+  const config = loadConfig(paths);
+  migrateTaskFiles(paths);
+  buildProject(paths, config);
   console.log("built TASKS.md and tasks/index.json");
 }
 
@@ -958,7 +1015,7 @@ function applyOwnerBlock(tracking, options, taskId) {
   tracking.owner_required = true;
 }
 
-// Reads one task file; a 2.0 or 2.1 file comes back as 2.2 and is written back as 2.2 by the command that changes it.
+// Reads one task file; a 2.0, 2.1 or 2.2 file comes back as 2.3 and is written back as 2.3 by the command that changes it.
 function loadTaskFile(paths, taskId) {
   const filePath = path.join(paths.tasks, `${taskId}.json`);
   if (!isSafeId(taskId) || !fs.existsSync(filePath)) fail(`no task file ${shortPath(paths.root, filePath)}`);
@@ -1016,17 +1073,17 @@ function requireKnownCommit(root, optionName, sha) {
   if (!isCommit) fail(`${optionName} ${sha} is not a commit of this repository`);
 }
 
-// The task's retry limit (execution.failure_handling.retry_policy.max_attempts, counting the first attempt): another
+// The template's retry limit (execution.failure_handling.retry_policy.max_attempts, counting the first attempt): another
 // `set doing` past it is refused, so a task that keeps failing goes to blocked or the owner instead of looping.
 // Only --retry skips it: --force also skips the dependency check.
 function requireAttemptsLeft(task, options) {
   if (options.retry === true) return;
-  const maxAttempts = task.execution?.failure_handling?.retry_policy?.max_attempts;
-  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) return;
+  const maxAttempts = retryLimit();
+  if (maxAttempts === null) return;
   const attemptCount = task.tracking.execution_history.attempt_count;
   if (attemptCount < maxAttempts) return;
   fail(
-    `${task.task_id}: ${attemptCount} attempts used, max_attempts is ${maxAttempts}: analyse the failure and set it blocked (--error <why>) or blocked_owner instead; --retry allows one more attempt (--force would also skip the dependency check), or raise execution.failure_handling.retry_policy.max_attempts in the task file`,
+    `${task.task_id}: ${attemptCount} attempts used, max_attempts is ${maxAttempts}: analyse the failure and set it blocked (--error <why>) or blocked_owner instead; --retry allows one more attempt (--force would also skip the dependency check)`,
   );
 }
 
@@ -1393,12 +1450,22 @@ function storedNoteLines(task) {
   return lines;
 }
 
-function commandShow(paths, taskId) {
+// The fixed texts of the template (rules, checks, retry limit, report format), as one JSON block under a heading.
+function fixedTextLines() {
+  const template = loadFullTemplate();
+  const fixed = {};
+  for (const keys of FIXED_TEXT_PATHS) fixed[keys.join(".")] = keys.reduce((child, key) => child?.[key], template);
+  return ["fixed texts (from task-template.jsonc, not stored in task files):", ...toJsonText(fixed).trimEnd().split("\n")];
+}
+
+function commandShow(paths, taskId, full) {
   loadConfig(paths);
   const { task } = loadTaskFile(paths, taskId);
   // A broken file elsewhere does not stop show: it only leaves its task's status unknown.
   const statusById = new Map(readTaskEntries(paths.tasks).entries.map((entry) => [entry.data.task_id, entry.data.tracking?.status]));
-  describeTask(task, statusById).forEach((line) => console.log(line));
+  const lines = describeTask(task, statusById);
+  if (full) lines.push(...fixedTextLines());
+  lines.forEach((line) => console.log(line));
 }
 
 // ---------- check ----------
@@ -1431,54 +1498,6 @@ function findPlaceholders(value, where, found) {
   if (value && typeof value === "object") {
     for (const [key, child] of Object.entries(value)) findPlaceholders(child, `${where}.${key}`, found);
   }
-}
-
-// The texts every task file copies unchanged from the template.
-const FIXED_TEXT_PATHS = [
-  ["constraints", "repository_rules"],
-  ["implementation", "rules"],
-  ["validation", "checks"],
-  ["validation", "existing_test_failures"],
-  ["validation", "unavailable_checks"],
-  ["execution"],
-  ["output"],
-];
-
-function valueAt(node, keys) {
-  return keys.reduce((child, key) => child?.[key], node);
-}
-
-function fixedTextDiffers(template, task, keys) {
-  return JSON.stringify(valueAt(template, keys)) !== JSON.stringify(valueAt(task, keys));
-}
-
-function checkFixedTexts(template, task, where, problems) {
-  for (const keys of FIXED_TEXT_PATHS) {
-    if (fixedTextDiffers(template, task, keys)) problems.push(`${where}: ${keys.join(".")} differs from the template (run tasks.mjs refresh)`);
-  }
-}
-
-// Copies the template's fixed texts into every task file that holds an older or edited copy; nothing else changes.
-function commandRefresh(paths) {
-  const config = loadConfig(paths);
-  const template = loadTemplate();
-  const refreshed = [];
-  for (const entry of loadTaskEntries(paths.tasks)) {
-    const staleKeys = FIXED_TEXT_PATHS.filter((keys) => fixedTextDiffers(template, entry.data, keys));
-    if (staleKeys.length === 0) continue;
-    for (const keys of staleKeys) {
-      let parent = entry.data;
-      for (const key of keys.slice(0, -1)) {
-        if (!isPlainObject(parent[key])) parent[key] = {};
-        parent = parent[key];
-      }
-      parent[keys.at(-1)] = clone(valueAt(template, keys));
-    }
-    writeText(path.join(paths.tasks, entry.file), toJsonText(entry.data));
-    refreshed.push(entry.file);
-  }
-  buildProject(paths, config);
-  console.log(`refreshed the fixed texts of ${refreshed.length} task file(s)`);
 }
 
 function checkStack(task, where, problems) {
@@ -1544,15 +1563,13 @@ function checkTask(template, config, entry, problems) {
   const task = entry.data;
   const where = `tasks/${entry.file}`;
   compareShape(template, task, where, problems);
-  checkFixedTexts(template, task, where, problems);
   if (`${task.task_id}.json` !== entry.file) problems.push(`${where}: file name must be <task_id>.json`);
   if (!isSafeId(task.task_id)) problems.push(`${where}: task_id is not a safe file name`);
   if (!SOURCE_TYPES.includes(task.task?.source?.type)) problems.push(`${where}: bad source type ${task.task?.source?.type}`);
   if (task.schema_version !== template.schema_version) problems.push(`${where}: schema_version must be ${template.schema_version}`);
   if (task.tracking?.project_id !== config.project_id) problems.push(`${where}: tracking.project_id must be ${config.project_id}`);
   const placeholders = [];
-  const { output, ...taskWithoutOutput } = task;
-  findPlaceholders(taskWithoutOutput, where, placeholders);
+  findPlaceholders(task, where, placeholders);
   placeholders.forEach((place) => problems.push(`${place}: unfilled {{placeholder}}`));
   checkTracking(task.tracking ?? {}, where, problems);
   checkStack(task, where, problems);
@@ -1952,7 +1969,7 @@ function commandAdopt(paths, sourceFolder, options) {
   if (conflicts.length > 0 && !options.force) fail(`${shortPath(paths.root, conflicts[0])} exists (use --force to overwrite)`);
   const { config, created, changed, configExisted } = scaffold(paths, configFromHandoffs(project, paths.root, options), options);
   for (const entry of entries) {
-    // Tasks are written as 2.2 (loadTaskEntries already migrated them) and belong to this project's id and root.
+    // Tasks are written as 2.3 (loadTaskEntries already migrated them) and belong to this project's id and root.
     entry.data.tracking.project_id = config.project_id;
     entry.data.context = { ...entry.data.context, repository_root: config.repository_root };
     writeText(path.join(paths.tasks, `${entry.data.task_id}.json`), toJsonText(entry.data));
@@ -1969,7 +1986,7 @@ function commandAdopt(paths, sourceFolder, options) {
 // ---------- template ----------
 
 function commandTemplate(paths) {
-  writeText(paths.templateCopy, toJsonText(loadTemplate()));
+  writeText(paths.templateCopy, toJsonText(loadFullTemplate()));
   console.log(`wrote ${shortPath(paths.root, paths.templateCopy)}`);
 }
 
@@ -2013,13 +2030,12 @@ function main() {
     drop: () => requireCount(positional, 1, "drop <task_id> --reason text"),
     split: () => requireCount(positional, 2, "split <task_id> <rows.json>"),
     next: () => requireCount(positional, 0, "next"),
-    show: () => requireCount(positional, 1, "show <task_id>"),
+    show: () => requireCount(positional, 1, "show <task_id> [--full]"),
     set: () => requireCount(positional, 2, "set <task_id> <status> [options]"),
     check: () => requireCount(positional, 0, "check"),
     coverage: () => requireCount(positional, 0, "coverage"),
     requirements: () => requireCount(positional, 0, "requirements"),
     template: () => requireCount(positional, 0, "template"),
-    refresh: () => requireCount(positional, 0, "refresh"),
     adopt: () => requireCount(positional, 1, "adopt <handoffs project folder> [--git mode] [--force]"),
   };
   if (!Object.hasOwn(commands, command ?? "")) fail(USAGE);
@@ -2044,13 +2060,12 @@ function runCommand(command, paths, positional, options) {
   if (command === "drop") return commandDrop(paths, positional[0], options);
   if (command === "split") return commandSplit(paths, positional[0], positional[1]);
   if (command === "next") return commandNext(paths);
-  if (command === "show") return commandShow(paths, positional[0]);
+  if (command === "show") return commandShow(paths, positional[0], options.full === true);
   if (command === "set") return commandSet(paths, positional[0], positional[1], options);
   if (command === "check") return commandCheck(paths);
   if (command === "coverage") return commandCoverage(paths);
   if (command === "requirements") return commandRequirements(paths);
   if (command === "template") return commandTemplate(paths);
-  if (command === "refresh") return commandRefresh(paths);
   return commandAdopt(paths, positional[0], options);
 }
 
