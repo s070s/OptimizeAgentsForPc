@@ -3389,8 +3389,9 @@ function refuseSecretWord(word, context) {
 // knows it, else (after cd ~ ; ..., a newline, ||, a subshell or pushd) the start folder and every folder the line
 // changed to. Never empty: a word is then read against the hook's own folder.
 function secretDirectories(context) {
-  const folders = context.cwd ? [context.cwd]
-    : [context.inputCwd, ...(context.pathDirectories || [])];
+  // a followed cd's folder is a Git Bash path (cd /tmp/x && ...): resolved as recordDirectoryChange resolves it
+  const followed = context.cwd ? foreign.directoryOf(context.cwd, context.pathDirectories || []) : null;
+  const folders = followed ? [followed] : [context.inputCwd, ...(context.pathDirectories || [])];
   const known = [...new Set(folders.filter(Boolean).map(toWindowsPath))];
   return known.length > 0 ? known : [undefined];
 }
@@ -3634,7 +3635,9 @@ const searchesListed = new Set();
 function checkSecretFilesSearched(command, args, context) {
   if (args.some(arg => RG_NO_SEARCH_FLAGS.has(arg))) return;
   const roots = searchRoots('rg', args);
-  const readsInput = PIPE_LINKS.has(command.before) || command.inputs.length > 0 || command.heredocs.length > 0
+  // a pipe right before rg feeds it, after a ) too (diff <(jq . a) <(jq . b) | rg x)
+  const piped = PIPE_LINKS.has(command.before) || PIPE_LINKS.has((command.beforeOperators || []).at(-1));
+  const readsInput = piped || command.inputs.length > 0 || command.heredocs.length > 0
     || command.hereStrings.length > 0 || Boolean(command.xargsInputUnknown);
   if (roots.length === 0 && readsInput) return;
   secretDirectories(context).filter(Boolean).forEach(directory => checkSecretFilesSearchedIn(directory, args, roots));

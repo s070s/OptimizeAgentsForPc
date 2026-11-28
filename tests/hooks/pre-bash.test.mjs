@@ -361,6 +361,12 @@ describeEachClient(BASH_CLIENTS, target => {
     checkResult(runHook('rg BEGIN', inSrc), 0);
     checkResult(runHook('cd ../src; rg BEGIN', inSrc), 0);
     checkResult(runHook('Set-Location ../src; rg BEGIN', { ...inSrc, tool: 'PowerShell' }), 0);
+    // a followed cd to a Git Bash path (/tmp is TEMP) is searched there; a pipe after a ) still feeds rg
+    const tempIsRoot = { ...inSrc, env: { TEMP: root, TMP: root } };
+    checkResult(runHook('cd /tmp/keys && rg BEGIN', tempIsRoot), 2, 'id_ed25519 is a secret file this search would read');
+    checkResult(runHook('cd /tmp/keys && diff <(echo a) <(echo b) | rg BEGIN', tempIsRoot), 0);
+    checkResult(runHook('cd ../keys && diff <(echo a) <(echo b) | rg BEGIN', inSrc), 0);
+    checkResult(runHook('cd ../keys && diff <(echo a) <(echo b) | rg BEGIN .', inSrc), 2, REFUSAL);
   });
 
   // The refusals name rg, fd and tokei: on a PC without them the hint says how to install them and what to use meanwhile
