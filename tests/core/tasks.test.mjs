@@ -1075,7 +1075,7 @@ test("2.1 task files are read as 2.3 and written back as 2.3", () => {
   });
 });
 
-test("a 2.0 task with tracking.execution_history.max_attempts passes check after build", () => {
+test("a 2.1 task with tracking.execution_history.max_attempts passes check after build", () => {
   withTempDir((dir) => {
     const root = makeProject(path.join(dir, "repo"));
     importSample(dir, root);
@@ -1099,8 +1099,19 @@ test("build reports a customised fixed block of a 2.2 file and stays silent for 
     const customised = { ...readTask(root, "DM-003"), schema_version: "2.2", execution: structuredClone(template.execution), output: template.output };
     customised.execution.failure_handling.retry_policy.max_attempts = 9;
     writeJsonFile(projectFile(root, "tasks", "DM-003.json"), customised);
-    const unmodified = { ...readTask(root, "DM-001"), schema_version: "2.2", execution: template.execution, output: template.output };
+    // An untouched 2.2 file carries the 2.2 wording of the three texts that 2.3 changed.
+    const execution22 = structuredClone(template.execution);
+    execution22.workflow.find((step) => step.step === "report").action = "Produce the required structured execution report with verification evidence.";
+    const output22 = structuredClone(template.output);
+    output22.format = "json";
+    output22.reporting_rules[0] = "Return valid JSON without additional Markdown formatting.";
+    const unmodified = { ...readTask(root, "DM-001"), schema_version: "2.2", execution: execution22, output: output22 };
     writeJsonFile(projectFile(root, "tasks", "DM-001.json"), unmodified);
+    // Reads stay silent: only a command that writes the file reports what it drops.
+    for (const command of [["show", "DM-001"], ["show", "DM-003"], ["check"]]) {
+      const read = run(root, ...command.slice(0, 1), "--root", root, ...command.slice(1));
+      assert.doesNotMatch(read.out, /differed/, `${command.join(" ")}: ${read.out}`);
+    }
     const built = run(root, "build", "--root", root);
     assert.equal(built.code, 0, built.out);
     assert.match(built.out, /DM-003: execution differed from the template and was dropped/);
@@ -1708,7 +1719,7 @@ test("split writes the parent before its subtasks", () => {
   });
 });
 
-// ---------- audit 3: row fields, locking, labels, stored notes, broken files, refresh, pipes, commits ----------
+// ---------- audit 3: row fields, locking, labels, stored notes, broken files, fixed texts, pipes, commits ----------
 
 function runWithEnv(cwd, extraEnv, ...args) {
   const result = spawnSync(process.execPath, [TOOL, ...args], {

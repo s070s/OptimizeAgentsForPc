@@ -383,14 +383,19 @@ function loadTemplate() {
 }
 
 // The template file holds only whole-line // comments, so stripping those lines yields strict JSON.
+let fullTemplateCache = null;
+
+// Parsed once per run; callers that change a block work on a copy.
 function loadFullTemplate() {
+  if (fullTemplateCache !== null) return fullTemplateCache;
   if (!fs.existsSync(TEMPLATE_JSONC)) fail(`task template not found: ${TEMPLATE_JSONC}`);
   const text = fs.readFileSync(TEMPLATE_JSONC, "utf8");
   const strictText = text
     .split(/\r?\n/)
     .filter((line) => !/^\s*\/\//.test(line))
     .join("\n");
-  return JSON.parse(strictText);
+  fullTemplateCache = JSON.parse(strictText);
+  return fullTemplateCache;
 }
 
 // ---------- project root and paths ----------
@@ -515,23 +520,54 @@ function migrateTo22(task) {
   };
 }
 
+// The three texts of the "execution" and "output" blocks that schema 2.3 changed; an untouched 2.2 file still carries these.
+const TEXTS_OF_SCHEMA_2_2 = {
+  reportAction: "Produce the required structured execution report with verification evidence.",
+  outputFormat: "json",
+  firstReportingRule: "Return valid JSON without additional Markdown formatting.",
+};
+
+// The template's fixed text at `keys`, with the schema 2.2 wording where 2.3 changed it.
+function schema22Value(template, keys) {
+  const value = structuredClone(keys.reduce((child, key) => child?.[key], template));
+  if (keys[0] === "execution") {
+    const reportStep = value?.workflow?.find((step) => step.step === "report");
+    if (reportStep) reportStep.action = TEXTS_OF_SCHEMA_2_2.reportAction;
+  }
+  if (keys[0] === "output") {
+    value.format = TEXTS_OF_SCHEMA_2_2.outputFormat;
+    if (Array.isArray(value.reporting_rules)) value.reporting_rules[0] = TEXTS_OF_SCHEMA_2_2.firstReportingRule;
+  }
+  return value;
+}
+
+// Writes one stderr line for each fixed text a migration dropped because it differed from the template.
+function reportDroppedTexts(task) {
+  for (const key of task.droppedFixedTexts ?? []) {
+    process.stderr.write(`${task.task_id}: ${key} differed from the template and was dropped\n`);
+  }
+}
+
 // Schema 2.3 dropped the fixed texts (rules, checks, execution, output): they live only in the template.
-// A fixed text that differs from the template is dropped with one stderr line, so a customisation is not lost silently.
+// A fixed text that differs from the template (and from its 2.2 wording) is dropped; the keys ride on the migrated task
+// as the non-enumerable `droppedFixedTexts`, and the commands that write the file report them (reportDroppedTexts).
 // 2.0 and 2.1 files also carry tracking.execution_history.max_attempts, which nothing reads any more.
 function migrateTo23(task) {
   const template = loadFullTemplate();
+  const droppedKeys = [];
   for (const keys of FIXED_TEXT_PATHS) {
     const taskValue = keys.reduce((child, key) => (isPlainObject(child) ? child[key] : undefined), task);
+    if (taskValue === undefined) continue;
     const templateValue = keys.reduce((child, key) => child?.[key], template);
-    if (taskValue !== undefined && JSON.stringify(taskValue) !== JSON.stringify(templateValue)) {
-      process.stderr.write(`${task.task_id}: ${keys.join(".")} differed from the template and was dropped\n`);
-    }
+    const taskText = JSON.stringify(taskValue);
+    if (taskText !== JSON.stringify(templateValue) && taskText !== JSON.stringify(schema22Value(template, keys))) droppedKeys.push(keys.join("."));
   }
   const migrated = { ...withoutFixedTexts(task), schema_version: TASK_SCHEMA };
   if (isPlainObject(task.tracking?.execution_history)) {
     const { max_attempts: _unused, ...history } = task.tracking.execution_history;
     migrated.tracking = { ...task.tracking, execution_history: history };
   }
+  Object.defineProperty(migrated, "droppedFixedTexts", { value: droppedKeys, enumerable: false });
   return migrated;
 }
 
@@ -984,6 +1020,7 @@ function migrateTaskFiles(paths) {
   for (const { file, data } of loadTaskEntries(paths.tasks)) {
     const filePath = path.join(paths.tasks, file);
     if (readJson(filePath).schema_version === TASK_SCHEMA) continue;
+    reportDroppedTexts(data);
     writeText(filePath, toJsonText(data));
   }
 }
@@ -1031,11 +1068,13 @@ function applyOwnerBlock(tracking, options, taskId) {
 }
 
 // Reads one task file; a 2.0, 2.1 or 2.2 file comes back as 2.3 and is written back as 2.3 by the command that changes it.
-function loadTaskFile(paths, taskId) {
+// `isWriting` is set by the commands that write the task back: only they report the fixed texts the migration drops.
+function loadTaskFile(paths, taskId, isWriting = false) {
   const filePath = path.join(paths.tasks, `${taskId}.json`);
   if (!isSafeId(taskId) || !fs.existsSync(filePath)) fail(`no task file ${shortPath(paths.root, filePath)}`);
   const task = migrateTask(readJson(filePath));
   if (task.schema_version !== TASK_SCHEMA) fail(`${taskId}: schema_version ${task.schema_version} is not ${TASK_SCHEMA}`);
+  if (isWriting) reportDroppedTexts(task);
   return { filePath, task };
 }
 
@@ -1108,7 +1147,7 @@ function commandSet(paths, taskId, status, options) {
   requireKnownCommit(paths.root, "--commit", options.commit);
   requireKnownCommit(paths.root, "--base", options.base);
   const config = loadConfig(paths);
-  const { filePath, task } = loadTaskFile(paths, taskId);
+  const { filePath, task } = loadTaskFile(paths, taskId, true);
   const tracking = task.tracking;
   if (tracking.status === DROPPED_STATUS) fail(`${taskId} is dropped: add a new task instead`);
   const results = parseResultOptions(options.result, task);
@@ -1304,7 +1343,7 @@ function applyEdits(task, options) {
 function commandEdit(paths, taskId, options) {
   const config = loadConfig(paths);
   const template = loadTemplate();
-  const { filePath, task } = loadTaskFile(paths, taskId);
+  const { filePath, task } = loadTaskFile(paths, taskId, true);
   if (task.tracking.status === DROPPED_STATUS) fail(`${taskId} is dropped: it cannot be edited`);
   const changed = applyEdits(task, options);
   if (changed.length === 0) fail("edit needs --title, --objective, --order, --depends-on, --no-depends-on, --files, --criteria or --requirements");
@@ -1320,7 +1359,7 @@ function commandEdit(paths, taskId, options) {
 function commandDrop(paths, taskId, options) {
   if (options.reason === undefined || options.reason.trim() === "") fail("drop needs --reason <text>");
   const config = loadConfig(paths);
-  const { filePath, task } = loadTaskFile(paths, taskId);
+  const { filePath, task } = loadTaskFile(paths, taskId, true);
   const tracking = task.tracking;
   if (tracking.status === DROPPED_STATUS) fail(`${taskId} is already dropped`);
   if (tracking.status === "done") fail(`${taskId} is done: a done task cannot be dropped`);
@@ -1369,7 +1408,7 @@ function requireOpenSubtaskRows(rows) {
 function commandSplit(paths, parentId, rowsPath) {
   const config = loadConfig(paths);
   const template = loadTemplate();
-  const { filePath, task: parent } = loadTaskFile(paths, parentId);
+  const { filePath, task: parent } = loadTaskFile(paths, parentId, true);
   if (isClosedStatus(parent.tracking.status)) fail(`${parentId} is ${parent.tracking.status}: it cannot be split`);
   const rows = readJson(path.resolve(rowsPath));
   validateRows(rows);
