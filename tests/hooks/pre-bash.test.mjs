@@ -347,6 +347,20 @@ describeEachClient(BASH_CLIENTS, target => {
     checkResult(runHook('ls keys/*', options), 0);
     // rg searches its input, not the folder
     checkResult(runHook('echo x | rg BEGIN', options), 0);
+    // a cd before the search by ;, a line break, ||, a subshell or pushd (Set-Location, sl, Push-Location) may have
+    // moved it into the folder (rr-late review 2, LG)
+    const inSrc = { cwd: `${root}/src` };
+    for (const command of ['cd ../keys; rg BEGIN', 'cd ../keys\nrg BEGIN', '(cd ../keys; rg BEGIN)', 'pushd ../keys; rg BEGIN',
+      'cd ../keys || rg BEGIN']) {
+      checkResult(runHook(command, inSrc), 2, 'id_ed25519 is a secret file this search would read');
+    }
+    for (const command of ['Set-Location ../keys; rg BEGIN', 'sl ../keys; rg BEGIN', 'Push-Location ../keys; rg BEGIN',
+      'cd ../keys\nrg BEGIN']) {
+      checkResult(runHook(command, { ...inSrc, tool: 'PowerShell' }), 2, 'id_ed25519 is a secret file this search would read');
+    }
+    checkResult(runHook('rg BEGIN', inSrc), 0);
+    checkResult(runHook('cd ../src; rg BEGIN', inSrc), 0);
+    checkResult(runHook('Set-Location ../src; rg BEGIN', { ...inSrc, tool: 'PowerShell' }), 0);
   });
 
   // The refusals name rg, fd and tokei: on a PC without them the hint says how to install them and what to use meanwhile
