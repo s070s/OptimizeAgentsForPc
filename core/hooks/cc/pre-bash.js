@@ -176,6 +176,16 @@ const POWERSHELL_ASSIGNMENT_TARGET = /^\$[\w:{}]+$/;
 const POWERSHELL_ASSIGNMENT_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=']);
 // the target and operator glued to the command of its value: $p=Start-Process
 const POWERSHELL_GLUED_ASSIGNMENT_PREFIX = /^\$(?:[\w:]+|\{[^}]*\})[+\-*/%]?=(?=.)/;
+// The words that tell whether a statement starts a process: Start-Process, $p=saps, $p = Start-Process.
+const STATEMENT_START_WORDS = 3;
+// A PowerShell parameter with its colon, its value glued after it: -ArgumentList:@('stash').
+const GLUED_PARAMETER = /^-[A-Za-z][\w-]*:$/;
+// The source of a word that is only literals in a PowerShell list: 'text', "text" ($x inside, no $( )), numbers, plain
+// variables and commas ('reset', or ,'--hard' or 1,2 or $a). Smart quotes are made plain first.
+// (a number or variable takes all its characters, so a long word that fails is not retried at every split)
+const LITERAL_LIST_WORD = /^(?:'(?:[^']|'')*'(?!')|"(?:[^"`$]|""|`[\s\S]|\$(?!\())*"(?!")|,|[+-]?\d+(?:\.\d+)?(?![\d.])|\$[A-Za-z_][\w:]*(?![\w:]))+$/;
+const SMART_SINGLE_QUOTES = /[‘’‚‛]/g;
+const SMART_DOUBLE_QUOTES = /[“”„]/g;
 // PowerShell cast of a parenthesised command, e.g. [void](git stash): the [type] glued before a ( opens a group.
 const POWERSHELL_CAST_WORD = /^\[[\w.]+\]$/;
 // Wrappers that run the command after them (see commandStart); the lists name the flags that take a value.
@@ -1538,16 +1548,57 @@ function lex(text, dialect) {
     groups.pop();
     return groupOpeners.pop() || null;
   };
-  // the @( ) lists of Start-Process still open: they stay text, the ) included (see startsProcessCommand)
-  let textArrayDepth = 0;
   const inExpansion = () => groups.some(group => group !== 'group' && group !== 'block');
+  // PowerShell: where the unquoted commas of the word are (outside a ( [ { glued in it): it is a list, a,b or
+  // '.env','x.txt' (see listItemsOf), and how deep the word's own brackets are
+  let wordCommas = [];
+  let wordNesting = 0;
+  // PowerShell: one level for the line and one per open ( ), $( ), @( ) or { } (they open and close with an operator
+  // token, as `groups` does), for the statement being read at that level: its first words (three hold $p = Start-Process),
+  // whether a separator came before it in the level, and whether the statement around the level's opener starts a
+  // process (see processStatement). A ( ) or @( ) that is an argument of a Start-Process statement records where its
+  // opener is among the tokens: holding only literals, it becomes one list word (collapseLiteralList).
+  const levels = [{ words: [], separated: false, holdsProcess: false, listStart: -1 }];
+  let closedLevel = null;
+  // True when the statement being read is a Start-Process (saps) command, or is the first statement of a group that is
+  // an argument of one (Start-Process git -ArgumentList (@('stash'))); a leading assignment ($p = Start-Process) counts.
+  const processStatement = () => {
+    const level = levels[levels.length - 1];
+    return statementStartsProcess(level.words) || (!level.separated && level.holdsProcess);
+  };
+  const noteWord = token => {
+    const level = levels[levels.length - 1];
+    if (level.words.length < STATEMENT_START_WORDS) level.words.push(token);
+  };
+  const noteOperator = (value, opensAt) => {
+    closedLevel = null;
+    const level = levels[levels.length - 1];
+    if (GROUP_OPENERS.has(value)) {
+      const inProcess = processStatement();
+      const listStart = inProcess && value !== '$(' ? tokens.length - 1 : -1;
+      levels.push({ words: [], separated: false, holdsProcess: inProcess, listStart, opensAt });
+    } else if (value === '{') {
+      // a script block's statements start afresh
+      levels.push({ words: [], separated: false, holdsProcess: false, listStart: -1 });
+    } else if ((value === ')' || value === '}') && levels.length > 1) {
+      closedLevel = levels.pop();
+      // the statement after a } starts afresh; one after a ( ) goes on
+      if (value === '}') Object.assign(levels[levels.length - 1], { words: [], separated: true });
+    } else if (value !== ')' && value !== '}') {
+      level.words = [];
+      level.separated = true;
+    }
+  };
   // where the current word starts in the text, and the index the loop is at (the word ends there): for waitScanText
   let wordStart = 0;
   let position = 0;
   const pushWord = () => {
     if (inWord) {
-      tokens.push({ type: 'word', value: word, quoted: wordQuoted, expansions: wordExpansions, refs: wordRefs,
-        braces: wordBraces, start: wordStart, end: position });
+      const token = { type: 'word', value: word, quoted: wordQuoted, expansions: wordExpansions, refs: wordRefs,
+        braces: wordBraces, start: wordStart, end: position };
+      if (wordCommas.length > 0) token.items = splitAtOffsets(word, wordCommas);
+      tokens.push(token);
+      if (dialect === 'powershell') noteWord(token);
     }
     word = '';
     inWord = false;
@@ -1555,13 +1606,34 @@ function lex(text, dialect) {
     wordExpansions = [];
     wordRefs = [];
     wordBraces = false;
+    wordCommas = [];
+    wordNesting = 0;
   };
   const pushOp = (value, details = {}) => {
     pushWord();
     const token = { type: 'op', value, ...details };
     tokens.push(token);
+    if (dialect === 'powershell') noteOperator(value, position);
     return token;
   };
+  // A ( ) or @( ) argument of Start-Process that holds only literals (@('reset', '--hard'), ('stash'), @(@('a'), 'b'))
+  // is one word, its items joined by commas, so the words after it (-FilePath git) stay the command's and
+  // startProcessInner splits the list; one that holds a command (@(git stash), @('a', (git stash))) stays a group
+  // whose commands are checked.
+  const collapseLiteralList = level => {
+    const items = literalListItems(tokens.slice(level.listStart + 1, -1), text);
+    if (items === null) return;
+    tokens.splice(level.listStart);
+    const token = { type: 'word', value: items.join(','), quoted: true, expansions: [], refs: [], braces: false,
+      start: level.opensAt, end: position + 1, items, literalList: true };
+    tokens.push(token);
+    noteWord(token);
+  };
+  // A ( ) or @( ) glued to a PowerShell word that still opens a group: after the word's unquoted comma ('a',(git stash)
+  // and ,@(git stash) are lists with the group's output in them), and after a parameter with a colon in a
+  // Start-Process statement (Start-Process git -ArgumentList:@('stash') gives the parameter its value).
+  const gluedPowershellGroup = () => dialect === 'powershell' && inWord
+    && (wordCommas[wordCommas.length - 1] === word.length - 1 || (!wordQuoted && GLUED_PARAMETER.test(word) && processStatement()));
   // A substitution that only prints the home folder ($(cygpath -u ~), `echo ~`, PowerShell (Resolve-Path ~).Path)
   // becomes ~ in its word, so the path glued to it is read as a home path. `open` is the ( or backtick; the index of
   // the text after the substitution, or -1 when it is no such substitution. `start` ($ or the opener) is in `masked`
@@ -1851,42 +1923,33 @@ function lex(text, dialect) {
       // pushOp first flushes the pending word, so git stash} closes the block after the stash word
       closeGroup();
       pushOp('}');
-    } else if (char === ')' && textArrayDepth > 0) {
-      textArrayDepth--;
-      word += char;
-      inWord = true;
     } else if (char === ')') {
       const closesArithmetic = groups[groups.length - 1] === 'arithmetic' && next === ')';
       const opener = closeGroup();
       if (opener) opener.body = text.slice(opener.start + 2, index);
       // gluedAfter: a word starts right after the ) and continues the word of the substitution ($(echo gi)t)
       pushOp(char, { opener, gluedAfter: next !== undefined && !/[\s;&|()<>]/.test(next) });
+      if (closedLevel && closedLevel.listStart >= 0) collapseLiteralList(closedLevel);
       if (closesArithmetic) {
         masked += next;
         index++;
         pushOp(')');
       }
-    } else if (char === '@' && next === '(' && dialect === 'powershell' && !inWord && !startsProcessCommand(tokens)) {
-      // a PowerShell array @( ) is a command group like ( ); glued to a word (a@(1)) it stays text
+    } else if (char === '@' && next === '(' && dialect === 'powershell' && (!inWord || gluedPowershellGroup())) {
+      // a PowerShell array @( ) is a command group like ( ); glued to a word (a@(1)) it stays text, unless
+      // gluedPowershellGroup (see collapseLiteralList for a Start-Process list)
       openGroup('group');
       pushOp('@(');
-      masked += next;
-      index++;
-    } else if (char === '@' && next === '(' && dialect === 'powershell' && !inWord) {
-      // the @('stash') list of Start-Process (startsProcessCommand): one word with its ), so that the words after it
-      // (-FilePath git) stay the command's and startProcessInner splits the list
-      textArrayDepth++;
-      word += '@(';
-      inWord = true;
       masked += next;
       index++;
     } else if (char === '(' && !posix && !inWord && (powershellHomeEnd = takeHomeSubstitution(index, index)) >= 0) {
       // PowerShell (Resolve-Path ~) and (Resolve-Path ~).Path print the home folder: ~ in the word
       index = powershellHomeEnd - 1;
     } else if (char === '(' && (!inWord || (posix && next === '(')
-      || (!posix && POWERSHELL_CAST_WORD.test(word)))) {
+      || (!posix && POWERSHELL_CAST_WORD.test(word)) || gluedPowershellGroup())) {
       // (( also opens arithmetic when glued to a word: for((i=0; ...)), if((x << y)); bash only.
-      // In PowerShell/cmd a [type] cast glued before ( wraps a command group: [void](git stash)
+      // In PowerShell/cmd a [type] cast glued before ( wraps a command group: [void](git stash); see also
+      // gluedPowershellGroup
       const opensArithmetic = posix && next === '(';
       openGroup(opensArithmetic ? 'arithmetic' : 'group');
       pushOp(char);
@@ -1902,6 +1965,11 @@ function lex(text, dialect) {
       }
       // a { outside quotes and outside ${ }: bash's brace expansion {a,b} (PowerShell and cmd have none)
       if (char === '{' && posix) wordBraces = true;
+      if (dialect === 'powershell') {
+        if (char === ',' && wordNesting === 0) wordCommas.push(word.length);
+        if ('([{'.includes(char)) wordNesting++;
+        else if (']}'.includes(char)) wordNesting = Math.max(0, wordNesting - 1);
+      }
       word += char;
       inWord = true;
     }
@@ -1917,26 +1985,87 @@ function opensScriptBlock(word) {
   return FOREACH_COMMANDS.has(name) || PROCESS_FILTER_COMMANDS.has(name);
 }
 
-// True when the statement the tokens end in is a Start-Process (saps) command: its words, past any ( ) group already
-// closed in it (Start-Process (Get-Command git).Source @(...)) and past a group still open (Start-Process git
-// -ArgumentList (@('stash'))). A leading assignment ($p = Start-Process ..., $p=saps ..., $p += ...) is skipped, the
-// command is its value.
-function startsProcessCommand(tokens) {
-  let words = [];
-  let closedGroups = 0;
-  for (let index = tokens.length - 1; index >= 0; index--) {
-    const token = tokens[index];
-    const isOperator = token.type === 'op';
-    if (isOperator && token.value === ')') closedGroups++;
-    else if (closedGroups > 0 && isOperator && GROUP_OPENERS.has(token.value)) closedGroups--;
-    else if (closedGroups === 0 && !isOperator) words.unshift(token);
-    else if (closedGroups === 0 && isOperator) {
-      if (statementStartsProcess(words)) return true;
-      if (!GROUP_OPENERS.has(token.value)) return false;
-      words = [];
+// The parts of a word between the commas at `offsets` (a,b, -> a, b and an empty last part).
+function splitAtOffsets(word, offsets) {
+  const parts = [];
+  let from = 0;
+  offsets.forEach(offset => {
+    parts.push(word.slice(from, offset));
+    from = offset + 1;
+  });
+  parts.push(word.slice(from));
+  return parts;
+}
+
+// The list items a PowerShell word holds (a,b and '.env','x.txt' hold two; a, ends in an empty item that a comma
+// joins to the next word), or null for a word that is no list or whose value changed after the lexer split it.
+function listItemsOf(token) {
+  return token.items && token.items.join(',') === token.value ? token.items : null;
+}
+
+// PowerShell words as the shell binds them: the words a comma joins ('reset', '--hard' or a.txt ,b.txt) are one
+// value. One entry per value: the words it takes (`count`), its items (empty ones dropped) and whether it is a list.
+// A word's comma is one its lexer items show: its first item is empty when it starts with a comma, its last when it
+// ends with one; a list word joined by the lexer (`literalList`) has neither.
+function commaRuns(tokens) {
+  const runs = [];
+  let joinsNext = false;
+  for (const token of tokens) {
+    const parts = listItemsOf(token) || [token.value];
+    const commaParts = !token.literalList && parts.length > 1;
+    const run = joinsNext || (commaParts && parts[0] === '' && runs.length > 0) ? runs[runs.length - 1] : null;
+    const items = parts.filter(part => part !== '');
+    if (run) {
+      run.count++;
+      run.items.push(...items);
+      run.list = true;
+    } else {
+      runs.push({ count: 1, items, list: parts.length > 1 || Boolean(token.literalList) });
     }
+    joinsNext = commaParts && parts[parts.length - 1] === '';
   }
-  return statementStartsProcess(words);
+  return runs;
+}
+
+// The arguments of a PowerShell command as it binds them (see commaRuns): { value, items } with the items of a list
+// (null for a plain word); a list's value is its items joined by commas.
+function powershellArguments(argTokens) {
+  const bound = [];
+  let position = 0;
+  for (const run of commaRuns(argTokens)) {
+    const token = argTokens[position];
+    const value = run.list && run.count > 1 ? run.items.join(',') : token.value;
+    bound.push({ value, items: run.list ? run.items : null });
+    position += run.count;
+  }
+  return bound;
+}
+
+// The items of a ( ) or @( ) whose words (`content`) are only literals: quoted texts, numbers and variables joined by
+// commas, ; or line breaks, and lists of that kind already joined into one word (@(@('a'), 'b')); null when it holds
+// anything else (a command, an operator, a group, two literals with no comma between them). `text` is the lexed text,
+// where each word's source is read.
+function literalListItems(content, text) {
+  const items = [];
+  let statement = [];
+  const endStatement = () => {
+    const runs = commaRuns(statement);
+    statement = [];
+    if (runs.length > 1) return false;
+    if (runs.length === 1) items.push(...runs[0].items);
+    return true;
+  };
+  for (const token of content) {
+    if (token.type === 'op' && (token.value === ';' || token.value === '\n')) {
+      if (!endStatement()) return null;
+      continue;
+    }
+    if (token.type !== 'word') return null;
+    const source = text.slice(token.start, token.end).replace(SMART_SINGLE_QUOTES, "'").replace(SMART_DOUBLE_QUOTES, '"');
+    if (!token.literalList && !LITERAL_LIST_WORD.test(source)) return null;
+    statement.push(token);
+  }
+  return endStatement() ? items : null;
 }
 
 function statementStartsProcess(words) {
@@ -2398,41 +2527,43 @@ function splitArgumentList(word) {
   return text.split(',').map(part => part.trim()).filter(Boolean);
 }
 
-// An @( ) list with a space around a comma (@('reset', '--hard')) arrives as several words, and its closing ) is an
-// operator the words do not hold: the words are rejoined while a comma ends one or starts the next.
-function joinArrayWords(words) {
-  const joined = [];
-  for (let position = 0; position < words.length; position++) {
-    let word = words[position];
-    if (word.startsWith('@(')) {
-      while (position + 1 < words.length && (word.endsWith(',') || words[position + 1].startsWith(','))) word += ` ${words[++position]}`;
-    }
-    joined.push(word);
-  }
-  return joined;
-}
-
 // Start-Process git -ArgumentList 'stash' -Wait: the inner command text (the file then its arguments), or null.
+// A list with a space around a comma ('reset', '--hard' or 'reset' ,'--hard') arrives as several words: they are one
+// value, joined while a comma ends one word or starts the next. -ArgumentList:'stash' holds its value; -Wait:$true too.
 function startProcessInner(words, index) {
-  const rest = joinArrayWords(words.slice(index + 1));
+  const rest = words.slice(index + 1);
   let filePath = null;
   const argumentWords = [];
   const positionals = [];
-  for (let position = 0; position < rest.length; position++) {
+  let position = 0;
+  const takeList = first => {
+    let value = first;
+    while (position + 1 < rest.length && (value.endsWith(',') || rest[position + 1].startsWith(','))) value += `,${rest[++position]}`;
+    return value;
+  };
+  for (; position < rest.length; position++) {
     const word = rest[position];
     // Start-Process pwsh '-c git push': a quoted argument list with spaces is no parameter
     if (word.startsWith('-') && word.length > 1 && !/\s/.test(word)) {
+      const colon = word.indexOf(':');
+      const glued = colon >= 0 ? word.slice(colon + 1) : '';
+      const hasValue = glued !== '' || rest[position + 1] !== undefined;
+      const takeValue = () => takeList(glued !== '' ? glued : rest[++position]);
       const valueParam = START_PROCESS_VALUE_PARAMS.find(param => psParameterPrefix(word, param));
-      if (valueParam === '-filepath' && rest[position + 1] !== undefined) filePath = rest[++position];
-      else if ((psParameterPrefix(word, '-argumentlist') || psParameterPrefix(word, '-args'))
-        && rest[position + 1] !== undefined) argumentWords.push(...splitArgumentList(rest[++position]));
-      else if (valueParam) position++;
+      if (valueParam === '-filepath' && hasValue) filePath = takeValue();
+      else if ((psParameterPrefix(word, '-argumentlist') || psParameterPrefix(word, '-args')) && hasValue) {
+        argumentWords.push(...splitArgumentList(takeValue()));
+      } else if ((valueParam || word.endsWith(':')) && glued === '') {
+        position++;
+      }
     } else {
-      positionals.push(word);
+      positionals.push(takeList(word));
     }
   }
+  // the positional words fill -FilePath, then -ArgumentList; with -FilePath named the first one is the list
+  const listPosition = filePath === null ? 1 : 0;
   if (filePath === null) filePath = positionals[0];
-  if (argumentWords.length === 0 && positionals.length > 1) argumentWords.push(...splitArgumentList(positionals[1]));
+  if (argumentWords.length === 0 && positionals.length > listPosition) argumentWords.push(...splitArgumentList(positionals[listPosition]));
   return filePath ? [filePath, ...argumentWords].join(' ') : null;
 }
 
@@ -3940,15 +4071,22 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   // (a quoted "--no-verify" matters to git only, where checkGit reads it)
   if (!TEXT_ARGUMENT_COMMANDS.has(name) && args.some(arg => WATCH_WORD.test(arg))) stop('watch mode never ends', 'run once');
   checkCommandWords(name, args, context.dialect);
+  // PowerShell lists ('.env','x.txt', a.txt, b.txt, $f = @('.env', 'x.txt')): every item is a path to check, and a
+  // native program such as git gets each item as an argument of its own
+  const bound = context.dialect === 'powershell' && argTokens.length === args.length ? powershellArguments(argTokens) : null;
+  const listItems = new Map((bound || []).filter(arg => arg.items).map(arg => [arg.value, arg.items]));
+  const boundValues = bound ? bound.map(arg => arg.value) : args;
+  const itemsOf = values => (listItems.size === 0 ? [] : values.flatMap(value => listItems.get(value) || []));
   if (!SECRET_SAFE_COMMANDS.has(name)) {
     const directories = secretDirectories(context);
-    for (const arg of secretReadCandidates(name, args)) {
+    for (const arg of [...secretReadCandidates(name, args), ...itemsOf(secretReadCandidates(name, boundValues))]) {
       const matched = directories.findIndex(folder => isSecretFile(arg, folder));
       if (matched >= 0) secretReadBlocked(arg, directories[matched]);
       if (globReachesSecretFile(arg, context)) secretReadBlocked(arg, directories[0]);
     }
   }
   if (name === 'git') checkGit(args, context, inputUnknown, prefixWords);
+  if (name === 'git' && listItems.size > 0) checkGit(bound.flatMap(arg => arg.items || [arg.value]), context, inputUnknown, prefixWords);
   // fd -x git add {}: the names come from fd's output
   const execAt = name === 'fd' ? args.findIndex(arg => /^(-x|-X|--exec|--exec-batch)$/.test(arg)) : -1;
   if (execAt >= 0 && commandName(args[execAt + 1] || '') === 'git') checkGit(args.slice(execAt + 2), context, true);
@@ -3959,10 +4097,14 @@ function checkCommand(name, args, context, argTokens = [], inputUnknown = false,
   // PowerShell's aliases sc, ac and ni are Set-Content, Add-Content and New-Item
   const writer = context.dialect === 'powershell' ? POWERSHELL_WRITE_ALIASES.get(name) || name : name;
   if (WRITE_COMMANDS.has(writer) || (writer === 'new-item' && args.some(arg => psParameterPrefix(arg, '-value')))) {
-    writeCommandTargets(writer, args, context.dialect).forEach(target => checkWriteTarget(target, context.cwd, context.dialect));
+    const targets = writeCommandTargets(writer, args, context.dialect);
+    [...targets, ...itemsOf(writeCommandTargets(writer, boundValues, context.dialect))]
+      .forEach(target => checkWriteTarget(target, context.cwd, context.dialect));
   }
   if (PATH_ARG_COMMANDS.has(writer)) {
-    args.filter(arg => !arg.startsWith('-')).forEach(arg => checkReservedName(arg, context.dialect, WRITE_COMMANDS.has(writer)));
+    const pathArgs = args.filter(arg => !arg.startsWith('-'));
+    [...pathArgs, ...itemsOf(boundValues.filter(arg => !arg.startsWith('-')))]
+      .forEach(arg => checkReservedName(arg, context.dialect, WRITE_COMMANDS.has(writer)));
   }
   directoryOptionValues(name, args).forEach(value => checkReservedName(value, context.dialect, false));
   // Remembered, not answered yet: a later block in the same command line must still win.
@@ -4495,7 +4637,10 @@ function checkForeignRoots(command, words, start, wrapped, context) {
   const checkedWords = words.filter((word, index) => isChecked(index));
   const directories = commandDirectories(name, args, context);
   const joinedPath = joinPathText(name, args);
-  const candidates = [...command.redirectTargets, ...command.inputs, ...checkedWords, ...(joinedPath ? [joinedPath] : [])];
+  // a PowerShell list word (a.txt,~/.x/y) names each of its items
+  const listedItems = context.dialect === 'powershell'
+    ? command.words.filter((token, index) => isChecked(index)).flatMap(token => listItemsOf(token) || []).filter(Boolean) : [];
+  const candidates = [...command.redirectTargets, ...command.inputs, ...checkedWords, ...listedItems, ...(joinedPath ? [joinedPath] : [])];
   const options = { dotNamesHidden: context.dialect === 'posix' };
   for (const candidate of candidates) {
     stopWhenOutOfTime();
@@ -5380,6 +5525,8 @@ function variableValue(name, context, dialect) {
   if (context.knownValues.has(key)) {
     const value = context.knownValues.get(key);
     if (Array.isArray(value)) return { values: value };
+    // a PowerShell list ($a = @('reset', '--hard')) stands as its items joined by commas
+    if (value !== null && typeof value === 'object' && value.list) return { value: value.list.join(','), list: value.list };
     if (value !== null && typeof value === 'object') return { globs: value.globs };
     return value === null ? {} : { value };
   }
@@ -5479,6 +5626,8 @@ function resolveWord(token, context, dialect) {
   let cursor = 0;
   let changed = false;
   let unresolved = false;
+  // PowerShell: the items of a list variable that is the whole unquoted word (git $a hands each item on)
+  let items;
   const addLiteral = text => pieces.push({ text, splits: false });
   for (const ref of token.refs || []) {
     if (ref.offset < cursor) continue;
@@ -5501,6 +5650,7 @@ function resolveWord(token, context, dialect) {
     const written = token.value.slice(ref.offset, ref.offset + variable.length);
     if (known.values) pieces.push({ text: written, loop: variable.name, values: known.values, splits });
     else pieces.push(known.value === undefined ? { text: written, splits: false } : { text: known.value, splits });
+    if (known.list && !ref.quoted && ref.offset === 0 && variable.length === token.value.length) items = known.list;
     changed = changed || known.value !== undefined;
     unresolved = unresolved || (known.value === undefined && !known.readable && !known.values);
     cursor = ref.offset + variable.length;
@@ -5511,7 +5661,7 @@ function resolveWord(token, context, dialect) {
   if (splitter === null) unresolved = true;
   const fields = splitter === null ? [value] : wordFields(pieces, splitter, {});
   const loopNames = [...new Set(pieces.filter(piece => piece.loop).map(piece => piece.loop))];
-  if (loopNames.length === 0) return { value, fields, splitUnknown: splitter === null, changed, unresolved, variants: null };
+  if (loopNames.length === 0) return { value, fields, splitUnknown: splitter === null, changed, unresolved, variants: null, items };
   // count the combinations before making them: one per pass of every loop variable
   const combinations = loopNames.reduce((count, name) => count * pieces.find(piece => piece.loop === name).values.length, 1);
   if (combinations > MAX_LOOP_VALUES || splitter === null) {
@@ -5626,8 +5776,9 @@ function expandCommandWords(command, context, dialect) {
       return;
     }
     changed = true;
+    // (the lexer's list items of the word as written no longer fit its value: a list variable gives its own)
     values.forEach(value => words.push({ ...token, value, refs: [], braces: false, unresolved, variants, splitUnknown,
-      sampled, tooManyLoopValues }));
+      sampled, tooManyLoopValues, items: values.length === 1 ? resolved.items : undefined }));
   });
   // the words as written keep the asks a computed word gets (analyzeCommand): a value the hook reads only adds checks
   return changed ? { ...command, words, writtenWords: command.writtenWords || command.words } : command;
@@ -5661,10 +5812,12 @@ function recordKnownValues(command, context, dialect) {
     const single = operator === '=' && valueTokens.length === 1 && !GROUP_OPENERS.has(command.after) && !uncertain;
     const home = single && !valueTokens[0].quoted && POWERSHELL_HOME_VARIABLE.test(valueTokens[0].value);
     const literal = single && !valueTokens[0].unresolved && (valueTokens[0].quoted || valueTokens[0].value === '~');
-    // $a = @('reset', '--hard'): the literals of the group right after the = (the group is the next command)
-    const listed = operator === '=' && valueTokens.length === 0 && command.after === '@(' && !uncertain
+    // $a = @('reset', '--hard'): the literals of the group right after the = (the group is the next command);
+    // $a = 'reset', '--hard': a list of quoted literals
+    const grouped = operator === '=' && valueTokens.length === 0 && command.after === '@(' && !uncertain
       && command.afterOperators[0] === '@(' ? arrayLiteralValue(command.next) : null;
-    const known = home ? '~' : literal ? valueTokens[0].value : listed;
+    const listed = operator === '=' && !uncertain && !GROUP_OPENERS.has(command.after) ? quotedListValue(valueTokens) : null;
+    const known = home ? '~' : listed || (literal ? valueTokens[0].value : grouped);
     context.knownValues.set(`ps:${target.toLowerCase().replace(/^\{|\}$/g, '')}`, known);
     return;
   }
@@ -5830,11 +5983,22 @@ function forLoopGlobs(words) {
   return list.some(token => /[*?[]/.test(token.value)) ? { globs: list.map(token => token.value) } : null;
 }
 
-// The value of an @( ) group of quoted literals ($a = @('reset', '--hard') holds reset,--hard), or null.
+// The value of an @( ) group of quoted literals ($a = @('stash') holds stash, $a = @('reset', '--hard') the list
+// reset, --hard), or null.
 function arrayLiteralValue(group) {
   if (!group || (group.afterOperators || [])[0] !== ')') return null;
   const tokens = groupLiteralTokens(group, true);
-  return tokens && tokens.length > 0 ? tokens.map(token => token.value).join(',') : null;
+  if (!tokens || tokens.length === 0) return null;
+  return tokens.length === 1 ? tokens[0].value : { list: tokens.map(token => token.value) };
+}
+
+// The list that quoted literals joined by commas make ('.env','x.txt' or 'reset', '--hard'), or null for one item
+// or a word that is no quoted literal.
+function quotedListValue(valueTokens) {
+  const isQuotedLiteral = token => token.quoted && !token.unresolved && (token.refs || []).length === 0;
+  if (valueTokens.length === 0 || !valueTokens.every(isQuotedLiteral)) return null;
+  const runs = commaRuns(valueTokens);
+  return runs.length === 1 && runs[0].items.length > 1 ? { list: runs[0].items } : null;
 }
 
 // A PowerShell assignment in any spacing ($x = 'v', $x='v', $x= 'v', $x ='v'): { target, operator, valueTokens } with
