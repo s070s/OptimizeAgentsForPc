@@ -125,6 +125,8 @@ test('sync opencode: leaves a permission rule whose resource holds a token out w
   assert.deepEqual(config.mcp.servers.ctx.command, ['npx', '-y', '@upstash/context7-mcp']);
   assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretConfigKeys,
     ['mcp.servers.ctx.command.3', 'mcp.servers.ctx.command.4', 'permissions.0.resource']);
+  assert.deepEqual(readJson(path.join(scratch.repoFiles, 'opencode.meta.json')).secretListFlags,
+    { 'mcp.servers.ctx.command.3': '--api-key', 'mcp.servers.ctx.command.4': '--api-key' }, 'the meta names the flag next to its positions');
 });
 
 test('sync opencode keeps a header argument that holds only an {env:} reference, and the argument after an on/off flag', { skip: noPwsh }, () => {

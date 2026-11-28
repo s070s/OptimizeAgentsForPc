@@ -485,3 +485,60 @@ test('install opencode keeps the PC\'s command list with its own key, and finds 
   assert.equal(merged.keySet, true);
   assert.equal(merged.keyMissing, false);
 });
+
+// The meta names the flag of a secret list item (secretListFlags): install finds the PC's key by it, so an index that
+// went stale (the repo list changed order since sync recorded it) neither drops the key nor hides the step.
+test('install opencode finds the PC\'s key by its recorded flag when the index is stale', { skip: noPwsh }, () => {
+  const flagged = writeTree(path.join(scratchRoot, 'flag-tree'), {
+    'opencode.meta.json': JSON.stringify({
+      secretConfigKeys: ['mcp.servers.ctx.command.2', 'mcp.servers.ctx.command.3'],
+      secretListFlags: { 'mcp.servers.ctx.command.2': '--api-key', 'mcp.servers.ctx.command.3': '--api-key' },
+    }),
+  });
+  const own = { type: 'local', command: ['npx', '-y', 'pkg', '--headless', '--api-key', 'KEYVALUE'] };
+  const repo = { type: 'local', command: ['npx', '-y', 'pkg', '--headless'] };
+  const withoutKey = { type: 'local', command: ['npx', '-y', 'pkg', '--headless', '--extra'] };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'opencode', 'install.ps1')}'`,
+    `$ClientTree = '${flagged}'`,
+    `$own = '${JSON.stringify(own)}' | ConvertFrom-Json -AsHashtable`,
+    `$repo = '${JSON.stringify(repo)}' | ConvertFrom-Json -AsHashtable`,
+    `$withoutKey = '${JSON.stringify(withoutKey)}' | ConvertFrom-Json -AsHashtable`,
+    "$meta = Read-JsonFile (Join-Path $ClientTree 'opencode.meta.json')",
+    "$flag = Get-SecretListFlag $meta 'mcp.servers.ctx.command.2'",
+    '[ordered]@{',
+    "  kept = (Merge-McpServer 'ctx' $own $repo)['command']",
+    "  flag = $flag",
+    "  keySet = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = $own } } }) 'mcp.servers.ctx.command.2' $flag",
+    "  keyMissing = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = $withoutKey } } }) 'mcp.servers.ctx.command.2' $flag",
+    "  oldMetaIndexOnly = Test-ConfigPathSet ([ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = $withoutKey } } }) 'mcp.servers.ctx.command.2'",
+    '} | ConvertTo-Json -Depth 5 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const found = JSON.parse(result.stdout);
+  assert.deepEqual(found.kept, own.command, 'the PC keeps its key although the recorded indexes now hold other items');
+  assert.equal(found.flag, '--api-key');
+  assert.equal(found.keySet, true);
+  assert.equal(found.keyMissing, false, 'no key after the flag: the step prints');
+  assert.equal(found.oldMetaIndexOnly, true, 'a meta without a flag reads the index alone (as before)');
+});
+
+test('install opencode finds a --flag=value key by its flag name, not by a longer flag', { skip: noPwsh }, () => {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'opencode', 'install.ps1')}'`,
+    "$set = [ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = [ordered]@{ command = @('-y', '--token=KEYVALUE', 'pkg') } } } }",
+    "$notSet = [ordered]@{ mcp = [ordered]@{ servers = [ordered]@{ ctx = [ordered]@{ command = @('-y', '--tokens-per-page', 'pkg') } } } }",
+    '[ordered]@{',
+    "  set = Test-ConfigPathSet $set 'mcp.servers.ctx.command.5' '--token'",
+    "  notSet = Test-ConfigPathSet $notSet 'mcp.servers.ctx.command.5' '--token'",
+    '} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { set: true, notSet: false });
+});

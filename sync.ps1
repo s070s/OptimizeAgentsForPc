@@ -195,6 +195,28 @@ function Test-SecretNameValue([string]$Item) {
 # the meta files name the live positions); Clear-IncompleteListItem takes it out.
 $RemovedListItem = [object]::new()
 
+# The flag name (--api-key, API_KEY) of each list item path Get-TokenFreeList took a secret out of, for the meta files:
+# install finds the PC's own key by it when the repo list's order changed since (the index alone would point elsewhere).
+# A bare token item has no flag and no entry.
+$SecretListFlagByPath = @{}
+
+# The flag-name map (path -> flag, sorted by path) of the given secret paths; the entries of other paths are not kept.
+function Get-SecretListFlagMap([string[]]$SecretPaths) {
+    $map = [ordered]@{}
+    foreach ($path in @($SecretPaths | Sort-Object -Unique)) {
+        if ($SecretListFlagByPath.ContainsKey($path)) { $map[$path] = $SecretListFlagByPath[$path] }
+    }
+    return $map
+}
+
+# A meta file's flag map as the repo copy has it (kept when a client's config was not exported this time).
+function Get-PreviousMetaMap($Previous, [string]$Key) {
+    $map = [ordered]@{}
+    if ($Previous -isnot [System.Collections.IDictionary] -or $Previous[$Key] -isnot [System.Collections.IDictionary]) { return $map }
+    foreach ($path in @($Previous[$Key].Keys)) { $map[$path] = $Previous[$Key][$path] }
+    return $map
+}
+
 # A list with a placeholder ($RemovedListItem) for each string item that carries a token (a permissions.allow rule with
 # a Bearer token, a --token=... argument, or a secret flag and the value after it); their dotted paths go to $Removed,
 # and the other items are walked as Clear-TokenValue does. Clear-IncompleteListItem takes the placeholders out.
@@ -204,11 +226,19 @@ function Get-TokenFreeList($List, [string]$Path, [System.Collections.Generic.Lis
         $item = $List[$index]
         $itemPath = "$Path.$index"
         if ($item -is [string]) {
-            if ((Test-SecretValue $item $false) -or (Test-SecretNameValue $item)) { $Removed.Add($itemPath.TrimStart('.')); $kept.Add($RemovedListItem); continue }
+            if ((Test-SecretValue $item $false) -or (Test-SecretNameValue $item)) {
+                $Removed.Add($itemPath.TrimStart('.'))
+                $nameValue = [regex]::Match($item, $NameValueItemPattern)
+                if ($nameValue.Success -and $nameValue.Groups[1].Value -match $SecretNamePattern) { $SecretListFlagByPath[$itemPath.TrimStart('.')] = $item.Substring(0, $nameValue.Length - 1) }
+                $kept.Add($RemovedListItem)
+                continue
+            }
             if (Test-SecretFlag $List $index) {
                 # the flag goes with its value: alone it would take the next argument as its value on other PCs
                 $Removed.Add($itemPath.TrimStart('.'))
                 $Removed.Add("$Path.$($index + 1)".TrimStart('.'))
+                $SecretListFlagByPath[$itemPath.TrimStart('.')] = $item
+                $SecretListFlagByPath["$Path.$($index + 1)".TrimStart('.')] = $item
                 $kept.Add($RemovedListItem)
                 $kept.Add($RemovedListItem)
                 $index++

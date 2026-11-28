@@ -101,6 +101,8 @@ test('sync copilot: leaves out a secret flag with its value, name=value argument
   const meta = readJson(path.join(scratch.repoFiles, 'copilot.meta.json'));
   assert.deepEqual(meta.secretConfigKeys, ['mcpServers.ctx.args.2', 'mcpServers.ctx.args.3', 'mcpServers.ctx.args.4', 'mcpServers.ctx.env.Authorization']);
   assert.deepEqual(meta.secretSettingKeys, ['statusChecks.0', 'statusChecks.1.command']);
+  assert.deepEqual(meta.secretListFlags, { 'mcpServers.ctx.args.2': '--api-key', 'mcpServers.ctx.args.3': '--api-key', 'mcpServers.ctx.args.4': '--token' },
+    'the meta names the flag of each secret argument (a --token=value item as --token)');
 });
 
 test('sync copilot keeps the repo\'s secret names of a file it did not export, and writes no meta file without any export', { skip: noPwsh }, () => {

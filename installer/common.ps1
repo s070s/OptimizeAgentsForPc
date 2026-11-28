@@ -1028,23 +1028,71 @@ function Merge-Dictionary($Existing, $Incoming) {
     return $merged
 }
 
-# The positions of the list items a meta file (copilot.meta.json, opencode.meta.json) records as secret under a list
-# path: ListPath mcpServers.ctx.args, meta paths mcpServers.ctx.args.2 -> 2.
-function Get-SecretListIndex([string]$MetaPath, [string]$MetaKey, [string]$ListPath) {
+# What a meta file (copilot.meta.json, opencode.meta.json) records as secret under a list path (ListPath
+# mcpServers.ctx.args, meta paths mcpServers.ctx.args.2): flags = the flag names it records in the secretListFlags map
+# (--api-key, API_KEY), found in the PC's list by name; index = the positions of the paths without a flag name (an old
+# meta, or a bare token item), taken as they are.
+function Get-SecretListSpec([string]$MetaPath, [string]$MetaKey, [string]$ListPath) {
+    $spec = [ordered]@{ index = @(); flags = @() }
     $meta = Read-JsonFile $MetaPath
-    if (-not $meta -or -not $meta.Contains($MetaKey)) { return @() }
+    if (-not $meta -or -not $meta.Contains($MetaKey)) { return $spec }
     $pattern = '^' + [regex]::Escape($ListPath) + '\.(\d+)$'
-    return @(@($meta[$MetaKey] | Where-Object { $_ -match $pattern }) | ForEach-Object { [int]([regex]::Match($_, $pattern).Groups[1].Value) })
+    $flagMap = if ($meta['secretListFlags'] -is [System.Collections.IDictionary]) { $meta['secretListFlags'] } else { @{} }
+    $index = [System.Collections.Generic.List[int]]::new()
+    $flags = [System.Collections.Generic.List[string]]::new()
+    foreach ($path in @($meta[$MetaKey] | Where-Object { $_ -match $pattern })) {
+        $flag = if ($flagMap.Contains($path)) { "$($flagMap[$path])" } else { '' }
+        if ($flag) { if ($flag -notin $flags) { $flags.Add($flag) } }
+        else { $index.Add([int][regex]::Match($path, $pattern).Groups[1].Value) }
+    }
+    $spec.index = $index.ToArray()
+    $spec.flags = $flags.ToArray()
+    return $spec
 }
 
-# The list a merge writes: the PC's own when sync took secret items out of it (their positions in $SecretIndex) and,
-# without them, it is the repo's list, so install keeps the PC's key; else the repo's list.
-function Resolve-SecretList($PcList, $RepoList, [int[]]$SecretIndex) {
-    if (@($SecretIndex).Count -eq 0 -or $PcList -isnot [System.Collections.IList]) { return $RepoList }
-    $rest = @(for ($index = 0; $index -lt $PcList.Count; $index++) { if ($index -notin $SecretIndex) { $PcList[$index] } })
+# The positions in a list of the items a secret flag stands for: the flag and the item after it, or a --flag=value item.
+function Find-SecretFlagPosition($List, [string]$Flag) {
+    $positions = [System.Collections.Generic.List[int]]::new()
+    for ($position = 0; $position -lt $List.Count; $position++) {
+        if ($List[$position] -isnot [string]) { continue }
+        if ($List[$position] -ceq $Flag -and $position + 1 -lt $List.Count) { $positions.Add($position); $positions.Add($position + 1); $position++ }
+        elseif ($List[$position].StartsWith("$Flag=", [StringComparison]::Ordinal)) { $positions.Add($position) }
+    }
+    return $positions.ToArray()
+}
+
+# The list a merge writes: the PC's own when sync took secret items out of it (their positions: the spec's indexes and
+# the places of its flags) and, without them, it is the repo's list, so install keeps the PC's key; else the repo's list.
+function Resolve-SecretList($PcList, $RepoList, $Spec) {
+    if (($Spec.index.Count + $Spec.flags.Count) -eq 0 -or $PcList -isnot [System.Collections.IList]) { return $RepoList }
+    $secretPositions = @($Spec.index) + @($Spec.flags | ForEach-Object { Find-SecretFlagPosition $PcList $_ })
+    $rest = @(for ($position = 0; $position -lt $PcList.Count; $position++) { if ($position -notin $secretPositions) { $PcList[$position] } })
     $sameAsRepo = (ConvertTo-Json -InputObject $rest -Compress -Depth 50) -ceq (ConvertTo-Json -InputObject @($RepoList) -Compress -Depth 50)
     if ($sameAsRepo) { return $PcList }
     return $RepoList
+}
+
+# The flag a meta file's secretListFlags map records for a dotted path ('' for none, or an old meta).
+function Get-SecretListFlag($Meta, [string]$DottedPath) {
+    if ($Meta['secretListFlags'] -isnot [System.Collections.IDictionary] -or -not $Meta['secretListFlags'].Contains($DottedPath)) { return '' }
+    return "$($Meta['secretListFlags'][$DottedPath])"
+}
+
+# True when the dotted path (mcpServers.x.headers.Authorization, mcpServers.x.args.2) names a value in a parsed config;
+# a list item path with a recorded flag counts as set when the list holds that flag with its value, wherever it stands.
+function Test-ConfigPathSet($Config, [string]$DottedPath, [string]$Flag = '') {
+    $node = $Config
+    $parts = @($DottedPath -split '\.')
+    $lastIsIndex = $parts.Count -gt 1 -and $parts[-1] -match '^\d+$'
+    $walk = if ($Flag -and $lastIsIndex) { $parts | Select-Object -SkipLast 1 } else { $parts }
+    foreach ($part in $walk) {
+        $index = 0
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] }
+        elseif ($node -is [System.Collections.IList] -and [int]::TryParse($part, [ref]$index) -and $index -lt $node.Count) { $node = $node[$index] }
+        else { return $false }
+    }
+    if (-not ($Flag -and $lastIsIndex)) { return $true }
+    return $node -is [System.Collections.IList] -and @(Find-SecretFlagPosition $node $Flag).Count -gt 0
 }
 
 function Merge-UniqueList($Existing, $Incoming) {

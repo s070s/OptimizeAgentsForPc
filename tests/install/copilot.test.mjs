@@ -282,3 +282,60 @@ test('install copilot keeps the PC\'s args list with its own key, and finds list
   assert.equal(merged.keySet, true);
   assert.equal(merged.keyMissing, false);
 });
+
+// The meta names the flag of a secret list item (secretListFlags): install finds the PC's key by it, so an index that
+// went stale (the repo list changed order since sync recorded it) neither drops the key nor hides the step.
+test('install copilot finds the PC\'s key by its recorded flag when the index is stale', { skip: noPwsh }, () => {
+  const flagged = writeTree(path.join(scratchRoot, 'flag-tree'), {
+    'copilot.meta.json': JSON.stringify({
+      secretConfigKeys: ['mcpServers.ctx.args.2', 'mcpServers.ctx.args.3'],
+      secretListFlags: { 'mcpServers.ctx.args.2': '--api-key', 'mcpServers.ctx.args.3': '--api-key' },
+    }),
+  });
+  const own = { type: 'local', args: ['-y', 'pkg', '--headless', '--api-key', 'KEYVALUE'] };
+  const repo = { type: 'local', args: ['-y', 'pkg', '--headless'] };
+  const withoutKey = { type: 'local', args: ['-y', 'pkg', '--headless', '--extra'] };
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'copilot', 'install.ps1')}'`,
+    `$ClientTree = '${flagged}'`,
+    `$own = '${JSON.stringify(own)}' | ConvertFrom-Json -AsHashtable`,
+    `$repo = '${JSON.stringify(repo)}' | ConvertFrom-Json -AsHashtable`,
+    `$withoutKey = '${JSON.stringify(withoutKey)}' | ConvertFrom-Json -AsHashtable`,
+    "$meta = Read-JsonFile (Join-Path $ClientTree 'copilot.meta.json')",
+    "$flag = Get-SecretListFlag $meta 'mcpServers.ctx.args.2'",
+    '[ordered]@{',
+    "  kept = (Merge-CopilotServer 'ctx' $own $repo)['args']",
+    "  flag = $flag",
+    "  keySet = Test-ConfigPathSet ([ordered]@{ mcpServers = [ordered]@{ ctx = $own } }) 'mcpServers.ctx.args.2' $flag",
+    "  keyMissing = Test-ConfigPathSet ([ordered]@{ mcpServers = [ordered]@{ ctx = $withoutKey } }) 'mcpServers.ctx.args.2' $flag",
+    "  oldMetaIndexOnly = Test-ConfigPathSet ([ordered]@{ mcpServers = [ordered]@{ ctx = $withoutKey } }) 'mcpServers.ctx.args.2'",
+    '} | ConvertTo-Json -Depth 5 -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  const found = JSON.parse(result.stdout);
+  assert.deepEqual(found.kept, own.args, 'the PC keeps its key although the recorded indexes now hold other items');
+  assert.equal(found.flag, '--api-key');
+  assert.equal(found.keySet, true);
+  assert.equal(found.keyMissing, false, 'no key after the flag: the step prints');
+  assert.equal(found.oldMetaIndexOnly, true, 'a meta without a flag reads the index alone (as before)');
+});
+
+test('install copilot finds a --flag=value key by its flag name, not by a longer flag', { skip: noPwsh }, () => {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `. '${path.join(REPO_DIR, 'installer', 'common.ps1')}'`,
+    `. '${path.join(REPO_DIR, 'clients', 'copilot', 'install.ps1')}'`,
+    "$set = [ordered]@{ mcpServers = [ordered]@{ ctx = [ordered]@{ args = @('-y', '--token=KEYVALUE', 'pkg') } } }",
+    "$notSet = [ordered]@{ mcpServers = [ordered]@{ ctx = [ordered]@{ args = @('-y', '--tokens-per-page', 'pkg') } } }",
+    '[ordered]@{',
+    "  set = Test-ConfigPathSet $set 'mcpServers.ctx.args.5' '--token'",
+    "  notSet = Test-ConfigPathSet $notSet 'mcpServers.ctx.args.5' '--token'",
+    '} | ConvertTo-Json -Compress',
+  ].join('\n');
+  const result = spawnSync('pwsh', [...PWSH_ARGS, '-Command', script], { encoding: 'utf8', timeout: SCRIPT_TIMEOUT_MS });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { set: true, notSet: false });
+});
