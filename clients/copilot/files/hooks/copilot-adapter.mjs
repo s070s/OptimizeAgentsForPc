@@ -136,6 +136,9 @@ const REMOTE_VALUE_FLAGS = {
 };
 // ssh flags that print something and exit without opening a shell
 const SSH_PRINT_AND_EXIT_FLAGS = new Set(['-V', '-G', '-Q']);
+// ssh -T asks for no terminal, as a login test does (`ssh -T git@github.com`; owner's choice 2026-11-28 to let it run);
+// a later -t asks for one again
+const SSH_TERMINAL_LETTERS = new Set(['t', 'T']);
 // Enter-PSSession opens a remote prompt whatever its arguments
 const ALWAYS_INTERACTIVE = new Set(['enter-pssession']);
 const PYTHON_VERSIONED = /^python3(\.\d+)?$/;
@@ -397,29 +400,37 @@ function bareStartOf(command) {
 
 const isInteractiveFlag = word => INTERACTIVE_FLAGS.has(word.toLowerCase()) || INTERACTIVE_FLAGS_CASED.has(word) || LAUNCHER_VERSION_FLAG.test(word);
 
-// True for a group of ssh flags (-fN, -Nf) with -f in it: ssh goes to the background, so it opens no shell. Reading stops at
-// a flag that takes a value (-o StrictHostKeyChecking=no holds an f that is no flag).
-function sshFlagGroupBackgrounds(word, valueFlags) {
-  if (!/^-[^-]/.test(word)) return false;
+// The letters of a group of ssh flags (-fN, -Tv) up to the first flag that takes a value (-o StrictHostKeyChecking=no
+// holds an f that is no flag); none for a word that is no flag group.
+function sshFlagLetters(word, valueFlags) {
+  if (!/^-[^-]/.test(word)) return [];
+  const letters = [];
   for (const letter of word.slice(1)) {
-    if (letter === 'f') return true;
-    if (valueFlags.has(`-${letter}`)) return false;
+    letters.push(letter);
+    if (valueFlags.has(`-${letter}`)) break;
   }
-  return false;
+  return letters;
 }
 
 // ssh or wsl with a host or distribution and no command to run: it opens a shell that reads later input. Flags and
-// their values are skipped; wsl may name the home folder (~).
+// their values are skipped; wsl may name the home folder (~). ssh -f goes to the background and opens no shell, nor does
+// ssh -T unless a later -t asks for a terminal again.
 function hasNoRemoteCommand(program, words) {
   const valueFlags = REMOTE_VALUE_FLAGS[program];
   const rest = [];
+  let terminalLetter = null;
   for (let index = 0; index < words.length; index += 1) {
     if (program === 'ssh' && SSH_PRINT_AND_EXIT_FLAGS.has(words[index])) return false;
     const flag = program === 'ssh' ? words[index] : words[index].toLowerCase();
-    if (program === 'ssh' && sshFlagGroupBackgrounds(words[index], valueFlags)) return false;
+    if (program === 'ssh') {
+      const letters = sshFlagLetters(words[index], valueFlags);
+      if (letters.includes('f')) return false;
+      for (const letter of letters) if (SSH_TERMINAL_LETTERS.has(letter)) terminalLetter = letter;
+    }
     if (valueFlags.has(flag)) index += 1;
     else rest.push(words[index]);
   }
+  if (terminalLetter === 'T') return false;
   if (program === 'wsl') return rest.every(word => word === '~');
   return rest.filter(word => !word.startsWith('-')).length <= 1;
 }
