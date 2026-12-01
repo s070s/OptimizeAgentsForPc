@@ -57,7 +57,7 @@ All four:
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Clients all
 ```
-Leave out `-Clients` and a menu asks which clients.
+Leave out `-Clients` in a console and a menu asks which clients; a run that is not interactive needs it.
 
 Each client touches only its own folders, so you can add another one later with another run.
 
@@ -78,7 +78,7 @@ Each client touches only its own folders, so you can add another one later with 
 | `-DryRun` | List what would be created, replaced or merged, and which live files differ; write nothing |
 | `-Set Essentials` | Toolkit: the essential tools only |
 | `-Set All` | Toolkit: every essential and optional tool |
-| `-Set Pick -Optional <names>` | Toolkit: the essentials plus the optional tools you name, e.g. `-Optional python,hyperfine` |
+| `[-Set Pick] -Optional <groups or names>` | Toolkit: the essentials plus the optional groups or tools you name, e.g. `-Optional python,hyperfine` |
 | `-SkipToolkit` | Install no tools, only the client set-ups |
 | `-SkipPlugins` | Claude Code: skip its plugins |
 | `-SkipApp` | Check and install no desktop app and no CLI |
@@ -113,7 +113,7 @@ Codex only: where winget gives Codex no `codex` command (no Developer Mode, so n
 
 ### Parts
 
-`uninstall.ps1` removes by part. Pick them with `-Parts` (or answer one question per part in a console):
+`uninstall.ps1` removes by part. Pick them with `-Parts` (or answer one question per part in a console; a run that is not interactive needs `-Parts`):
 
 | Part | Removes |
 |---|---|
@@ -131,12 +131,13 @@ Other options:
 | Option | What it does |
 |---|---|
 | `-Clients <names>` | As for install |
-| `-RemoveChanged` | Also remove files and config values you changed since the install (normally they stay and are listed) |
+| `-RemoveChanged` | Also remove files and config values you changed since the install, after backing them up (normally they stay and are listed as `kept (changed on this PC): ...`; in a console a question offers to take them too) |
 | `-Tools <names>\|all` | With the `toolkit` part: which tools and plugins |
 | `-DryRun` | List what would go; remove nothing |
 
 Safety built in:
-- Everything removed goes to the **Recycle Bin**, and so does the old version of each config file it rewrites. An item larger than the Recycle Bin's size limit, or on a drive without a bin (network or removable drive, or a bin turned off), is kept in a run that is not interactive and the issue names both sizes; in a console Windows asks before deleting it for good, and a No keeps it.
+- **Your hand edits are backed up first.** Before a file you edited, a config that holds values you changed, or a `*.bak-*` file of an earlier install goes, it is copied into one backup folder per run, in your home folder beside the clients' config folders: `%USERPROFILE%\OptimizeAgentsForPc-backup\<date-time>\<client>\<same path as in the config dir>` (Codex's skills under `codex\skills\`). The run prints that folder's path at the end (`backed up N file(s) ... to: <path>`; a dry run prints `would back up`). A file that cannot be copied stays where it is, and the run names it. To restore a file, copy it back.
+- Everything removed goes to the **Recycle Bin**, and so does the old version of each config file it rewrites. An item the bin cannot take (larger than its size limit, on a drive without a bin or with it turned off, or a path over 259 characters) is kept in a run that is not interactive, and the issue says why (with both sizes when it is too big); in a console Windows asks before deleting a too-big item for good, and a No keeps it.
 - A running client is left alone. Claude Code plugins follow the same rule from a plain terminal; run from inside a Claude Code session, they go anyway and a step says to restart it.
 - Programs are removed the way they were installed (winget, npm or Claude Code's own installer). Removing a program keeps its sign-in, sessions, history and own settings. A packaged desktop app may lose its own data with it (Windows decides), so you may need to sign in again after a reinstall. The Claude desktop app keeps its data.
 - A tool something still needs is refused, with the reason: Git and Node while a set-up stays, ripgrep (the guard hooks use it) while a set-up stays, uv for the skills' scripts, PowerShell 7, mise while a mise tool stays, a tool's runtime (Node for npm tools, uv for pipx tools), and the PC's own mise and npm tools that need Node or uv. Only PowerShell modules that PowerShellGet installed are offered (Windows' own old Pester is not). The shell profile lines and the PATH entry the toolkit added for a removed tool go with it; git config stays. An essential tool comes back with the next install unless you pass `-SkipToolkit`.
@@ -169,22 +170,24 @@ pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\uninstall.ps1 -C
 
 ## 5. Start fresh with one client
 
-Removes every client's set-up and the other clients' programs, then installs one client (here Claude Code) anew. Close every Claude, Codex, Copilot and OpenCode window first, then in a normal PowerShell 7 window:
+Removes every client's set-up and the other clients' programs, then installs one client (here Claude Code) anew. Your hand-edited files and earlier `*.bak-*` files are backed up on the way (section 4, "Safety built in"); each uninstall run prints its backup folder at the end. Close every Claude, Codex, Copilot and OpenCode window first, then open a normal PowerShell 7 window in your clone of the repo, for example:
 
 ```powershell
-cd "$HOME\Desktop\Dev\OptimizeAgentsForPc"
+cd "$HOME\OptimizeAgentsForPc"
 ```
-0. Back up every client folder first, so your hand edits survive (they go to the Recycle Bin with `-RemoveChanged`, but a bin is emptied sooner or later). This copies the default config folders into `%USERPROFILE%\AgentsBackup\<date-time>`, leaving out session history and logs (the uninstall never touches those):
+1. Check, then remove the other three clients. The dry runs list what would go, `kept (changed on this PC): ...` lines name your edits, and `would be backed up: ...` lines show what goes into the backup folder:
    ```powershell
-   $backup = Join-Path $HOME "AgentsBackup\$(Get-Date -Format yyyyMMdd-HHmmss)"; foreach ($folder in '.claude', '.codex', '.copilot', '.config\opencode', '.agents') { $source = Join-Path $HOME $folder; if (-not (Test-Path $source)) { continue }; robocopy $source (Join-Path $backup $folder) /E /XD projects sessions session-state logs log /R:1 /W:1 /NFL /NDL /NP /NJH /NJS | Out-Null; if ($LASTEXITCODE -ge 8) { Write-Error "backup of $folder failed (robocopy exit $LASTEXITCODE)" } else { "backed up $folder" } }; "backup folder: $backup"
-   ```
-   The backup holds sign-in files (for example Codex's `auth.json`): keep it on this PC and delete it once you no longer need it. To see which files the uninstall counts as your edits, read the `kept (changed on this PC): ...` lines of the `-DryRun` runs below (with `-RemoveChanged` the real run takes those too); to restore one, copy it back from the backup.
-1. Check, then remove the other three clients completely:
-   ```powershell
-   pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex,copilot,opencode -Parts setup,backups,temp,app -RemoveChanged -DryRun
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients copilot,opencode -Parts setup,backups,temp,app -RemoveChanged -DryRun
    ```
    ```powershell
-   pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex,copilot,opencode -Parts setup,backups,temp,app -RemoveChanged
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients copilot,opencode -Parts setup,backups,temp,app -RemoveChanged
+   ```
+   Codex: `cli` removes the Codex CLI; the `desktop` part of Codex is the whole ChatGPT desktop app (`OpenAI.ChatGPT`), and Windows may remove its data with it, so it is left out here (add `,desktop` to remove it too):
+   ```powershell
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Parts setup,backups,temp,cli -RemoveChanged -DryRun
+   ```
+   ```powershell
+   pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex -Parts setup,backups,temp,cli -RemoveChanged
    ```
 2. Check, then remove Claude's set-up (its app and CLI stay):
    ```powershell
@@ -247,21 +250,22 @@ Copies the live native config (Claude `settings.json`, `plugins.json`; OpenCode 
 ## 7. Steps only you can do
 
 - **Sign in**: Claude Code (`claude`, then `/login`), Copilot CLI (`copilot`, then `/login`; needs a Copilot plan), Codex CLI (ChatGPT sign-in), and an OpenCode model provider (then choose the model).
-- **Codex**: start `codex`, run `/hooks` once and approve the installed hooks; until then no guard runs. Codex's Windows sandbox may ask for a one-time set-up the first time it writes a file.
+- **Codex**: start `codex`, run `/hooks` once and approve the installed hooks; until then no guard runs. Codex's Windows sandbox may ask for a one-time set-up (a Windows prompt) the first time it writes a file.
 - **GitHub**: `gh auth login`, then `gh auth setup-git`, so `git push` uses that login.
 - **Restart** each client after its install.
 - **Secrets**: set any secret value the installer lists.
-- Optional: an antivirus exclusion for each client's temp folder and the toolchain folders the installer names.
+- Optional: an antivirus exclusion for each client's temp folder (it holds the browser profiles) and the toolchain folders the installer names.
 
 ## 8. Troubleshooting
 
 | Message or symptom | What to do |
 |---|---|
-| "Run install.ps1 (or uninstall.ps1) from a normal terminal, not from inside a packaged desktop app" | Open Windows Terminal or PowerShell 7 outside the agent's app and run it there |
+| "Run install.ps1 from a normal terminal, not from inside a packaged desktop app ..." or "Run uninstall.ps1 from a normal terminal, not from inside the Claude desktop app ..." | Open Windows Terminal or PowerShell 7 outside the agent's app and run it there |
 | "it is running (...), so nothing of it was removed" | Close every window and terminal of that client (Task Manager shows leftovers), then run again |
 | "its plugins stayed" | Same: Claude Code was running; close it and run again |
-| A config file "is left alone" (comments, not plain JSON/TOML) | Remove the comments or fix the file, then run again |
-| A file or value "changed since the install" stayed | That is your edit; add `-RemoveChanged` to remove it too |
+| A config file "was left alone" (comments, not plain JSON/TOML) | Remove the comments or fix the file, then run again |
+| `kept (changed on this PC): ...` | That is your edit and it stayed; add `-RemoveChanged` to back it up and remove it too |
+| "... could not be backed up to ..., so it stayed" | The backup folder could not be written (disk full, a file in its place, a path too long); fix that, then run again |
 | An item is too big for the Recycle Bin | Raise that drive's Recycle Bin limit, or delete the item by hand |
 | A tool "stayed" with a reason | Something still needs it (the reason names what); remove that first or keep it |
 | `heavy.mjs` exits 75 | No free heavy-job slot in time: wait for the other build or test run to finish |

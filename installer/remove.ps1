@@ -1,8 +1,9 @@
 # Uninstaller functions, dot-sourced by uninstall.ps1 after installer/common.ps1 (the caller's strict mode and error
 # preference apply). Besides the state common.ps1 describes they read the caller's $ChangedItems (what the PC changed
 # and so stayed, per client), $RemoveChangedValues (true: those go too), $RemovedFiles (every file this run removed)
-# $RemovedFolders (every folder this run removed: its path -> the files that were in it) and $TouchedConfigFiles
-# (every config file this run rewrote).
+# $RemovedFolders (every folder this run removed: its path -> the files that were in it), $TouchedConfigFiles
+# (every config file this run rewrote), $BackupRoot (this run's backup folder), $BackedUpCount (files copied there) and $BackupFailures (files
+# whose copy failed, which therefore stay).
 #
 # Client interface (more steps of clients/<client>/install.ps1, run through Invoke-ClientStep):
 #   Get-ClientApp         the client's programs: [ordered]@{ kind = desktop|cli; name; package (winget id); command;
@@ -212,6 +213,30 @@ function Save-OldCopy([string]$Path) {
     Copy-Item -LiteralPath $Path -Destination $copy -Force
     $left = @(Move-ToRecycleBin @($copy))
     if ($left.Count -gt 0) { $Issues.Add("the old copy of $Path could not go to the Recycle Bin; it stays as $copy") }
+}
+
+# Copies files into this run's backup folder ($BackupRoot\<Label>\<path below $Root>) before they go, so what was
+# edited by hand outlives the Recycle Bin (a dry run copies nothing). A file whose copy failed is an issue and joins
+# $BackupFailures, and the caller keeps it. Prints one line per file, so it returns nothing.
+function Save-BackupCopy([string[]]$Paths, [string]$Root, [string]$Label) {
+    foreach ($path in @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })) {
+        $relativePath = if (Test-PathInside $path $Root) { [IO.Path]::GetRelativePath($Root, $path) } else { Split-Path -Leaf $path }
+        $backupLabel = Join-Path $Label $relativePath
+        $target = Join-Path $BackupRoot $backupLabel
+        if (-not $DryRun) {
+            try {
+                [void](New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target))
+                Copy-Item -LiteralPath $path -Destination $target -Force
+            }
+            catch {
+                $Issues.Add("$path could not be backed up to $target, so it stayed: $($_.Exception.Message)")
+                [void]$BackupFailures.Add($path)
+                continue
+            }
+        }
+        Write-Change 'backed up' $backupLabel
+        $script:BackedUpCount++
+    }
 }
 
 # --- repo files

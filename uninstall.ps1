@@ -13,6 +13,8 @@ Parts, asked one by one in an interactive console (-Parts answers them; non-inte
            the client's own settings always stay)
   toolkit  toolkit tools and Claude Code plugins you pick (-Tools), once for the PC
 A file or config value the PC changed since the install stays and is listed; a prompt (or -RemoveChanged) takes it too.
+Before a changed file, a config holding changed values or a *.bak-* file goes, it is copied into
+%USERPROFILE%\OptimizeAgentsForPc-backup\<timestamp>\<client>\, and the run prints that folder at the end.
 Everything removed goes to the Recycle Bin, a rewritten config file's old version too. A client that is running is left
 alone (close it first). A tool something still needs (Git, Node, mise, PowerShell 7, a tool another tool needs) is
 refused, naming who needs it. At the end every client is checked: its config still reads, names no removed file, and
@@ -59,7 +61,10 @@ $Issues = [System.Collections.Generic.List[string]]::new()
 $PrintedIssueCount = 0
 $ManualSteps = [System.Collections.Generic.List[string]]::new()
 $ChangedItems = [System.Collections.Generic.List[string]]::new()
-$RemoveChangedValues = [bool]$RemoveChanged
+# true only in the second pass of a set-up, after its changed files and configs were backed up (Uninstall-ClientSetup)
+$RemoveChangedValues = $false
+# -RemoveChanged: the changed files and values of every set-up go too, without a question
+$RemoveChangedRequested = [bool]$RemoveChanged
 $script:RemovedFiles = [System.Collections.Generic.List[string]]::new()
 $script:RemovedFolders = [ordered]@{}
 $script:TouchedConfigFiles = [System.Collections.Generic.List[string]]::new()
@@ -67,6 +72,11 @@ $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.jso
 $ClientsFilePath = Get-ClientsFilePath
 $SharedFolder = Split-Path -Parent $ClientsFilePath
 $StagingDir = Join-Path (Get-LongPath $env:TEMP) "$SelectionFolderName\uninstall-$Timestamp"
+# Files edited by hand, a config about to lose values changed by hand, and earlier installs' *.bak-* files are copied
+# here before they go: one folder per run, in the home folder beside the clients' config folders.
+$BackupRoot = Join-Path $HOME "$SelectionFolderName-backup\$Timestamp"
+$script:BackedUpCount = 0
+$BackupFailures = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:ClientOptions = [ordered]@{ SkipPlugins = $true; SkipApp = $true; SkipCli = $true; Model = ''; AgentModel = @(); CodexAgentModel = @() }
 $script:Selection = [ordered]@{ chosen = @(); optional = @(); toolIds = @(); pluginIds = @(); mcpIds = @() }
 $PcProfile = $null
@@ -325,7 +335,7 @@ function Invoke-RemovalCommand([string]$Program, [string[]]$Arguments, [string]$
 # console; otherwise they stay and a step says how to remove them.
 function Test-ChangedRemoval([string]$Client, [int]$Count) {
     if ($Count -eq 0) { return $false }
-    if ($RemoveChangedValues) { return $true }
+    if ($RemoveChangedRequested) { return $true }
     if ($DryRun -or -not (Test-InteractiveConsole)) {
         $ManualSteps.Add("$Client`: $Count file(s) and config value(s) changed on this PC stayed (listed above as kept); run uninstall.ps1 again with -RemoveChanged to remove them too")
         return $false
@@ -371,14 +381,21 @@ function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
     $removableCount = $changedFiles.Count + $ChangedItems.Count
     if (Test-ChangedRemoval $Client $removableCount) {
         $script:RemoveChangedValues = $true
+        # what was edited by hand goes into the backup folder first; what could not be copied stays
         if ($ChangedItems.Count -gt 0) {
-            $ChangedItems.Clear()
-            Invoke-ClientStep $Client 'Clear-ClientConfig'
+            $configPaths = @($configFiles | ForEach-Object { Join-Path $ConfigDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+            Save-BackupCopy $configPaths $ConfigDir $Client
+            if (@($configPaths | Where-Object { $BackupFailures.Contains($_) }).Count -eq 0) {
+                $ChangedItems.Clear()
+                Invoke-ClientStep $Client 'Clear-ClientConfig'
+            }
         }
+        foreach ($state in $states) { Save-BackupCopy @($state.files.changed) $state.root.dir (Join-Path $Client $state.root.prefix) }
+        $unsaved = @(foreach ($state in $states) { $state.files.changed | Where-Object { $BackupFailures.Contains($_) } })
         $named = @(if (-not $DryRun) { Get-StillNamedFile $ConfigDir $configFiles $repoFiles })
-        foreach ($state in $states) { Move-PathToBin @(@($state.files.same) + @($state.files.changed) | Where-Object { $_ -notin $named }) $state.root.dir 'set-up' }
-        $script:RemoveChangedValues = [bool]$RemoveChanged
-        $keptCount = $ChangedItems.Count + $named.Count
+        foreach ($state in $states) { Move-PathToBin @(@($state.files.same) + @($state.files.changed) | Where-Object { $_ -notin $named -and $_ -notin $unsaved }) $state.root.dir 'set-up' }
+        $script:RemoveChangedValues = $false
+        $keptCount = $ChangedItems.Count + $named.Count + @($unsaved | Where-Object { $_ -notin $named }).Count
         # -RemoveChanged took the repo values the PC changed; what stays is named by the PC's own config
         if ($named.Count -gt 0) { Add-OwnNamedStep $Client $named.Count }
     }
@@ -537,7 +554,7 @@ $requestedClients = @(Get-RequestedClient $Clients)
 $requestedParts = Resolve-PartName $Parts
 $AllPartsAsked = 'all' -in @($Parts | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() })
 if ($null -eq $requestedParts -and -not (Test-InteractiveConsole)) { throw "-Parts is required in a non-interactive run: $($AllParts -join ', '), app or all" }
-$writeRoots = @($SelectionPath, $ClientsFilePath)
+$writeRoots = @($SelectionPath, $ClientsFilePath, $BackupRoot)
 $tempDirs = @()
 foreach ($client in $KnownClients) {
     if (-not (Read-ClientManifest $client)) { continue }
@@ -606,7 +623,11 @@ try {
                 }
                 if ('backups' -in $plan.chosen) {
                     Write-Output '--- backups'
-                    foreach ($root in (Get-ClientRoot $ClientManifest $ConfigDir)) { Move-PathToBin @(Find-BackupFile $root.dir) $root.dir 'backups' }
+                    foreach ($root in (Get-ClientRoot $ClientManifest $ConfigDir)) {
+                        $backupFiles = @(Find-BackupFile $root.dir)
+                        Save-BackupCopy $backupFiles $root.dir (Join-Path $plan.client $root.prefix)
+                        Move-PathToBin @($backupFiles | Where-Object { -not $BackupFailures.Contains($_) }) $root.dir 'backups'
+                    }
                 }
                 if ('temp' -in $plan.chosen) {
                     Write-Output '--- temp folder'
@@ -657,6 +678,9 @@ finally {
 }
 
 Write-NewIssue
+if ($script:BackedUpCount -gt 0) {
+    Write-Output "$(if ($DryRun) { 'would back up' } else { 'backed up' }) $($script:BackedUpCount) file(s) edited by hand or kept by earlier installs, before they went, to: $BackupRoot"
+}
 Write-Output '--- steps only you can do'
 foreach ($step in $ManualSteps) { Write-Output "- $step" }
 Write-Output '- restart each client whose set-up or tools changed, so it loads what is left; anything removed is in the Recycle Bin'
