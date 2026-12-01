@@ -405,9 +405,14 @@ function Clear-RepoJson([string]$Path, [string]$Label, $Incoming, [string[]]$Map
     Save-ReducedJson -Path $Path -Live $live -Document $result -Label $Label
 }
 
-# A file install.ps1 generated for this PC (pc-profile.json, rules/machine.md, a hook file): it goes.
-function Clear-GeneratedFile([string]$RelativePath) {
+# A file install.ps1 generated for this PC (pc-profile.json, rules/machine.md, a hook file): it goes. -Backup copies it
+# into the backup folder first (a hook file the user may have added hooks to); one whose copy failed stays.
+function Clear-GeneratedFile([string]$RelativePath, [switch]$Backup) {
     $path = Join-Path $ConfigDir $RelativePath.Replace('/', '\')
+    if ($Backup) {
+        Save-BackupCopy @($path) $ConfigDir $ClientId
+        if ($BackupFailures.Contains($path)) { return }
+    }
     Move-PathToBin @($path) $ConfigDir $RelativePath
     Clear-EmptyFolder @($path) $ConfigDir
 }

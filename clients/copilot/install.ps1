@@ -49,7 +49,7 @@ function Clear-ClientConfig {
     $RemovedServers.Clear()
     Clear-CopilotMcpConfig
     Clear-CopilotSetting
-    Clear-GeneratedFile $HookFileRelativePath
+    Clear-GeneratedFile $HookFileRelativePath -Backup
 }
 
 # The repo's servers go whole (with the PC's tokens for them) unless the PC changed their repo keys.

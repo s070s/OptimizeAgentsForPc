@@ -162,12 +162,28 @@ function Clear-CodexInstruction {
         $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: delete the block by hand")
         return
     }
+    # text edited by hand inside the block stays and is reported, until a -RemoveChanged pass takes it after the backup
+    if (-not $RemoveChangedValues -and (Test-CodexBlockChanged $live.Substring($start, $end - $start))) {
+        $ChangedItems.Add("$InstructionFileName`: managed block")
+        return
+    }
     $lineEnd = $live.IndexOf("`n", $end)
     $after = if ($lineEnd -lt 0) { $live.Length } else { $lineEnd + 1 }
     $rest = $live.Substring($after)
     $before = $live.Substring(0, $start)
     if ($before -eq '') { $rest = $rest -replace '^\r?\n', '' }
     Save-ReducedText -Path $targetPath -Text ($bom + $before + $rest) -Label $InstructionFileName
+}
+
+# Whether the managed block (start marker up to the end marker) no longer starts with the repo's rules as install.ps1
+# wrote them. The machine rules after them are generated from this PC's hardware, so only the repo's part is compared;
+# without the repo's copy nothing can be told apart, and the block counts as unchanged.
+function Test-CodexBlockChanged([string]$BlockText) {
+    $rules = Read-TreeText $InstructionFileName
+    if ($null -eq $rules) { return $false }
+    $block = $BlockText -replace "`r`n", "`n"
+    $body = $block.Substring($block.IndexOf("`n") + 1)
+    return -not $body.StartsWith("$($rules.TrimEnd())`n`n", [StringComparison]::Ordinal)
 }
 
 # The roles -CodexAgentModel may name: the three role files of clients/codex/files/agent-roles.

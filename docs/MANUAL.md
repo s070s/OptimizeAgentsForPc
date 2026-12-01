@@ -136,7 +136,13 @@ Other options:
 | `-DryRun` | List what would go; remove nothing |
 
 Safety built in:
-- **Your hand edits are backed up first.** Before a file you edited, a config that holds values you changed, or a `*.bak-*` file of an earlier install goes, it is copied into one backup folder per run, in your home folder beside the clients' config folders: `%USERPROFILE%\OptimizeAgentsForPc-backup\<date-time>\<client>\<same path as in the config dir>` (Codex's skills under `codex\skills\`). The run prints that folder's path at the end (`backed up N file(s) ... to: <path>`; a dry run prints `would back up`). A file that cannot be copied stays where it is, and the run names it. To restore a file, copy it back.
+- **Your hand edits are backed up first.** Before any of these goes, it is copied into one backup folder per run, in your home folder beside the clients' config folders: `%USERPROFILE%\OptimizeAgentsForPc-backup\<date-time>\<client>\<same path as in the config dir>` (Codex's skills under `codex\skills\`):
+  - a set-up file you edited (rules, skills, scripts, hooks, agents), when `-RemoveChanged` or the console question takes it;
+  - a config file that holds values you changed (Claude `settings.json`, Codex `config.toml`, Codex `AGENTS.md` when you edited text inside its managed block, and so on), before those values are taken out;
+  - Copilot's repo hook file (you may have added your own hooks to it);
+  - every `*.bak-*` file the `backups` part removes.
+
+  The run prints that folder's path at the end (`backed up N file(s) before the uninstall changed or removed them, to: <path>`; a dry run prints `would back up` and a `would be backed up: ...` line per file). A file that cannot be copied stays where it is, and the run names it. To restore a file, copy it back. Not backed up: `rules/machine.md` and `pc-profile.json`, which the installer generates from this PC's hardware, and your session history, which the uninstall never touches.
 - Everything removed goes to the **Recycle Bin**, and so does the old version of each config file it rewrites. An item the bin cannot take (larger than its size limit, on a drive without a bin or with it turned off, or a path over 259 characters) is kept in a run that is not interactive, and the issue says why (with both sizes when it is too big); in a console Windows asks before deleting a too-big item for good, and a No keeps it.
 - A running client is left alone. Claude Code plugins follow the same rule from a plain terminal; run from inside a Claude Code session, they go anyway and a step says to restart it.
 - Programs are removed the way they were installed (winget, npm or Claude Code's own installer). Removing a program keeps its sign-in, sessions, history and own settings. A packaged desktop app may lose its own data with it (Windows decides), so you may need to sign in again after a reinstall. The Claude desktop app keeps its data.
@@ -175,7 +181,7 @@ Removes every client's set-up and the other clients' programs, then installs one
 ```powershell
 cd "$HOME\OptimizeAgentsForPc"
 ```
-1. Check, then remove the other three clients. The dry runs list what would go, `kept (changed on this PC): ...` lines name your edits, and `would be backed up: ...` lines show what goes into the backup folder:
+1. Check, then remove the other three clients. The dry runs list what would go, `changed on this PC (backed up before it goes): ...` lines name your edits, and `would be backed up: ...` lines show what goes into the backup folder:
    ```powershell
    pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients copilot,opencode -Parts setup,backups,temp,app -RemoveChanged -DryRun
    ```

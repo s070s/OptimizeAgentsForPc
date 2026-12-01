@@ -373,9 +373,11 @@ function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
     $named = @(if (-not $DryRun) { Get-StillNamedFile $ConfigDir $configFiles $repoFiles })
     foreach ($state in $states) { Move-PathToBin @($state.files.same | Where-Object { $_ -notin $named }) $state.root.dir 'set-up' }
     $changedFiles = @(foreach ($state in $states) { foreach ($path in $state.files.changed) { "$($state.root.prefix)$([IO.Path]::GetRelativePath($state.root.dir, $path))" } })
-    foreach ($item in @($changedFiles) + @($ChangedItems)) { Write-Output "kept (changed on this PC): $item" }
+    # with -RemoveChanged they go after the backup below, so they are not called kept
+    $changedState = if ($RemoveChangedRequested) { 'changed on this PC (backed up before it goes)' } else { 'kept (changed on this PC)' }
+    foreach ($item in @($changedFiles) + @($ChangedItems)) { Write-Output "$changedState`: $item" }
     $namedOnly = @($named | Where-Object { $_ -notin @($states | ForEach-Object { $_.files.changed }) })
-    foreach ($path in $namedOnly) { Write-Output "kept (a kept config value names it): $path" }
+    if (-not $RemoveChangedRequested) { foreach ($path in $namedOnly) { Write-Output "kept (a kept config value names it): $path" } }
     $keptCount = $changedFiles.Count + $ChangedItems.Count + $namedOnly.Count
     # -RemoveChanged takes only the changed files and values; a file only the PC's own config names stays whatever is passed
     $removableCount = $changedFiles.Count + $ChangedItems.Count
@@ -383,11 +385,14 @@ function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
         $script:RemoveChangedValues = $true
         # what was edited by hand goes into the backup folder first; what could not be copied stays
         if ($ChangedItems.Count -gt 0) {
-            $configPaths = @($configFiles | ForEach-Object { Join-Path $ConfigDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+            # each item starts with the config file that holds it ("settings.json: model"); only those files are copied
+            $configPaths = @($ChangedItems | ForEach-Object { ($_ -split ': ', 2)[0] } | Select-Object -Unique | ForEach-Object { Join-Path $ConfigDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
             Save-BackupCopy $configPaths $ConfigDir $Client
             if (@($configPaths | Where-Object { $BackupFailures.Contains($_) }).Count -eq 0) {
+                # a dry run wrote no config, so a second pass would only repeat the first one's lines
+                if ($DryRun) { foreach ($item in $ChangedItems) { Write-Output "would remove (changed on this PC): $item" } }
                 $ChangedItems.Clear()
-                Invoke-ClientStep $Client 'Clear-ClientConfig'
+                if (-not $DryRun) { Invoke-ClientStep $Client 'Clear-ClientConfig' }
             }
         }
         foreach ($state in $states) { Save-BackupCopy @($state.files.changed) $state.root.dir (Join-Path $Client $state.root.prefix) }
@@ -395,6 +400,7 @@ function Uninstall-ClientSetup([string]$Client, $RemovedSetups) {
         $named = @(if (-not $DryRun) { Get-StillNamedFile $ConfigDir $configFiles $repoFiles })
         foreach ($state in $states) { Move-PathToBin @(@($state.files.same) + @($state.files.changed) | Where-Object { $_ -notin $named -and $_ -notin $unsaved }) $state.root.dir 'set-up' }
         $script:RemoveChangedValues = $false
+        foreach ($path in $named) { Write-Output "kept (a kept config value names it): $path" }
         $keptCount = $ChangedItems.Count + $named.Count + @($unsaved | Where-Object { $_ -notin $named }).Count
         # -RemoveChanged took the repo values the PC changed; what stays is named by the PC's own config
         if ($named.Count -gt 0) { Add-OwnNamedStep $Client $named.Count }
@@ -679,9 +685,10 @@ finally {
 
 Write-NewIssue
 if ($script:BackedUpCount -gt 0) {
-    Write-Output "$(if ($DryRun) { 'would back up' } else { 'backed up' }) $($script:BackedUpCount) file(s) edited by hand or kept by earlier installs, before they went, to: $BackupRoot"
+    Write-Output "$(if ($DryRun) { 'would back up' } else { 'backed up' }) $($script:BackedUpCount) file(s) before the uninstall changed or removed them, to: $BackupRoot"
 }
 Write-Output '--- steps only you can do'
-foreach ($step in $ManualSteps) { Write-Output "- $step" }
+# a step a second config pass added again is printed once
+foreach ($step in @($ManualSteps | Select-Object -Unique)) { Write-Output "- $step" }
 Write-Output '- restart each client whose set-up or tools changed, so it loads what is left; anything removed is in the Recycle Bin'
 if ($Issues.Count -gt 0) { exit 1 }

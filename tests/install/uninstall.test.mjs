@@ -128,8 +128,13 @@ test('-RemoveChanged and the backups part copy hand-edited files, the config wit
 
   const dry = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup,backups', '-RemoveChanged', '-DryRun']);
   assert.equal(dry.status, 0, dry.output);
+  assert.match(dry.output, /^changed on this PC \(backed up before it goes\): scripts\\heavy\.mjs\r?$/m);
   assert.match(dry.output, /^would be backed up: claude\\scripts\\heavy\.mjs\r?$/m);
-  assert.match(dry.output, /^would back up 3 file\(s\) edited by hand or kept by earlier installs, before they went, to: /m);
+  assert.match(dry.output, /^would be backed up: claude\\settings\.json\r?$/m);
+  assert.match(dry.output, /^would remove \(changed on this PC\): settings\.json: model\r?$/m);
+  assert.equal(dry.output.split(/\r?\n/).filter(line => line === '--- settings.json').length, 1, 'a dry run cleans the config once');
+  assert.doesNotMatch(dry.output, /kept \(changed on this PC\)/);
+  assert.match(dry.output, /^would back up 3 file\(s\) before the uninstall changed or removed them, to: /m);
   assert.ok(!fs.existsSync(backupParent), 'a dry run copies nothing');
 
   const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup,backups', '-RemoveChanged']);
@@ -137,8 +142,8 @@ test('-RemoveChanged and the backups part copy hand-edited files, the config wit
   const runs = fs.readdirSync(backupParent);
   assert.equal(runs.length, 1, 'one folder per run');
   const backupRoot = path.join(backupParent, runs[0]);
-  const printed = result.output.split(/\r?\n/).find(line => line.startsWith('backed up 3 file(s) edited by hand or kept by earlier installs, before they went, to: '));
-  assert.equal(printed, `backed up 3 file(s) edited by hand or kept by earlier installs, before they went, to: ${backupRoot}`);
+  const printed = result.output.split(/\r?\n/).find(line => line.startsWith('backed up 3 file(s) before the uninstall changed or removed them, to: '));
+  assert.equal(printed, `backed up 3 file(s) before the uninstall changed or removed them, to: ${backupRoot}`);
   assert.equal(readText(path.join(backupRoot, 'claude', 'scripts', 'heavy.mjs')), changedText);
   assert.equal(readJson(path.join(backupRoot, 'claude', 'settings.json')).model, 'my-own-model');
   assert.equal(readText(path.join(backupRoot, 'claude', 'settings.json.bak-20260101-120000-000-1234')), '{"old":true}\n');
@@ -146,19 +151,63 @@ test('-RemoveChanged and the backups part copy hand-edited files, the config wit
   assert.ok(!fs.existsSync(settingsPath) || !('model' in readJson(settingsPath)), 'the changed value went');
 });
 
-test('a hand-edited file that cannot be backed up stays, with an issue naming it', { skip: noPwsh }, () => {
+test('a hand-edited file, a changed value and a *.bak-* file that cannot be backed up stay, each with an issue naming it', { skip: noPwsh }, () => {
   const layout = newLayout('backup-blocked');
   install(layout, 'claude');
   const changedFile = path.join(layout.claude, 'scripts', 'heavy.mjs');
   fs.appendFileSync(changedFile, '// my change\n');
+  const settingsPath = path.join(layout.claude, 'settings.json');
+  writeJson(settingsPath, { ...readJson(settingsPath), model: 'my-own-model' });
+  const oldBackup = path.join(layout.claude, 'settings.json.bak-20260101-120000-000-1234');
+  fs.writeFileSync(oldBackup, '{"old":true}\n');
   // a file where the backup folder must go makes every copy fail
   fs.writeFileSync(path.join(layout.home, 'OptimizeAgentsForPc-backup'), 'not a folder\n');
 
-  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup', '-RemoveChanged']);
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup,backups', '-RemoveChanged']);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /heavy\.mjs could not be backed up to .*, so it stayed/);
+  assert.match(result.output, /settings\.json could not be backed up to .*, so it stayed/);
+  assert.match(result.output, /settings\.json\.bak-20260101-120000-000-1234 could not be backed up to .*, so it stayed/);
   assert.ok(fs.existsSync(changedFile), 'the file stays');
+  assert.equal(readJson(settingsPath).model, 'my-own-model', 'the changed value stays');
+  assert.ok(fs.existsSync(oldBackup), 'the *.bak-* file stays');
   assert.ok(fs.existsSync(path.join(layout.claude, OWN_MANIFEST)), 'repo-files.json stays so a later run finds it');
+});
+
+test('Codex: text edited inside the AGENTS.md block stays and is listed; -RemoveChanged backs it up and a changed skill under codex\\skills before they go', { skip: noPwsh }, () => {
+  const layout = newLayout('backup-codex');
+  install(layout, 'codex');
+  const instructionPath = path.join(layout.codex, 'AGENTS.md');
+  const instruction = readText(instructionPath);
+  const firstLineEnd = instruction.indexOf('\n', instruction.indexOf(INSTRUCTION_START)) + 1;
+  fs.writeFileSync(instructionPath, `${instruction.slice(0, firstLineEnd)}My edit inside the block.\n${instruction.slice(firstLineEnd)}`);
+  const skillName = fs.readdirSync(layout.agentsSkills).find(name => fs.existsSync(path.join(layout.agentsSkills, name, 'SKILL.md')));
+  const skillPath = path.join(layout.agentsSkills, skillName, 'SKILL.md');
+  fs.appendFileSync(skillPath, '\nMy skill note.\n');
+
+  const first = uninstall(layout, ['-Clients', 'codex', '-Parts', 'setup']);
+  assert.equal(first.status, 0, first.output);
+  assert.match(first.output, /^kept \(changed on this PC\): AGENTS\.md: managed block\r?$/m);
+  assert.match(readText(instructionPath), /My edit inside the block\./);
+
+  const second = uninstall(layout, ['-Clients', 'codex', '-Parts', 'setup', '-RemoveChanged']);
+  assert.equal(second.status, 0, second.output);
+  const backupParent = path.join(layout.home, 'OptimizeAgentsForPc-backup');
+  const backupRoot = path.join(backupParent, fs.readdirSync(backupParent)[0]);
+  assert.match(readText(path.join(backupRoot, 'codex', 'AGENTS.md')), /My edit inside the block\./);
+  assert.match(readText(path.join(backupRoot, 'codex', 'skills', skillName, 'SKILL.md')), /My skill note\./);
+  assert.ok(!fs.existsSync(instructionPath) || !readText(instructionPath).includes(INSTRUCTION_START), 'the block went');
+  assert.ok(!fs.existsSync(skillPath), 'the changed skill went');
+});
+
+test('Codex: an unchanged AGENTS.md block goes without a backup or a kept line', { skip: noPwsh }, () => {
+  const layout = newLayout('codex-block-same');
+  install(layout, 'codex');
+  const result = uninstall(layout, ['-Clients', 'codex', '-Parts', 'setup']);
+  assert.equal(result.status, 0, result.output);
+  assert.doesNotMatch(result.output, /AGENTS\.md: managed block|backed up/);
+  const instructionPath = path.join(layout.codex, 'AGENTS.md');
+  assert.ok(!fs.existsSync(instructionPath) || !readText(instructionPath).includes(INSTRUCTION_START), 'the block went');
 });
 
 test('a Codex agent and a Copilot server the PC changed stay with the files they name; -RemoveChanged takes them', { skip: noPwsh }, () => {
