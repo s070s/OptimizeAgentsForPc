@@ -174,6 +174,11 @@ Removes every client's set-up and the other clients' programs, then installs one
 ```powershell
 cd "$HOME\Desktop\Dev\OptimizeAgentsForPc"
 ```
+0. Back up every client folder first, so your hand edits survive (they go to the Recycle Bin with `-RemoveChanged`, but a bin is emptied sooner or later). This copies the default config folders into `%USERPROFILE%\AgentsBackup\<date-time>`, leaving out session history and logs (the uninstall never touches those):
+   ```powershell
+   $backup = Join-Path $HOME "AgentsBackup\$(Get-Date -Format yyyyMMdd-HHmmss)"; foreach ($folder in '.claude', '.codex', '.copilot', '.config\opencode', '.agents') { $source = Join-Path $HOME $folder; if (-not (Test-Path $source)) { continue }; robocopy $source (Join-Path $backup $folder) /E /XD projects sessions session-state logs log /R:1 /W:1 /NFL /NDL /NP /NJH /NJS | Out-Null; if ($LASTEXITCODE -ge 8) { Write-Error "backup of $folder failed (robocopy exit $LASTEXITCODE)" } else { "backed up $folder" } }; "backup folder: $backup"
+   ```
+   The backup holds sign-in files (for example Codex's `auth.json`): keep it on this PC and delete it once you no longer need it. To see which files the uninstall counts as your edits, read the `kept (changed on this PC): ...` lines of the `-DryRun` runs below (with `-RemoveChanged` the real run takes those too); to restore one, copy it back from the backup.
 1. Check, then remove the other three clients completely:
    ```powershell
    pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients codex,copilot,opencode -Parts setup,backups,temp,app -RemoveChanged -DryRun
