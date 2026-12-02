@@ -5,12 +5,12 @@ description: "Split a task into small self-contained subtasks a cheaper model ca
 
 # Task decomposition for smaller models
 
-The strongest model makes every decision; the subtasks only carry them out. Apply it to any task, and again to any subtask that is still too big, as many levels as needed.
+The strongest model makes every decision; the subtasks only carry them out. Apply it to any task, and again to any subtask that is still too big, as many levels as needed. Every subtask follows the task rules in `{{agents:config-dir}}/project/ROWS.md` (Cutting tasks); the list below makes them exact for a cheaper model.
 
 ## A subtask is small enough when all hold
 - **One outcome** in one sentence, with no "and".
-- **No open decision**: design, naming, data shape, library and error behaviour are already decided and written in the brief.
-- **Bounded**: one module or a few closely related files, roughly 150 changed lines or fewer, one test file to extend.
+- **No open decision**: design, naming, data shape, library and error behaviour are already decided and written in the brief. A decision the requirements leave open is never guessed: it is a specific question to the owner before any subtask starts, as the workflow `clarify` level allows.
+- **Bounded**: one module or a few closely related files, roughly 150 changed lines or fewer (a task the strongest model keeps: at most about 300), one test file to extend.
 - **Self-contained**: the brief alone is enough; it names every file to read (`path:line` ranges), every file it may change, and the exact interfaces it must call or provide (signatures, types, example inputs and outputs).
 - **Checkable**: acceptance criteria a script can check (a test, a command and its expected output, a `rg` that must or must not match).
 - **Leaves the build green** and does not depend on a later subtask.
@@ -24,8 +24,8 @@ A subtask that fails any of these is split again.
    - files to read, files it may change, files it must not touch;
    - the exact change: signatures, data shapes, error messages, the constants to use; existing helpers to reuse (`path:line`);
    - commands: build, the scoped test command, formatter or linter;
-   - acceptance criteria, each with its check;
-   - boundaries: no installs, commits, pushes, renames outside its files, or new dependencies unless stated;
+   - expected behaviour and acceptance criteria, each with its check;
+   - boundaries: what is out of scope; no unrelated changes, refactoring or extra functionality; no installs, commits, pushes, renames outside its files, or new dependencies unless stated;
    - what to report: changed files, commands run with results, anything that did not fit.
 4. **Order** by `depends_on`; mark which subtasks can run in parallel (no shared files).
 5. **Assign the tier**: mechanical edits fully spelled out → cheapest; implementation with a clear brief → mid; anything still needing judgment → split further, or keep it for the strongest.

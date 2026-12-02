@@ -46,8 +46,8 @@ Only a bare `workflow` with no argument starts the menu; every typed form (`set`
 | | light | restate the request as a short checklist |
 | | full | REQUIREMENTS.md through skill project-requirements: numbered requirements with acceptance criteria; the report maps each to evidence |
 | tasks | off | no task breakdown |
-| | list | a task list for work with 3 or more steps |
-| | files | task files through skill project-tasks (`node {{agents:config-dir}}/scripts/tasks.mjs`): each names the files it touches and its test |
+| | list | a task list for work with 3 or more steps; each item follows the task rules (`{{agents:config-dir}}/project/ROWS.md`, Cutting tasks) |
+| | files | task files through skill project-tasks (`node {{agents:config-dir}}/scripts/tasks.mjs`): each names the files it touches and its test and follows the task rules |
 | implement | on | write the code |
 | | off | analysis and plan only; change no files |
 | tests | off | run no tests |

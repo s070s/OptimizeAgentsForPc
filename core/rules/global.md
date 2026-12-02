@@ -12,6 +12,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 
 ## Workflow (every new session/task, in this order; orient once per project per session, later tasks reuse it; skip what the task cannot need)
 {{agents:global-2}}
+- Task rules, for every task, subtask, task file, task-list item and agent brief of a coding task (full text: `{{agents:config-dir}}/project/ROWS.md`, Cutting tasks): one clearly defined job; at most ~300 changed lines (aim 100-300), bigger → split (skill task-decompose); a result checkable on its own; a missing or ambiguous requirement is never guessed: a specific question before implementation, as the workflow `clarify` level allows; no unrelated changes, refactoring or extra functionality; explicit expected behaviour and acceptance criteria, each with its check.
 
 ## Machine
 - This PC's OS, CPU, RAM, drives, pwsh version, antivirus, heavy slots and free-RAM floor: `rules/machine.md` (install.ps1 writes it from the {{agents:global-3}} native programs (node, python, pwsh) need the Windows path inside their own strings, as a plain argument, `process.env.TEMP` or `cygpath -m` (forward slashes): `node -e` with `/tmp/...` reads `C:\tmp`): every scratch file, log, download and build/test output goes there, never into the repo.

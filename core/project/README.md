@@ -26,7 +26,7 @@ Every project keeps its agent-facing records in one folder at the repo root, sha
 Statuses: `todo`, `doing`, `blocked`, `blocked_owner` (only the owner can do it), `done`, `dropped` (set only by `drop`). The resume point is the `doing` task, otherwise the first workable `todo` in execution order (its dependencies are done or dropped and it is not an owner step), then the first `blocked` task, then the first owner task. Timestamps are UTC ISO-8601 (`2026-11-16T09:30:00Z`).
 
 ## Cutting tasks and row fields
-The cut rule (the size of a task) and the one list of the fields a row (`import`, `split`) may hold are in `ROWS.md` next to this file, sections "Cutting tasks" and "Row fields".
+The task rules (scope, size, checks, clarification, completion criteria) and the one list of the fields a row (`import`, `split`) may hold are in `ROWS.md` next to this file, sections "Cutting tasks" and "Row fields".
 
 ## Commands
 `tasks.mjs` is installed in each client's config dir under `scripts/`, the template under `project/`. Run it from anywhere inside the repo (the root is the git top-level) or pass `--root <dir>`. Exit 0 = ok, 1 = check failed or usage error (one line says why).

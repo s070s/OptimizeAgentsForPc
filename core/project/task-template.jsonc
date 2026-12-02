@@ -327,8 +327,9 @@
       "Implement the smallest complete change satisfying all requirements.",
       "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
       "Avoid speculative functionality and unsupported assumptions.",
+      "Do not guess missing or ambiguous requirements; ask specific questions before implementing.",
       "Avoid unnecessary abstractions and complexity.",
-      "Keep changes directly related to the task objective."
+      "Keep changes directly related to the task objective: no unrelated changes, refactoring, or additional functionality."
     ]
   },
 
@@ -446,7 +447,7 @@
     "failure_handling": {
 
       // How ambiguity must be handled.
-      "ambiguity_policy": "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.",
+      "ambiguity_policy": "Use explicit requirements and repository evidence. Do not invent or guess requirements. Before implementing, ask specific questions about every missing or ambiguous requirement, as the workflow clarify level allows; report any that remain unresolved.",
 
       // Preserve all existing user changes.
       "preserve_existing_changes": true,

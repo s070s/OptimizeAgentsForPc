@@ -1099,13 +1099,32 @@ test("build reports a customised fixed block of a 2.2 file and stays silent for 
     const customised = { ...readTask(root, "DM-003"), schema_version: "2.2", execution: structuredClone(template.execution), output: template.output };
     customised.execution.failure_handling.retry_policy.max_attempts = 9;
     writeJsonFile(projectFile(root, "tasks", "DM-003.json"), customised);
-    // An untouched 2.2 file carries the 2.2 wording of the three texts that 2.3 changed.
+    // An untouched 2.2 file carries the 2.2 wording of the texts the template changed since: three in 2.3, then the
+    // ambiguity policy and the implementation rules of the task rules.
     const execution22 = structuredClone(template.execution);
     execution22.workflow.find((step) => step.step === "report").action = "Produce the required structured execution report with verification evidence.";
+    execution22.failure_handling.ambiguity_policy =
+      "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.";
     const output22 = structuredClone(template.output);
     output22.format = "json";
     output22.reporting_rules[0] = "Return valid JSON without additional Markdown formatting.";
-    const unmodified = { ...readTask(root, "DM-001"), schema_version: "2.2", execution: execution22, output: output22 };
+    const rules22 = [
+      "Inspect the existing implementation before modifying files.",
+      "Prefer existing abstractions, components, and dependencies.",
+      "Implement the smallest complete change satisfying all requirements.",
+      "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
+      "Avoid speculative functionality and unsupported assumptions.",
+      "Avoid unnecessary abstractions and complexity.",
+      "Keep changes directly related to the task objective.",
+    ];
+    const task22 = readTask(root, "DM-001");
+    const unmodified = {
+      ...task22,
+      schema_version: "2.2",
+      implementation: { ...task22.implementation, rules: rules22 },
+      execution: execution22,
+      output: output22,
+    };
     writeJsonFile(projectFile(root, "tasks", "DM-001.json"), unmodified);
     // Reads stay silent: only a command that writes the file reports what it drops.
     for (const command of [["show", "DM-001"], ["show", "DM-003"], ["check"]]) {

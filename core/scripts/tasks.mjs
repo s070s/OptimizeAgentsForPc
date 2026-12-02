@@ -520,19 +520,33 @@ function migrateTo22(task) {
   };
 }
 
-// The three texts of the "execution" and "output" blocks that schema 2.3 changed; an untouched 2.2 file still carries these.
+// The fixed texts the template changed after schema 2.2 (2.3's "execution" and "output" texts, then the task rules'
+// implementation rules and ambiguity policy); an untouched 2.2 file still carries these.
 const TEXTS_OF_SCHEMA_2_2 = {
   reportAction: "Produce the required structured execution report with verification evidence.",
   outputFormat: "json",
   firstReportingRule: "Return valid JSON without additional Markdown formatting.",
+  ambiguityPolicy:
+    "Use explicit requirements and repository evidence. Do not invent requirements. Report unresolved material ambiguities that prevent correct implementation.",
+  implementationRules: [
+    "Inspect the existing implementation before modifying files.",
+    "Prefer existing abstractions, components, and dependencies.",
+    "Implement the smallest complete change satisfying all requirements.",
+    "Follow existing error-handling, asynchronous programming, and dependency-injection conventions where applicable.",
+    "Avoid speculative functionality and unsupported assumptions.",
+    "Avoid unnecessary abstractions and complexity.",
+    "Keep changes directly related to the task objective.",
+  ],
 };
 
-// The template's fixed text at `keys`, with the schema 2.2 wording where 2.3 changed it.
+// The template's fixed text at `keys`, with the schema 2.2 wording where the template changed it since.
 function schema22Value(template, keys) {
+  if (keys.join(".") === "implementation.rules") return structuredClone(TEXTS_OF_SCHEMA_2_2.implementationRules);
   const value = structuredClone(keys.reduce((child, key) => child?.[key], template));
   if (keys[0] === "execution") {
     const reportStep = value?.workflow?.find((step) => step.step === "report");
     if (reportStep) reportStep.action = TEXTS_OF_SCHEMA_2_2.reportAction;
+    if (value?.failure_handling) value.failure_handling.ambiguity_policy = TEXTS_OF_SCHEMA_2_2.ambiguityPolicy;
   }
   if (keys[0] === "output") {
     value.format = TEXTS_OF_SCHEMA_2_2.outputFormat;
