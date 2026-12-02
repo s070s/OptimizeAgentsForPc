@@ -100,7 +100,7 @@ const LOCK_WAIT_MS = Number(process.env.TASKS_LOCK_WAIT_MS) > 0 ? Number(process
 const LOCK_STALE_MS = 60000; // a lock held longer than this, or by a dead process, is taken over
 const LOCK_POLL_MS = 50;
 const LOCK_OWNER_FILE = "owner.json";
-// Every key a row (import, split) may hold; the ROWS.md "Row fields" list plus parent_id, which split sets. A key
+// Every key a row (import, split) may hold; the "Row fields" list of skill project-tasks plus parent_id, which split sets. A key
 // outside it is refused, because rowToTask would drop it without a word.
 const KNOWN_ROW_FIELDS = new Set([
   "id", "title", "objective", "order", "status", "depends_on", "owner_required", "human", "blocked_by", "resume_note",
@@ -790,7 +790,7 @@ function validateRowKeys(row, index) {
   const unknown = Object.keys(row).find((key) => !KNOWN_ROW_FIELDS.has(key));
   if (unknown === undefined) return;
   const hint = Object.hasOwn(ROW_FIELD_HINTS, unknown) ? ` (did you mean ${ROW_FIELD_HINTS[unknown]}?)` : "";
-  fail(`row ${index}: unknown field ${unknown}${hint}; the fields are listed under Row fields in project/ROWS.md`);
+  fail(`row ${index}: unknown field ${unknown}${hint}; the fields are listed under Row fields in skill project-tasks`);
 }
 
 function validateRows(rows) {

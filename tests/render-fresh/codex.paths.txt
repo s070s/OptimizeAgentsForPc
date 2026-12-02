@@ -34,7 +34,6 @@ hooks/cc/wip.js
 hooks/codex-adapter.mjs
 hooks/codex-asks.mjs
 project/README.md
-project/ROWS.md
 project/task-template.jsonc
 rules/optimize-agents.rules
 scripts/browser-gate.mjs

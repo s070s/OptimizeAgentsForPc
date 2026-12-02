@@ -1785,9 +1785,9 @@ test("import and split refuse a row key that would be dropped silently, and writ
   });
 });
 
-test("every field of the ROWS.md Row fields list is accepted as a row key", () => {
-  const readme = fs.readFileSync(path.join(REPO, "core", "project", "ROWS.md"), "utf8");
-  const section = readme.split("## Row fields")[1].split("## Commands")[0];
+test("every field of the Row fields list of skill project-tasks is accepted as a row key", () => {
+  const skill = fs.readFileSync(path.join(REPO, "core", "skills", "project-tasks", "SKILL.md"), "utf8");
+  const section = skill.split("## Row fields")[1].split("\n## ")[0];
   const names = new Set();
   for (const bullet of section.split("\n").filter((line) => line.startsWith("- "))) {
     // Names inside parentheses are the fields of a nested object; the sentence after the first full stop is prose.

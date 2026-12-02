@@ -5,14 +5,14 @@ description: "Split a task into small self-contained subtasks a cheaper model ca
 
 # Task decomposition for smaller models
 
-The strongest model makes every decision; the subtasks only carry them out. Apply it to any task, and again to any subtask that is still too big, as many levels as needed. Every subtask follows the task rules in `{{agents:config-dir}}/project/ROWS.md` (Cutting tasks); the list below makes them exact for a cheaper model.
-
+The strongest model makes every decision; the subtasks only carry them out. Apply it to any task, and again to any subtask that is still too big, as many levels as needed.
 ## A subtask is small enough when all hold
 - **One outcome** in one sentence, with no "and".
 - **No open decision**: design, naming, data shape, library and error behaviour are already decided and written in the brief. A decision the requirements leave open is never guessed: it is a specific question to the owner before any subtask starts, as the workflow `clarify` level allows.
-- **Bounded**: one module or a few closely related files, roughly 150 changed lines or fewer (a task the strongest model keeps: at most about 300), one test file to extend.
+- **Bounded**: one module or a few closely related files, roughly 150 changed lines or fewer (a task the strongest model keeps: at most about 300, aim for 100 to 300), one test file to extend.
 - **Self-contained**: the brief alone is enough; it names every file to read (`path:line` ranges), every file it may change, and the exact interfaces it must call or provide (signatures, types, example inputs and outputs).
-- **Checkable**: acceptance criteria a script can check (a test, a command and its expected output, a `rg` that must or must not match).
+- **Checkable on its own**: expected behaviour and acceptance criteria, each with a check a script can run (a test, a command and its expected output, a `rg` that must or must not match), without any other subtask.
+- **Scoped**: no unrelated changes, refactoring or extra functionality; what is out of scope is named where the line is not obvious.
 - **Leaves the build green** and does not depend on a later subtask.
 A subtask that fails any of these is split again.
 
@@ -35,4 +35,4 @@ A subtask that fails any of these is split again.
 ## Rules
 - Repeat the split for any subtask that a run shows is still too big; the method has no depth limit.
 - A brief never says "as discussed" or "see above": it carries the facts itself.
-- Record subtasks as task files when the project uses `.agents/project/tasks/`; otherwise keep them in the plan. Write the subtask rows (IDs `<parent>-a`, `<parent>-b` or the next free IDs; row fields: `{{agents:config-dir}}/project/ROWS.md`; each carries the parent's requirement IDs it implements as `{id, description}`) and run `node "{{agents:config-dir-home}}/scripts/tasks.mjs" split <parent id> <rows.json>`, then `check`. `split` gives the subtasks a lower `order` than the parent and makes the parent depend on all of them, so the resume point reaches it last as the integration step (step 7).
+- Record subtasks as task files when the project uses `.agents/project/tasks/`; otherwise keep them in the plan. Write the subtask rows (IDs `<parent>-a`, `<parent>-b` or the next free IDs; row fields: skill project-tasks, Row fields; each carries the parent's requirement IDs it implements as `{id, description}`) and run `node "{{agents:config-dir-home}}/scripts/tasks.mjs" split <parent id> <rows.json>`, then `check`. `split` gives the subtasks a lower `order` than the parent and makes the parent depend on all of them, so the resume point reaches it last as the integration step (step 7).
