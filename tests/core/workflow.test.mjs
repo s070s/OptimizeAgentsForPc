@@ -32,6 +32,16 @@ const PRESET_VALUES = {
     full_suite: 'never', test_writing: 'off', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
     commit: 'auto', push: 'never', docs: 'off', report: 'brief',
   },
+  'test-first': {
+    clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'end',
+    full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
+    commit: 'auto', push: 'ask', docs: 'on', report: 'brief',
+  },
+  'test-first-lean': {
+    clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'end',
+    full_suite: 'auto', test_writing: 'on', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
+    commit: 'auto', push: 'ask', docs: 'on', report: 'brief',
+  },
 };
 
 function withSandbox(testBody) {
@@ -96,7 +106,7 @@ test('preset balanced keeps ci=github-actions', withSandbox(({ run }) => {
 test('unknown preset exits 1 and writes nothing', withSandbox(({ run, userFile }) => {
   const result = run('preset', 'reckless');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /strict, balanced, fast, prototype/);
+  assert.match(result.stderr, /strict, balanced, fast, prototype, test-first, test-first-lean/);
   assert.equal(fs.existsSync(userFile), false);
 }));
 
@@ -322,6 +332,92 @@ test('a set of other keys is not refused for an existing tdd and test_writing=of
   assert.deepEqual(readJson(userFile), { tests: 'tdd', test_writing: 'off', commit: 'ask' });
 }));
 
+// ---- tests=end: tests are written first, none run while working, the full suite once at the end ----
+const END_WITHOUT_TESTS = /tests=end needs test_writing=on/;
+
+test('set tests=end writes it and show and line report it', withSandbox(({ run, userFile }) => {
+  const result = run('set', 'tests=end');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readJson(userFile), { tests: 'end' });
+  assert.deepEqual(JSON.parse(run('show', '--json').stdout).tests, { value: 'end', source: 'user' });
+  assert.equal(run('line').stdout, 'workflow: tests=end\n');
+}));
+
+test('set Tests=END is case-insensitive', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'Tests=END').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'end' });
+}));
+
+test('preset test-first-lean gives tests=end with no review and keeps the other keys separately settable', withSandbox(({ run }) => {
+  assert.equal(run('preset', 'test-first-lean').status, 0);
+  assert.equal(run('set', 'review=self', 'push=never').status, 0);
+  const values = effective(run);
+  assert.equal(values.tests, 'end');
+  assert.equal(values.full_suite, 'auto');
+  assert.equal(values.review, 'self');
+  assert.equal(values.review_push, 'off');
+  assert.equal(values.push, 'never');
+  assert.equal(values.commit, 'auto');
+}));
+
+test('preset test-first keeps ci and flow it does not state', withSandbox(({ run }) => {
+  assert.equal(run('set', 'ci=github-actions', 'flow=batch').status, 0);
+  assert.equal(run('preset', 'test-first').status, 0);
+  const values = effective(run);
+  assert.equal(values.ci, 'github-actions');
+  assert.equal(values.flow, 'batch');
+  assert.equal(values.tests, 'end');
+}));
+
+test('a project file still wins over the test-first-lean preset in the user file', withSandbox(({ run }) => {
+  assert.equal(run('set', 'tests=scoped', '--project').status, 0);
+  assert.equal(run('preset', 'test-first-lean').status, 0);
+  const parsed = JSON.parse(run('show', '--json').stdout);
+  assert.deepEqual(parsed.tests, { value: 'scoped', source: 'project' });
+  assert.deepEqual(parsed.review, { value: 'off', source: 'user' });
+}));
+
+test('set refuses tests=end together with test_writing=off and writes nothing', withSandbox(({ run, userFile, projectFile }) => {
+  const direct = run('set', 'tests=end', 'test_writing=off');
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr, END_WITHOUT_TESTS);
+  assert.match(direct.stderr, /nothing written/);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
+  const before = fs.readFileSync(projectFile, 'utf8');
+  const merged = run('set', 'tests=end');
+  assert.equal(merged.status, 1, 'the project file turns test writing off, the user file asks for end');
+  assert.match(merged.stderr, END_WITHOUT_TESTS);
+  const preset = run('preset', 'test-first');
+  assert.equal(preset.status, 1);
+  assert.match(preset.stderr, END_WITHOUT_TESTS);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(fs.readFileSync(projectFile, 'utf8'), before);
+}));
+
+test('a tests=end refusal over an existing user file leaves its bytes unchanged', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'test_writing=off', 'docs=off').status, 0);
+  const before = fs.readFileSync(userFile, 'utf8');
+  assert.equal(run('set', 'tests=end').status, 1);
+  assert.equal(fs.readFileSync(userFile, 'utf8'), before);
+  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
+  assert.equal(run('set', 'tests=end', 'test_writing=on').status, 1, 'the project file still turns test writing off');
+  assert.equal(fs.readFileSync(userFile, 'utf8'), before);
+}));
+
+test('a set of other keys is not refused for an existing end and test_writing=off pair', withSandbox(({ run, userFile }) => {
+  fs.writeFileSync(userFile, '{"tests":"end","test_writing":"off"}\n');
+  assert.equal(run('set', 'commit=ask').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'end', test_writing: 'off', commit: 'ask' });
+}));
+
+test('tests=end with test_writing=on and other test levels with test_writing=off are accepted', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'tests=end', 'test_writing=on').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'end', test_writing: 'on' });
+  assert.equal(run('set', 'tests=full', 'test_writing=off').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'full', test_writing: 'off' });
+}));
+
 test('line names a whole settings file it could not read under ignored', withSandbox(({ run, userFile }) => {
   fs.writeFileSync(userFile, '{ broken\n');
   const result = run('line');
@@ -343,7 +439,10 @@ test('values lists every key with its allowed values and default, then every pre
   const result = run('values');
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 18 + 1 + 4);
+  assert.equal(lines.length, 18 + 1 + 6);
+  assert.ok(lines.includes('tests: off|scoped|full|tdd|end (default scoped)'));
+  assert.ok(lines.some((line) => line.startsWith('preset test-first: clarify=normal ') && line.includes(' tests=end ')));
+  assert.ok(lines.some((line) => line.startsWith('preset test-first-lean: ') && line.includes(' review=off ')));
   assert.ok(lines.includes('review: off|self|sized|agent|strict (default sized)'));
   assert.ok(lines.includes('review_small: 40|80|150 (default 80)'));
   assert.ok(lines.includes('review_push: off|agent (default agent)'));

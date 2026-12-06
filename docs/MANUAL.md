@@ -223,7 +223,9 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 | `/workflow balanced` | The defaults |
 | `/workflow fast` | Light: scoped tests, self-review, auto commit, full suite before a push |
 | `/workflow prototype` | Almost nothing: no tests, no review, auto commit, never push |
-| `/workflow set tests=scoped full_suite=push` | Change single keys |
+| `/workflow test-first` | The defaults, but tests are written before the code and all of them run once at the end |
+| `/workflow test-first-lean` | Like `test-first`, without any review |
+| `/workflow set tests=scoped full_suite=push` | Change single keys (tests, review, commit, push and the rest each on their own) |
 | `/workflow values` | Every key with its allowed values |
 | `/workflow reset` | Back to the defaults |
 | add `--project` | Only for the current repo (written to `.agents/project/workflow.json`) |

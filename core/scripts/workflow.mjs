@@ -1,6 +1,6 @@
 // Reads and writes the workflow settings (how lenient the agent is: questions, plan, tests, review, commit, push). Usage:
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs show [--json]
-//   node {{agents:config-dir-home}}/scripts/workflow.mjs preset <strict|balanced|fast|prototype> [--project]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs preset <strict|balanced|fast|prototype|test-first|test-first-lean> [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs set key=value [key=value ...] [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs reset [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs line
@@ -12,7 +12,7 @@
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
 // lists only the keys a file sets (`workflow: defaults` when none; ci and flow marked "(user)" when the user file sets
 // them), so a project instruction-file `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
-// with its allowed values and every preset. `set` and `preset` refuse tests=tdd together with test_writing=off.
+// with its allowed values and every preset. `set` and `preset` refuse tests=tdd or tests=end together with test_writing=off.
 // review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
 // an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
 // the effective settings ask for, for the working tree against HEAD (or --base <ref>), or for each commit of --range <a>..<b>.
@@ -52,7 +52,7 @@ const ALLOWED_VALUES = {
   requirements: ['off', 'light', 'full'],
   tasks: ['off', 'list', 'files'],
   implement: ['on', 'off'],
-  tests: ['off', 'scoped', 'full', 'tdd'],
+  tests: ['off', 'scoped', 'full', 'tdd', 'end'],
   full_suite: ['auto', 'never', 'end', 'commit', 'push'],
   test_writing: ['on', 'off'],
   review: ['off', 'self', 'sized', 'agent', 'strict'],
@@ -98,7 +98,13 @@ const PRESETS = {
     full_suite: 'never', test_writing: 'off', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
     commit: 'auto', push: 'never', docs: 'off', report: 'brief',
   },
+  // Tests written before the code, none run while working, the full suite once after the last task.
+  'test-first': { ...BALANCED, tests: 'end' },
+  // The same without any review, for an owner who reviews the result themselves.
+  'test-first-lean': { ...BALANCED, tests: 'end', review: 'off', review_push: 'off' },
 };
+// Test levels that write tests before the code, so they need test_writing=on.
+const TEST_WRITING_LEVELS = ['tdd', 'end'];
 // Flags each command accepts besides --config-dir and --root.
 const COMMAND_FLAGS = {
   show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [], values: [],
@@ -417,8 +423,8 @@ function validPairs(settings) {
   return Object.fromEntries(Object.entries(settings).filter(([key, value]) => pairProblem(key, value) === null));
 }
 
-// Refuses a write of tests or test_writing whose merged result would be tests=tdd with test_writing=off: tdd needs
-// tests to be written. A write of other keys is never refused for a pair it does not touch. newTarget is the target
+// Refuses a write of tests or test_writing whose merged result would be tests=tdd or tests=end with test_writing=off:
+// both need tests to be written. A write of other keys is never refused for a pair it does not touch. newTarget is the target
 // file's content after the write, read under the lock, so two concurrent writers cannot both pass.
 function checkCombination(parsed, changes, newTarget) {
   if (!Object.hasOwn(changes, 'tests') && !Object.hasOwn(changes, 'test_writing')) return;
@@ -427,8 +433,9 @@ function checkCombination(parsed, changes, newTarget) {
   const user = parsed.project ? readSettingsFile(userFilePath(parsed), quiet) : target;
   const project = parsed.project ? target : readSettingsFile(projectFileLookup(parsed, false).filePath, quiet);
   const { values } = mergeLayers(user, project);
-  if (values.tests === 'tdd' && values.test_writing === 'off') {
-    throw new FailedError('refused: tests=tdd needs test_writing=on (the merged settings would have tests=tdd and test_writing=off); nothing written');
+  if (TEST_WRITING_LEVELS.includes(values.tests) && values.test_writing === 'off') {
+    const pair = `tests=${values.tests}`;
+    throw new FailedError(`refused: ${pair} needs test_writing=on (the merged settings would have ${pair} and test_writing=off); nothing written`);
   }
 }
 
