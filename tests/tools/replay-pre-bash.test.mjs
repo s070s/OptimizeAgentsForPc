@@ -45,7 +45,9 @@ test('a command is collected with its folder, and the same command in two folder
   ]);
   collectFromTranscript(file, 1, seen);
   const entries = [...seen.values()].map(({ command, cwd }) => `${command} @ ${cwd}`).sort();
-  assert.deepEqual(entries, [`echo x > out.txt @ ${REPO_DIR}`, `echo x > out.txt @ ${workFolder}`, 'echo y @ null']);
+  // Sorted on both sides: whether the repo or the temp folder sorts first depends on where this PC keeps them.
+  const expected = [`echo x > out.txt @ ${REPO_DIR}`, `echo x > out.txt @ ${workFolder}`, 'echo y @ null'].sort();
+  assert.deepEqual(entries, expected);
 });
 
 test('a replayed command runs in its recorded folder while it exists, else in the repo', () => {
