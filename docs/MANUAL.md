@@ -232,6 +232,10 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 
 The settings for all projects live in `~/.claude/workflow.json`; a project file overrides them. A change applies from the next session. The full key list is in the installed `skills/workflow/SKILL.md`.
 
+Every setting can be changed on its own, after a preset too. In the menu, "change single settings" asks first for the area: Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`) or Everything else (questions, plan, requirements, tasks, docs, report, CI, flow). Then it asks for the keys and their values.
+
+`tests=end` (in both `test-first` presets) means the agent writes the tests for each change first, covering happy paths, errors and edge cases. It runs no test while working and runs the full suite once, after the last task. Like `tdd`, it needs `test_writing=on`. Example: `/workflow set tests=end review=self push=never`.
+
 ### Claude Code settings (`~/.claude/settings.json`)
 
 The install merges the repo's keys (permissions, hooks, environment, model, effort, output style, plugins) into this file. Your own keys stay through every reinstall. You can:
