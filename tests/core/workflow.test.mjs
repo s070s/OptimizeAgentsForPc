@@ -1,4 +1,4 @@
-// core/scripts/workflow.mjs: presets, validation, precedence, show/line output, reset and --root. Each test works in
+// core/scripts/workflow.mjs: presets, area levels, validation, precedence, show/line output, reset and --root. Each test works in
 // its own <scratch>/test dir-<random> folder (tests/support/rendered-clients.mjs SCRATCH_BASE), removed in finally.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,34 +15,42 @@ const DEFAULTS = {
   full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
   commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
-const PRESET_VALUES = {
-  strict: {
-    clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
-    full_suite: 'commit', test_writing: 'on', review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent',
-    commit: 'ask', push: 'ask', docs: 'on', report: 'full',
+const CEREMONY_KEYS = Object.keys(DEFAULTS).filter((key) => key !== 'ci' && key !== 'flow');
+const LEVEL_NAMES = ['effective', 'balanced', 'efficient', 'prototype'];
+// The one table every preset is built from: a preset is its level in every area, plus implement=on.
+const AREA_LEVELS = {
+  planning: {
+    effective: { clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', docs: 'on', report: 'full' },
+    balanced: { clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', docs: 'on', report: 'brief' },
+    efficient: { clarify: 'blockers', plan: 'brief', requirements: 'off', tasks: 'list', docs: 'on', report: 'brief' },
+    prototype: { clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', docs: 'off', report: 'brief' },
   },
-  balanced: Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => key !== 'ci' && key !== 'flow')),
-  fast: {
-    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
-    full_suite: 'push', test_writing: 'on', review: 'self', review_small: '150', review_at: 'end', review_push: 'agent',
-    commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+  tests: {
+    effective: { tests: 'tdd', full_suite: 'commit', test_writing: 'on' },
+    balanced: { tests: 'scoped', full_suite: 'auto', test_writing: 'on' },
+    efficient: { tests: 'end', full_suite: 'auto', test_writing: 'on' },
+    prototype: { tests: 'off', full_suite: 'never', test_writing: 'off' },
   },
-  prototype: {
-    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
-    full_suite: 'never', test_writing: 'off', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
-    commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+  review: {
+    effective: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
+    balanced: { review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent' },
+    efficient: { review: 'sized', review_small: '80', review_at: 'end', review_push: 'off' },
+    prototype: { review: 'off', review_small: '80', review_at: 'auto', review_push: 'off' },
   },
-  'test-first': {
-    clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'end',
-    full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
-    commit: 'auto', push: 'ask', docs: 'on', report: 'brief',
-  },
-  'test-first-lean': {
-    clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'end',
-    full_suite: 'auto', test_writing: 'on', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
-    commit: 'auto', push: 'ask', docs: 'on', report: 'brief',
+  git: {
+    effective: { commit: 'ask', push: 'ask' },
+    balanced: { commit: 'auto', push: 'ask' },
+    efficient: { commit: 'auto', push: 'ask' },
+    prototype: { commit: 'auto', push: 'never' },
   },
 };
+const AREA_NAMES = Object.keys(AREA_LEVELS);
+function presetValues(levelName) {
+  const merged = Object.assign({ implement: 'on' }, ...AREA_NAMES.map((areaName) => AREA_LEVELS[areaName][levelName]));
+  return Object.fromEntries(CEREMONY_KEYS.map((key) => [key, merged[key]]));
+}
+const PRESET_VALUES = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetValues(levelName)]));
+const REMOVED_PRESET_NAMES = ['strict', 'fast', 'test-first', 'test-first-lean'];
 
 function withSandbox(testBody) {
   return (t) => {
@@ -90,12 +98,16 @@ for (const [presetName, values] of Object.entries(PRESET_VALUES)) {
 
 test('preset keeps ci and flow it does not state', withSandbox(({ run }) => {
   assert.equal(run('set', 'ci=github-actions', 'flow=batch').status, 0);
-  assert.equal(run('preset', 'strict').status, 0);
+  assert.equal(run('preset', 'effective').status, 0);
   const values = effective(run);
   assert.equal(values.ci, 'github-actions');
   assert.equal(values.flow, 'batch');
   assert.equal(values.tests, 'tdd');
 }));
+
+test('preset balanced is the defaults', () => {
+  assert.deepEqual(PRESET_VALUES.balanced, Object.fromEntries(CEREMONY_KEYS.map((key) => [key, DEFAULTS[key]])));
+});
 
 test('preset balanced keeps ci=github-actions', withSandbox(({ run }) => {
   assert.equal(run('set', 'ci=github-actions').status, 0);
@@ -106,8 +118,94 @@ test('preset balanced keeps ci=github-actions', withSandbox(({ run }) => {
 test('unknown preset exits 1 and writes nothing', withSandbox(({ run, userFile }) => {
   const result = run('preset', 'reckless');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /strict, balanced, fast, prototype, test-first, test-first-lean/);
+  assert.match(result.stderr, /allowed: effective, balanced, efficient, prototype$/m);
   assert.equal(fs.existsSync(userFile), false);
+}));
+
+test('the removed preset names exit 1 and write nothing', withSandbox(({ run, userFile }) => {
+  for (const name of REMOVED_PRESET_NAMES) {
+    const result = run('preset', name);
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, new RegExp(`unknown preset "${name}"`));
+  }
+  assert.equal(fs.existsSync(userFile), false);
+}));
+
+// ---- area: one level for one area (planning, tests, review, git), the step between a preset and single keys ----
+test('area writes the keys of that area only', withSandbox(({ run, userFile }) => {
+  const result = run('area', 'tests=efficient');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^1 area\(s\) written to /);
+  assert.deepEqual(readJson(userFile), AREA_LEVELS.tests.efficient);
+}));
+
+for (const areaName of AREA_NAMES) {
+  for (const levelName of LEVEL_NAMES) {
+    test(`area ${areaName}=${levelName} writes its table cell`, withSandbox(({ run, userFile }) => {
+      assert.equal(run('area', `${areaName}=${levelName}`).status, 0);
+      assert.deepEqual(readJson(userFile), AREA_LEVELS[areaName][levelName]);
+    }));
+  }
+}
+
+test('area takes several areas at once and the same level in every area equals the preset', withSandbox(({ run, userFile }) => {
+  assert.equal(run('area', ...AREA_NAMES.map((areaName) => `${areaName}=efficient`)).status, 0);
+  assert.deepEqual({ implement: 'on', ...readJson(userFile) }, { ...PRESET_VALUES.efficient });
+}));
+
+test('area merges into the file: other areas, implement, ci and flow stay', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'ci=github-actions', 'flow=batch', 'implement=off', 'tests=full', 'push=auto').status, 0);
+  assert.equal(run('area', 'review=effective', 'planning=prototype').status, 0);
+  assert.deepEqual(readJson(userFile), {
+    ...AREA_LEVELS.planning.prototype, ...AREA_LEVELS.review.effective,
+    implement: 'off', tests: 'full', push: 'auto', ci: 'github-actions', flow: 'batch',
+  });
+}));
+
+test('area --project writes the project file and keeps its review_always list', withSandbox(({ run, userFile, projectFile }) => {
+  assert.equal(run('set', 'review_always=src/pay/**', '--project').status, 0);
+  assert.equal(run('area', 'git=prototype', '--project').status, 0);
+  assert.deepEqual(readJson(projectFile), { ...AREA_LEVELS.git.prototype, review_always: ['src/pay/**'] });
+  assert.equal(fs.existsSync(userFile), false);
+}));
+
+test('area names and levels are case-insensitive', withSandbox(({ run, userFile }) => {
+  assert.equal(run('area', 'Review=EFFICIENT').status, 0);
+  assert.deepEqual(readJson(userFile), AREA_LEVELS.review.efficient);
+}));
+
+test('area refuses an unknown area, an unknown level, a key name and an area given twice, and writes nothing', withSandbox(({ run, userFile }) => {
+  const unknownArea = run('area', 'docs=efficient');
+  assert.equal(unknownArea.status, 1);
+  assert.match(unknownArea.stderr, /unknown area "docs"/);
+  assert.match(unknownArea.stderr, /Areas: planning, tests, review, git; levels: effective, balanced, efficient, prototype/);
+  const unknownLevel = run('area', 'tests=end');
+  assert.equal(unknownLevel.status, 1);
+  assert.match(unknownLevel.stderr, /unknown level "end" for area tests/);
+  const removedName = run('area', 'review=strict');
+  assert.equal(removedName.status, 1);
+  const twice = run('area', 'git=balanced', 'git=prototype');
+  assert.equal(twice.status, 1);
+  assert.match(twice.stderr, /area "git" given twice/);
+  const oneBad = run('area', 'tests=efficient', 'review');
+  assert.equal(oneBad.status, 1, 'one bad pair refuses the whole command');
+  assert.match(oneBad.stderr, /"review" is not area=level/);
+  assert.equal(fs.existsSync(userFile), false);
+}));
+
+test('area without a pair and with a flag it does not take are usage errors', withSandbox(({ run, userFile }) => {
+  assert.equal(run('area').status, 2);
+  assert.equal(run('area', 'tests=efficient', '--json').status, 2);
+  assert.equal(fs.existsSync(userFile), false);
+}));
+
+test('area tests is refused while the project file turns test writing off', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
+  const result = run('area', 'tests=efficient');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /tests=end needs test_writing=on/);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(run('area', 'tests=prototype').status, 0);
 }));
 
 test('set writes valid pairs as 2-space JSON with a final LF', withSandbox(({ run, userFile }) => {
@@ -207,8 +305,8 @@ test('reset removes only the chosen file', withSandbox(({ run, userFile, project
 }));
 
 test('--root picks the project, and --project without any root fails', withSandbox(({ run, configDir, sandboxDir, projectFile }) => {
-  assert.equal(run('preset', 'fast', '--project').status, 0);
-  assert.deepEqual(readJson(projectFile), PRESET_VALUES.fast);
+  assert.equal(run('preset', 'efficient', '--project').status, 0);
+  assert.deepEqual(readJson(projectFile), PRESET_VALUES.efficient);
   const noRoot = spawnSync(process.execPath, [SCRIPT_PATH, 'set', 'docs=off', '--project', '--config-dir', configDir], {
     encoding: 'utf8',
     cwd: sandboxDir,
@@ -252,7 +350,7 @@ for (const [label, contents] of Object.entries(BAD_FILE_CONTENTS)) {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /fix or reset/);
     assert.equal(fs.readFileSync(userFile, 'utf8'), contents);
-    assert.equal(run('preset', 'fast').status, 1);
+    assert.equal(run('preset', 'efficient').status, 1);
     assert.equal(fs.readFileSync(userFile, 'utf8'), contents);
     assert.deepEqual(fs.readdirSync(configDir), ['workflow.json']);
   }));
@@ -292,7 +390,7 @@ test('extra words and flags that do not apply are usage errors', withSandbox(({ 
   assert.equal(run('line', 'extra').status, 2);
   assert.equal(run('reset', 'extra').status, 2);
   assert.equal(run('set', 'docs=off', '--json').status, 2);
-  assert.equal(run('preset', 'fast', '--json').status, 2);
+  assert.equal(run('preset', 'efficient', '--json').status, 2);
   assert.equal(run('show', '--project').status, 2);
   assert.equal(run('line', '--json').status, 2);
   assert.equal(fs.existsSync(userFile), false);
@@ -310,7 +408,7 @@ test('set and preset refuse tests=tdd together with test_writing=off and write n
   const merged = run('set', 'tests=tdd');
   assert.equal(merged.status, 1, 'the project file turns test writing off, the user file asks for tdd');
   assert.match(merged.stderr, TDD_WITHOUT_TESTS);
-  const preset = run('preset', 'strict');
+  const preset = run('preset', 'effective');
   assert.equal(preset.status, 1);
   assert.match(preset.stderr, TDD_WITHOUT_TESTS);
   assert.equal(fs.existsSync(userFile), false);
@@ -322,7 +420,7 @@ test('over an existing user file the refusal leaves it unchanged and a preset th
   const before = fs.readFileSync(userFile, 'utf8');
   assert.equal(run('set', 'tests=tdd').status, 1);
   assert.equal(fs.readFileSync(userFile, 'utf8'), before);
-  assert.equal(run('preset', 'strict').status, 0, 'the strict preset states test_writing=on itself');
+  assert.equal(run('preset', 'effective').status, 0, 'the effective preset states test_writing=on itself');
   assert.equal(effective(run).test_writing, 'on');
 }));
 
@@ -348,33 +446,25 @@ test('set Tests=END is case-insensitive', withSandbox(({ run, userFile }) => {
   assert.deepEqual(readJson(userFile), { tests: 'end' });
 }));
 
-test('preset test-first-lean gives tests=end with no review and keeps the other keys separately settable', withSandbox(({ run }) => {
-  assert.equal(run('preset', 'test-first-lean').status, 0);
+test('preset efficient gives tests=end with one review at the end and keeps the other keys separately settable', withSandbox(({ run }) => {
+  assert.equal(run('preset', 'efficient').status, 0);
   assert.equal(run('set', 'review=self', 'push=never').status, 0);
   const values = effective(run);
   assert.equal(values.tests, 'end');
   assert.equal(values.full_suite, 'auto');
   assert.equal(values.review, 'self');
+  assert.equal(values.review_at, 'end');
   assert.equal(values.review_push, 'off');
   assert.equal(values.push, 'never');
   assert.equal(values.commit, 'auto');
 }));
 
-test('preset test-first keeps ci and flow it does not state', withSandbox(({ run }) => {
-  assert.equal(run('set', 'ci=github-actions', 'flow=batch').status, 0);
-  assert.equal(run('preset', 'test-first').status, 0);
-  const values = effective(run);
-  assert.equal(values.ci, 'github-actions');
-  assert.equal(values.flow, 'batch');
-  assert.equal(values.tests, 'end');
-}));
-
-test('a project file still wins over the test-first-lean preset in the user file', withSandbox(({ run }) => {
+test('a project file still wins over the efficient preset in the user file', withSandbox(({ run }) => {
   assert.equal(run('set', 'tests=scoped', '--project').status, 0);
-  assert.equal(run('preset', 'test-first-lean').status, 0);
+  assert.equal(run('preset', 'efficient').status, 0);
   const parsed = JSON.parse(run('show', '--json').stdout);
   assert.deepEqual(parsed.tests, { value: 'scoped', source: 'project' });
-  assert.deepEqual(parsed.review, { value: 'off', source: 'user' });
+  assert.deepEqual(parsed.review_at, { value: 'end', source: 'user' });
 }));
 
 test('set refuses tests=end together with test_writing=off and writes nothing', withSandbox(({ run, userFile, projectFile }) => {
@@ -388,7 +478,7 @@ test('set refuses tests=end together with test_writing=off and writes nothing', 
   const merged = run('set', 'tests=end');
   assert.equal(merged.status, 1, 'the project file turns test writing off, the user file asks for end');
   assert.match(merged.stderr, END_WITHOUT_TESTS);
-  const preset = run('preset', 'test-first');
+  const preset = run('preset', 'efficient');
   assert.equal(preset.status, 1);
   assert.match(preset.stderr, END_WITHOUT_TESTS);
   assert.equal(fs.existsSync(userFile), false);
@@ -435,21 +525,25 @@ test('line names ignored settings per file and keeps the stderr warning', withSa
   assert.ok(result.stdout.endsWith(' (ignored: user file: tests, mood; project file: review)\n'), result.stdout);
 }));
 
-test('values lists every key with its allowed values and default, then every preset', withSandbox(({ run }) => {
+test('values lists every key with its allowed values and default, then every area level and the presets', withSandbox(({ run }) => {
   const result = run('values');
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 18 + 1 + 6);
+  assert.equal(lines.length, 18 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
   assert.ok(lines.includes('tests: off|scoped|full|tdd|end (default scoped)'));
-  assert.ok(lines.some((line) => line.startsWith('preset test-first: clarify=normal ') && line.includes(' tests=end ')));
-  assert.ok(lines.some((line) => line.startsWith('preset test-first-lean: ') && line.includes(' review=off ')));
+  for (const areaName of AREA_NAMES) {
+    for (const levelName of LEVEL_NAMES) {
+      const pairs = Object.entries(AREA_LEVELS[areaName][levelName]).map(([key, value]) => `${key}=${value}`).join(' ');
+      assert.ok(lines.includes(`area ${areaName} ${levelName}: ${pairs}`), `area ${areaName} ${levelName}`);
+    }
+  }
+  assert.equal(lines.at(-1), 'presets: effective|balanced|efficient|prototype (that level in every area, plus implement=on)');
   assert.ok(lines.includes('review: off|self|sized|agent|strict (default sized)'));
   assert.ok(lines.includes('review_small: 40|80|150 (default 80)'));
   assert.ok(lines.includes('review_push: off|agent (default agent)'));
   assert.ok(lines.some((line) => line.startsWith('review_always: list of globs, project file only (set review_always=<glob>,<glob> --project;')));
   assert.equal(lines[0], 'clarify: off|blockers|normal|thorough (default normal)');
   assert.ok(lines.includes('flow: per-task|batch (default per-task)'));
-  assert.ok(lines.some((line) => line.startsWith('preset prototype: clarify=off plan=off ') && line.endsWith(' report=brief')));
   assert.equal(run('values', 'extra').status, 2);
   assert.equal(run('values', '--json').status, 2);
 }));
@@ -638,7 +732,7 @@ test('review_always: another set keeps a valid list untouched', withSandbox(({ r
   assert.equal(run('set', 'review_always=a/*,b', '--project').status, 0);
   assert.equal(run('set', 'tests=tdd', 'review=agent', '--project').status, 0);
   assert.deepEqual(readJson(projectFile), { tests: 'tdd', review: 'agent', review_always: ['a/*', 'b'] });
-  assert.equal(run('preset', 'fast', '--project').status, 0);
+  assert.equal(run('preset', 'efficient', '--project').status, 0);
   assert.deepEqual(readJson(projectFile).review_always, ['a/*', 'b']);
 }));
 
@@ -1108,7 +1202,7 @@ test('review-kind: usage errors exit 2', withRepo(({ kind, run }) => {
   assert.equal(kind('--base').status, 2);
   assert.equal(kind('--project').status, 2);
   assert.equal(kind('extra').status, 2);
-  for (const command of [['show'], ['line'], ['values'], ['reset'], ['preset', 'fast'], ['set', 'docs=off']]) {
+  for (const command of [['show'], ['line'], ['values'], ['reset'], ['preset', 'efficient'], ['set', 'docs=off']]) {
     assert.equal(run(...command, '--base', 'HEAD').status, 2, `${command[0]} --base`);
     assert.equal(run(...command, '--range', 'a..b').status, 2, `${command[0]} --range`);
   }
@@ -1232,7 +1326,7 @@ test('review_always: more than 4 ** in a glob is refused, repeated **/ means one
 
 test('review_always: preset --project keeps an existing list', withSandbox(({ run, projectFile }) => {
   assert.equal(run('set', 'review_always=a/*', '--project').status, 0);
-  assert.equal(run('preset', 'strict', '--project').status, 0);
+  assert.equal(run('preset', 'effective', '--project').status, 0);
   assert.deepEqual(readJson(projectFile).review_always, ['a/*']);
   assert.equal(readJson(projectFile).review, 'strict');
 }));
@@ -1371,15 +1465,22 @@ test('a linked worktree of a repository without a project folder reads none', wi
   assert.equal(lineIn(worktreeDir).stdout, 'workflow: defaults\n');
 }));
 
-// ---- the workflow skill's level table and presets follow ALLOWED_VALUES and the presets ----
+// ---- the workflow skill's level table and area table follow ALLOWED_VALUES and the area levels ----
 const SKILL_PATH = path.join(path.dirname(SCRIPT_PATH), '..', 'skills', 'workflow', 'SKILL.md');
 const COUNT_WORDS = { 16: 'Sixteen', 17: 'Seventeen', 18: 'Eighteen', 19: 'Nineteen', 20: 'Twenty' };
 
 // The levels the skill's table lists per key: a key's first row names it, the rows below it have an empty key cell.
+function skillSection(skill, heading) {
+  const start = skill.indexOf(`## ${heading}\n`);
+  assert.ok(start >= 0, `the skill has a "## ${heading}" section`);
+  const end = skill.indexOf('\n## ', start + 1);
+  return skill.slice(start, end < 0 ? undefined : end);
+}
+
 function skillLevelsByKey(skill) {
   const levelsByKey = {};
   let currentKey = null;
-  for (const row of skill.split('\n').filter((line) => line.startsWith('| '))) {
+  for (const row of skillSection(skill, 'What each level means').split('\n').filter((line) => line.startsWith('| '))) {
     const [keyCell, levelCell] = row.split('|').slice(1, 3).map((cell) => cell.trim());
     if (keyCell !== '') currentKey = keyCell;
     if (currentKey === null) continue;
@@ -1389,7 +1490,7 @@ function skillLevelsByKey(skill) {
   return levelsByKey;
 }
 
-test('the workflow skill names the setting count, every key with its levels, and the preset values', withSandbox(({ run }) => {
+test('the workflow skill names the setting count, every key with its levels, and the area table',withSandbox(({ run }) => {
   const skill = fs.readFileSync(SKILL_PATH, 'utf8').replace(/\r\n/g, '\n');
   // `values` prints "<key>: a|b|c (default x)" for every key.
   const allowed = Object.fromEntries(run('values').stdout.split('\n')
@@ -1404,11 +1505,19 @@ test('the workflow skill names the setting count, every key with its levels, and
     for (const level of allowed[key]) assert.ok(levelsByKey[key]?.includes(level), `skill table row for ${key}=${level}`);
     for (const level of levelsByKey[key]) assert.ok(allowed[key].includes(level), `skill table level ${key}=${level} is allowed`);
   }
-  for (const [name, preset] of Object.entries(PRESET_VALUES)) {
-    if (name === 'balanced') continue;
-    const start = skill.indexOf(`\`${name}\` = `);
-    assert.ok(start >= 0, `skill names preset ${name}`);
-    const presetText = skill.slice(start, skill.indexOf('. ', start));
-    for (const [key, value] of Object.entries(preset)) assert.match(presetText, new RegExp(`(?:= |, )${key} ${value}(?:,|$)`), `preset ${name}: ${key} ${value}`);
+  // The area table: "| area | keys | effective | balanced | efficient | prototype |", values in the order of the keys.
+  const areaRows = skillSection(skill, 'Strategies and areas').split('\n').filter((line) => line.startsWith('| '))
+    .map((row) => row.split('|').slice(1, -1).map((cell) => cell.trim()));
+  assert.deepEqual(areaRows[0], ['Area', 'Keys', ...LEVEL_NAMES]);
+  assert.deepEqual(areaRows.slice(1).map((cells) => cells[0]), AREA_NAMES);
+  for (const [areaName, keysCell, ...levelCells] of areaRows.slice(1)) {
+    assert.equal(keysCell, Object.keys(AREA_LEVELS[areaName].balanced).join(', '), `keys of area ${areaName}`);
+    LEVEL_NAMES.forEach((levelName, index) => {
+      assert.equal(levelCells[index], Object.values(AREA_LEVELS[areaName][levelName]).join(', '), `area ${areaName} ${levelName}`);
+    });
+  }
+  // `strict` stays a level of the review key, so only the other removed names must be gone.
+  for (const name of REMOVED_PRESET_NAMES.filter((removed) => removed !== 'strict')) {
+    assert.ok(!skill.includes(`\`${name}\``), `the skill no longer names preset ${name}`);
   }
 }));

@@ -1,6 +1,7 @@
 // Reads and writes the workflow settings (how lenient the agent is: questions, plan, tests, review, commit, push). Usage:
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs show [--json]
-//   node {{agents:config-dir-home}}/scripts/workflow.mjs preset <strict|balanced|fast|prototype|test-first|test-first-lean> [--project]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs preset <effective|balanced|efficient|prototype> [--project]
+//   node {{agents:config-dir-home}}/scripts/workflow.mjs area <planning|tests|review|git>=<effective|balanced|efficient|prototype> ... [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs set key=value [key=value ...] [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs reset [--project]
 //   node {{agents:config-dir-home}}/scripts/workflow.mjs line
@@ -12,7 +13,9 @@
 // Effective values = defaults <- user file <- project file. `line` prints one compact line for session-start hooks; it
 // lists only the keys a file sets (`workflow: defaults` when none; ci and flow marked "(user)" when the user file sets
 // them), so a project instruction-file `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
-// with its allowed values and every preset. `set` and `preset` refuse tests=tdd or tests=end together with test_writing=off.
+// with its allowed values, every area level and the presets. A preset is one level (effective, balanced, efficient,
+// prototype) in all four areas; `area` writes one level for single areas and leaves every other key as it is.
+// `set`, `area` and `preset` refuse tests=tdd or tests=end together with test_writing=off.
 // review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
 // an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
 // the effective settings ask for, for the working tree against HEAD (or --base <ref>), or for each commit of --range <a>..<b>.
@@ -42,7 +45,8 @@ const WHOLE_FILE_INVALID_JSON = 'whole file (not valid JSON)';
 const WHOLE_FILE_NOT_OBJECT = 'whole file (not a JSON object)';
 const SETTINGS_FILE_NAME = 'workflow.json';
 const PROJECT_SETTINGS_SUBPATH = path.join('.agents', 'project', SETTINGS_FILE_NAME);
-const USAGE_TEXT = 'usage: node workflow.mjs show [--json] | preset <name> [--project] | set key=value ... [--project] '
+const USAGE_TEXT = 'usage: node workflow.mjs show [--json] | preset <name> [--project] | area <area>=<level> ... [--project] '
+  + '| set key=value ... [--project] '
   + '| reset [--project] | line | values | review-kind [--base <ref> | --range <a>..<b>] [--json]   '
   + '(options: --config-dir <dir>, --root <dir>)';
 
@@ -79,35 +83,51 @@ const DEFAULTS = {
   full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
   commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
-// Every preset names all 16 ceremony keys and never ci or flow (those describe the project, not the leniency).
-const BALANCED = Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => !PROJECT_ONLY_KEYS.includes(key)));
-const PRESETS = {
-  strict: {
-    clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd',
-    full_suite: 'commit', test_writing: 'on', review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent',
-    commit: 'ask', push: 'ask', docs: 'on', report: 'full',
+// The one table behind every ready-made choice. Each area has the same four levels: effective = most checks, balanced =
+// the defaults, efficient = least usage that still ends tested and reviewed once, prototype = almost none.
+const LEVEL_NAMES = ['effective', 'balanced', 'efficient', 'prototype'];
+const AREA_LEVELS = {
+  planning: {
+    effective: { clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', docs: 'on', report: 'full' },
+    balanced: { clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', docs: 'on', report: 'brief' },
+    efficient: { clarify: 'blockers', plan: 'brief', requirements: 'off', tasks: 'list', docs: 'on', report: 'brief' },
+    prototype: { clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', docs: 'off', report: 'brief' },
   },
-  balanced: BALANCED,
-  fast: {
-    clarify: 'blockers', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'scoped',
-    full_suite: 'push', test_writing: 'on', review: 'self', review_small: '150', review_at: 'end', review_push: 'agent',
-    commit: 'auto', push: 'ask', docs: 'off', report: 'brief',
+  tests: {
+    effective: { tests: 'tdd', full_suite: 'commit', test_writing: 'on' },
+    balanced: { tests: 'scoped', full_suite: 'auto', test_writing: 'on' },
+    // Tests written before the code, none run while working, the full suite once after the last task.
+    efficient: { tests: 'end', full_suite: 'auto', test_writing: 'on' },
+    prototype: { tests: 'off', full_suite: 'never', test_writing: 'off' },
   },
-  prototype: {
-    clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', implement: 'on', tests: 'off',
-    full_suite: 'never', test_writing: 'off', review: 'off', review_small: '80', review_at: 'auto', review_push: 'off',
-    commit: 'auto', push: 'never', docs: 'off', report: 'brief',
+  review: {
+    effective: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
+    balanced: { review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent' },
+    // One review over the whole diff after the last task, none added before a push.
+    efficient: { review: 'sized', review_small: '80', review_at: 'end', review_push: 'off' },
+    prototype: { review: 'off', review_small: '80', review_at: 'auto', review_push: 'off' },
   },
-  // Tests written before the code, none run while working, the full suite once after the last task.
-  'test-first': { ...BALANCED, tests: 'end' },
-  // The same without any review, for an owner who reviews the result themselves.
-  'test-first-lean': { ...BALANCED, tests: 'end', review: 'off', review_push: 'off' },
+  git: {
+    effective: { commit: 'ask', push: 'ask' },
+    balanced: { commit: 'auto', push: 'ask' },
+    efficient: { commit: 'auto', push: 'ask' },
+    prototype: { commit: 'auto', push: 'never' },
+  },
 };
+const AREA_NAMES = Object.keys(AREA_LEVELS);
+// A preset is its level in every area plus implement=on: all 16 ceremony keys in key order, never ci or flow (those
+// describe the project, not the leniency).
+function presetOfLevel(levelName) {
+  const merged = Object.assign({ implement: 'on' }, ...AREA_NAMES.map((areaName) => AREA_LEVELS[areaName][levelName]));
+  const ceremonyKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key));
+  return Object.fromEntries(ceremonyKeys.map((key) => [key, merged[key]]));
+}
+const PRESETS = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetOfLevel(levelName)]));
 // Test levels that write tests before the code, so they need test_writing=on.
 const TEST_WRITING_LEVELS = ['tdd', 'end'];
 // Flags each command accepts besides --config-dir and --root.
 const COMMAND_FLAGS = {
-  show: ['json'], preset: ['project'], set: ['project'], reset: ['project'], line: [], values: [],
+  show: ['json'], preset: ['project'], area: ['project'], set: ['project'], reset: ['project'], line: [], values: [],
   'review-kind': ['json', 'base', 'range'],
 };
 const VALUE_OPTIONS = { '--config-dir': 'configDir', '--root': 'root', '--base': 'base', '--range': 'range' };
@@ -547,12 +567,14 @@ function lineCommand(parsed) {
 function valuesCommand(parsed) {
   checkCommandShape(parsed, 1);
   const keyLines = KEYS.map((key) => `${key}: ${ALLOWED_VALUES[key].join('|')} (default ${DEFAULTS[key]})`);
-  const presetLines = Object.entries(PRESETS).map(([name, preset]) => {
-    return `preset ${name}: ${Object.entries(preset).map(([key, value]) => `${key}=${value}`).join(' ')}`;
-  });
+  const areaLines = AREA_NAMES.flatMap((areaName) => LEVEL_NAMES.map((levelName) => {
+    const pairs = Object.entries(AREA_LEVELS[areaName][levelName]).map(([key, value]) => `${key}=${value}`);
+    return `area ${areaName} ${levelName}: ${pairs.join(' ')}`;
+  }));
+  const presetLine = `presets: ${LEVEL_NAMES.join('|')} (that level in every area, plus implement=on)`;
   const listLine = `${REVIEW_ALWAYS_KEY}: list of globs, project file only (set review_always=<glob>,<glob> --project; `
     + '* within a path segment, ** across segments, ? one character; an empty value removes it; no default)';
-  return `${[...keyLines, listLine, ...presetLines].join('\n')}\n`;
+  return `${[...keyLines, listLine, ...areaLines, presetLine].join('\n')}\n`;
 }
 
 function presetCommand(parsed) {
@@ -564,6 +586,42 @@ function presetCommand(parsed) {
   }
   const filePath = applyChanges(parsed, PRESETS[name]);
   return `preset ${name} written to ${filePath}\n`;
+}
+
+// Problem text for one "area=level" word, or null when it names a known area and level.
+function areaPairProblem(pair, areaName, levelName) {
+  if (!pair.includes('=')) return `"${pair}" is not area=level`;
+  if (!Object.hasOwn(AREA_LEVELS, areaName)) return `unknown area "${areaName}"`;
+  if (!LEVEL_NAMES.includes(levelName)) return `unknown level "${levelName}" for area ${areaName}`;
+  return null;
+}
+
+// Writes one level for each named area; keys of other areas, implement, ci and flow stay as they are.
+function areaCommand(parsed) {
+  checkCommandShape(parsed, null);
+  const pairs = parsed.positionals.slice(1);
+  if (pairs.length === 0) throw new UsageError('area needs at least one area=level');
+  const changes = {};
+  const seenAreas = [];
+  const problems = [];
+  for (const rawPair of pairs) {
+    // Like `set`, case-insensitive: "Review=EFFICIENT" means review=efficient.
+    const pair = rawPair.toLowerCase();
+    const separatorIndex = pair.indexOf('=');
+    const [areaName, levelName] = [pair.slice(0, separatorIndex), pair.slice(separatorIndex + 1)];
+    const problem = areaPairProblem(pair, areaName, levelName);
+    if (problem) problems.push(problem);
+    else if (seenAreas.includes(areaName)) problems.push(`area "${areaName}" given twice`);
+    else {
+      seenAreas.push(areaName);
+      Object.assign(changes, AREA_LEVELS[areaName][levelName]);
+    }
+  }
+  if (problems.length > 0) {
+    throw new FailedError(`${problems.join('; ')}. Areas: ${AREA_NAMES.join(', ')}; levels: ${LEVEL_NAMES.join(', ')}`);
+  }
+  const filePath = applyChanges(parsed, changes);
+  return `${seenAreas.length} area(s) written to ${filePath}\n`;
 }
 
 // The list from "glob,glob"; an empty text gives undefined, which removes the key.
@@ -870,7 +928,7 @@ function reviewKindCommand(parsed) {
 }
 
 const COMMANDS = {
-  show: showCommand, preset: presetCommand, set: setCommand, reset: resetCommand, line: lineCommand, values: valuesCommand,
+  show: showCommand, preset: presetCommand, area: areaCommand, set: setCommand, reset: resetCommand, line: lineCommand, values: valuesCommand,
   'review-kind': reviewKindCommand,
 };
 

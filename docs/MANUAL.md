@@ -219,12 +219,11 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 | Command | Does |
 |---|---|
 | `/workflow` | Show the current values and where each comes from, then a menu |
-| `/workflow strict` | Most checks: plan, tests first, reviewer agent, asks before commit and push |
+| `/workflow effective` | Most checks, best result: full plan, failing test first, reviewer agent on every task, asks before commit and push |
 | `/workflow balanced` | The defaults |
-| `/workflow fast` | Light: scoped tests, self-review, auto commit, full suite before a push |
+| `/workflow efficient` | Least usage that still ends checked: asks only when blocked, tests written first and all run once at the end, one review at the end |
 | `/workflow prototype` | Almost nothing: no tests, no review, auto commit, never push |
-| `/workflow test-first` | The defaults, but tests are written before the code and all of them run once at the end |
-| `/workflow test-first-lean` | Like `test-first`, without any review |
+| `/workflow area tests=efficient review=effective` | One level (the same four names) for single areas: `planning`, `tests`, `review`, `git` |
 | `/workflow set tests=scoped full_suite=push` | Change single keys (tests, review, commit, push and the rest each on their own) |
 | `/workflow values` | Every key with its allowed values |
 | `/workflow reset` | Back to the defaults |
@@ -232,9 +231,9 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 
 The settings for all projects live in `~/.claude/workflow.json`; a project file overrides them. A change applies from the next session. The full key list is in the installed `skills/workflow/SKILL.md`.
 
-Every setting can be changed on its own, after a preset too. In the menu, "change single settings" asks first for the area: Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`) or Everything else (questions, plan, requirements, tasks, docs, report, CI, flow). Then it asks for the keys and their values.
+There are three steps of detail. A strategy sets everything. `area` sets one level for an area and leaves the others alone: Planning (questions, plan, requirements, tasks, docs, report), Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`) and Git (`commit`, `push`); a strategy is simply the same level in all four. `set` changes a single setting, after a strategy too. The menu offers the same three: "one strategy for everything", "a level per area" or "single settings". The table of what each level writes is in the installed `skills/workflow/SKILL.md`.
 
-`tests=end` (in both `test-first` presets) means the agent writes the tests for each change first, covering happy paths, errors and edge cases. It runs no test while working and runs the full suite once, after the last task. Like `tdd`, it needs `test_writing=on`. Example: `/workflow set tests=end review=self push=never`.
+`tests=end` (in `efficient`) means the agent writes the tests for each change first, covering happy paths, errors and edge cases. It runs no test while working and runs the full suite once, after the last task. Like `tdd`, it needs `test_writing=on`. Example: `/workflow set tests=end review=self push=never`.
 
 ### Claude Code settings (`~/.claude/settings.json`)
 
