@@ -545,6 +545,16 @@ function Clear-ProfileLine([string]$Path, [string]$Marker) {
     Write-Change 'reduced' "$Path (the $Marker line)"
 }
 
+# setup.ps1's PATH repair line serves the hook lines after it, so it goes with the last of them: when no line holding
+# one of $HookMarkers is left besides the ones of $RemovedMarker (being removed now; a dry run has not removed them).
+function Clear-PathRepairLine([string]$Path, [string]$Marker, [string[]]$HookMarkers, [string]$RemovedMarker) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $keptLines = @([IO.File]::ReadAllText($Path) -split '\n' | Where-Object { -not $_.Contains($RemovedMarker) })
+    $hookLines = @($keptLines | Where-Object { $line = $_; @($HookMarkers | Where-Object { $line.Contains($_) }).Count -gt 0 })
+    if ($hookLines.Count -gt 0) { return }
+    Clear-ProfileLine $Path $Marker
+}
+
 # Takes one folder out of the user PATH, stored as written (REG_EXPAND_SZ, %VAR% entries unexpanded).
 function Clear-UserPathEntry([string]$Folder) {
     if ($env:AGENTS_INSTALL_TEST -eq '1') { Write-Output "test: the user PATH is left alone ($Folder)"; return }

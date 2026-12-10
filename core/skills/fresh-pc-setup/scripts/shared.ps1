@@ -52,3 +52,33 @@ function Add-FileLine {
     New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
     [IO.File]::AppendAllText($Path, "$separator$Line$NewLine", [Text.UTF8Encoding]::new($false))
 }
+
+# Replaces the first line that is $OldLine (leading and trailing blanks aside) with $Line, keeping its indent and ending.
+function Edit-FileLine {
+    param([string]$Path, [string]$OldLine, [string]$Line)
+    $fileLines = @([IO.File]::ReadAllText($Path) -split '(?<=\n)')
+    for ($index = 0; $index -lt $fileLines.Count; $index++) {
+        $current = $fileLines[$index]
+        if ($current.Trim() -ne $OldLine) { continue }
+        $indent = [regex]::Match($current, '^[ \t]*').Value
+        $ending = $current.Substring($current.TrimEnd("`r", "`n").Length)
+        $fileLines[$index] = "$indent$Line$ending"
+        [IO.File]::WriteAllText($Path, ($fileLines -join ''), [Text.UTF8Encoding]::new($false))
+        return
+    }
+}
+
+# Puts $Line before the first line holding one of $Markers; a file without one gets it appended (Add-FileLine).
+function Add-FileLineBefore {
+    param([string]$Path, [string]$Line, [string[]]$Markers, [string]$NewLine = "`n")
+    $text = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { '' }
+    $fileLines = @($text -split '(?<=\n)')
+    for ($index = 0; $index -lt $fileLines.Count; $index++) {
+        $current = $fileLines[$index]
+        if (@($Markers | Where-Object { $current.Contains($_) }).Count -eq 0) { continue }
+        $fileLines[$index] = "$Line$NewLine$current"
+        [IO.File]::WriteAllText($Path, ($fileLines -join ''), [Text.UTF8Encoding]::new($false))
+        return
+    }
+    Add-FileLine -Path $Path -Line $Line -NewLine $NewLine
+}

@@ -86,6 +86,8 @@ $UninstallerTool = 'pwsh'
 # The runtime each mise backend installs and runs its tools with (an npm: tool needs node, ...).
 $BackendNeeds = [ordered]@{ 'npm:' = 'node'; 'pipx:' = 'uv'; 'dotnet:' = 'dotnet-sdk'; 'go:' = 'go-sdk'; 'cargo:' = 'rustup' }
 $ProfileMarkers = [ordered]@{ mise = @('mise activate pwsh', 'mise activate bash'); direnv = @('direnv hook pwsh', 'direnv hook bash') }
+# The trailing comment of setup.ps1's PATH repair line in the PowerShell profile (its $PathRepairMarker).
+$PathRepairMarker = 'adds the saved PATH entries this window lacks'
 
 function Write-NewIssue {
     for ($index = $script:PrintedIssueCount; $index -lt $Issues.Count; $index++) { Write-Output "issue: $($Issues[$index])" }
@@ -497,6 +499,7 @@ function Test-PluginRemovalAllowed($Plans) {
 function Clear-ToolSetting([string]$Name) {
     if (-not $ProfileMarkers.Contains($Name)) { return }
     Clear-ProfileLine $PROFILE $ProfileMarkers[$Name][0]
+    Clear-PathRepairLine $PROFILE $PathRepairMarker @($ProfileMarkers.Values | ForEach-Object { $_[0] }) $ProfileMarkers[$Name][0]
     Clear-ProfileLine (Join-Path $HOME '.bashrc') $ProfileMarkers[$Name][1]
     if ($Name -eq 'mise') { Clear-UserPathEntry (Join-Path $env:LOCALAPPDATA 'mise\shims') }
 }

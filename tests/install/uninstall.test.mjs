@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseToml } from '../../tools/toml-merge.mjs';
-import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
+import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh, quotePwsh, readJson, removeScratchRoot, runInstall, runPwsh, scratchEnv, writeJson } from './helpers.mjs';
 
 const UNINSTALL = path.join(REPO_DIR, 'uninstall.ps1');
 const OWN_MANIFEST = 'repo-files.json';
@@ -327,6 +327,40 @@ test('toolkit: a removed tool\'s profile line goes (dry run), and a real removal
   assert.match(real.output, /issue: toolkit: direnv stayed: AGENTS_INSTALL_TEST=1/);
   assert.match(real.output, /--- check/, 'the run goes on to the check');
   assert.equal(readText(bashrc), 'export A=1\neval "$(direnv hook bash)"\n', 'a tool that stayed keeps its profile line');
+});
+
+// Runs statements after dot-sourcing installer/common.ps1 and installer/remove.ps1, as uninstall.ps1 does.
+function runRemoveFunctions(layout, statements) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'", 'Set-StrictMode -Version 3.0',
+    `$RepoDir = ${quotePwsh(REPO_DIR)}`, '$DryRun = $false', "$Timestamp = 'test'",
+    '$Issues = [System.Collections.Generic.List[string]]::new()',
+    `. (Join-Path $RepoDir 'installer\\common.ps1')`, `. (Join-Path $RepoDir 'installer\\remove.ps1')`, ...statements,
+  ].join('\n');
+  return runPwsh(['-Command', script], scratchEnv(layout, { AGENTS_UNINSTALL_TRASH_DIR: layout.trash }));
+}
+
+test('toolkit: the PATH repair profile line goes with the last hook line, not before, and uses setup.ps1\'s marker', { skip: noPwsh }, () => {
+  const setupText = readText(path.join(REPO_DIR, 'core', 'skills', 'fresh-pc-setup', 'scripts', 'setup.ps1'));
+  const marker = setupText.match(/^\$PathRepairMarker = '([^']+)'/m)[1];
+  assert.ok(readText(UNINSTALL).includes(`$PathRepairMarker = '${marker}'`), 'uninstall.ps1 and setup.ps1 name the same marker');
+  const layout = newLayout('path-repair-line');
+  const profilePath = path.join(layout.home, 'profile.ps1');
+  const repairLine = `$env:Path = 'x' # ${marker}`;
+  const miseLine = 'if (Get-Command mise -ErrorAction SilentlyContinue) { mise activate pwsh | Out-String | Invoke-Expression }';
+  const direnvLine = 'if (Get-Command direnv -ErrorAction SilentlyContinue) { direnv hook pwsh | Out-String | Invoke-Expression }';
+  fs.writeFileSync(profilePath, `Set-Alias ll ls\n${repairLine}\n${miseLine}\n${direnvLine}\n`);
+  const hookMarkers = "@('mise activate pwsh', 'direnv hook pwsh')";
+  const clear = removedMarker => `Clear-PathRepairLine ${quotePwsh(profilePath)} ${quotePwsh(marker)} ${hookMarkers} '${removedMarker}'`;
+
+  const direnvStays = runRemoveFunctions(layout, [clear('mise activate pwsh')]);
+  assert.equal(direnvStays.status, 0, direnvStays.output);
+  assert.equal(readText(profilePath), `Set-Alias ll ls\n${repairLine}\n${miseLine}\n${direnvLine}\n`, 'direnv still needs the repair line');
+
+  fs.writeFileSync(profilePath, `Set-Alias ll ls\n${repairLine}\n${direnvLine}\n`);
+  const lastHook = runRemoveFunctions(layout, [clear('direnv hook pwsh')]);
+  assert.equal(lastHook.status, 0, lastHook.output);
+  assert.equal(readText(profilePath), `Set-Alias ll ls\n${direnvLine}\n`, 'the repair line goes before its last hook line does');
 });
 
 test('backups and the temp folder go on their own; the set-up stays', { skip: noPwsh }, () => {

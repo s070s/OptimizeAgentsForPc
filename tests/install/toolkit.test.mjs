@@ -276,18 +276,71 @@ test('toolkit: the direnv profile line takes bash from the Git folder, not a fix
   assert.match(output, /Get-Command git/);
 });
 
-test('toolkit: Add-ProfileLine does not add a second direnv hook next to an older form of the line', { skip: noPwsh }, () => {
-  const layout = newHome(scratchRoot, 'profile-old-direnv');
+// Prints the profile lines setup.ps1 writes, one per line: repair, then mise and direnv for pwsh and for bash.
+const PROFILE_LINE_STATEMENTS = [
+  '$PwshPathRepairLine', "$PwshProfileLines['mise']", "$PwshProfileLines['direnv']", "$BashProfileLines['mise']", "$BashProfileLines['direnv']",
+];
+
+function profileLines() {
+  const { status, output } = runSetupHarness('claude', 'profile-line-texts', PROFILE_LINE_STATEMENTS);
+  assert.equal(status, 0, output);
+  const [repair, mise, direnv, bashMise, bashDirenv] = output.trim().split(/\r?\n/).slice(-5);
+  return { repair, mise, direnv, bashMise, bashDirenv };
+}
+
+test('toolkit: Add-ProfileLine replaces the lines earlier versions wrote in place, keeps CRLF and puts the PATH repair line before the hooks', { skip: noPwsh }, () => {
+  const lines = profileLines();
+  const layout = newHome(scratchRoot, 'profile-upgrade');
   const profilePath = path.join(layout.home, 'profile.ps1');
-  const oldLine = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$env:ProgramFiles\\Git\\bin\\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression\n';
-  fs.writeFileSync(profilePath, oldLine);
-  const profile = runPwsh(['-Command', setupHarness('claude', layout.home, [
-    `Add-ProfileLine ${quotePwsh(profilePath)} @($PwshProfileLines['direnv'], $PwshProfileLines['mise']) "\`n"`,
+  const oldDirenv = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$env:ProgramFiles\\Git\\bin\\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression';
+  fs.writeFileSync(profilePath, `Set-Alias ll ls\r\nmise activate pwsh | Out-String | Invoke-Expression\r\n${oldDirenv}\r\n`);
+  const result = runPwsh(['-Command', setupHarness('claude', layout.home, [
+    `Add-ProfileLine ${quotePwsh(profilePath)} @($PwshPathRepairLine, $PwshProfileLines['mise'], $PwshProfileLines['direnv']) "\`r\`n"`,
+    `Add-ProfileLine ${quotePwsh(profilePath)} @($PwshPathRepairLine, $PwshProfileLines['mise'], $PwshProfileLines['direnv']) "\`r\`n"`,
   ])], scratchEnv(layout));
-  assert.equal(profile.status, 0, profile.output);
-  const content = fs.readFileSync(profilePath, 'utf8');
-  assert.equal((content.match(/direnv hook pwsh/g) || []).length, 1, content);
-  assert.equal((content.match(/mise activate pwsh/g) || []).length, 1, content);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), `Set-Alias ll ls\r\n${lines.repair}\r\n${lines.mise}\r\n${lines.direnv}\r\n`);
+});
+
+test('toolkit: Add-ProfileLine keeps the user\'s own form of a hook, upgrades an old bash line and appends to a profile without hooks', { skip: noPwsh }, () => {
+  const lines = profileLines();
+  const layout = newHome(scratchRoot, 'profile-own-form');
+  const profilePath = path.join(layout.home, 'profile.ps1');
+  const ownMise = 'mise activate pwsh --shims | Out-String | Invoke-Expression';
+  fs.writeFileSync(profilePath, `${ownMise}\n`);
+  const bashrc = path.join(layout.home, '.bashrc');
+  fs.writeFileSync(bashrc, 'export A=1\n  eval "$(direnv hook bash)"\n');
+  const emptyProfile = path.join(layout.home, 'empty.ps1');
+  const result = runPwsh(['-Command', setupHarness('claude', layout.home, [
+    `Add-ProfileLine ${quotePwsh(profilePath)} @($PwshProfileLines['mise']) "\`n"`,
+    `Add-ProfileLine ${quotePwsh(bashrc)} @($BashProfileLines['mise'], $BashProfileLines['direnv']) "\`n"`,
+    `Add-ProfileLine ${quotePwsh(emptyProfile)} @($PwshPathRepairLine, $PwshProfileLines['mise']) "\`n"`,
+  ])], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), `${ownMise}\n`);
+  assert.equal(fs.readFileSync(bashrc, 'utf8'), `export A=1\n  ${lines.bashDirenv}\n${lines.bashMise}\n`);
+  assert.equal(fs.readFileSync(emptyProfile, 'utf8'), `${lines.repair}\n${lines.mise}\n`);
+});
+
+test('toolkit: the pwsh profile lines start cleanly without mise, direnv and git on PATH, and the repair line adds the saved PATH back', { skip: noPwsh }, () => {
+  const lines = profileLines();
+  const layout = newHome(scratchRoot, 'profile-run');
+  const profilePath = path.join(layout.home, 'profile.ps1');
+  fs.writeFileSync(profilePath, `${lines.mise}\n${lines.direnv}\n`);
+  const missingFolder = path.join(layout.home, 'not-on-any-saved-path');
+  const command = [
+    "$ErrorActionPreference = 'Stop'", `$env:Path = ${quotePwsh(missingFolder)}`, `. ${quotePwsh(profilePath)}`, "'hooks ran'",
+    lines.repair,
+    '$entries = $env:Path -split \';\'',
+    "\"first=$($entries[0])\"",
+    "$saved = @([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' | Where-Object { $_ })",
+    "\"saved-added=$(@($saved | Where-Object { $_ -notin $entries }).Count -eq 0)\"",
+  ].join('\n');
+  const result = runPwsh(['-Command', command], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^hooks ran$/m);
+  assert.ok(result.output.includes(`first=${missingFolder}`), result.output);
+  assert.match(result.output, /^saved-added=True$/m);
 });
 
 test('toolkit: the profile tool selection leaves out a tool that is not installed', { skip: noPwsh }, () => {

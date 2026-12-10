@@ -47,17 +47,33 @@ $DeltaGitSettings = [ordered]@{
     'interactive.diffFilter' = 'delta --color-only'
     'delta.navigate'         = 'true'
 }
+# Each tool's profile line runs only when its program is found, so a shell that cannot find it (a tool removed outside
+# uninstall.ps1, a window started with an outdated PATH) starts without errors.
 $PwshProfileLines = @{
-    mise   = 'mise activate pwsh | Out-String | Invoke-Expression'
+    mise   = 'if (Get-Command mise -ErrorAction SilentlyContinue) { mise activate pwsh | Out-String | Invoke-Expression }'
     # direnv on Windows needs HOME (for its config folder) and a bash; pwsh sets neither
-    direnv = '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$(Split-Path (Get-Command git).Source)\..\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression'
+    direnv = 'if ((Get-Command direnv -ErrorAction SilentlyContinue) -and (Get-Command git -ErrorAction SilentlyContinue)) { $env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$(Split-Path (Get-Command git).Source)\..\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression }'
 }
-# Text that marks a tool's hook in a profile whatever form of the line an earlier version wrote.
-$PwshProfileMarkers = @{ mise = 'mise activate pwsh'; direnv = 'direnv hook pwsh' }
+# Windows can start a window with a copy of PATH taken before a tool's folder was added. This line goes before the
+# tool lines and adds the saved PATH entries the window lacks; $PathRepairMarker is its trailing comment.
+$PathRepairMarker = 'adds the saved PATH entries this window lacks'
+$PwshPathRepairLine = '$env:Path = (@($env:Path -split '';'') + @(([Environment]::GetEnvironmentVariable(''Path'', ''Machine'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'', ''User'')) -split '';'') | Where-Object { $_ } | Select-Object -Unique) -join '';'' # ' + $PathRepairMarker
 $BashProfileLines = @{
-    mise   = 'eval "$(mise activate bash)"'
-    direnv = 'eval "$(direnv hook bash)"'
+    mise   = 'if command -v mise >/dev/null; then eval "$(mise activate bash)"; fi'
+    direnv = 'if command -v direnv >/dev/null; then eval "$(direnv hook bash)"; fi'
 }
+# Text that marks a tool's hook in a profile whatever form of the line it has.
+$ProfileHookMarkers = @('mise activate pwsh', 'direnv hook pwsh', 'mise activate bash', 'direnv hook bash')
+# The exact lines earlier versions wrote: each is replaced in place by the current line with the same marker. Any other
+# line holding a marker is the user's own form of the hook and stays.
+$OldProfileLines = @(
+    'mise activate pwsh | Out-String | Invoke-Expression'
+    'Invoke-Expression "$(direnv hook pwsh)"'
+    '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$env:ProgramFiles\Git\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression'
+    '$env:HOME ??= $env:USERPROFILE; $env:DIRENV_BASH ??= "$(Split-Path (Get-Command git).Source)\..\bin\bash.exe"; direnv hook pwsh | Out-String | Invoke-Expression'
+    'eval "$(mise activate bash)"'
+    'eval "$(direnv hook bash)"'
+)
 $Failures = [System.Collections.Generic.List[string]]::new()
 $IsDryRun = $DryRun.IsPresent
 # Set when a step installed a program or changed PATH or a shell profile: install.ps1 then asks for a restart.
@@ -254,17 +270,28 @@ function Install-PowerShellModule {
     }
 }
 
+# Adds each line to a shell profile once: an earlier version's line for the same hook is replaced in place, the PATH
+# repair line goes before the first hook line, any other line at the end.
 # $NewLine: LF for profiles a POSIX shell reads (bash runs a CR as part of the command).
 function Add-ProfileLine {
     param([string]$ProfilePath, [string[]]$Lines, [string]$NewLine)
     if (-not $NewLine) { throw 'Add-ProfileLine needs -NewLine' }
     foreach ($line in $Lines) {
         # read again per line: the line before may have just been added
-        $existing = if (Test-Path -LiteralPath $ProfilePath) { Get-Content -LiteralPath $ProfilePath -Raw } else { '' }
-        if ($null -ne $existing -and $existing.Contains($line)) { continue }
-        # an older version's form of the same hook counts as present
-        $marker = @($PwshProfileMarkers.Values | Where-Object { $line.Contains($_) }) | Select-Object -First 1
-        if ($marker -and $null -ne $existing -and $existing.Contains($marker)) { continue }
+        $existing = if (Test-Path -LiteralPath $ProfilePath) { [IO.File]::ReadAllText($ProfilePath) } else { '' }
+        if ($existing.Contains($line)) { continue }
+        $marker = @($ProfileHookMarkers + $PathRepairMarker | Where-Object { $line.Contains($_) }) | Select-Object -First 1
+        $oldLine = @($existing -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -in $OldProfileLines -and $marker -and $_.Contains($marker) }) | Select-Object -First 1
+        if ($oldLine) {
+            Invoke-ChangeStep "update in ${ProfilePath}: $line" { Edit-FileLine -Path $ProfilePath -OldLine $oldLine -Line $line }
+            continue
+        }
+        # the user's own form of the same hook counts as present
+        if ($marker -and $existing.Contains($marker)) { continue }
+        if ($marker -eq $PathRepairMarker) {
+            Invoke-ChangeStep "add to ${ProfilePath}: $line" { Add-FileLineBefore -Path $ProfilePath -Line $line -Markers $ProfileHookMarkers -NewLine $NewLine }
+            continue
+        }
         Invoke-ChangeStep "add to ${ProfilePath}: $line" { Add-FileLine -Path $ProfilePath -Line $line -NewLine $NewLine }
     }
 }
@@ -390,7 +417,9 @@ foreach ($tool in @($selected | Where-Object { $_['kind'] -eq 'psmodule' })) {
 }
 
 $profileTools = @(Get-ProfileTool $selectedIds)
-Add-ProfileLine $PROFILE @($profileTools | ForEach-Object { $PwshProfileLines[$_] }) ([Environment]::NewLine)
+$pwshLinesToAdd = @($profileTools | ForEach-Object { $PwshProfileLines[$_] })
+if ($pwshLinesToAdd.Count -gt 0) { $pwshLinesToAdd = @($PwshPathRepairLine) + $pwshLinesToAdd }
+Add-ProfileLine $PROFILE $pwshLinesToAdd ([Environment]::NewLine)
 Add-ProfileLine (Join-Path $HOME '.bashrc') @($profileTools | ForEach-Object { $BashProfileLines[$_] }) "`n"
 Initialize-Git $selectedIds
 
