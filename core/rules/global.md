@@ -54,7 +54,7 @@ Defaults: `ci=off`, `flow=per-task`; a project {{agents:instruction-file}} line 
 - New project (not a git repo, or `git rev-list -n 1 --all` prints nothing): commit conventions first (language standard style guide; its standard formatter/linter with defaults, installed per Tools before tokens; `.editorconfig`; conventional folder layout) for max maintainability/readability, then follow them and the rules below.
 - Beginner-readable: full-word names, clear intermediate variables, simple flow, early returns, correct guards, error handling, input validation, max 2 nesting levels, basic language features.
 - Short single-purpose functions; named constants for meaningful values; brief why-comments on non-obvious code.
-- DRY/KISS/SRP: one source per rule/constant, small interfaces, low coupling; abstract only on a second real use.
+- KISS, no overengineering (plans and code): the simplest solution that fully does the job; no speculative features, options, layers or abstractions. DRY/SRP: one source per rule/constant, small interfaces, low coupling; abstract only on a second real use.
 - Suitable data structures/algorithms; move repeated work out of loops when it matters.
 - Docs: update README/docs in the same change when scripts, env vars, structure, setup or stack change; regenerate generated docs, never hand-edit. Remove a driving plan/doc once its work is done (archive if the project says so).
 - Secrets: never read, print or commit secrets, keys, tokens or {{agents:global-12}} tests use temp/mock secrets. Tests pin their time zone (CI and other PCs differ).

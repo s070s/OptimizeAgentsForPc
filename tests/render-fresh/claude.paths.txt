@@ -53,6 +53,8 @@ skills/audit-swarm-to-fix-batches/evals/evals.json
 skills/audit-swarm-to-fix-batches/references/briefs.md
 skills/audit-swarm-to-fix-batches/scripts/batch_plan.py
 skills/automation-pacing/SKILL.md
+skills/clarify-form/SKILL.md
+skills/clarify-form/template.html
 skills/client-content-guard/SKILL.md
 skills/client-content-guard/evals/evals.json
 skills/client-content-guard/reference.md
