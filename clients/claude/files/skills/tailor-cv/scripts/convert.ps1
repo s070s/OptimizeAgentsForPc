@@ -1,0 +1,128 @@
+#Requires -Version 7
+<#
+.SYNOPSIS
+Converts a CV between Word and PDF: .docx -> .pdf (same look) or .pdf -> .docx (to edit a PDF master CV).
+.DESCRIPTION
+Microsoft Word (COM) is used first because a .docx drawn by Word gives the PDF that looks exactly like it.
+Without Word, .docx -> .pdf falls back to LibreOffice; .pdf -> .docx needs Word.
+Exit codes: 0 converted, 1 no converter or the conversion failed, 2 bad arguments.
+.EXAMPLE
+pwsh -NoProfile -NonInteractive -File convert.ps1 -In "C:\CV\CV.docx" -Out "C:\CV\CV.pdf"
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $In,
+    [Parameter(Mandatory)] [string] $Out,
+    [ValidateSet('auto', 'word', 'libreoffice')] [string] $Engine = 'auto'
+)
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$WORD_FORMAT_DOCX = 16          # wdFormatDocumentDefault
+$WORD_EXPORT_PDF = 17           # wdExportFormatPDF
+$WORD_CLOSE_WITHOUT_SAVING = 0  # wdDoNotSaveChanges
+$LIBREOFFICE_PROFILE = Join-Path $env:TEMP 'claude\tailor-cv\libreoffice-profile'
+$LIBREOFFICE_CANDIDATES = @(
+    'C:\Program Files\LibreOffice\program\soffice.com',
+    'C:\Program Files (x86)\LibreOffice\program\soffice.com'
+)
+
+function Exit-WithMessage([string] $Message, [int] $Code) {
+    [Console]::Error.WriteLine($Message)
+    exit $Code
+}
+
+function Convert-WithWord([string] $Source, [string] $Target, [string] $Direction) {
+    $word = $null
+    try {
+        $word = New-Object -ComObject Word.Application
+    }
+    catch {
+        return $false
+    }
+    try {
+        $word.Visible = $false
+        $word.DisplayAlerts = 0
+        # Open(FileName, ConfirmConversions, ReadOnly, AddToRecentFiles): read-only so the source is never changed.
+        $document = $word.Documents.Open($Source, $false, $true, $false)
+        try {
+            if ($Direction -eq 'docx-to-pdf') {
+                $document.ExportAsFixedFormat($Target, $WORD_EXPORT_PDF)
+            }
+            else {
+                $document.SaveAs2($Target, $WORD_FORMAT_DOCX)
+            }
+        }
+        finally {
+            $document.Close($WORD_CLOSE_WITHOUT_SAVING)
+        }
+    }
+    finally {
+        $word.Quit($WORD_CLOSE_WITHOUT_SAVING)
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($word)
+    }
+    return $true
+}
+
+function Find-LibreOffice {
+    $onPath = Get-Command soffice.com -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+    foreach ($candidate in $LIBREOFFICE_CANDIDATES) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+function Convert-WithLibreOffice([string] $Source, [string] $Target) {
+    $soffice = Find-LibreOffice
+    if (-not $soffice) { return $false }
+    # LibreOffice names its output after the source, so it writes into a private folder first.
+    $workFolder = Join-Path $env:TEMP "claude\tailor-cv\convert-$PID"
+    New-Item -ItemType Directory -Force -Path $workFolder, $LIBREOFFICE_PROFILE | Out-Null
+    # Its own profile keeps an open LibreOffice window from taking the job over.
+    $profileUrl = 'file:///' + ($LIBREOFFICE_PROFILE -replace '\\', '/')
+    & $soffice "-env:UserInstallation=$profileUrl" --headless --norestore --convert-to pdf --outdir $workFolder $Source | Out-Null
+    $produced = Join-Path $workFolder ([IO.Path]::GetFileNameWithoutExtension($Source) + '.pdf')
+    if (-not (Test-Path -LiteralPath $produced)) {
+        Exit-WithMessage "LibreOffice did not produce a PDF for $Source" 1
+    }
+    Move-Item -LiteralPath $produced -Destination $Target -Force
+    Remove-Item -LiteralPath $workFolder -Recurse -Force
+    return $true
+}
+
+$source = [IO.Path]::GetFullPath($In)
+$target = [IO.Path]::GetFullPath($Out)
+if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+    Exit-WithMessage "Input file not found: $source" 2
+}
+if ($source -eq $target) {
+    Exit-WithMessage 'Input and output are the same file.' 2
+}
+$pair = [IO.Path]::GetExtension($source).ToLowerInvariant() + '>' + [IO.Path]::GetExtension($target).ToLowerInvariant()
+$direction = switch ($pair) {
+    '.docx>.pdf' { 'docx-to-pdf' }
+    '.pdf>.docx' { 'pdf-to-docx' }
+    default { Exit-WithMessage "Only .docx -> .pdf and .pdf -> .docx are supported, not $pair" 2 }
+}
+$targetFolder = Split-Path -Parent $target
+if (-not (Test-Path -LiteralPath $targetFolder -PathType Container)) {
+    Exit-WithMessage "Output folder not found: $targetFolder" 2
+}
+
+if ($Engine -in 'auto', 'word') {
+    if (Convert-WithWord -Source $source -Target $target -Direction $direction) {
+        Write-Output "Converted with Microsoft Word: $target"
+        exit 0
+    }
+    if ($Engine -eq 'word') { Exit-WithMessage 'Microsoft Word is not installed.' 1 }
+}
+if ($direction -eq 'pdf-to-docx') {
+    Exit-WithMessage 'Turning a PDF into an editable .docx needs Microsoft Word, which is not installed.' 1
+}
+if (Convert-WithLibreOffice -Source $source -Target $target) {
+    Write-Output "Converted with LibreOffice: $target"
+    exit 0
+}
+Exit-WithMessage 'Neither Microsoft Word nor LibreOffice is installed.' 1

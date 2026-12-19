@@ -65,6 +65,7 @@
     { "action": "webfetch", "resource": "*", "effect": "allow" },
     { "action": "skill", "resource": "SKILLS-INDEX*", "effect": "deny" },
     { "action": "skill", "resource": "clarify-form", "effect": "deny" },
+    { "action": "skill", "resource": "tailor-cv", "effect": "deny" },
     { "action": "external_directory", "resource": "*/Temp/opencode/*", "effect": "allow" },
     { "action": "external_directory", "resource": "*/.config/opencode/*", "effect": "allow" },
     { "action": "shell", "resource": "*", "effect": "allow" },

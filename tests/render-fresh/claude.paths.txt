@@ -153,6 +153,10 @@ skills/security-audit/SKILL.md
 skills/session-closeout/SKILL.md
 skills/session-closeout/evals/evals.json
 skills/session-closeout/scripts/leftovers.mjs
+skills/tailor-cv/SKILL.md
+skills/tailor-cv/evals/evals.json
+skills/tailor-cv/reference.md
+skills/tailor-cv/scripts/convert.ps1
 skills/task-decompose/SKILL.md
 skills/tasks-runtimes/SKILL.md
 skills/tech-guides/SKILL.md
