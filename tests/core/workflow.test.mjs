@@ -508,6 +508,19 @@ test('tests=end with test_writing=on and other test levels with test_writing=off
   assert.deepEqual(readJson(userFile), { tests: 'full', test_writing: 'off' });
 }));
 
+// ---- tests=related: tests are written first, none run while working, only the related tests once at the end ----
+test('set tests=related writes it, line reports it, and it needs test_writing=on like end', withSandbox(({ run, userFile }) => {
+  const refused = run('set', 'tests=related', 'test_writing=off');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /tests=related needs test_writing=on/);
+  assert.equal(fs.existsSync(userFile), false);
+  const result = run('set', 'tests=related');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readJson(userFile), { tests: 'related' });
+  assert.equal(run('line').stdout, 'workflow: tests=related\n');
+  assert.equal(effective(run).full_suite, 'auto', 'full_suite stays auto: the skill reads it as never for related');
+}));
+
 test('line names a whole settings file it could not read under ignored', withSandbox(({ run, userFile }) => {
   fs.writeFileSync(userFile, '{ broken\n');
   const result = run('line');
@@ -530,7 +543,7 @@ test('values lists every key with its allowed values and default, then every are
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
   assert.equal(lines.length, 18 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
-  assert.ok(lines.includes('tests: off|scoped|full|tdd|end (default scoped)'));
+  assert.ok(lines.includes('tests: off|scoped|full|tdd|end|related (default scoped)'));
   for (const areaName of AREA_NAMES) {
     for (const levelName of LEVEL_NAMES) {
       const pairs = Object.entries(AREA_LEVELS[areaName][levelName]).map(([key, value]) => `${key}=${value}`).join(' ');

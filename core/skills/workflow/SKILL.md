@@ -68,7 +68,8 @@ Only a bare `workflow` with no argument starts the menu; every typed form (a str
 | | full | scoped tests plus the full suite once at the end |
 | | tdd | failing test first, then the code; plus the full suite once at the end |
 | | end | write the tests first (happy paths, errors, edge cases), then the code; run no test while working; the full suite once after the last task |
-| full_suite | auto | as `tests` says (scoped: never; full, tdd and end: once at the end) |
+| | related | like `end`, but after the last task only the tests related to the whole change run once (the changed code, its dependents and the tests that read the changed files); no full suite |
+| full_suite | auto | as `tests` says (scoped and related: never; full, tdd and end: once at the end) |
 | | never | never run the full suite; scoped tests only |
 | | end | once at the end of the work, on the committed tree |
 | | commit | the full suite passes before every commit |
@@ -108,8 +109,8 @@ Only a bare `workflow` with no argument starts the menu; every typed form (a str
 - `push=never`: the push review runs once at the end of the work.
 - A gate tied to an event that never happens (`full_suite=push` or `review_at=push` with `push=never`; `full_suite=commit` with `commit=off`) runs once at the end instead.
 - `full_suite=end` runs on the final tree, after the last commit when commits are allowed.
-- `tests=tdd` and `tests=end` need `test_writing=on`; the script refuses the pair. If the line still shows both (a hand edit, or a user file and a project file that combine), follow `test_writing=off` and treat `tests` as `full`.
-- `tests=end`: no scoped or single-test runs during the work, the per-task flow included; a `full_suite` other than `auto` still decides when the full suite runs.
+- `tests=tdd`, `tests=end` and `tests=related` need `test_writing=on`; the script refuses the pair. If the line still shows both (a hand edit, or a user file and a project file that combine), follow `test_writing=off` and treat `tests` as `full`.
+- `tests=end` and `tests=related`: no scoped or single-test runs during the work, the per-task flow included; a `full_suite` other than `auto` still decides when the full suite runs.
 
 ## What is enforced
 Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push`, and every `land.mjs` run without `--no-push` and `gated-push.mjs` run without `--dry-run`, needs the user's approval: a dialog in Claude Code (none in bypassPermissions mode, where it counts as approved; refused in plan mode until the plan is approved) and OpenCode, a Codex prompt rule in Codex for `git push` and a guard refusal there for the two scripts, and a guard refusal in Copilot (ask in chat; the user runs the push). OpenCode's own rule also asks for `land.mjs --no-push` (its rules cannot leave out one flag). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook. The size call of `review=sized` is a tool result, not the agent's guess: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" review-kind [--base <ref>|--range <a>..<b>|--range <ref>] [--json] --config-dir "{{agents:config-dir-home}}"` prints `self` or `agent` with the reason (changed lines against `review_small`, risky paths); with `--range` it lists each commit and the ones the push review must cover. A change that touches only documentation (`.md`, `.mdx` and `.rst` files, none under a `.agents/project`, rules, skills, agents, commands, instructions or prompts folder, none risky; code under `docs/` is not documentation) is `self` whatever its size, reason `docs only`. It is read-only.

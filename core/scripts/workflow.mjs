@@ -15,7 +15,7 @@
 // them), so a project instruction-file `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
 // with its allowed values, every area level and the presets. A preset is one level (effective, balanced, efficient,
 // prototype) in all four areas; `area` writes one level for single areas and leaves every other key as it is.
-// `set`, `area` and `preset` refuse tests=tdd or tests=end together with test_writing=off.
+// `set`, `area` and `preset` refuse tests=tdd, tests=end or tests=related together with test_writing=off.
 // review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
 // an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
 // the effective settings ask for, for the working tree against HEAD (or --base <ref>), or for each commit of --range <a>..<b>.
@@ -56,7 +56,7 @@ const ALLOWED_VALUES = {
   requirements: ['off', 'light', 'full'],
   tasks: ['off', 'list', 'files'],
   implement: ['on', 'off'],
-  tests: ['off', 'scoped', 'full', 'tdd', 'end'],
+  tests: ['off', 'scoped', 'full', 'tdd', 'end', 'related'],
   full_suite: ['auto', 'never', 'end', 'commit', 'push'],
   test_writing: ['on', 'off'],
   review: ['off', 'self', 'sized', 'agent', 'strict'],
@@ -124,7 +124,7 @@ function presetOfLevel(levelName) {
 }
 const PRESETS = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetOfLevel(levelName)]));
 // Test levels that write tests before the code, so they need test_writing=on.
-const TEST_WRITING_LEVELS = ['tdd', 'end'];
+const TEST_WRITING_LEVELS = ['tdd', 'end', 'related'];
 // Flags each command accepts besides --config-dir and --root.
 const COMMAND_FLAGS = {
   show: ['json'], preset: ['project'], area: ['project'], set: ['project'], reset: ['project'], line: [], values: [],
@@ -443,7 +443,7 @@ function validPairs(settings) {
   return Object.fromEntries(Object.entries(settings).filter(([key, value]) => pairProblem(key, value) === null));
 }
 
-// Refuses a write of tests or test_writing whose merged result would be tests=tdd or tests=end with test_writing=off:
+// Refuses a write of tests or test_writing whose merged result would be tests=tdd, tests=end or tests=related with test_writing=off:
 // both need tests to be written. A write of other keys is never refused for a pair it does not touch. newTarget is the target
 // file's content after the write, read under the lock, so two concurrent writers cannot both pass.
 function checkCombination(parsed, changes, newTarget) {

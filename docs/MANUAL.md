@@ -235,6 +235,8 @@ There are three steps of detail. A strategy sets everything. `area` sets one lev
 
 `tests=end` (in `efficient`) means the agent writes the tests for each change first, covering happy paths, errors and edge cases. It runs no test while working and runs the full suite once, after the last task. Like `tdd`, it needs `test_writing=on`. Example: `/workflow set tests=end review=self push=never`.
 
+`tests=related` works the same way, but after the last task the agent runs only the tests related to the change (the changed code, what depends on it and the tests that read the changed files), once, and never the full suite. Example: `/workflow set tests=related`.
+
 ### Claude Code settings (`~/.claude/settings.json`)
 
 The install merges the repo's keys (permissions, hooks, environment, model, effort, output style, plugins) into this file. Your own keys stay through every reinstall. You can:
