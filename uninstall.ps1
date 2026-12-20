@@ -14,7 +14,7 @@ Parts, asked one by one in an interactive console (-Parts answers them; non-inte
   toolkit  toolkit tools and Claude Code plugins you pick (-Tools), once for the PC
 A file or config value the PC changed since the install stays and is listed; a prompt (or -RemoveChanged) takes it too.
 Before a changed file, a config holding changed values or a *.bak-* file goes, it is copied into
-%USERPROFILE%\OptimizeAgentsForPc-backup\<timestamp>\<client>\, and the run prints that folder at the end.
+%USERPROFILE%\TailorAgents-backup\<timestamp>\<client>\, and the run prints that folder at the end.
 Everything removed goes to the Recycle Bin, a rewritten config file's old version too. A client that is running is left
 alone (close it first). A tool something still needs (Git, Node, mise, PowerShell 7, a tool another tool needs) is
 refused, naming who needs it. At the end every client is checked: its config still reads, names no removed file, and
@@ -573,6 +573,11 @@ foreach ($client in $KnownClients) {
 }
 Assert-ScratchHome -WriteRoots $writeRoots -TempDirs $tempDirs
 Write-Output "uninstall $($requestedClients -join ', ')$(if ($DryRun) { ' (dry run)' })"
+# The data folder of an install from before the rename moves to the current name first (a dry run reads it there).
+Move-FormerSelectionFolder -DryRun:$DryRun
+$SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
+$ClientsFilePath = Get-ClientsFilePath
+$SharedFolder = Split-Path -Parent $ClientsFilePath
 
 try {
     # Every client is looked at: what stays decides which tools must stay, and the check covers them all.

@@ -1,5 +1,5 @@
 // Which ask-first commands Codex itself prompts for. Codex has no "ask" answer for hooks (it fails open), so an
-// ask-first command must hit one of the prompt rules in rules/optimize-agents.rules (generated from
+// ask-first command must hit one of the prompt rules in rules/tailor-agents.rules (generated from
 // hooks/cc/shell-policy.json) or be refused by the adapter: never run without a question.
 // Codex compares a rule's words with the exact start of a command's argument list, and splits a shell script into its
 // commands only when the script is a linear chain of plain words joined by &&, ||, ; or | (docs: /codex/rules, "Shell
@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const RULES_FILE = path.join('rules', 'optimize-agents.rules');
+export const RULES_FILE = path.join('rules', 'tailor-agents.rules');
 // A word Codex keeps as a plain word in any shell; a first word starts with a letter, digit or _ (not `.` or `-`, which
 // PowerShell reads as operators) and holds no "=" (an assignment) or ":".
 const PLAIN_WORD = /^[A-Za-z0-9_./:=-]+$/;

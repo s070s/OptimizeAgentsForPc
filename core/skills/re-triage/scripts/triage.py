@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Copyright 2026 reverse-engineering skill contributors
 # (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
-# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
-# Modified for OptimizeAgentsForPc, 2026-11-16: next steps name this repo's re-* skills, the
+# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of TailorAgents.
+# Modified for TailorAgents, 2026-11-16: next steps name this repo's re-* skills, the
 # usage line runs under uv, stdout is written as UTF-8 on Windows consoles, secret-shaped strings
 # are masked and left out of the longest-strings list unless --show-secrets is given; the
 # firmware route points to extraction (binwalk or 7z) then re-native.

@@ -26,8 +26,8 @@ function Add-RegistryPathToSession {
 # The Microsoft Store PowerShell has package identity but no write virtualization (its manifest turns it off), so it passes.
 function Test-PackagedSetupProcess {
     if ($env:AGENTS_INSTALL_TEST -eq '1' -and [Environment]::GetEnvironmentVariable('AGENTS_INSTALL_TEST_PACKAGED') -eq '1') { return $true }
-    if (-not ('OptimizeAgents.PackageProbe' -as [type])) {
-        Add-Type -Namespace OptimizeAgents -Name PackageProbe -MemberDefinition @'
+    if (-not ('TailorAgents.PackageProbe' -as [type])) {
+        Add-Type -Namespace TailorAgents -Name PackageProbe -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
 public static extern int GetCurrentPackageFullName(ref uint length, System.Text.StringBuilder name);
 '@
@@ -35,11 +35,11 @@ public static extern int GetCurrentPackageFullName(ref uint length, System.Text.
     $appModelErrorNoPackage = 15700
     $appModelErrorInsufficientBuffer = 122
     $length = [uint32]0
-    $result = [OptimizeAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, $null)
+    $result = [TailorAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, $null)
     if ($result -eq $appModelErrorNoPackage) { return $false }
     if ($result -ne $appModelErrorInsufficientBuffer) { return $true }
     $name = [Text.StringBuilder]::new([int]$length)
-    if ([OptimizeAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, $name) -ne 0) { return $true }
+    if ([TailorAgents.PackageProbe]::GetCurrentPackageFullName([ref]$length, $name) -ne 0) { return $true }
     return $name.ToString() -notmatch '^Microsoft\.PowerShell(Preview)?_[^_]+_[^_]+_[^_]*_8wekyb3d8bbwe$'
 }
 

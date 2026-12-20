@@ -251,7 +251,7 @@ test('install claude alone writes only Claude\'s folders, selection.json, client
   assert.equal(result.status, 0, result.output);
   assert.ok(!fs.existsSync(layout.opencode), 'the OpenCode config dir must not exist');
   assert.deepEqual(sortedEntries(layout.home), ['.claude', 'AppData', 'fake-bin', 'tmp']);
-  assert.deepEqual(sortedEntries(layout.localAppData).filter(name => name !== 'Microsoft'), ['OptimizeAgentsForPc']);
+  assert.deepEqual(sortedEntries(layout.localAppData).filter(name => name !== 'Microsoft'), ['TailorAgents']);
   assert.deepEqual(sortedEntries(path.dirname(layout.selection)), ['clients.json', 'selection.json', 'sync-state.json']);
   // the repo's settings.json as installed, so a later sync tells a pull from this PC's own change
   const recorded = readJson(path.join(path.dirname(layout.selection), 'sync-state.json'));

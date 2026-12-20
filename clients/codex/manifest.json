@@ -4,7 +4,7 @@
   "layers": ["core", "clients/codex/files"],
   "phrases": "clients/codex/phrases.json",
   "exclude": ["agents/", "rules/csharp.md", "rules/justfile.md"],
-  "clientOnlyNames": ["codex-adapter", "codex-asks", "optimize-agents.rules", "AGENTS.override.md", "mcp_servers", "spawn_agent", "update_plan", "request_user_input"],
+  "clientOnlyNames": ["codex-adapter", "codex-asks", "tailor-agents.rules", "AGENTS.override.md", "mcp_servers", "spawn_agent", "update_plan", "request_user_input"],
   "generatedSlots": ["codex-shell-rules", "codex-agent-implementer-instructions", "codex-agent-reviewer-instructions",
     "codex-agent-searcher-instructions", "rule-csharp-body", "rule-justfile-body"],
   "targets": {

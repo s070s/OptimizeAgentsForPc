@@ -8,8 +8,8 @@ import path from 'node:path';
 import { parseToml } from '../../tools/toml-merge.mjs';
 import { fileHashes, newHome, newScratchRoot, noPwsh, readJson, removeScratchRoot, runInstall, writeJson } from './helpers.mjs';
 
-const INSTRUCTION_START = '<!-- >>> optimize-agents';
-const INSTRUCTION_END = '<!-- <<< optimize-agents -->';
+const INSTRUCTION_START = '<!-- >>> tailor-agents';
+const INSTRUCTION_END = '<!-- <<< tailor-agents -->';
 const CODEX_INSTRUCTION_LIMIT = 32768;
 // left for the PC's own text and a project's AGENTS.md, as in tests/codex/budget.test.mjs
 const HEADROOM_BYTES = 8192;
@@ -38,7 +38,7 @@ test('install codex puts the tree into CODEX_HOME and the skills into ~/.agents/
   const result = installCodex(layout);
   assert.equal(result.status, 0, result.output);
   for (const relative of ['AGENTS.md', 'config.toml', 'hooks.json', 'hooks/codex-adapter.mjs', 'hooks/codex-asks.mjs', 'hooks/cc/pre-bash.js',
-    'hooks/cc/patch.js', 'hooks/cc/client.json', 'rules/optimize-agents.rules', 'rules/machine.md', 'agents/reviewer.toml', 'scripts/heavy.mjs',
+    'hooks/cc/patch.js', 'hooks/cc/client.json', 'rules/tailor-agents.rules', 'rules/machine.md', 'agents/reviewer.toml', 'scripts/heavy.mjs',
     'project/README.md', 'pc-profile.json', 'repo-files.json']) {
     assert.ok(fs.existsSync(path.join(layout.codex, ...relative.split('/'))), relative);
   }
@@ -48,7 +48,7 @@ test('install codex puts the tree into CODEX_HOME and the skills into ~/.agents/
   for (const stays of ['skills', 'codex-hooks.json', 'codex.meta.json', '.rendered', 'auth.json']) assert.ok(!fs.existsSync(path.join(layout.codex, stays)), stays);
   for (const other of [layout.claude, layout.opencode, path.join(layout.home, '.copilot')]) assert.ok(!fs.existsSync(other), `nothing of another client: ${other}`);
   assert.ok(fs.existsSync(path.join(layout.temp, 'codex', 'browser-profiles')));
-  assert.match(result.output, /run `\/hooks` and approve the OptimizeAgentsForPc hooks/);
+  assert.match(result.output, /run `\/hooks` and approve the TailorAgents hooks/);
   assert.match(result.output, /sign in with ChatGPT/);
 });
 
@@ -78,7 +78,7 @@ test('install codex writes the managed config.toml block, the hook group and the
   assert.match(instructions, /Heavy slots: \d+ /);
   const installedBytes = Buffer.byteLength(instructions);
   assert.ok(installedBytes <= CODEX_INSTRUCTION_LIMIT - HEADROOM_BYTES, `the installed block is ${installedBytes} of ${CODEX_INSTRUCTION_LIMIT - HEADROOM_BYTES} bytes`);
-  assert.match(readText(path.join(layout.codex, 'rules', 'optimize-agents.rules')), /^prefix_rule\(pattern = \["git","push"\], decision = "prompt"/m);
+  assert.match(readText(path.join(layout.codex, 'rules', 'tailor-agents.rules')), /^prefix_rule\(pattern = \["git","push"\], decision = "prompt"/m);
 });
 
 const USER_CONFIG = [
@@ -136,11 +136,11 @@ test('install codex keeps the hook group in place when Codex appended its trust 
   assert.equal(installCodex(layout).status, 0);
   const configPath = path.join(layout.codex, 'config.toml');
   const trust = `[hooks.state."${forward(layout.codex)}/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "abc"\n`;
-  fs.writeFileSync(configPath, readText(configPath).replace('# <<< optimize-agents', `${trust}# <<< optimize-agents`));
+  fs.writeFileSync(configPath, readText(configPath).replace('# <<< tailor-agents', `${trust}# <<< tailor-agents`));
   const result = installCodex(layout);
   assert.equal(result.status, 0, result.output);
   const text = readText(configPath);
-  assert.ok(text.indexOf('[hooks.state.') > text.indexOf('# <<< optimize-agents'), 'moved below the block');
+  assert.ok(text.indexOf('[hooks.state.') > text.indexOf('# <<< tailor-agents'), 'moved below the block');
   assert.equal(parseToml(text).data.hooks.state[`${forward(layout.codex)}/hooks.json:pre_tool_use:0:0`].trusted_hash, 'abc');
   assert.match(result.output, /moved below it/);
 });
@@ -158,7 +158,7 @@ test('install codex says which guard hooks Codex has no trust entry for, and fin
   const second = installCodex(layout);
   assert.equal(second.status, 0, second.output);
   assert.match(second.output, /trust entries found: config\.toml holds a Codex trust entry for every guard hook/);
-  assert.match(second.output, /run `\/hooks` and approve the OptimizeAgentsForPc hooks/, 'the manual step stays');
+  assert.match(second.output, /run `\/hooks` and approve the TailorAgents hooks/, 'the manual step stays');
 });
 
 test('install codex keeps the PC\'s handlers in this repo\'s hook group and the BOM and CRLF line ends of its AGENTS.md', { skip: noPwsh }, () => {
@@ -298,7 +298,7 @@ test('install codex leaves an unreadable config.toml and a broken AGENTS.md bloc
   const result = installCodex(layout);
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /config\.toml was left alone: it is not valid TOML/);
-  assert.match(result.output, /AGENTS\.md on this PC has a broken optimize-agents block/);
+  assert.match(result.output, /AGENTS\.md on this PC has a broken tailor-agents block/);
   assert.match(result.output, /hooks\.json on this PC is not a JSON object with a "hooks" object/);
   assert.equal(readText(path.join(layout.codex, 'hooks.json')), '[]\n');
   assert.match(result.output, /AGENTS\.override\.md in .* replaces AGENTS\.md/);
@@ -375,7 +375,7 @@ test('install codex replaces a block whose end marker line was edited and keeps 
   const layout = newCodexHome('edited-end-marker');
   assert.equal(installCodex(layout).status, 0);
   const instructionsPath = path.join(layout.codex, 'AGENTS.md');
-  fs.writeFileSync(instructionsPath, `${readText(instructionsPath).replace(INSTRUCTION_END, '<!-- <<< optimize-agents (edited) -->')}\n# Mine\n`);
+  fs.writeFileSync(instructionsPath, `${readText(instructionsPath).replace(INSTRUCTION_END, '<!-- <<< tailor-agents (edited) -->')}\n# Mine\n`);
   const result = installCodex(layout);
   assert.equal(result.status, 0, result.output);
   const instructions = readText(instructionsPath);

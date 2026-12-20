@@ -1,5 +1,5 @@
 # Codex prompt rules for the ask-first commands, generated from hooks/cc/shell-policy.json by install.ps1
-# (OptimizeAgentsForPc); edits here are overwritten. Codex asks before a command that starts with one of these word
+# (TailorAgents); edits here are overwritten. Codex asks before a command that starts with one of these word
 # lists; the Codex adapter (hooks/codex-adapter.mjs) refuses every other form of an ask-first command, so none runs
 # without a question. Your own rules belong in another *.rules file in this folder.
 {{agents:codex-shell-rules}}

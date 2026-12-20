@@ -322,14 +322,19 @@ function preparedRoot(root, exact = false) {
 }
 
 // The installer's record of every installed client's folders (install.ps1 writes it, no client does):
-// %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, or the file AGENT_CLIENTS_FILE names (tests).
+// %LOCALAPPDATA%\TailorAgents\clients.json, or the file AGENT_CLIENTS_FILE names (tests).
 const CLIENTS_FILE_ENV = 'AGENT_CLIENTS_FILE';
-const CLIENTS_FILE_PARTS = ['OptimizeAgentsForPc', 'clients.json'];
+const CLIENTS_FILE_NAME = 'clients.json';
+// The installer's data folder; then its name before the repo was renamed from OptimizeAgentsForPc (2026-12-20), which a
+// PC keeps until its installer runs again (that run moves it).
+const DATA_FOLDER_NAMES = ['TailorAgents', 'OptimizeAgentsForPc'];
 const ABSOLUTE_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
 function clientsFilePath() {
   if (process.env[CLIENTS_FILE_ENV]) return path.resolve(process.env[CLIENTS_FILE_ENV]);
-  return process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, ...CLIENTS_FILE_PARTS) : null;
+  if (!process.env.LOCALAPPDATA) return null;
+  const candidates = DATA_FOLDER_NAMES.map(name => path.join(process.env.LOCALAPPDATA, name, CLIENTS_FILE_NAME));
+  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0];
 }
 
 // One client's absolute folders and files in clients.json: config dir, install roots, temp folder, owned paths.

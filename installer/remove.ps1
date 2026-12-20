@@ -33,9 +33,9 @@ $CommandStartTimeoutMs = 60000
 # Add-Type cannot redefine a type: a pwsh session that loaded an older remove.ps1 (without GetVolumeName) gets the new
 # type under another name.
 $RecycleBinTypeName = 'RecycleBin'
-if (('OptimizeAgents.RecycleBin' -as [type]) -and -not [OptimizeAgents.RecycleBin].GetMethod('GetVolumeName')) { $RecycleBinTypeName = 'RecycleBin2' }
-if (-not (('OptimizeAgents.' + $RecycleBinTypeName) -as [type])) {
-    Add-Type -Namespace OptimizeAgents -Name $RecycleBinTypeName -MemberDefinition @'
+if (('TailorAgents.RecycleBin' -as [type]) -and -not [TailorAgents.RecycleBin].GetMethod('GetVolumeName')) { $RecycleBinTypeName = 'RecycleBin2' }
+if (-not (('TailorAgents.' + $RecycleBinTypeName) -as [type])) {
+    Add-Type -Namespace TailorAgents -Name $RecycleBinTypeName -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 public struct FileOperation {
     public IntPtr Window;
@@ -63,7 +63,7 @@ public static string GetVolumeName(string path) {
 }
 '@
 }
-$RecycleBinType = ('OptimizeAgents.' + $RecycleBinTypeName) -as [type]
+$RecycleBinType = ('TailorAgents.' + $RecycleBinTypeName) -as [type]
 
 # --- Recycle Bin
 

@@ -36,7 +36,7 @@ hooks/codex-adapter.mjs
 hooks/codex-asks.mjs
 project/README.md
 project/task-template.jsonc
-rules/optimize-agents.rules
+rules/tailor-agents.rules
 scripts/browser-gate.mjs
 scripts/heavy.mjs
 scripts/land.mjs

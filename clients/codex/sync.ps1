@@ -60,7 +60,7 @@ function Get-ClientExport {
     if ($config -and $null -eq $config.text) { $config = $null }
     # without an export the repo's codex.meta.json stays as it is: its secret names are still the repo copy's
     if (-not $config) {
-        ConvertTo-ExportRecord 'config.toml' $null @() $false 'absent: config.toml or its optimize-agents block'
+        ConvertTo-ExportRecord 'config.toml' $null @() $false 'absent: config.toml or its tailor-agents block'
         return
     }
     ConvertTo-ExportRecord 'config.toml' $config.text @($LiveCodexConfigPath) $true "config.toml exported ($($config.secretPaths.Count) secret value(s) left out)"

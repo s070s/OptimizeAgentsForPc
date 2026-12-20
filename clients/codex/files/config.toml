@@ -1,5 +1,5 @@
-# The tables install.ps1 keeps in the managed block of Codex's config.toml (between "# >>> optimize-agents" and
-# "# <<< optimize-agents"); every key outside the block is the PC's own. <TEMP> is this client's temp folder.
+# The tables install.ps1 keeps in the managed block of Codex's config.toml (between "# >>> tailor-agents" and
+# "# <<< tailor-agents"); every key outside the block is the PC's own. <TEMP> is this client's temp folder.
 # An inventory MCP server this PC did not choose is left out; a table the PC defines itself wins over the repo's.
 
 [agents.searcher]

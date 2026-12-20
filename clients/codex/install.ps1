@@ -19,12 +19,15 @@ $OverrideFileName = 'AGENTS.override.md'
 # The handler command that marks this repo's group in each hooks.json event.
 $AdapterName = 'codex-adapter.mjs'
 $TempToken = '<TEMP>'
-$InstructionStartMarker = '<!-- >>> optimize-agents: written by install.ps1 (OptimizeAgentsForPc), which rewrites everything up to the end marker; keep your own text outside it -->'
-$InstructionEndMarker = '<!-- <<< optimize-agents -->'
+$InstructionStartMarker = '<!-- >>> tailor-agents: written by install.ps1 (TailorAgents), which rewrites everything up to the end marker; keep your own text outside it -->'
+$InstructionEndMarker = '<!-- <<< tailor-agents -->'
 # The start of each marker line: a marker line with other wording still counts, so a hand-edited marker is not
 # taken for missing markers (which would put a second block above it).
-$InstructionStartPrefix = '<!-- >>> optimize-agents'
-$InstructionEndPrefix = '<!-- <<< optimize-agents'
+$InstructionStartPrefix = '<!-- >>> tailor-agents'
+$InstructionEndPrefix = '<!-- <<< tailor-agents'
+# The marker name before the repo was renamed from OptimizeAgentsForPc (2026-12-20): such a block counts as the managed
+# one and is rewritten with the current markers.
+$FormerInstructionMarker = '(?<=<!-- (?:>>>|<<<) )optimize-agents(?=[\s:(]|-->)'
 # Codex's default project_doc_max_bytes: it reads no more of the instruction files than this.
 $InstructionByteLimit = 32768
 
@@ -152,14 +155,14 @@ function Clear-CodexInstruction {
     if (-not (Test-Path -LiteralPath $targetPath)) { return }
     $original = [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes($targetPath))
     $bom = if ($original.StartsWith([char]0xFEFF)) { [string][char]0xFEFF } else { '' }
-    $live = $original.Substring($bom.Length)
+    $live = $original.Substring($bom.Length) -replace $FormerInstructionMarker, 'tailor-agents'
     $startCount = ([regex]::Matches($live, [regex]::Escape($InstructionStartPrefix))).Count
     $endCount = ([regex]::Matches($live, [regex]::Escape($InstructionEndPrefix))).Count
     if ($startCount -eq 0 -and $endCount -eq 0) { Write-Output "unchanged: $InstructionFileName (no managed block)"; return }
     $start = $live.IndexOf($InstructionStartPrefix, [StringComparison]::Ordinal)
     $end = $live.IndexOf($InstructionEndPrefix, [StringComparison]::Ordinal)
     if ($startCount -ne 1 -or $endCount -ne 1 -or $end -lt $start) {
-        $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: delete the block by hand")
+        $Issues.Add("$InstructionFileName on this PC has a broken tailor-agents block (its two marker lines are not one pair in order), so it was left alone: delete the block by hand")
         return
     }
     # text edited by hand inside the block stays and is reported, until a -RemoveChanged pass takes it after the backup
@@ -266,7 +269,7 @@ function Complete-ClientInstall {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Codex starts the guard hooks with node, and without it no guard runs')
     }
-    $ManualSteps.Add('trust the guard hooks: start `codex`, run `/hooks` and approve the OptimizeAgentsForPc hooks (Codex skips hooks it has not been told to trust; a session whose context lacks the "guards: active" line runs unguarded); again whenever /hooks lists them as new or changed')
+    $ManualSteps.Add('trust the guard hooks: start `codex`, run `/hooks` and approve the TailorAgents hooks (Codex skips hooks it has not been told to trust; a session whose context lacks the "guards: active" line runs unguarded); again whenever /hooks lists them as new or changed')
     if (Test-ClientChanged) { $ManualSteps.Add('quit every running codex session and start it again, so the new hooks, rules, AGENTS.md, skills and agents load') }
     $ManualSteps.Add('sign in: `codex`, then sign in with ChatGPT (the sign-in stays in Codex''s own auth.json, never in this repo)')
 }
@@ -596,12 +599,12 @@ function Install-CodexInstruction {
     # its own line ends, the block takes the line end most of its lines use, and the BOM stays
     $original = if ($exists) { [Text.UTF8Encoding]::new($false).GetString([IO.File]::ReadAllBytes($targetPath)) } else { '' }
     $bom = if ($original.StartsWith([char]0xFEFF)) { [string][char]0xFEFF } else { '' }
-    $live = $original.Substring($bom.Length)
+    $live = $original.Substring($bom.Length) -replace $FormerInstructionMarker, 'tailor-agents'
     $crlfCount = ([regex]::Matches($live, "`r`n")).Count
     $lineEnd = if ($crlfCount -gt ([regex]::Matches($live, "`n")).Count - $crlfCount) { "`r`n" } else { "`n" }
     $merged = Merge-CodexInstruction -Live $live -Block $block.Replace("`n", $lineEnd) -LineEnd $lineEnd
     if ($null -eq $merged) {
-        $Issues.Add("$InstructionFileName on this PC has a broken optimize-agents block (its two marker lines are not one pair in order), so it was left alone: fix the markers or delete the block")
+        $Issues.Add("$InstructionFileName on this PC has a broken tailor-agents block (its two marker lines are not one pair in order), so it was left alone: fix the markers or delete the block")
         return
     }
     $merged = $bom + $merged

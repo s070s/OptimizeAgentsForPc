@@ -1,7 +1,7 @@
 // Copyright 2026 reverse-engineering skill contributors
 // (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
-// License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
-// Modified for OptimizeAgentsForPc, 2026-11-16: licence header added. 2026-11-24: optional time budget
+// License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of TailorAgents.
+// Modified for TailorAgents, 2026-11-16: licence header added. 2026-11-24: optional time budget
 // (max_seconds), progress lines, periodic flush, and the orientation pass covers only the filtered functions.
 //
 // Ghidra headless post-script: export decompiled C plus a program map to a text file.

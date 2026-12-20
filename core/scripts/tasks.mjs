@@ -434,7 +434,7 @@ function projectPaths(root) {
 
 // ---------- config ----------
 
-// Prefix from the folder name: its capitals ("OptimizeAgentsForPc" -> "OAFP"), else word initials, else its first letters.
+// Prefix from the folder name: its capitals ("TailorAgents" -> "TA"), else word initials, else its first letters.
 function derivePrefix(folderName) {
   const capitals = folderName.replace(/[^A-Z0-9]/g, "");
   const initials = folderName

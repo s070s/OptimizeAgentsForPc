@@ -10,7 +10,7 @@ const WARN_SHARE = 0.95;
 const RULE_FILE_CEILINGS = [
   { client: 'claude', file: 'CLAUDE.md', ceilingBytes: 23300 },
   { client: 'opencode', file: 'AGENTS.md', ceilingBytes: 25600 },
-  { client: 'copilot', file: 'instructions/optimize-agents.instructions.md', ceilingBytes: 25800 },
+  { client: 'copilot', file: 'instructions/tailor-agents.instructions.md', ceilingBytes: 25800 },
 ];
 
 for (const { client, file, ceilingBytes } of RULE_FILE_CEILINGS) {

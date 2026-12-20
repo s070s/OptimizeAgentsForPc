@@ -1,7 +1,7 @@
 // The OpenAI Codex CLI hook adapter (clients/codex/files/hooks/codex-adapter.mjs) in a scratch render of the codex
 // tree: its pure helpers, every event run as Codex runs it (stdin JSON, stdout JSON or text, always exit 0), and the
 // ask coverage of the shell policy: every ask of core/policy/shell-policy.json in its PowerShell forms, and every ask
-// case of tests/core/pre-bash.cases.json, either hits a prompt rule of the rendered rules/optimize-agents.rules (no
+// case of tests/core/pre-bash.cases.json, either hits a prompt rule of the rendered rules/tailor-agents.rules (no
 // answer: Codex asks) or comes back as a refusal with the ask hint, never as a silent allow. The PowerShell cases of
 // pre-bash.cases.json and the generated foreign-root cases also run through the codex render's pre-bash.js.
 // TEMP and TMP point into the scratch folder and the sweep runs dry on an empty process list, so no test touches this
@@ -38,7 +38,7 @@ renderTo('codex', TREE_DIR);
 
 const ADAPTER = path.join(TREE_DIR, 'hooks', 'codex-adapter.mjs');
 const PRE_BASH = path.join(TREE_DIR, 'hooks', 'cc', 'pre-bash.js');
-const RULES_PATH = path.join(TREE_DIR, 'rules', 'optimize-agents.rules');
+const RULES_PATH = path.join(TREE_DIR, 'rules', 'tailor-agents.rules');
 const adapter = await import(pathToFileURL(ADAPTER).href);
 const asks = await import(pathToFileURL(path.join(TREE_DIR, 'hooks', 'codex-asks.mjs')).href);
 const PREFIXES = asks.installedPrefixes(TREE_DIR);
@@ -286,7 +286,7 @@ test('pre-tool refuses an edit with no file it can read and a shell call with no
   assertDenied(preTool('Bash', { script: 'git push' }), 'found no command text');
   assertAllowed(preTool('Bash', {}));
   assertAllowed(preTool('Bash', { command: 'rg -n -F "*** Begin Patch" notes.txt' }));
-  assert.ok(adapter.ASK_HINT.includes('rules/optimize-agents.rules') && asks.RULES_FILE.replace(/\\/g, '/') === 'rules/optimize-agents.rules');
+  assert.ok(adapter.ASK_HINT.includes('rules/tailor-agents.rules') && asks.RULES_FILE.replace(/\\/g, '/') === 'rules/tailor-agents.rules');
 });
 
 test('pre-tool refuses a guard that is missing, so a broken install never lets a call through', () => {

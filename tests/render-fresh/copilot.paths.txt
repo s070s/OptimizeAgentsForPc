@@ -32,11 +32,10 @@ hooks/cc/wip.js
 hooks/copilot-adapter.mjs
 instructions/csharp.instructions.md
 instructions/justfile.instructions.md
-instructions/optimize-agents.instructions.md
 instructions/powershell.instructions.md
+instructions/tailor-agents.instructions.md
 instructions/tests.instructions.md
 mcp-config.json
-optimize-agents.hooks.json
 project/README.md
 project/task-template.jsonc
 scripts/browser-gate.mjs
@@ -243,3 +242,4 @@ skills/worktree-item-pipeline/references/recovery.md
 skills/worktree-item-pipeline/scripts/lock.sh
 skills/worktree-item-pipeline/scripts/merge_item.sh
 skills/worktree-item-pipeline/scripts/par_run.sh
+tailor-agents.hooks.json

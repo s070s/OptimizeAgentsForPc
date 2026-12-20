@@ -2,7 +2,7 @@
   "schema_version": "2.1",
   "task_id": "OC-D07",
   "tracking": {
-    "project_id": "OptimizeAgentsForPc",
+    "project_id": "TailorAgents",
     "execution_order": 70,
     "status": "done",
     "owner_required": false,

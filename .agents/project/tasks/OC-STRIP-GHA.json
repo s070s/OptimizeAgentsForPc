@@ -2,7 +2,7 @@
   "schema_version": "2.1",
   "task_id": "OC-STRIP-GHA",
   "tracking": {
-    "project_id": "OptimizeAgentsForPc",
+    "project_id": "TailorAgents",
     "execution_order": 9,
     "status": "done",
     "owner_required": false,

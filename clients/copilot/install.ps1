@@ -1,5 +1,5 @@
 # GitHub Copilot CLI steps of install.ps1 (dot-sourced per step by Invoke-ClientStep in installer/common.ps1): the
-# Copilot CLI check, the settings.json and mcp-config.json merges, the hook config (hooks/optimize-agents.json) and
+# Copilot CLI check, the settings.json and mcp-config.json merges, the hook config (hooks/tailor-agents.json) and
 # the sign-in and secret reminders. config.json is the CLI's own state (sign-in, trusted folders) and is never touched;
 # so are the PC's own hook files, instructions and copilot-instructions.md. Reads the shared state that common.ps1
 # describes: $ConfigDir, $ClientTree, $Inventory, $Selection, $ClientOptions.
@@ -8,8 +8,11 @@ $CopilotPackageId = 'GitHub.Copilot'
 # Where the winget package puts copilot.exe (it is not always on PATH).
 $CopilotExeRelativePath = 'GitHubCopilotCLI\copilot.exe'
 # The hook template of the rendered tree and where it goes: Copilot reads every *.json file in hooks/.
-$HookTemplateName = 'optimize-agents.hooks.json'
-$HookFileRelativePath = 'hooks\optimize-agents.json'
+$HookTemplateName = 'tailor-agents.hooks.json'
+$HookFileRelativePath = 'hooks\tailor-agents.json'
+# The hook file's name before the repo was renamed from OptimizeAgentsForPc (2026-12-20). Copilot runs every
+# hooks/*.json, so it goes (backed up) wherever the current one is written or removed, or each guard would run twice.
+$FormerHookFileRelativePath = 'hooks\optimize-agents.json'
 # settings.json lists that the repo and the PC both add to: their union is kept.
 $UnionSettingKeys = @('ignoredSkillsLocations', 'disabledMcpServers')
 $DisabledServersKey = 'disabledMcpServers'
@@ -50,6 +53,7 @@ function Clear-ClientConfig {
     Clear-CopilotMcpConfig
     Clear-CopilotSetting
     Clear-GeneratedFile $HookFileRelativePath -Backup
+    if (Test-Path -LiteralPath (Join-Path $ConfigDir $FormerHookFileRelativePath)) { Clear-GeneratedFile $FormerHookFileRelativePath -Backup }
 }
 
 # The repo's servers go whole (with the PC's tokens for them) unless the PC changed their repo keys.
@@ -263,13 +267,13 @@ function Install-CopilotSetting {
 # hook file they disable.
 function Add-DisabledHookIssue($Settings) {
     if ($Settings.Contains('disableAllHooks') -and $Settings['disableAllHooks'] -eq $true) {
-        $Issues.Add('settings.json has "disableAllHooks": true, so Copilot runs no hook and none of the guards in hooks/optimize-agents.json: set it to false')
+        $Issues.Add('settings.json has "disableAllHooks": true, so Copilot runs no hook and none of the guards in hooks/tailor-agents.json: set it to false')
     }
     $disabledHooks = @()
     if ($Settings.Contains('disabledHooks')) { $disabledHooks = @($Settings['disabledHooks'] | Where-Object { $_ }) }
     # A note, not an issue: the keys may name the PC's own hooks, and an issue would fail every install on this PC.
     if ($disabledHooks.Count -gt 0) {
-        Write-Output "note: settings.json lists $($disabledHooks.Count) hook(s) in ""disabledHooks"": if one of them is hooks/optimize-agents.json, its guards do not run (/env in copilot lists the hooks that load); remove that entry"
+        Write-Output "note: settings.json lists $($disabledHooks.Count) hook(s) in ""disabledHooks"": if one of them is hooks/tailor-agents.json, its guards do not run (/env in copilot lists the hooks that load); remove that entry"
     }
 }
 
@@ -311,7 +315,7 @@ function Resolve-HookNodePath($Hooks) {
     }
 }
 
-# hooks/optimize-agents.json: the tree's hook template with this PC's config dir and node path. Only this file is the
+# hooks/tailor-agents.json: the tree's hook template with this PC's config dir and node path. Only this file is the
 # repo's; every other hook file in hooks/ is the PC's own and stays.
 function Install-CopilotHook {
     Write-Output '--- hooks'
@@ -320,6 +324,15 @@ function Install-CopilotHook {
     Resolve-HookNodePath $hooks
     $text = ($hooks | ConvertTo-Json -Depth 50) + "`n"
     Install-GeneratedFile -Path (Join-Path $ConfigDir $HookFileRelativePath) -Text $text -Label ($HookFileRelativePath.Replace('\', '/'))
+    Move-FormerCopilotHook
+}
+
+# The hook file of an install from before the rename goes, as a backup beside it (hooks/*.json.bak-* is not a hook file).
+function Move-FormerCopilotHook {
+    $formerPath = Join-Path $ConfigDir $FormerHookFileRelativePath
+    if (-not (Test-Path -LiteralPath $formerPath)) { return }
+    if (-not $DryRun) { Move-Item -LiteralPath $formerPath -Destination "$formerPath.bak-$Timestamp" -Force }
+    Write-Change 'removed (backed up)' ($FormerHookFileRelativePath.Replace('\', '/'))
 }
 
 # A step for each secret value sync.ps1 left out of settings.json or mcp-config.json (dotted paths in

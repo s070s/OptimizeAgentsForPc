@@ -338,7 +338,7 @@ function nestedRegistrations(hooksByEvent) {
 const REGISTRATIONS = {
   claude: configDir => nestedRegistrations(readJson(path.join(configDir, 'settings.json')).hooks),
   codex: configDir => nestedRegistrations(readJson(path.join(configDir, 'hooks.json')).hooks),
-  copilot: configDir => Object.entries(readJson(path.join(configDir, 'hooks', 'optimize-agents.json')).hooks)
+  copilot: configDir => Object.entries(readJson(path.join(configDir, 'hooks', 'tailor-agents.json')).hooks)
     .flatMap(([event, hooks]) => hooks.map(hook => {
       // install.ps1 fills in the node executable's full path
       assert.match(path.basename(hook.exec), /^node(\.exe)?$/i, JSON.stringify(hook));

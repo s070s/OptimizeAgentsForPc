@@ -317,7 +317,7 @@ test('transcriptFromEvents keeps user and assistant messages and turns tool requ
 // --- events as Copilot runs them ---
 
 test('the hooks template runs the adapter with node for each event it handles', () => {
-  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'optimize-agents.hooks.json'), 'utf8'));
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'tailor-agents.hooks.json'), 'utf8'));
   assert.equal(template.version, 1);
   const events = Object.entries(template.hooks).map(([event, entries]) => {
     assert.equal(entries.length, 1, event);
@@ -334,7 +334,7 @@ test('the hooks template runs the adapter with node for each event it handles', 
 // matcher stays out: whether Copilot applies a regex matcher to PascalCase entries is unprobed, and a misread one would
 // switch the guards off.
 test('the PostToolUse entry has a matcher that names exactly the adapter\'s edit tools, in any case; no other event has one', () => {
-  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'optimize-agents.hooks.json'), 'utf8'));
+  const template = JSON.parse(fs.readFileSync(path.join(TREE_DIR, 'tailor-agents.hooks.json'), 'utf8'));
   const matcher = new RegExp(template.hooks.PostToolUse[0].matcher);
   for (const name of adapter.EDIT_TOOLS) {
     const pascal = name.replace(/(^|_)([a-z])/g, (_, underscore, letter) => underscore + letter.toUpperCase());
@@ -759,12 +759,12 @@ test('session-start answers with additionalContext holding the start line, the w
   assert.match(context, /^now \d{4}-\d\d-\d\d/);
   assert.match(context, /\nworkflow: /);
   assert.ok(context.includes(MACHINE_MARKER), context);
-  assert.match(context, /\nglobal rules: .*\/instructions\/optimize-agents\.instructions\.md \(read it now unless it is already in your context\)\n/);
+  assert.match(context, /\nglobal rules: .*\/instructions\/tailor-agents\.instructions\.md \(read it now unless it is already in your context\)\n/);
 });
 
 // Z3-04: a session whose hooks never started shows no start note, so the rules tell the model what that means
 test('the rendered instructions tell the model that a missing "global rules:" start line means the guard hooks did not run', () => {
-  const instructions = fs.readFileSync(path.join(TREE_DIR, 'instructions', 'optimize-agents.instructions.md'), 'utf8');
+  const instructions = fs.readFileSync(path.join(TREE_DIR, 'instructions', 'tailor-agents.instructions.md'), 'utf8');
   assert.match(instructions, /- Hooks: the session start prints a `global rules:` line\. None in the context → the guard hooks did not run/);
 });
 

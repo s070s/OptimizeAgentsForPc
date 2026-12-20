@@ -101,9 +101,25 @@ test('the block goes before the first table with its comments; root keys, user t
   assert.equal(mergeManagedBlock(result.text, BLOCK).state, 'unchanged', 'second run is a no-op');
 });
 
+// A block written before the repo was renamed from OptimizeAgentsForPc (2026-12-20) has the former marker names.
+test('a block with the former marker names is the managed block: merge rewrites it with the current names, remove takes it out', () => {
+  const current = mergeManagedBlock('# mine\nmodel = "gpt-5"\n', BLOCK).text;
+  const former = current.replace(/^# (>>>|<<<) tailor-agents/gm, '# $1 optimize-agents').replace('(TailorAgents)', '(OptimizeAgentsForPc)');
+  assert.notEqual(former, current);
+  const merged = mergeManagedBlock(former, BLOCK);
+  assert.equal(merged.state, 'merged');
+  assert.equal(merged.text, current, 'one block, with the current names, and the PC\'s text as it was');
+  const removed = removeManagedBlock(former);
+  assert.equal(removed.state, 'removed');
+  assert.equal(removed.text, '# mine\nmodel = "gpt-5"\n');
+  // CRLF and a BOM stay
+  const crlf = mergeManagedBlock(`\uFEFF${former.replace(/\n/g, '\r\n')}`, BLOCK);
+  assert.equal(crlf.text, `\uFEFF${current.replace(/\n/g, '\r\n')}`);
+});
+
 test('a file of root keys only gets the block at its end', () => {
   const result = mergeManagedBlock('model = "gpt-5"', BLOCK);
-  assert.ok(result.text.startsWith('model = "gpt-5"\n\n# >>> optimize-agents'));
+  assert.ok(result.text.startsWith('model = "gpt-5"\n\n# >>> tailor-agents'));
   assert.equal(plain(parseToml(result.text).data).model, 'gpt-5');
 });
 
@@ -491,7 +507,7 @@ test('the command line prints merge and check results as JSON', () => {
     const exported = spawnSync(process.execPath, [TOOL, 'export', live, block, spec], { encoding: 'utf8' });
     assert.equal(exported.status, 1);
     assert.equal(exported.stderr, '');
-    assert.match(JSON.parse(exported.stdout).error, /^config\.toml: its "# >>> optimize-agents" and "# <<< optimize-agents" lines are not one pair/);
+    assert.match(JSON.parse(exported.stdout).error, /^config\.toml: its "# >>> tailor-agents" and "# <<< tailor-agents" lines are not one pair/);
     fs.writeFileSync(live, 'a = [1 2]\n');
     assert.match(JSON.parse(spawnSync(process.execPath, [TOOL, 'export', live, block, spec], { encoding: 'utf8' }).stdout).error, /^config\.toml: line 1, column/);
     assert.equal(spawnSync(process.execPath, [TOOL, 'nope'], { encoding: 'utf8' }).status, 2);

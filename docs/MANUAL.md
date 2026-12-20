@@ -27,8 +27,8 @@ Contents:
   ```powershell
   gh auth login
   gh auth setup-git
-  gh repo clone s070s/OptimizeAgentsForPc
-  cd OptimizeAgentsForPc
+  gh repo clone s070s/TailorAgents
+  cd TailorAgents
   ```
 - **Every command below runs from the repo folder.** Add `-DryRun` to any install or uninstall command to see what it would do without changing anything.
 
@@ -87,7 +87,7 @@ Each client touches only its own folders, so you can add another one later with 
 | `-AgentModel searcher=<provider/model>` | OpenCode: the model of one agent (only agents OpenCode, the repo or the PC defines) |
 | `-CodexAgentModel searcher=<model-id>` | Codex: the model of `searcher`, `implementer` or `reviewer`, written as `model = "<id>"` into `agents/<role>.toml` (left out: a model line already there stays) |
 
-**Toolkit menu.** Without `-Set`, an interactive console shows a menu. Enter keeps the PC's last choice (or means the essentials only on a first install). A run that is not interactive uses the PC's last choice, else the essentials only. The choice is saved in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`.
+**Toolkit menu.** Without `-Set`, an interactive console shows a menu. Enter keeps the PC's last choice (or means the essentials only on a first install). A run that is not interactive uses the PC's last choice, else the essentials only. The choice is saved in `%LOCALAPPDATA%\TailorAgents\selection.json`.
 
 Example without any menu:
 ```powershell
@@ -136,7 +136,7 @@ Other options:
 | `-DryRun` | List what would go; remove nothing |
 
 Safety built in:
-- **Your hand edits are backed up first.** Before any of these goes, it is copied into one backup folder per run, in your home folder beside the clients' config folders: `%USERPROFILE%\OptimizeAgentsForPc-backup\<date-time>\<client>\<same path as in the config dir>` (Codex's skills under `codex\skills\`):
+- **Your hand edits are backed up first.** Before any of these goes, it is copied into one backup folder per run, in your home folder beside the clients' config folders: `%USERPROFILE%\TailorAgents-backup\<date-time>\<client>\<same path as in the config dir>` (Codex's skills under `codex\skills\`):
   - a set-up file you edited (rules, skills, scripts, hooks, agents), when `-RemoveChanged` or the console question takes it;
   - a config file that holds values you changed (Claude `settings.json`, Codex `config.toml`, Codex `AGENTS.md` when you edited text inside its managed block, and so on), before those values are taken out;
   - Copilot's repo hook file (you may have added your own hooks to it);
@@ -179,7 +179,7 @@ pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\uninstall.ps1 -C
 Removes every client's set-up and the other clients' programs, then installs one client (here Claude Code) anew. Your hand-edited files and earlier `*.bak-*` files are backed up on the way (section 4, "Safety built in"); each uninstall run prints its backup folder at the end. Close every Claude, Codex, Copilot and OpenCode window first, then open a normal PowerShell 7 window in your clone of the repo, for example:
 
 ```powershell
-cd "$HOME\OptimizeAgentsForPc"
+cd "$HOME\TailorAgents"
 ```
 1. Check, then remove the other three clients. The dry runs list what would go, `changed on this PC (backed up before it goes): ...` lines name your edits, and `would be backed up: ...` lines show what goes into the backup folder:
    ```powershell
@@ -256,7 +256,7 @@ pwsh -NoProfile -File .\sync.ps1 -Client claude -DryRun
 ```powershell
 pwsh -NoProfile -File .\sync.ps1 -Client claude
 ```
-Copies the live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, and the value after a secret-named argument such as `--api-key`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. Skills, hooks, scripts and rules are never synced back: edit them in the repo. If the repo file changed since this PC last installed or synced it (you pulled but did not install yet), the sync stops: run `install.ps1` first, or pass `-Force` to overwrite. What this PC last installed or synced is recorded in `%LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json`.
+Copies the live native config (Claude `settings.json`, `plugins.json`; OpenCode `opencode.json`, `env.json`; Copilot `settings.json`, `mcp-config.json`; Codex the managed `config.toml` block) back into `clients/<client>/files/`, so `git diff` shows what changed. Secrets (token-like values anywhere in the file, and the value after a secret-named argument such as `--api-key`) and per-PC keys are left out; install keeps the PC's own values for them and lists the ones a PC lacks. Skills, hooks, scripts and rules are never synced back: edit them in the repo. If the repo file changed since this PC last installed or synced it (you pulled but did not install yet), the sync stops: run `install.ps1` first, or pass `-Force` to overwrite. What this PC last installed or synced is recorded in `%LOCALAPPDATA%\TailorAgents\sync-state.json`.
 
 ## 7. Steps only you can do
 

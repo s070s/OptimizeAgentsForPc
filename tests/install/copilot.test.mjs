@@ -36,16 +36,16 @@ test('install copilot installs the tree, the merged settings.json and mcp-config
   assert.equal(result.status, 0, result.output);
   // Z12-04: no subagent has a model on a fresh PC, so the steps name all three
   assert.match(result.output, /set a model for the subagents searcher, implementer, reviewer /);
-  for (const relative of ['instructions/optimize-agents.instructions.md', 'instructions/tests.instructions.md', 'agents/reviewer.agent.md',
-    ADAPTER_RELATIVE, 'hooks/cc/pre-bash.js', 'hooks/cc/client.json', 'hooks/cc/shell-policy.json', 'hooks/optimize-agents.json',
+  for (const relative of ['instructions/tailor-agents.instructions.md', 'instructions/tests.instructions.md', 'agents/reviewer.agent.md',
+    ADAPTER_RELATIVE, 'hooks/cc/pre-bash.js', 'hooks/cc/client.json', 'hooks/cc/shell-policy.json', 'hooks/tailor-agents.json',
     'skills/finish-checklist/SKILL.md', 'scripts/heavy.mjs', 'scripts/workflow.mjs', 'rules/machine.md', 'pc-profile.json', 'repo-files.json',
     'settings.json', 'mcp-config.json']) {
     assert.ok(fs.existsSync(copilotFile(layout, relative)), relative);
   }
-  for (const absent of ['copilot.meta.json', 'optimize-agents.hooks.json', '.rendered', 'config.json', 'copilot-instructions.md']) {
+  for (const absent of ['copilot.meta.json', 'tailor-agents.hooks.json', '.rendered', 'config.json', 'copilot-instructions.md']) {
     assert.ok(!fs.existsSync(copilotFile(layout, absent)), absent);
   }
-  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  const hooks = readJson(copilotFile(layout, 'hooks/tailor-agents.json'));
   assert.equal(hooks.version, 1);
   const adapterPath = `${layout.copilot.replace(/\\/g, '/')}/${ADAPTER_RELATIVE}`;
   // the node executable's full path, filled at install time: Copilot does not depend on the PATH it inherits
@@ -135,7 +135,7 @@ test('install copilot over an existing set-up: the dry run changes nothing, the 
     assert.equal(dryRun.status, 0, dryRun.output);
     assert.match(dryRun.output, /would merge \(live file differs\): settings\.json/);
     assert.match(dryRun.output, /would merge \(live file differs\): mcp-config\.json/);
-    assert.match(dryRun.output, /would create: hooks\/optimize-agents\.json/);
+    assert.match(dryRun.output, /would create: hooks\/tailor-agents\.json/);
     assert.deepEqual(installedHashes(layout), original, 'a dry run changes nothing');
 
     const first = installCopilot(layout);
@@ -233,7 +233,7 @@ test('install copilot writes the major-version alias of a mise node path into th
   fs.symlinkSync(versionedFolder, path.join(nodeFolder, '24'), 'junction');
   const result = installWithMiseNode(layout, versionedFolder);
   assert.equal(result.status, 0, result.output);
-  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  const hooks = readJson(copilotFile(layout, 'hooks/tailor-agents.json'));
   assert.equal(hooks.hooks.PreToolUse[0].exec.toLowerCase(), path.join(nodeFolder, '24', 'node.exe').replace(/\\/g, '/').toLowerCase());
 });
 
@@ -244,7 +244,7 @@ test('install copilot keeps the versioned mise node path when no alias folder ho
   fs.copyFileSync(process.execPath, path.join(versionedFolder, 'node.exe'));
   const result = installWithMiseNode(layout, versionedFolder);
   assert.equal(result.status, 0, result.output);
-  const hooks = readJson(copilotFile(layout, 'hooks/optimize-agents.json'));
+  const hooks = readJson(copilotFile(layout, 'hooks/tailor-agents.json'));
   assert.equal(hooks.hooks.PreToolUse[0].exec.toLowerCase(), path.join(versionedFolder, 'node.exe').replace(/\\/g, '/').toLowerCase());
 });
 

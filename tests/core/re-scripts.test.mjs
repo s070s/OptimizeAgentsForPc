@@ -1,9 +1,9 @@
 // Copyright 2026 reverse-engineering skill contributors
 // (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
-// License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
+// License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of TailorAgents.
 // Test cases and fixtures ported from EncidXVII/claude-reverse-engineering-skill tests/test_scripts.py,
 // Copyright the original authors, Licensed under the Apache License, Version 2.0; modified for
-// OptimizeAgentsForPc, 2026-11-16: rewritten in node:test.
+// TailorAgents, 2026-11-16: rewritten in node:test.
 //
 // Tests of the reverse-engineering skills: their frontmatter stays within budget, and the bundled
 // standard-library Python scripts detect synthetic targets correctly without crashing or writing files.

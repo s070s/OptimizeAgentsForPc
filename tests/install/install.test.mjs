@@ -38,7 +38,7 @@ test('install dry run on an empty home: every step runs, lists what it would cre
   // a claude on PATH (the fake one) does not count as the installed program under test
   assert.match(result.output, /dry-run: winget install -e --id Anthropic\.ClaudeCode/);
   assert.deepEqual(installedHashes(layout), { claude: {}, opencode: {}, copilot: {}, codex: {}, agentsSkills: {}, selection: {} }, 'a dry run writes nothing');
-  assert.ok(!fs.existsSync(path.join(layout.temp, 'OptimizeAgentsForPc')), 'the staging folder is removed');
+  assert.ok(!fs.existsSync(path.join(layout.temp, 'TailorAgents')), 'the staging folder is removed');
 });
 
 // A home that already has both clients: the PC's own keys, hooks, files and skills, a repo file changed on this PC

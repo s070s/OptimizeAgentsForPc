@@ -1,4 +1,4 @@
-# OptimizeAgentsForPc
+# TailorAgents
 
 One source for the global agent set-up of four coding agents on a Windows PC: rules, skills, subagents, guard hooks, helper scripts and the toolkit of command-line tools they use. You install one client or any selection; each gets its own copy, built from the same source.
 
@@ -15,7 +15,7 @@ The source lives in `core/` (shared by every client) and `clients/<client>/` (wh
 
 When the variable sets the config dir, the installed rules, skills and agents name that folder instead of the default, and so does OpenCode's `external_directory` allow rule for its own config dir (`install.ps1` renders with `tools/render.mjs --config-dir <dir>`).
 
-The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\OptimizeAgentsForPc\selection.json`; only the installer reads it. Next to it, `clients.json` records each installed client's config dir, install roots, temp folder and owned paths; only the installer writes it, and every client's guards read it, so they refuse another client's folders wherever its variable put them (a missing or broken file leaves the built-in defaults).
+The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\TailorAgents\selection.json`; only the installer reads it. Next to it, `clients.json` records each installed client's config dir, install roots, temp folder and owned paths; only the installer writes it, and every client's guards read it, so they refuse another client's folders wherever its variable put them (a missing or broken file leaves the built-in defaults).
 
 ## Supported PCs
 
@@ -45,8 +45,8 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
    ```powershell
    gh auth login
    gh auth setup-git
-   gh repo clone s070s/OptimizeAgentsForPc
-   cd OptimizeAgentsForPc
+   gh repo clone s070s/TailorAgents
+   cd TailorAgents
    ```
 2. Install one client, several (`claude,codex`) or `all`; add `-DryRun` to see what would change:
    ```powershell

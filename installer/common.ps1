@@ -43,14 +43,16 @@ $DefenderName = 'Windows Defender'
 $UnknownValue = 'unknown'
 # The real user config dirs: with AGENTS_INSTALL_TEST=1 no write may land in them.
 $RealConfigDirNames = @('.claude', '.config\opencode', '.copilot', '.codex', '.agents')
-$SelectionFolderName = 'OptimizeAgentsForPc'
+$SelectionFolderName = 'TailorAgents'
+# The data folder's name before the repo was renamed from OptimizeAgentsForPc (2026-12-20); Move-FormerSelectionFolder.
+$FormerSelectionFolderName = 'OptimizeAgentsForPc'
 # Next to selection.json: every installed client's folders, which the guards of the others read (core/hooks/cc/foreign.js).
 $ClientsFileName = 'clients.json'
 # Next to selection.json: the SHA-256 of each repo client file as this PC last installed or synced it (sync.ps1).
 $SyncStateFileName = 'sync-state.json'
 
-if (-not ('OptimizeAgents.NativeMethod' -as [type])) {
-    Add-Type -Namespace OptimizeAgents -Name NativeMethod -MemberDefinition @'
+if (-not ('TailorAgents.NativeMethod' -as [type])) {
+    Add-Type -Namespace TailorAgents -Name NativeMethod -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint bufferLength);
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -72,11 +74,11 @@ $UnvirtualizedPackagePattern = '^Microsoft\.PowerShell(Preview)?_[^_]+_[^_]+_[^_
 # This process's package full name; empty without package identity, '<error N>' when Windows gives no name.
 function Get-CurrentPackageName {
     $length = [uint32]0
-    $result = [OptimizeAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $null)
+    $result = [TailorAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $null)
     if ($result -eq $AppModelErrorNoPackage) { return '' }
     if ($result -ne $AppModelErrorInsufficientBuffer) { return "<error $result>" }
     $name = [Text.StringBuilder]::new([int]$length)
-    $result = [OptimizeAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $name)
+    $result = [TailorAgents.NativeMethod]::GetCurrentPackageFullName([ref]$length, $name)
     if ($result -ne 0) { return "<error $result>" }
     return $name.ToString()
 }
@@ -98,7 +100,7 @@ function Test-PackagedProcess {
 # The path with 8.3 short names (C:\Users\LONGSE~1) spelled out; the path itself when it does not exist.
 function Get-LongPath([string]$Path) {
     $buffer = [Text.StringBuilder]::new(32768)
-    $length = [OptimizeAgents.NativeMethod]::GetLongPathNameW($Path, $buffer, [uint32]$buffer.Capacity)
+    $length = [TailorAgents.NativeMethod]::GetLongPathNameW($Path, $buffer, [uint32]$buffer.Capacity)
     if ($length -eq 0 -or $length -gt $buffer.Capacity) { return $Path }
     return $buffer.ToString()
 }
@@ -294,12 +296,32 @@ function Get-ClientTempDir($Manifest) {
     return Join-Path $env:TEMP $Manifest['install']['tempName']
 }
 
-# %LOCALAPPDATA%\OptimizeAgentsForPc\clients.json, which only the installer writes.
+# Moves %LOCALAPPDATA%\OptimizeAgentsForPc (selection.json, clients.json, sync-state.json) to %LOCALAPPDATA%\TailorAgents
+# once, before install.ps1, uninstall.ps1 or sync.ps1 read them. A dry run moves nothing and reads the former folder.
+# With both present the current one is used and the former stays, with a line saying so.
+function Move-FormerSelectionFolder([switch]$DryRun) {
+    $former = Join-Path $env:LOCALAPPDATA $FormerSelectionFolderName
+    if (-not (Test-Path -LiteralPath $former -PathType Container)) { return }
+    $current = Join-Path $env:LOCALAPPDATA $SelectionFolderName
+    if (Test-Path -LiteralPath $current) {
+        Write-Output "kept: $former (its files are from before the rename; $current is used, so delete the former folder)"
+        return
+    }
+    if ($DryRun) {
+        Write-Output "would move: $former -> $current"
+        $script:SelectionFolderName = $FormerSelectionFolderName
+        return
+    }
+    Move-Item -LiteralPath $former -Destination $current
+    Write-Output "moved: $former -> $current"
+}
+
+# %LOCALAPPDATA%\TailorAgents\clients.json, which only the installer writes.
 function Get-ClientsFilePath {
     return Join-Path $env:LOCALAPPDATA "$SelectionFolderName\$ClientsFileName"
 }
 
-# %LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json, which install.ps1 and sync.ps1 write: for each repo file under
+# %LOCALAPPDATA%\TailorAgents\sync-state.json, which install.ps1 and sync.ps1 write: for each repo file under
 # clients/<client>/files, the SHA-256 of its text as this PC last installed or synced it, so sync.ps1 can tell a repo
 # file changed since (a pull install.ps1 has not applied) from one this PC's own sync wrote. Kept on the PC, never in
 # the repo: a record committed with the files would always match them after a pull.
@@ -388,7 +410,7 @@ function Assert-ScratchHome([string[]]$WriteRoots, [string[]]$TempDirs) {
             if ((Get-FullPath $pair[1]) -ieq (Get-FullPath $real)) { $problems.Add("$($pair[0]) is the real $real") }
         }
     }
-    $forbidden = @($RealConfigDirNames | ForEach-Object { Join-Path $realProfile $_ }) + @(Join-Path $realLocalAppData $SelectionFolderName)
+    $forbidden = @($RealConfigDirNames | ForEach-Object { Join-Path $realProfile $_ }) + @($SelectionFolderName, $FormerSelectionFolderName | ForEach-Object { Join-Path $realLocalAppData $_ })
     foreach ($root in $WriteRoots) {
         foreach ($real in $forbidden) { if (Test-PathInside $root $real) { $problems.Add("$root is inside the real $real") } }
     }

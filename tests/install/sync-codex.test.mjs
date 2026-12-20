@@ -77,7 +77,7 @@ test('sync codex without a managed block writes no config.toml and leaves the re
   fs.writeFileSync(metaPath, metaText);
   const result = runSync(scratch);
   assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /absent: config\.toml or its optimize-agents block/);
+  assert.match(result.output, /absent: config\.toml or its tailor-agents block/);
   assert.equal(fs.readFileSync(path.join(scratch.repoFiles, 'config.toml'), 'utf8'), fs.readFileSync(TEMPLATE_PATH, 'utf8').replace(/\r\n/g, '\n'));
   assert.equal(fs.readFileSync(metaPath, 'utf8'), metaText, 'the names of the secrets the repo copy leaves out stay');
 });
@@ -107,12 +107,12 @@ test('sync codex writes this PC\'s home as <HOME> after the config dir and temp 
 test('sync codex names a config.toml it cannot read in one line, without a stack trace', { skip: noPwsh }, () => {
   const scratch = newCase();
   const configPath = path.join(scratch.codex, 'config.toml');
-  fs.writeFileSync(configPath, `${fs.readFileSync(configPath, 'utf8')}# >>> optimize-agents again\n`);
+  fs.writeFileSync(configPath, `${fs.readFileSync(configPath, 'utf8')}# >>> tailor-agents again\n`);
   const result = runSync(scratch);
   assert.notEqual(result.status, 0, result.output);
   // pwsh wraps a long error message onto lines that start with "|"
   const flat = result.output.replace(/\r?\n[\s|]*/g, ' ');
-  assert.match(flat, /sync\.ps1 -Client codex: config\.toml: its "# >>> optimize-agents" and "# <<< optimize-agents" lines are not one pair/);
+  assert.match(flat, /sync\.ps1 -Client codex: config\.toml: its "# >>> tailor-agents" and "# <<< tailor-agents" lines are not one pair/);
   assert.doesNotMatch(result.output, /at exportManagedBlock|toml-merge\.mjs:\d+/);
 });
 

@@ -1,7 +1,7 @@
 # Copyright 2026 reverse-engineering skill contributors
 # (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
-# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
-# Modified for OptimizeAgentsForPc, 2026-11-16: licence header added, the setup pointer names
+# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of TailorAgents.
+# Modified for TailorAgents, 2026-11-16: licence header added, the setup pointer names
 # skill re-native. 2026-11-24: aligned with DecompileExport.java (imports as library!name capped at 600,
 # defined strings by hasStringValue, max_funcs counted after the filter, time budget, progress, flush,
 # orientation over the filtered functions); tests/core/re-scripts.test.mjs compares the two.

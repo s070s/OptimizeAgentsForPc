@@ -1,4 +1,4 @@
-// GitHub Copilot CLI hook adapter: hooks/optimize-agents.json runs `<node> <config dir>/hooks/copilot-adapter.mjs <event>`
+// GitHub Copilot CLI hook adapter: hooks/tailor-agents.json runs `<node> <config dir>/hooks/copilot-adapter.mjs <event>`
 // (install.ps1 fills in the node executable's full path)
 // for each hook event, and this file hands the payload to the guard scripts in hooks/cc/ (the decision code every
 // client shares, unchanged), then turns their answer into what Copilot understands (docs/CLIENT-FACTS.md, Copilot):
@@ -36,7 +36,7 @@
 // refusing guard scripts also refuse on an internal error themselves (exit 2). Every other event fails open
 // (exit 0, no output, a line in the hooks.log of the client's temp folder), as its guard scripts do; a missing or
 // invalid hooks/cc/client.json makes the guard scripts themselves refuse, and that refusal is passed on. Each event
-// has one deadline (its timeoutSec in optimize-agents.hooks.json less DEADLINE_MARGIN_MS); each guard gets the time
+// has one deadline (its timeoutSec in tailor-agents.hooks.json less DEADLINE_MARGIN_MS); each guard gets the time
 // left, so Copilot never kills the adapter before it answers.
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -50,7 +50,7 @@ const HOOKS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GUARDS_DIR = path.join(HOOKS_DIR, 'cc');
 export const CONFIG_DIR = path.dirname(HOOKS_DIR);
 // The rendered global rules (core/rules/global.md through the manifest's targets).
-const GLOBAL_RULES_FILE = 'optimize-agents.instructions.md';
+const GLOBAL_RULES_FILE = 'tailor-agents.instructions.md';
 const OWN_CONFIG_DIR_ENV = 'COPILOT_HOME';
 
 // The patch parser every client shares, loaded here, not imported, so a missing or broken file makes every pre-tool
@@ -78,7 +78,7 @@ try {
 const EXIT_BLOCK = 2;
 const KILL_MARGIN_MS = 1000;
 const DEFAULT_BUDGET_MS = 10000;
-// timeoutSec of each event in optimize-agents.hooks.json (the adapter test keeps the two equal)
+// timeoutSec of each event in tailor-agents.hooks.json (the adapter test keeps the two equal)
 export const EVENT_TIMEOUT_SEC = { 'session-start': 45, prompt: 15, 'pre-tool': 30, 'permission-request': 30, 'post-tool': 75,
   'pre-compact': 15, stop: 30, 'session-end': 75 };
 // time kept back from each event's timeout for node's start, the answer and Copilot's own overhead
@@ -143,7 +143,7 @@ const SSH_TERMINAL_LETTERS = new Set(['t', 'T']);
 const ALWAYS_INTERACTIVE = new Set(['enter-pssession']);
 const PYTHON_VERSIONED = /^python3(\.\d+)?$/;
 const PROGRAM_EXTENSION = /\.(exe|cmd|bat)$/i;
-// (the PostToolUse matcher of optimize-agents.hooks.json names the same tools; the adapter test keeps the two equal)
+// (the PostToolUse matcher of tailor-agents.hooks.json names the same tools; the adapter test keeps the two equal)
 export const EDIT_TOOLS = new Set(['edit', 'create', 'write', 'multiedit', 'str_replace', 'str_replace_editor', 'apply_patch', 'notebookedit']);
 const READ_TOOLS = new Map([['read', 'Read'], ['view', 'Read'], ['glob', 'Glob'], ['grep', 'Grep'], ['search', 'Grep'],
   ['rg', 'Grep'], ['ls', 'List'], ['list', 'List']]);

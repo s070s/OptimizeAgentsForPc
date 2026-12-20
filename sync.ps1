@@ -12,7 +12,7 @@ No secret reaches the repo: values whose name or value looks secret are left out
 .meta.json file), per-PC keys are left out, and this PC's config-dir path is replaced by the tokens <CFG> and <CFGW>,
 and its home dir by <HOME> and <HOMEW> (Codex: <CFG>, <TEMP> and <HOME>).
 A repo file that changed since this PC last installed or synced it (a pull install.ps1 has not applied yet) stops the
-sync unless -Force; what this PC last installed or synced is recorded in %LOCALAPPDATA%\OptimizeAgentsForPc\sync-state.json.
+sync unless -Force; what this PC last installed or synced is recorded in %LOCALAPPDATA%\TailorAgents\sync-state.json.
 .EXAMPLE
 pwsh -NoProfile -NonInteractive -File .\sync.ps1 -Client claude -DryRun
 #>
@@ -493,6 +493,8 @@ if ($env:AGENTS_INSTALL_TEST -eq '1' -and -not $DryRun -and (Test-PathInside $Ex
 }
 if (-not (Test-Path -LiteralPath $ConfigDir -PathType Container)) { throw "Config dir not found: $ConfigDir" }
 Write-Output "sync $ConfigDir -> $Target$(if ($DryRun) { ' (dry run)' })"
+# The data folder of an install from before the rename moves to the current name first (a dry run reads it there).
+Move-FormerSelectionFolder -DryRun:$DryRun
 $ToolkitStaging = Join-Path $env:TEMP "$SelectionFolderName\sync-$Client-$PID"
 try {
     $ToolkitDir = Expand-ToolkitTree $Client $ToolkitStaging

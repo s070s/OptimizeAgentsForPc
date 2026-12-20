@@ -16,7 +16,7 @@
 //                  tool_name is refused. A refusal
 //                  becomes stdout {"hookSpecificOutput":{"permissionDecision":"deny",...}} with exit 0 (Codex's pwsh
 //                  wrapper turns exit 2 into 1). Codex has no "ask" answer for hooks (it would run the command), so an
-//                  ask is left to Codex only when one of the prompt rules in rules/optimize-agents.rules covers the
+//                  ask is left to Codex only when one of the prompt rules in rules/tailor-agents.rules covers the
 //                  command (codex-asks.mjs); any other form is refused with a hint. An adapter failure refuses too
 //                  (a module that cannot load, an edit with no file path, a shell call with no command text), and
 //                  hooks.json's pre-tool command prints a refusal itself when node fails to run this file. A guard that is
@@ -59,7 +59,7 @@ export const CONFIG_DIR = path.dirname(HOOKS_DIR);
 const OWN_CONFIG_DIR_ENV = 'CODEX_HOME';
 // The rules file name, for the hint (codex-asks.mjs holds the same name; this one is here so the hint exists even when
 // that module cannot load).
-const RULES_FILE_NAME = 'rules/optimize-agents.rules';
+const RULES_FILE_NAME = 'rules/tailor-agents.rules';
 
 // The patch parser and the ask coverage are loaded here, not imported, so a missing or broken file makes every
 // pre-tool call fail closed (answerText refuses it) instead of crashing before any answer, which Codex would read as
@@ -106,7 +106,7 @@ const DEFAULT_MODE = 'default';
 // ask-first command no prompt rule covers is refused in every mode (docs/CLIENT-FACTS.md, Codex).
 const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'dontAsk']);
 const CONFIRMATION_SUFFIX = / \(skipped in Bypass permissions mode\)$/;
-export const ACTIVE_LINE = 'guards: active (OptimizeAgentsForPc hooks for Codex)';
+export const ACTIVE_LINE = 'guards: active (TailorAgents hooks for Codex)';
 export const ASK_HINT = 'Codex asks before an ask-first command only when it runs as a plain top-level command spelled as '
   + `in ${RULES_FILE_NAME} (words of letters, digits and _ . / - : = only, commands joined only by ;; no `
   + 'variables, quotes, wildcards, redirects, backslashes, wrappers, && || | or line breaks), so this form was not run. Use: that plain form on its own, so '

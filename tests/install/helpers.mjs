@@ -51,7 +51,7 @@ export function newHome(root, name) {
     temp: path.join(home, 'tmp'),
     bin: path.join(home, 'fake-bin'),
   };
-  layout.selection = path.join(layout.localAppData, 'OptimizeAgentsForPc', 'selection.json');
+  layout.selection = path.join(layout.localAppData, 'TailorAgents', 'selection.json');
   for (const folder of [layout.home, layout.temp, layout.bin]) fs.mkdirSync(folder, { recursive: true });
   for (const [name, lines] of Object.entries(FAKE_PROGRAMS)) fs.writeFileSync(path.join(layout.bin, name), [...lines, ''].join('\r\n'));
   return layout;

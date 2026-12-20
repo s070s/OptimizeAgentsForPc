@@ -38,7 +38,7 @@
   {
     "client": "*",
     "path": "hooks/cc/foreign.js",
-    "dynamicPath": "$LOCALAPPDATA/OptimizeAgentsForPc/clients.json",
+    "dynamicPath": "$LOCALAPPDATA/TailorAgents/clients.json",
     "exact": true,
     "kinds": ["read", "probe"],
     "reason": "the guards read the installer's neutral record of every installed client's folders (install.ps1 writes it, no client does), so another client's config dir set by a variable this client does not share is refused too"
@@ -46,7 +46,23 @@
   {
     "client": "*",
     "path": "hooks/cc/foreign.js",
+    "dynamicPath": "$LOCALAPPDATA/OptimizeAgentsForPc/clients.json",
+    "exact": true,
+    "kinds": ["read", "probe"],
+    "reason": "the same record under the installer folder's name before the rename (2026-12-20), read only while the current folder has none: a PC whose installer has not run since keeps it there"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/foreign.js",
     "dynamicPath": "$LOCALAPPDATA/OptimizeAgentsForPc",
+    "exact": true,
+    "kinds": ["probe"],
+    "reason": "the guards resolve the former installer folder (existence and real path only) while it holds the record, to refuse a move or delete of it"
+  },
+  {
+    "client": "*",
+    "path": "hooks/cc/foreign.js",
+    "dynamicPath": "$LOCALAPPDATA/TailorAgents",
     "exact": true,
     "kinds": ["probe"],
     "reason": "the guards resolve the folder that holds clients.json (existence and real path only) to refuse a move or delete of the whole folder, which would take the record away from every guard"

@@ -10,7 +10,7 @@ import { REPO_DIR, fileHashes, installedHashes, newHome, newScratchRoot, noPwsh,
 
 const UNINSTALL = path.join(REPO_DIR, 'uninstall.ps1');
 const OWN_MANIFEST = 'repo-files.json';
-const INSTRUCTION_START = '<!-- >>> optimize-agents';
+const INSTRUCTION_START = '<!-- >>> tailor-agents';
 
 let scratchRoot;
 
@@ -69,7 +69,7 @@ test('uninstall of every set-up leaves only the PC\'s own settings, keys and tex
   assert.ok(!fs.existsSync(layout.clientsFile) && !fs.existsSync(layout.selection), 'clients.json and selection.json went');
   assert.ok(trashCount(layout) > 0, 'what went is in the trash');
   assert.ok(!fs.existsSync(syncStatePath), 'sync-state.json went');
-  assert.ok(!fs.existsSync(path.dirname(layout.selection)), 'the OptimizeAgentsForPc folder went');
+  assert.ok(!fs.existsSync(path.dirname(layout.selection)), 'the TailorAgents folder went');
 });
 
 test('uninstall of one client\'s set-up leaves the other client as it was and still listed', { skip: noPwsh }, () => {
@@ -124,7 +124,7 @@ test('-RemoveChanged and the backups part copy hand-edited files, the config wit
   writeJson(settingsPath, { ...readJson(settingsPath), model: 'my-own-model' });
   const oldBackup = path.join(layout.claude, 'settings.json.bak-20260101-120000-000-1234');
   fs.writeFileSync(oldBackup, '{"old":true}\n');
-  const backupParent = path.join(layout.home, 'OptimizeAgentsForPc-backup');
+  const backupParent = path.join(layout.home, 'TailorAgents-backup');
 
   const dry = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup,backups', '-RemoveChanged', '-DryRun']);
   assert.equal(dry.status, 0, dry.output);
@@ -161,7 +161,7 @@ test('a hand-edited file, a changed value and a *.bak-* file that cannot be back
   const oldBackup = path.join(layout.claude, 'settings.json.bak-20260101-120000-000-1234');
   fs.writeFileSync(oldBackup, '{"old":true}\n');
   // a file where the backup folder must go makes every copy fail
-  fs.writeFileSync(path.join(layout.home, 'OptimizeAgentsForPc-backup'), 'not a folder\n');
+  fs.writeFileSync(path.join(layout.home, 'TailorAgents-backup'), 'not a folder\n');
 
   const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'setup,backups', '-RemoveChanged']);
   assert.equal(result.status, 1, result.output);
@@ -192,7 +192,7 @@ test('Codex: text edited inside the AGENTS.md block stays and is listed; -Remove
 
   const second = uninstall(layout, ['-Clients', 'codex', '-Parts', 'setup', '-RemoveChanged']);
   assert.equal(second.status, 0, second.output);
-  const backupParent = path.join(layout.home, 'OptimizeAgentsForPc-backup');
+  const backupParent = path.join(layout.home, 'TailorAgents-backup');
   const backupRoot = path.join(backupParent, fs.readdirSync(backupParent)[0]);
   assert.match(readText(path.join(backupRoot, 'codex', 'AGENTS.md')), /My edit inside the block\./);
   assert.match(readText(path.join(backupRoot, 'codex', 'skills', skillName, 'SKILL.md')), /My skill note\./);

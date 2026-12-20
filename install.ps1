@@ -14,7 +14,7 @@ and secrets are never written. A file
 an earlier run installed that the repo has since removed is moved to such a backup, unless it changed here
 (repo-files.json in each client's config dir records what was installed for that client only).
 The toolkit selection (-Set/-Optional, or a menu in an interactive console; else this PC's last choice; else the
-essentials only) is stored once in %LOCALAPPDATA%\OptimizeAgentsForPc\selection.json and copied into each client's
+essentials only) is stored once in %LOCALAPPDATA%\TailorAgents\selection.json and copied into each client's
 pc-profile.json. A client installed without issues has its repo config files recorded next to it in sync-state.json,
 so sync.ps1 can tell a later pull from this PC's own changes. -DryRun lists what would be written or merged and which
 live files differ, and writes nothing.
@@ -181,6 +181,10 @@ try {
         $tempDirs += Get-ClientTempDir $ClientManifest
     }
     Assert-ScratchHome -WriteRoots $writeRoots -TempDirs $tempDirs
+    # The data folder of an install from before the rename moves to the current name first (a dry run reads it there).
+    Move-FormerSelectionFolder -DryRun:$DryRun
+    $SelectionPath = Join-Path $env:LOCALAPPDATA "$SelectionFolderName\selection.json"
+    $ClientsFilePath = Get-ClientsFilePath
     # Every client checks its own parameters before anything is written.
     foreach ($client in $requestedClients) { Select-Client $client; Invoke-ClientStep $client 'Test-ClientOption' }
     Write-Output "install $($requestedClients -join ', ')$(if ($DryRun) { ' (dry run)' })"

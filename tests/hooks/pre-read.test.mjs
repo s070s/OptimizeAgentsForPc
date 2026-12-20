@@ -412,6 +412,27 @@ describeEachClient(ALL_CLIENTS, target => {
     return { status: result.status, stderr: (result.stderr || '').trim() };
   }
 
+  // A PC whose installer has not run since the rename (2026-12-20) keeps clients.json in %LOCALAPPDATA%\OptimizeAgentsForPc.
+  test('clients.json: read from the data folder\'s former name while the current one has none; the current one wins', () => {
+    const localAppData = path.join(CLIENTS_DIR, 'local-app-data');
+    const writeRecord = (folderName, configDir) => {
+      fs.mkdirSync(path.join(localAppData, folderName), { recursive: true });
+      fs.writeFileSync(path.join(localAppData, folderName, 'clients.json'), JSON.stringify({ clients: { [OTHER_ID]: { configDir, roots: [] } } }));
+    };
+    const readThere = filePath => {
+      const input = { tool_name: 'Read', tool_input: { file_path: filePath }, cwd: REPO_DIR };
+      return spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: HOOK_TIMEOUT_MS,
+        env: hookEnvironment(TEMP_ROOT, { AGENT_CLIENTS_FILE: null, LOCALAPPDATA: localAppData }) }).status;
+    };
+    const formerConfig = path.join(CLIENTS_DIR, 'former-config');
+    const currentConfig = path.join(CLIENTS_DIR, 'current-config');
+    writeRecord('OptimizeAgentsForPc', formerConfig);
+    assert.equal(readThere(path.join(formerConfig, 'settings.json')), 2, 'the former folder\'s record counts');
+    writeRecord('TailorAgents', currentConfig);
+    assert.equal(readThere(path.join(currentConfig, 'settings.json')), 2, 'the current folder\'s record counts');
+    assert.equal(readThere(path.join(formerConfig, 'settings.json')), 0, 'the former folder is not read once the current one exists');
+  });
+
   test('clients.json: another client\'s config dir at a custom path is refused; this client\'s own entry is not', () => {
     const record = folder => ({ configDir: folder, roots: [], tempDir: path.join(CLIENTS_DIR, 'other-temp'), ownedPaths: [path.join(CLIENTS_DIR, 'owned.json')] });
     const file = clientsFile('clients.json', JSON.stringify({ clients: { [OTHER_ID]: record(CUSTOM_CONFIG), [target.id]: record(CUSTOM_OWN) } }));

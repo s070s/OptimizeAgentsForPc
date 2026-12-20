@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Copyright 2026 reverse-engineering skill contributors
 # (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
-# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
-# Modified for OptimizeAgentsForPc, 2026-11-16: usage line runs under uv, the no-hit hint names
+# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of TailorAgents.
+# Modified for TailorAgents, 2026-11-16: usage line runs under uv, the no-hit hint names
 # this repo's re-* skills, stdout is written as UTF-8 on Windows consoles.
 """Scan a decompiled/source/extracted tree (or a single file) for an app's
 network surface and other analysis anchors.

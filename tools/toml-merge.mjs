@@ -1,9 +1,9 @@
 // Codex config.toml: the keys this repo sets live in one managed block between two comment lines,
-//   # >>> optimize-agents ...      (start marker)
+//   # >>> tailor-agents ...      (start marker)
 //   # owned: [["agents","searcher"], ...]   (the tables the block holds, as key paths)
 //   # repo-keys: {"[\"agents\",\"searcher\"]": ["[\"description\"]", ...], ...}   (the key ids the repo wrote per table)
 //   ...tables...
-//   # <<< optimize-agents          (end marker)
+//   # <<< tailor-agents          (end marker)
 // and everything outside the markers is the PC's own and stays byte for byte. Zero dependencies: a TOML 1.0 parser
 // (validation, data and statement positions) is part of this file. Usage (JSON result on stdout, exit 0 unless the
 // arguments are wrong (2) or export cannot read the file (1, with { error })):
@@ -27,11 +27,13 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-export const START_MARKER = '# >>> optimize-agents';
-export const END_MARKER = '# <<< optimize-agents';
+export const START_MARKER = '# >>> tailor-agents';
+export const END_MARKER = '# <<< tailor-agents';
+// the marker name before the repo was renamed from OptimizeAgentsForPc (2026-12-20), at the start of a line
+const FORMER_MARKER_LINE = /^# (>>>|<<<) optimize-agents(?=$|[\s:(])/gm;
 export const OWNED_PREFIX = '# owned: ';
 const REPO_KEYS_PREFIX = '# repo-keys: ';
-const START_LINE = `${START_MARKER}: written by install.ps1 (OptimizeAgentsForPc), which rewrites everything up to the end marker; keep your own keys outside it`;
+const START_LINE = `${START_MARKER}: written by install.ps1 (TailorAgents), which rewrites everything up to the end marker; keep your own keys outside it`;
 // Ends the start line when merge put a blank line above the block (the PC's text had none there), so remove takes that
 // blank line out again and gives back the PC's text as it was.
 const ADDED_BLANK_NOTE = ' (and the blank line above)';
@@ -592,7 +594,13 @@ function detectLayout(rawText) {
   const text = hasBom ? rawText.slice(1) : rawText;
   const crlfCount = (text.match(/\r\n/g) || []).length;
   const lfCount = (text.match(/\n/g) || []).length - crlfCount;
-  return { hasBom, crlf: crlfCount > lfCount, raw: text, text: text.replace(/\r\n/g, '\n') };
+  return { hasBom, crlf: crlfCount > lfCount, raw: text, text: withCurrentMarkers(text.replace(/\r\n/g, '\n')) };
+}
+
+// A block written before the repo was renamed (2026-12-20) has the former marker lines: they count as the managed
+// block's, and a merge writes them with the current name (raw keeps them, so the file reads as changed).
+function withCurrentMarkers(text) {
+  return text.replace(FORMER_MARKER_LINE, (match, arrows) => (arrows === '>>>' ? START_MARKER : END_MARKER));
 }
 
 const restoreLayout = (text, layout) => `${layout.hasBom ? BOM : ''}${layout.crlf ? text.replace(/\n/g, '\r\n') : text}`;

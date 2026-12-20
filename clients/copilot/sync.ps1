@@ -8,7 +8,7 @@
 
 # Per-PC keys of settings.json: the model and effort follow this PC's subscription; which MCP servers run is this PC's
 # choice (install.ps1 writes disabledMcpServers for the inventory servers it adds). Inline hooks are this PC's own:
-# the repo's hooks are edited in clients/copilot/files/ and installed as hooks/optimize-agents.json.
+# the repo's hooks are edited in clients/copilot/files/ and installed as hooks/tailor-agents.json.
 $NonPortableSettingKeys = @('model', 'effortLevel', 'disabledMcpServers', 'enabledMcpServers', 'trustedFolders', 'hooks', 'disableAllHooks', 'disabledHooks')
 $NonPortableSubagentKeys = @('model')
 # The home dir becomes <HOME> and <HOMEW> (sync.ps1; installer/common.ps1 expands them), and in the ignored skill

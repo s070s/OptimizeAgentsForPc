@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Copyright 2026 reverse-engineering skill contributors
 # (https://github.com/EncidXVII/claude-reverse-engineering-skill). Licensed under the Apache
-# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of OptimizeAgentsForPc.
-# Modified for OptimizeAgentsForPc, 2026-11-16: install hints name the toolkit's
+# License, Version 2.0; the full text is in docs/THIRD-PARTY-NOTICES.md of TailorAgents.
+# Modified for TailorAgents, 2026-11-16: install hints name the toolkit's
 # reverse-engineering group (winget ids) on Windows, the malware task is left out (Detect It Easy
 # moved to triage), runs isolated under uv, stdout is written as UTF-8 on Windows consoles.
 """Report which reverse-engineering tools are installed, grouped by task.
