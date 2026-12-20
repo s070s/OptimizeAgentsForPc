@@ -330,11 +330,17 @@ const CLIENTS_FILE_NAME = 'clients.json';
 const DATA_FOLDER_NAMES = ['TailorAgents', 'OptimizeAgentsForPc'];
 const ABSOLUTE_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
+// Where clients.json may be: the file AGENT_CLIENTS_FILE names, else one per data folder name; none without LOCALAPPDATA.
+function clientsFileCandidates() {
+  if (process.env[CLIENTS_FILE_ENV]) return [path.resolve(process.env[CLIENTS_FILE_ENV])];
+  if (!process.env.LOCALAPPDATA) return [];
+  return DATA_FOLDER_NAMES.map(name => path.join(process.env.LOCALAPPDATA, name, CLIENTS_FILE_NAME));
+}
+
+// The clients.json that is read: the first candidate that exists, else the first one.
 function clientsFilePath() {
-  if (process.env[CLIENTS_FILE_ENV]) return path.resolve(process.env[CLIENTS_FILE_ENV]);
-  if (!process.env.LOCALAPPDATA) return null;
-  const candidates = DATA_FOLDER_NAMES.map(name => path.join(process.env.LOCALAPPDATA, name, CLIENTS_FILE_NAME));
-  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0];
+  const candidates = clientsFileCandidates();
+  return candidates.find(candidate => fs.existsSync(candidate)) || candidates[0] || null;
 }
 
 // One client's absolute folders and files in clients.json: config dir, install roots, temp folder, owned paths.
@@ -386,16 +392,18 @@ function buildGuardRoots() {
   if (!configDir) return [];
   const names = [INSTALLED_HOOKS_FOLDER, ...(client.guardFiles || []).map(name => name.replace(/\/+$/, ''))];
   // clients.json too: an agent that edits it would take the other clients' folders out of every guard; its folder as
-  // an exact root, so a move or delete of the whole folder takes it away no more
-  const clientsFile = clientsFilePath();
+  // an exact root, so a move or delete of the whole folder takes it away no more; every candidate, so the folder of
+  // either name is guarded while a PC still has the former one
+  const clientsFiles = clientsFileCandidates();
   return [
     ...configDirEntries(configDir).flatMap(base => [
       preparedRoot(resolveEntry(base), true),
       ...names.map(name => preparedRoot(resolveEntry(`${base}/${name}`))),
     ]),
-    ...(clientsFile
-      ? [preparedRoot(resolveEntry(clientsFile)), preparedRoot(resolveEntry(path.dirname(clientsFile)), true)]
-      : []),
+    ...clientsFiles.flatMap(clientsFile => [
+      preparedRoot(resolveEntry(clientsFile)),
+      preparedRoot(resolveEntry(path.dirname(clientsFile)), true),
+    ]),
   ];
 }
 

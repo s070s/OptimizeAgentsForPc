@@ -57,7 +57,7 @@
     "dynamicPath": "$LOCALAPPDATA/OptimizeAgentsForPc",
     "exact": true,
     "kinds": ["probe"],
-    "reason": "the guards resolve the former installer folder (existence and real path only) while it holds the record, to refuse a move or delete of it"
+    "reason": "the guards resolve the former installer folder (existence and real path only) to refuse a move or delete of it while a PC still has it"
   },
   {
     "client": "*",
