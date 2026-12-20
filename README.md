@@ -77,6 +77,7 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
 - Work skills:
   - `refactor-modular`: refactor for DRY, single responsibility and reusable modules, behaviour unchanged, tests first.
   - `task-decompose`: split a task into small self-contained subtasks with exact briefs, repeated until a cheaper model can do each one.
+  - `stop-stale-processes`: on request, stop what any session left running (closed sessions' leftovers, idle old background jobs of open ones) by exact PID, ask about the unsure ones, report each stopped process; the user's own apps are never listed.
 - Reverse-engineering skills (scope and guardrails first; no DRM removal, online-game cheats or anti-cheat bypass, or antivirus evasion):
   - `re-start`: scope, permission, guardrails and routing.
   - `re-triage`: identify a file or app (format, packer, framework, engine).

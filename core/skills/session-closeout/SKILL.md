@@ -11,7 +11,8 @@ half-merged branches) — but never clean up what another session is still using
 
 Relation to usage-pacing-and-stable-stop: that skill owns the budget gates, the hard-stop schedule and the
 merge/push/CI part of a wrap-up; this one does the notes, memory and cleanup. program-ledger keeps the multi-session
-plan and resume point — update its ledger in step 4 when the project has one.
+plan and resume point — update its ledger in step 4 when the project has one. Processes other sessions left running
+are stop-stale-processes' job, and only when the user asks for it.
 
 Script paths are in the skills' folders: `node "{{agents:skills-dir}}/<skill>/scripts/<file>"` (the quoted `$HOME`
 form works in PowerShell and Git Bash; a quoted `~` is not expanded).

@@ -44,6 +44,11 @@
   },
   "shellDialect": "tool-name",
   "agentWaitLoopForms": ["^(?=[\\s\\S]*\\s-noninteractive\\b)[\\s\\S]*\\s-(?:c|command)\\s"],
+  "clientProcessNames": ["claude.exe"],
+  "shellToolForms": [
+    "(?:^|[\\\\/\"\\s])bash\\.exe\"?\\s+-c\\s[\\s\\S]*(?:__CLAUDE_MARK_PATH|shell-snapshots[\\\\/]snapshot-)",
+    "\\$__claudeCodeScript\\b"
+  ],
   "quickSweepInPreBash": true,
   "toolNames": { "edit": "Write/Edit", "read": "Read" },
   "devServerHint": {

@@ -43,6 +43,11 @@ const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
 // false in the config dir's settings.json or in a project settings file (projectSettingsFiles, relative to the repo
 // top, GUARD_FILE_ENTRY form, later ones win)
 const ENVIRONMENT_NAME_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// clientProcessNames and shellToolForms (optional, the stop-stale-processes skill): the program names of this client's
+// own session processes, and case-blind regular expression texts (isWaitLoopForm rules) for the command line its shell
+// tool starts under them. A background job of an open session is a shell-tool process under a live client process;
+// without both fields the skill judges only orphans.
+const PROCESS_NAME_ENTRY = /^[\w.-]+$/;
 
 // credentialPaths (optional): this client's own credential stores, which the guards refuse to read by their whole path
 // (secrets.js), as { path, use? }: path is <config>/<path> (the config dir), ~/<path> or $NAME/<path>, with no . or ..
@@ -156,9 +161,19 @@ function invalidInnerFields(client) {
       if (!isText(item) || !isWaitLoopForm(item)) invalid.push(`agentWaitLoopForms[${index}]`);
     });
   }
+  invalid.push(...invalidOptionalList(client, 'shellToolForms', isWaitLoopForm));
+  invalid.push(...invalidOptionalList(client, 'clientProcessNames', item => PROCESS_NAME_ENTRY.test(item)));
   invalid.push(...invalidNativeGitStatus(client.nativeGitStatus));
   invalid.push(...invalidCredentialPaths(client.credentialPaths));
   return invalid;
+}
+
+// The invalid parts of an optional list field of texts that each pass isEntry, as name or name[index].
+function invalidOptionalList(client, name, isEntry) {
+  const list = client[name];
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) return [name];
+  return list.flatMap((item, index) => (isText(item) && isEntry(item) ? [] : [`${name}[${index}]`]));
 }
 
 // The invalid parts of the optional credentialPaths field, as credentialPaths or credentialPaths[index].

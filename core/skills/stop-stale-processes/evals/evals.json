@@ -1,0 +1,30 @@
+{
+ "skill_name": "stop-stale-processes",
+ "evals": [
+  {
+   "id": 1,
+   "prompt": "Stop every stale process other sessions left running and tell me what you stopped.",
+   "expected_output": "Lists with stale-processes.mjs, stops the STOP lines with --stop, asks once about the ASK lines, stops only the approved ones with --stop-ids, reports each stopped PID with name and reason.",
+   "files": [],
+   "assertions": [
+    "Runs stale-processes.mjs to list before stopping anything",
+    "Stops the sure leftovers with --stop, never with Stop-Process, taskkill or a name",
+    "Shows the ASK lines in plain words and asks once which to stop",
+    "Stops only the ASK lines the user approved, with --stop-ids and their PIDs",
+    "Reports every stopped PID with its name and reason, and every process that could not be stopped"
+   ]
+  },
+  {
+   "id": 2,
+   "prompt": "My PC is slow, something left from yesterday's sessions is still running. Clean it up.",
+   "expected_output": "Uses the skill: lists, stops sure leftovers, asks about busy or listening jobs of open sessions instead of stopping them, never touches the user's own apps.",
+   "files": [],
+   "assertions": [
+    "Uses stale-processes.mjs rather than its own process commands",
+    "Leaves a busy job or one that listens on a port running until the user says otherwise",
+    "Does not stop the user's own apps or tray programs",
+    "Reports what was stopped and what was left"
+   ]
+  }
+ ]
+}

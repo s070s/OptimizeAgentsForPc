@@ -77,6 +77,15 @@ test('client.json agentWaitLoopForms must be expressions that compile and do not
   assert.match(loadError({ agentWaitLoopForms: [5] }), /invalid agentWaitLoopForms\[0\]/);
 });
 
+test('client.json shellToolForms and clientProcessNames must be lists of valid entries when present', () => {
+  assert.equal(loadError({ shellToolForms: ['\\$__claudeCodeScript\\b'], clientProcessNames: ['claude.exe'] }), null);
+  assert.match(loadError({ shellToolForms: 'bash' }), /invalid shellToolForms/);
+  assert.match(loadError({ shellToolForms: ['bash', '.*'] }), /invalid shellToolForms\[1\]/);
+  assert.match(loadError({ shellToolForms: ['(unclosed'] }), /invalid shellToolForms\[0\]/);
+  assert.match(loadError({ clientProcessNames: ['C:\\x\\claude.exe'] }), /invalid clientProcessNames\[0\]/);
+  assert.match(loadError({ clientProcessNames: [''] }), /invalid clientProcessNames\[0\]/);
+});
+
 test('client.json quickSweepInPreBash must be true or false when present', () => {
   assert.equal(loadError({ quickSweepInPreBash: false }), null);
   assert.match(loadError({ quickSweepInPreBash: 'yes' }), /invalid quickSweepInPreBash/);
