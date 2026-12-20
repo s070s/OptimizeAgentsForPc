@@ -125,6 +125,34 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.deepEqual(wouldStop(result.stdout), []);
   });
 
+  // Seen live 2026-12-20: `bash -c "tools/run_suites.sh ..."` under heavy.mjs replaced itself with the script; the
+  // script's bash leads its own Git Bash session with init as parent, and its Windows parent (a helper of that exec) is
+  // gone, while the stub that ran `-c` lives on under the job's launcher. A running job, not a leftover.
+  test('orphans: a script a live `bash -c` stub replaced itself with is no orphan; without the stub it is', () => {
+    const MSYS_BASH = `${GIT_TOOLS}\\bash.exe`;
+    const SCRIPT_ARGUMENTS = 'tools/run_suites.sh -j 2 smoke_a smoke_b';
+    const runningJob = [
+      clientProcess(),
+      processInfo(400, CLIENT, 'node.exe', 20 * MINUTE_MS, { p: NODE, c: `node heavy.mjs -- ${SCRIPT_ARGUMENTS}` }),
+      processInfo(401, 400, 'bash.exe', 20 * MINUTE_MS, { p: GIT_LAUNCHER, c: `"${GIT_LAUNCHER}" -c "${SCRIPT_ARGUMENTS}"` }),
+      processInfo(402, 401, 'bash.exe', 20 * MINUTE_MS, { p: MSYS_BASH, c: `"${MSYS_BASH}" -c "${SCRIPT_ARGUMENTS}"` }),
+    ];
+    const script = processInfo(403, MISSING_PARENT, 'bash.exe', 20 * MINUTE_MS - 1, { p: MSYS_BASH, c: `"${MSYS_BASH}" ${SCRIPT_ARGUMENTS}` });
+    const godot = processInfo(404, 403, 'Godot_v4.7.2-stable_win64.exe', MINUTE_MS, { p: 'C:\\Apps\\Godot\\Godot_v4.7.2-stable_win64.exe' });
+    const msysRows = [[501, 403, MSYS_INIT, 501], [502, 404, 501, 501]];
+
+    writeState([...runningJob, script, godot], { msysRows });
+    const live = runScript([]);
+    assert.equal(live.status, 0, live.stderr);
+    assert.deepEqual([...listedIds(live.stdout, 'STOP'), ...listedIds(live.stdout, 'ASK')], [], live.stdout);
+
+    const STUB = 402;
+    writeState([...runningJob.filter(processEntry => processEntry.i !== STUB), script, godot], { msysRows });
+    const killed = runScript([]);
+    assert.equal(killed.status, 0, killed.stderr);
+    assert.deepEqual(listedIds(killed.stdout, 'STOP'), [403, 404], 'the stub is gone: the script was left behind');
+  });
+
   test('orphans: a STOP line takes the processes below it along, children first, and a console host stays', () => {
     writeState([
       // a heavy.mjs run whose caller is gone, with its job shell, the test run under it and a console host

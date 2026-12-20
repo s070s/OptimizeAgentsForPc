@@ -66,6 +66,10 @@ const MSYS_TABLE_SCRIPT = 'for d in /proc/[0-9]*; do read -r w < "$d/winpid" && 
 const MSYS_INIT_PID = 1;
 const SIGHUP_IGNORED_BIT = 1;
 const MAX_ANCESTOR_STEPS = 64;
+// the program part of a command line (a quoted path or one word), and the shortest arguments an exec stub is matched by
+// (shorter ones, such as `sleep 1`'s, could be any shell's)
+const PROGRAM_PREFIX = /^\s*(?:"[^"]*"|\S+)\s*/;
+const MIN_STUB_ARGUMENTS_LENGTH = 8;
 // both start times come from the same Windows value; the margin only absorbs rounding
 const START_TIME_TOLERANCE_MS = 100;
 
@@ -236,13 +240,39 @@ function msysEntryOf(processInfo, msysTable) {
   return msysTable ? msysTable.byWindowsPid.get(processInfo.i) : undefined;
 }
 
+// The arguments of a command line: what follows the program, quoted or bare.
+function commandArguments(processInfo) {
+  return String(processInfo.c || '').replace(PROGRAM_PREFIX, '').trim();
+}
+
+// The shell a Git Bash program replaced itself with (exec, as `bash -c "<script> ..."` does): a live Git Bash process
+// missing from the table, started no later than the program, whose command line holds the program's arguments. Its
+// Windows process stays while the program runs, but the program's own Windows parent (a helper of the exec) may be
+// gone already (seen 2026-12-20 under heavy.mjs). null when there is none.
+function execStubOf(processInfo, processesById, msysTable) {
+  const programArguments = commandArguments(processInfo);
+  if (programArguments.length < MIN_STUB_ARGUMENTS_LENGTH) return null;
+  for (const candidate of processesById.values()) {
+    if (candidate.i === processInfo.i || msysEntryOf(candidate, msysTable)) continue;
+    if (!executablePath(candidate).includes(MSYS_PATH_PATTERN)) continue;
+    if (candidate.t && processInfo.t && candidate.t > processInfo.t + START_TIME_TOLERANCE_MS) continue;
+    if (String(candidate.c || '').includes(programArguments)) return candidate;
+  }
+  return null;
+}
+
 // A Git Bash program started by a Windows program (an agent, pwsh, node) leads its own session.
 // Its Windows parent can be a Git Bash stub that is not in the table (the shell that replaced itself with the
 // program): look past those to the Windows program that started it.
 function launcherGone(processInfo, processesById, msysTable) {
   let current = processInfo;
   for (let step = 0; step < MAX_ANCESTOR_STEPS; step++) {
-    if (windowsParentGone(current, processesById)) return true;
+    if (windowsParentGone(current, processesById)) {
+      const stub = execStubOf(current, processesById, msysTable);
+      if (!stub) return true;
+      current = stub;
+      continue;
+    }
     const parent = processesById.get(current.pp);
     const isStub = executablePath(parent).includes(MSYS_PATH_PATTERN) && !msysEntryOf(parent, msysTable);
     if (!isStub) return false;
