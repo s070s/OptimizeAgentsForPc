@@ -162,6 +162,12 @@ describeEachClient(ALL_CLIENTS, target => {
       processInfo(510, CLIENT, 'cmd.exe', 3 * HOUR_MS, { p: 'C:\\Windows\\System32\\cmd.exe',
         c: 'cmd.exe /q /d /s /c ""chcp.com" 65001 >nul & "pwsh.exe" -NoProfile -NonInteractive -Command "$__claudeCodeScript = 1""' }),
       processInfo(511, 510, 'pwsh.exe', 3 * HOUR_MS - 1000, { p: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', c: 'pwsh.exe -NoProfile -NonInteractive -Command "$__claudeCodeScript = 1"' }),
+      // a heavy.mjs job waiting in line for a slot: idle, still useful
+      shellJob(513, 3 * HOUR_MS),
+      processInfo(514, 513, 'node.exe', 3 * HOUR_MS - 1000, { p: NODE, c: `"${NODE}" C:/Users/u/.cfg/scripts/heavy.mjs -- npm test` }),
+      // a monitor that follows a log
+      shellJob(515, 3 * HOUR_MS),
+      processInfo(516, 515, 'tail.exe', 3 * HOUR_MS - 1000, { p: `${GIT_TOOLS}\\tail.exe`, c: `"${GIT_TOOLS}\\tail.exe" -n 0 -f build.log` }),
     ];
     const later = procs.map(entry => (entry.i === 503 ? { ...entry, k: entry.k + 5000 } : entry));
     later.push(processInfo(512, 507, 'git.exe', 0, { p: 'C:\\Program Files\\Git\\cmd\\git.exe' }));
@@ -169,9 +175,12 @@ describeEachClient(ALL_CLIENTS, target => {
     const result = runScript(['--stop']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(listedIds(result.stdout, 'STOP'), [501, 502, 510, 511]);
-    assert.deepEqual(listedIds(result.stdout, 'ASK'), [503, 504, 506, 507]);
-    assert.match(linesOf(result.stdout, 'ASK').find(line => line.includes(' 504 ')), /listens on port 3000/);
-    assert.match(linesOf(result.stdout, 'ASK').find(line => line.includes(' 506 ')), /wait or monitor loop/);
+    assert.deepEqual(listedIds(result.stdout, 'ASK'), [503, 504, 506, 507, 513, 515]);
+    const askLine = id => linesOf(result.stdout, 'ASK').find(line => line.includes(` ${id} `));
+    assert.match(askLine(504), /listens on port 3000/);
+    assert.match(askLine(506), /wait or monitor loop/);
+    assert.match(askLine(513), /heavy\.mjs job/);
+    assert.match(askLine(515), /wait or monitor loop/);
     assert.deepEqual(wouldStop(result.stdout), [502, 501, 511, 510]);
   });
 

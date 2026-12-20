@@ -534,6 +534,7 @@ function withToolDescendants(targets, candidates, scope) {
 }
 
 module.exports = {
+  HEAVY_RUN_PATTERN,
   MSYS_PATH_PATTERN,
   PROFILE_ROOT_NAME,
   QUERY_TIMEOUT_MS,

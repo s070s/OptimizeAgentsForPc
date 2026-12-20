@@ -16,7 +16,7 @@ the usual rule stands: stop only what this session started.
 ## What counts
 The script decides; relay its lines, never widen them.
 - **STOP** (sure leftovers, stopped at once): an orphan (its starter is gone) that is a known leftover of agent tooling (Git's Unix tools, wait-loop shells, test runs, heavy.mjs jobs, load generators, this client's test browsers and lighthouse runs, Playwright MCP servers), a Git tool or agent-kind program a killed shell left behind, or a shell-tool process of a session that is gone, each with what runs below it; and a background job of an open session that is at least 2 h old, used no CPU and started nothing in a 10 s sample, listens on no port and runs no wait loop.
-- **ASK** (the user decides): other parentless node, python, dotnet, Godot or PowerShell programs with no proof an agent started them, jobs started with nohup or &, test browsers of unknown owner, and old open-session jobs that are busy, serve a port (a dev server) or wait in a loop.
+- **ASK** (the user decides): other parentless node, python, dotnet, Godot or PowerShell programs with no proof an agent started them, jobs started with nohup or &, test browsers of unknown owner, and old open-session jobs that are busy, serve a port (a dev server), wait in a loop, follow a file (`tail -f`) or hold a heavy.mjs job (it may wait in line for a slot).
 - Never listed: Windows' own programs, the user's apps and tray tools, terminals, an open session's MCP servers, jobs younger than 2 h, and this run's own parent chain. The open-session part needs the client's shell-tool forms (`client.json` `shellToolForms`, `clientProcessNames`); a client without them gets the orphan part only.
 
 ## Steps
