@@ -17,6 +17,7 @@ hooks/cc/pre-bash.js
 hooks/cc/pre-edit-write.js
 hooks/cc/pre-read.js
 hooks/cc/proc.js
+hooks/cc/procscan.js
 hooks/cc/quick-sweep.js
 hooks/cc/re-artifacts.js
 hooks/cc/secrets.js

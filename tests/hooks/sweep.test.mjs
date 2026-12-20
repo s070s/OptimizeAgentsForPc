@@ -510,7 +510,7 @@ describeEachClient(ALL_CLIENTS, target => {
 
   // the real effect is the next test; this one pins the query's text, so the WMI queries a bare run never reads stay out
   test('sweep: the process query sets UTF-8 output first and asks WMI for processes only', () => {
-    const source = fs.readFileSync(SWEEP, 'utf8');
+    const source = fs.readFileSync(path.join(path.dirname(SWEEP), 'procscan.js'), 'utf8');
     assert.ok(/const PROCESS_QUERY = \[\s*UTF8_OUTPUT,/.test(source), 'the query starts with the encoding line');
     assert.ok(source.includes("const UTF8_OUTPUT = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)'"));
     assert.doesNotMatch(source, /Win32_Processor|Win32_OperatingSystem/);
