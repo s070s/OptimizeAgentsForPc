@@ -1,6 +1,6 @@
 ---
 name: stop-stale-processes
-description: "Use when the user asks to stop stale, orphaned or leftover processes of any session (closed or open), each by exact PID, and report what was stopped. Not for a session's own wrap-up (session-closeout)."
+description: "Use when asked to stop stale or leftover processes of any session, closed or open, by exact PID, and report them. Not for a session's own wrap-up (session-closeout)."
 ---
 
 # Stop stale processes
