@@ -685,6 +685,27 @@ function Resolve-Selection($Inventory, $MenuEntries, $PreviousSelection, [string
     return $keptNames
 }
 
+# The runtime line (Lts or Latest): -RuntimeVersion, else a question in a console (Enter keeps the last choice), else
+# this PC's last choice, else LTS.
+function Resolve-RuntimeVersion([string]$Choice, $PreviousSelection, [bool]$Interactive) {
+    if ($Choice) { return $Choice }
+    $previous = if ($PreviousSelection -is [System.Collections.IDictionary] -and $PreviousSelection['runtimeVersion'] -eq 'Latest') { 'Latest' } else { 'Lts' }
+    if ($Interactive) { return Read-RuntimeVersion $previous }
+    return $previous
+}
+
+function Read-RuntimeVersion([string]$Default) {
+    $defaultAnswer = if ($Default -eq 'Latest') { '2' } else { '1' }
+    $prompt = "Runtime versions (Node, Java, .NET): 1 = newest LTS, found at install time, 2 = newest release [$defaultAnswer]"
+    for (;;) {
+        $answer = (Read-Host -Prompt $prompt).Trim()
+        if ($answer -eq '') { $answer = $defaultAnswer }
+        if ($answer -eq '1') { return 'Lts' }
+        if ($answer -eq '2') { return 'Latest' }
+        $prompt = 'Answer 1 (newest LTS) or 2 (newest release)'
+    }
+}
+
 # The names a recorded selection chose (older profiles kept only the expanded item names).
 function Get-SelectionName($Selection) {
     if ($Selection -isnot [System.Collections.IDictionary]) { return @() }
@@ -702,9 +723,11 @@ function Read-PreviousSelection([string]$SelectionPath, [System.Collections.IDic
     $found = $document -is [System.Collections.IDictionary]
     $names = [System.Collections.Generic.List[string]]::new()
     $migrated = [System.Collections.Generic.List[string]]::new()
+    $runtimeVersion = $null
     if ($found) {
         foreach ($name in @(Get-SelectionName $document)) { if (-not $names.Contains("$name")) { $names.Add("$name") } }
         foreach ($client in @($(if ($document.Contains('migrated')) { $document['migrated'] }))) { $migrated.Add("$client") }
+        if ($document.Contains('runtimeVersion')) { $runtimeVersion = "$($document['runtimeVersion'])" }
     }
     foreach ($client in @($ProfilePaths.Keys)) {
         if ($migrated.Contains($client)) { continue }
@@ -714,7 +737,7 @@ function Read-PreviousSelection([string]$SelectionPath, [System.Collections.IDic
         foreach ($name in @(Get-SelectionName $pcProfile['selection'])) { if (-not $names.Contains("$name")) { $names.Add("$name") } }
     }
     if (-not $found) { return $null }
-    return [ordered]@{ chosen = @($names); migrated = @($migrated) }
+    return [ordered]@{ chosen = @($names); migrated = @($migrated); runtimeVersion = $runtimeVersion }
 }
 
 # --- this PC
@@ -920,7 +943,7 @@ function Install-PcFile {
     $document = [ordered]@{}
     foreach ($key in @($PcProfile.Keys)) { $document[$key] = $PcProfile[$key] }
     # chosen = the names picked; optional = those names expanded to items and the runtimes they need.
-    $document['selection'] = [ordered]@{ chosen = @($Selection.chosen); optional = @($Selection.optional) }
+    $document['selection'] = [ordered]@{ chosen = @($Selection.chosen); optional = @($Selection.optional); runtimeVersion = $Selection.runtimeVersion }
     Install-GeneratedFile -Path (Join-Path $ConfigDir 'pc-profile.json') -Text (($document | ConvertTo-Json -Depth 10) + "`n") -Label 'pc-profile.json'
 }
 
@@ -1230,11 +1253,11 @@ function Test-ClientChanged {
 
 # --- toolkit
 
-function Install-Toolkit([string]$SetupScript, [string[]]$ToolIds) {
+function Install-Toolkit([string]$SetupScript, [string[]]$ToolIds, [string]$RuntimeVersion) {
     Write-Output '--- toolkit (setup.ps1)'
     Assert-NotTestInstall 'the toolkit step'
     if (-not (Test-Path -LiteralPath $SetupScript)) { $Issues.Add('toolkit: setup.ps1 not in the repo'); return }
-    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $SetupScript, '-Only', ($ToolIds -join ','))
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $SetupScript, '-Only', ($ToolIds -join ','), '-RuntimeVersion', $RuntimeVersion)
     if ($DryRun) { $arguments += '-DryRun' }
     $PSNativeCommandUseErrorActionPreference = $false
     # setup.ps1 ends with a "toolkit changed" line when it installed programs or changed PATH or a shell profile.

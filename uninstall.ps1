@@ -235,6 +235,16 @@ function Uninstall-ReleaseZip($Tool) {
     Write-Change 'removed' "the user variable $variableName"
 }
 
+# A winget item's installed package id: the pinned one, or for a runtime with an LTS line (installed at the major its
+# vendor's feed named then) the newest installed id of that line; the pinned id when none is installed.
+function Get-InstalledWingetPackage($Tool, $Installed) {
+    if (-not $Tool.Contains('versionLine') -or $Installed.Contains($Tool['package'])) { return $Tool['package'] }
+    $pattern = '^' + [regex]::Escape($Tool['versionLine']['package']).Replace('\{major}', '(\d+)') + '$'
+    $matching = @($Installed | Where-Object { $_ -match $pattern } | Sort-Object { [int]([regex]::Match($_, $pattern).Groups[1].Value) } -Descending)
+    if ($matching.Count -eq 0) { return $Tool['package'] }
+    return $matching[0]
+}
+
 # The toolkit items of the inventory that are on this PC: tools (winget, mise, PowerShell module) and Claude plugins.
 function Get-ToolkitCandidate {
     $installed = Get-InstalledPackage -Toolkit
@@ -245,12 +255,14 @@ function Get-ToolkitCandidate {
             continue
         }
         $key = switch ($tool['kind']) {
-            'winget' { $tool['package'] }
+            'winget' { Get-InstalledWingetPackage $tool $installed }
             'mise' { "mise:$(Get-MiseToolName $tool['package'])" }
             'psmodule' { "psmodule:$($tool['package'])" }
             default { '' }
         }
-        if ($key -and $installed.Contains($key)) { $candidates.Add([ordered]@{ name = $tool['id']; kind = $tool['kind']; package = $tool['package']; item = $tool }) }
+        if (-not $key -or -not $installed.Contains($key)) { continue }
+        $package = if ($tool['kind'] -eq 'winget') { $key } else { $tool['package'] }
+        $candidates.Add([ordered]@{ name = $tool['id']; kind = $tool['kind']; package = $package; item = $tool })
     }
     foreach ($plugin in @($(if ($Inventory.Contains('plugins')) { $Inventory['plugins'] }) | Where-Object { $_ })) {
         if ($installed.Contains("plugin:$($plugin['id'])")) { $candidates.Add([ordered]@{ name = Get-PluginName $plugin['id']; kind = 'plugin'; package = $plugin['id']; item = $plugin }) }

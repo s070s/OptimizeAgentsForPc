@@ -79,6 +79,7 @@ Each client touches only its own folders, so you can add another one later with 
 | `-Set Essentials` | Toolkit: the essential tools only |
 | `-Set All` | Toolkit: every essential and optional tool |
 | `[-Set Pick] -Optional <groups or names>` | Toolkit: the essentials plus the optional groups or tools you name, e.g. `-Optional python,hyperfine`. A group can leave members out with `:-<member>`, e.g. `-Optional terminal-for-you:-bat:-delta` (a left-out member still comes when another chosen group has it or a chosen tool needs it) |
+| `-RuntimeVersion Lts` / `Latest` | Toolkit: Node, Java (Temurin, Microsoft OpenJDK) and the .NET SDK at the newest LTS their vendor names at install time (default), or at the newest release (Microsoft OpenJDK has LTS builds only). Left out: a question in a console, else the PC's last choice, saved in `selection.json`. A vendor feed that does not answer within 15 s → the version pinned in `inventory.json`, and the run says so |
 | `-SkipToolkit` | Install no tools, only the client set-ups |
 | `-SkipPlugins` | Claude Code: skip its plugins |
 | `-SkipApp` | Check and install no desktop app and no CLI |

@@ -6,11 +6,13 @@
     The tools, their tiers and groups come from ../inventory.json. Always installs the essentials. -Only adds the named
     groups or tools; without it, the optional tools this PC chose (pc-profile.json in the {{agents:fresh-pc-setup-setup-ps1-1}} config dir, written by
     install.ps1). A chosen tool brings the runtime it needs. Reference items are listed, never installed.
+    Runtimes with an LTS line (Node, the JDKs, the .NET SDK) install at the newest LTS the vendor's feed names, or with
+    -RuntimeVersion Latest at the newest release; without it, the line this PC chose (pc-profile.json), else LTS.
 .EXAMPLE
     pwsh -NoProfile -NonInteractive -File .\setup.ps1 -DryRun -Only python,hyperfine
 #>
 [CmdletBinding()]
-param([string[]]$Only, [switch]$DryRun)
+param([string[]]$Only, [switch]$DryRun, [ValidateSet('Lts', 'Latest')][string]$RuntimeVersion)
 
 # 3.0, not Latest: Latest can add checks in a newer PowerShell and break a working script; on 7.x both mean 3.0.
 Set-StrictMode -Version 3.0
@@ -38,6 +40,15 @@ $WingetInstallArguments = @('install', '-e', '--no-upgrade', '--disable-interact
 $DownloadStallSeconds = 60
 $DownloadConnectSeconds = 30
 $DownloadRetries = 2
+# The release feeds that name each vendor's newest LTS and newest release; a feed that does not answer in time falls
+# back to the item's pinned package.
+$RuntimeFeedSeconds = 15
+$RuntimeFeedUrl = @{
+    adoptium = 'https://api.adoptium.net/v3/info/available_releases'
+    dotnet   = 'https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/releases-index.json'
+}
+# .NET channels past preview: active or maintenance (eol lines are left out)
+$DotnetSupportedPhases = @('active', 'maintenance')
 $GitSettings = [ordered]@{
     'core.longpaths'      = 'true'
     'merge.conflictStyle' = 'zdiff3'
@@ -122,6 +133,67 @@ function Get-SelectedTool {
     $requested = @(Get-RequestedName -Inventory $Inventory -OnlyNames $OnlyNames)
     $chosen = @(Resolve-InventoryName -Inventory $Inventory -Names $requested)
     return @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'essential' -or $_['id'] -in $chosen })
+}
+
+# The runtime line: -RuntimeVersion, else the one this PC chose (pc-profile.json, written by install.ps1), else LTS.
+function Get-RuntimeLine {
+    param([string]$Requested)
+    if ($Requested) { return $Requested }
+    if (-not (Test-Path -LiteralPath $PcProfilePath)) { return 'Lts' }
+    $pcProfile = Get-Content -LiteralPath $PcProfilePath -Raw | ConvertFrom-Json -AsHashtable -Depth 10
+    $selection = if ($pcProfile -is [System.Collections.IDictionary]) { $pcProfile['selection'] }
+    if ($selection -is [System.Collections.IDictionary] -and $selection['runtimeVersion'] -eq 'Latest') { return 'Latest' }
+    return 'Lts'
+}
+
+# The newest LTS major ('Lts') or newest release major ('Latest') a vendor's release feed names.
+function Get-FeedMajor {
+    param([string]$Feed, [string]$Line)
+    $document = Invoke-RestMethod -Uri $RuntimeFeedUrl[$Feed] -TimeoutSec $RuntimeFeedSeconds
+    if ($Feed -eq 'adoptium') {
+        if ($Line -eq 'Latest') { return [int]$document.most_recent_feature_release }
+        return [int]$document.most_recent_lts
+    }
+    $channels = @($document.'releases-index' | Where-Object { $_.'support-phase' -in $DotnetSupportedPhases -and ($Line -eq 'Latest' -or $_.'release-type' -eq 'lts') })
+    $majors = @($channels | ForEach-Object { [int]("$($_.'channel-version')" -split '\.')[0] })
+    if ($majors.Count -eq 0) { throw "no supported channel for $Line" }
+    return [int]($majors | Measure-Object -Maximum).Maximum
+}
+
+# A runtime with an LTS line: its package at the major the vendor's feed names; the pinned package when the feed
+# cannot be read in time (said so). An item without a feed (node) takes the line itself: node@lts or node@latest.
+function Resolve-RuntimePackage {
+    param($Tool, [string]$Line)
+    $versionLine = $Tool['versionLine']
+    if (-not $versionLine.Contains('feed')) { return $versionLine['package'].Replace('{line}', $Line.ToLowerInvariant()) }
+    # Microsoft builds OpenJDK for LTS majors only
+    $feedLine = if ($versionLine.Contains('ltsOnly') -and $versionLine['ltsOnly']) { 'Lts' } else { $Line }
+    try {
+        $major = Get-FeedMajor $versionLine['feed'] $feedLine
+        if ($major -le 0) { throw 'the answer names no version' }
+    }
+    catch {
+        $reason = $_.Exception.Message -replace '\s+', ' '
+        Write-Information "runtime $($Tool['id']): the $($versionLine['feed']) feed could not be read ($reason); using the pinned $($Tool['package'])" -InformationAction Continue
+        return $Tool['package']
+    }
+    return $versionLine['package'].Replace('{major}', "$major")
+}
+
+# Sets each selected runtime's package to the chosen line; a dry run reads no feed and says what it would look up.
+function Resolve-SelectedRuntime {
+    param([object[]]$Tools, [string]$Line)
+    foreach ($tool in @($Tools | Where-Object { $_.Contains('versionLine') })) {
+        $versionLine = $tool['versionLine']
+        if ($IsDryRun -and $versionLine.Contains('feed')) {
+            $ltsOnly = $versionLine.Contains('ltsOnly') -and $versionLine['ltsOnly']
+            $lineText = if ($Line -eq 'Latest' -and -not $ltsOnly) { 'newest release' } else { 'newest LTS' }
+            Write-Output "DRY RUN: $($tool['id']) at the $lineText the $($versionLine['feed']) feed names (pinned fallback: $($tool['package']))"
+            continue
+        }
+        $tool['package'] = Resolve-RuntimePackage $tool $Line
+        if ($IsDryRun) { Write-Output "DRY RUN: $($tool['id']) at $($tool['package'])" }
+    }
 }
 
 # Tools another chosen tool needs install first (cargo-binstall before the cargo: tools).
@@ -398,6 +470,7 @@ $selectedIds = @($selected | ForEach-Object { $_['id'] })
 $notInstallable = @($selected | Where-Object { -not (Test-InstallableItem $_) })
 Write-Output "tools: $(@($selected | Where-Object { Test-InstallableItem $_ } | ForEach-Object { $_['id'] }) -join ', ')"
 Write-ReferenceItem $notInstallable
+Resolve-SelectedRuntime $selected (Get-RuntimeLine $RuntimeVersion)
 
 Install-WingetTool @($selected | Where-Object { $_['kind'] -eq 'winget' })
 # runtimes winget added (go, dotnet, ruby) must be visible to mise right away

@@ -364,6 +364,106 @@ test('toolkit: inventory pins the current winget package versions and lists the 
   assert.equal(byId('php-runtime').package, 'PHP.PHP.8.5');
   assert.equal(byId('ruby-runtime').package, 'RubyInstallerTeam.RubyWithDevKit.4.0');
   assert.deepEqual(byId('msvc-build-tools').groups, ['cpp', 'rust']);
+  // runtimes with an LTS line: the package is resolved at install time; the pinned one is the fallback
+  assert.equal(byId('jdk').package, 'EclipseAdoptium.Temurin.25.JDK');
+  assert.deepEqual(byId('jdk').versionLine, { feed: 'adoptium', package: 'EclipseAdoptium.Temurin.{major}.JDK' });
+  assert.equal(byId('openjdk21').package, 'Microsoft.OpenJDK.21');
+  assert.deepEqual(byId('openjdk21').versionLine, { feed: 'adoptium', ltsOnly: true, package: 'Microsoft.OpenJDK.{major}' });
+  assert.equal(byId('dotnet-sdk').package, 'Microsoft.DotNet.SDK.10');
+  assert.deepEqual(byId('dotnet-sdk').versionLine, { feed: 'dotnet', package: 'Microsoft.DotNet.SDK.{major}' });
+  assert.equal(byId('node').package, 'node@lts');
+  assert.deepEqual(byId('node').versionLine, { package: 'node@{line}' });
+  const lineIds = tools.filter(tool => tool.versionLine).map(tool => tool.id).sort();
+  assert.deepEqual(lineIds, ['dotnet-sdk', 'jdk', 'node', 'openjdk21'], 'runtimes without an LTS line keep their pinned package');
+});
+
+test('toolkit: runtimes with an LTS line resolve from the vendor feed; an unreadable or silent feed falls back to the pinned package', { skip: noPwsh }, async () => {
+  const feeds = {
+    '/adoptium': { available_lts_releases: [21, 25, 29], most_recent_lts: 29, most_recent_feature_release: 31 },
+    '/dotnet': {
+      'releases-index': [
+        { 'channel-version': '14.0', 'release-type': 'lts', 'support-phase': 'preview' },
+        { 'channel-version': '13.0', 'release-type': 'sts', 'support-phase': 'active' },
+        { 'channel-version': '12.0', 'release-type': 'lts', 'support-phase': 'active' },
+        { 'channel-version': '10.0', 'release-type': 'lts', 'support-phase': 'maintenance' },
+      ],
+    },
+  };
+  const server = http.createServer((request, response) => {
+    if (request.url === '/silent') return;
+    const body = feeds[request.url];
+    if (!body) { response.writeHead(404); response.end(); return; }
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(body));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const layout = newHome(scratchRoot, 'runtime-feeds');
+  const script = setupHarness('claude', layout.home, [
+    `$inventory = Get-Content -LiteralPath ${quotePwsh(path.join(renders.claude, 'inventory.json'))} -Raw | ConvertFrom-Json -AsHashtable -Depth 10`,
+    'function Get-TestTool([string]$Id) { $inventory["tools"] | Where-Object { $_["id"] -eq $Id } }',
+    '$RuntimeFeedSeconds = 2',
+    `$RuntimeFeedUrl = @{ adoptium = '${base}/adoptium'; dotnet = '${base}/dotnet' }`,
+    "foreach ($line in 'Lts', 'Latest') { foreach ($id in 'jdk', 'openjdk21', 'dotnet-sdk', 'node') { \"$line ${id}: $(Resolve-RuntimePackage (Get-TestTool $id) $line)\" } }",
+    `$RuntimeFeedUrl = @{ adoptium = '${base}/silent'; dotnet = '${base}/missing' }`,
+    "foreach ($id in 'jdk', 'dotnet-sdk') { \"fallback ${id}:$(@(Resolve-RuntimePackage (Get-TestTool $id) 'Lts' 6>&1) -join ' | ')\" }",
+  ]);
+  const startedAt = Date.now();
+  const child = spawn('pwsh', [...PWSH_ARGS, '-Command', script], { env: scratchEnv(layout), stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const status = await new Promise(resolve => child.on('close', resolve));
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(status, 0, output);
+  for (const line of [
+    'Lts jdk: EclipseAdoptium.Temurin.29.JDK', 'Lts openjdk21: Microsoft.OpenJDK.29', 'Lts dotnet-sdk: Microsoft.DotNet.SDK.12', 'Lts node: node@lts',
+    'Latest jdk: EclipseAdoptium.Temurin.31.JDK', 'Latest openjdk21: Microsoft.OpenJDK.29', 'Latest dotnet-sdk: Microsoft.DotNet.SDK.13', 'Latest node: node@latest',
+  ]) assert.match(output, new RegExp(`^${line.replaceAll('.', '\\.')}\\r?$`, 'm'));
+  assert.match(output, /^fallback jdk: ?runtime jdk: the adoptium feed could not be read \(.+\); using the pinned EclipseAdoptium\.Temurin\.25\.JDK \| EclipseAdoptium\.Temurin\.25\.JDK\r?$/m);
+  assert.match(output, /^fallback dotnet-sdk: ?runtime dotnet-sdk: the dotnet feed could not be read \(.+\); using the pinned Microsoft\.DotNet\.SDK\.10 \| Microsoft\.DotNet\.SDK\.10\r?$/m);
+  assert.ok(Date.now() - startedAt < 60000, 'a silent feed times out instead of hanging');
+});
+
+test('toolkit: setup.ps1 -DryRun names the runtime line it would resolve, reads no feed, and takes the line from -RuntimeVersion, else pc-profile.json, else LTS', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'runtime-dry-run');
+  fs.mkdirSync(layout.claude, { recursive: true });
+  const setup = path.join(renders.claude, 'scripts', 'setup.ps1');
+  const runSetup = extraArgs => runPwsh(['-File', setup, '-DryRun', '-Only', 'dotnet-sdk', ...extraArgs], scratchEnv(layout));
+  const lts = runSetup([]);
+  assert.equal(lts.status, 0, lts.output);
+  assert.match(lts.output, /^DRY RUN: dotnet-sdk at the newest LTS the dotnet feed names \(pinned fallback: Microsoft\.DotNet\.SDK\.10\)\r?$/m);
+  assert.match(lts.output, /^DRY RUN: node at node@lts\r?$/m);
+  const latest = runSetup(['-RuntimeVersion', 'Latest']);
+  assert.equal(latest.status, 0, latest.output);
+  assert.match(latest.output, /^DRY RUN: dotnet-sdk at the newest release the dotnet feed names \(pinned fallback: Microsoft\.DotNet\.SDK\.10\)\r?$/m);
+  assert.match(latest.output, /^DRY RUN: node at node@latest\r?$/m);
+  fs.writeFileSync(path.join(layout.claude, 'pc-profile.json'), JSON.stringify({ selection: { chosen: [], optional: [], runtimeVersion: 'Latest' } }));
+  const remembered = runSetup([]);
+  assert.match(remembered.output, /^DRY RUN: node at node@latest\r?$/m);
+});
+
+test('toolkit: install.ps1 takes the runtime line from -RuntimeVersion, else asks in a console (Enter keeps the last choice), else the last choice, else LTS', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'runtime-choice');
+  const resolve = (choice, previous, interactive) => `"${choice || '-'}/${previous || '-'}/${interactive}: " + (Resolve-RuntimeVersion -Choice '${choice}' -PreviousSelection ${previous ? `@{ chosen = @(); runtimeVersion = '${previous}' }` : '$null'} -Interactive:$${interactive})`;
+  const result = runInventoryLines(layout, [
+    '$script:answers = [System.Collections.Generic.Queue[string]]::new()', '$script:prompts = ""',
+    'function Read-Host { param($Prompt) $script:prompts += "$Prompt`n"; $script:answers.Dequeue() }',
+    resolve('Latest', 'Lts', true), resolve('', 'Latest', false), resolve('', '', false),
+    "$script:answers.Enqueue('')", resolve('', 'Latest', true),
+    "$script:answers.Enqueue('x'); $script:answers.Enqueue('2')", resolve('', '', true),
+    "$script:answers.Enqueue('')", resolve('', '', true), '$script:prompts',
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^Latest\/Lts\/true: Latest\r?$/m);
+  assert.match(result.output, /^-\/Latest\/false: Latest\r?$/m);
+  assert.match(result.output, /^-\/-\/false: Lts\r?$/m);
+  assert.match(result.output, /^-\/Latest\/true: Latest\r?$/m, 'Enter keeps the last choice');
+  assert.match(result.output, /^-\/-\/true: Latest\r?$/m, 'an unknown answer asks again');
+  assert.match(result.output, /^-\/-\/true: Lts\r?$/m, 'Enter with no last choice is LTS');
+  assert.match(result.output, /Runtime versions \(Node, Java, \.NET\): 1 = newest LTS, found at install time, 2 = newest release \[2\]/);
+  assert.match(result.output, /Runtime versions \(Node, Java, \.NET\): 1 = newest LTS, found at install time, 2 = newest release \[1\]/);
 });
 
 const REVERSE_ENGINEERING_NEW_IDS = ['ghidra', 'ilspycmd', 'wabt', 'qemu', 'pcsx2', 'dosbox-x'];

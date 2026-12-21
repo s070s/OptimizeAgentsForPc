@@ -49,10 +49,10 @@
     { "id": "tokei", "tier": "essential", "kind": "winget", "package": "XAMPPRocky.Tokei", "groups": ["git-repo"], "why": "code size stats; the hooks send wc/cloc here" },
     { "id": "mise", "tier": "essential", "kind": "winget", "package": "jdx.mise", "groups": ["shell-automation"], "why": "pinned runtimes per project; installs node and the npm/pipx/cargo/go/github tools" },
     { "id": "uv", "tier": "essential", "kind": "winget", "package": "astral-sh.uv", "groups": ["python"], "why": "runs the skills' Python scripts and the pipx tools" },
-    { "id": "node", "tier": "essential", "kind": "mise", "package": "node@lts", "groups": ["javascript"], "why": "runs every hook; npm is included" },
+    { "id": "node", "tier": "essential", "kind": "mise", "package": "node@lts", "versionLine": { "package": "node@{line}" }, "groups": ["javascript"], "why": "runs every hook; npm is included" },
     { "id": "psscriptanalyzer", "tier": "essential", "kind": "psmodule", "package": "PSScriptAnalyzer", "groups": ["shell-automation"], "why": "PowerShell linter the PowerShell rule requires" },
 
-    { "id": "dotnet-sdk", "tier": "optional", "kind": "winget", "package": "Microsoft.DotNet.SDK.10", "groups": ["dotnet"], "why": ".NET SDK: dotnet build/test/format, the CA analyzers" },
+    { "id": "dotnet-sdk", "tier": "optional", "kind": "winget", "package": "Microsoft.DotNet.SDK.10", "versionLine": { "feed": "dotnet", "package": "Microsoft.DotNet.SDK.{major}" }, "groups": ["dotnet"], "why": ".NET SDK: dotnet build/test/format, the CA analyzers" },
     { "id": "dotnet-format", "tier": "optional", "kind": "included", "with": "dotnet-sdk", "groups": ["dotnet"], "why": "formatter and analyzer fixes (dotnet format)" },
     { "id": "dotnet-sdk-analyzers", "tier": "optional", "kind": "included", "with": "dotnet-sdk", "groups": ["dotnet"], "why": ".NET SDK analyzers (CA rules)" },
     { "id": "dotnet-list-vulnerable", "tier": "optional", "kind": "included", "with": "dotnet-sdk", "groups": ["dotnet", "security"], "why": "dotnet list package --vulnerable" },
@@ -124,7 +124,7 @@
     { "id": "gotestsum", "tier": "optional", "kind": "mise", "package": "go:gotest.tools/gotestsum", "needs": "go-sdk", "groups": ["go"], "why": "readable go test output, JUnit XML" },
     { "id": "goreleaser", "tier": "optional", "kind": "winget", "package": "goreleaser.goreleaser", "groups": ["go"], "why": "release builds" },
 
-    { "id": "jdk", "tier": "optional", "kind": "winget", "package": "EclipseAdoptium.Temurin.25.JDK", "groups": ["java", "kotlin", "scala", "android"], "why": "Java 25 LTS: java, javac, jcmd, jfr, jmap, jstack (Java Flight Recorder)" },
+    { "id": "jdk", "tier": "optional", "kind": "winget", "package": "EclipseAdoptium.Temurin.25.JDK", "versionLine": { "feed": "adoptium", "package": "EclipseAdoptium.Temurin.{major}.JDK" }, "groups": ["java", "kotlin", "scala", "android"], "why": "Java LTS: java, javac, jcmd, jfr, jmap, jstack (Java Flight Recorder)" },
     { "id": "jfr-jcmd", "tier": "optional", "kind": "included", "with": "jdk", "groups": ["java", "kotlin", "scala"], "why": "Java Flight Recorder, jcmd, jfr, jmap, jstack" },
     { "id": "maven", "tier": "optional", "kind": "mise", "package": "aqua:apache/maven", "needs": "jdk", "groups": ["java"], "why": "Maven builds (mvn test)" },
     { "id": "gradle", "tier": "optional", "kind": "mise", "package": "aqua:gradle/gradle-distributions", "needs": "jdk", "groups": ["java", "kotlin", "android"], "why": "Gradle builds (gradle test, connectedAndroidTest)" },
@@ -458,7 +458,7 @@
     { "id": "gcov-aflpp", "tier": "optional", "kind": "reference", "groups": ["cpp", "security"], "reason": "gcov (GCC) and AFL++: Linux; use llvm-cov and libFuzzer" },
     { "id": "stryker-js", "tier": "optional", "kind": "reference", "groups": ["javascript", "typescript"], "reason": "StrykerJS is a project dev dependency" },
 
-    { "id": "openjdk21", "tier": "optional", "kind": "winget", "package": "Microsoft.OpenJDK.21", "groups": ["reverse-engineering"], "why": "Java 21 for Ghidra, jadx and apktool" },
+    { "id": "openjdk21", "tier": "optional", "kind": "winget", "package": "Microsoft.OpenJDK.21", "versionLine": { "feed": "adoptium", "ltsOnly": true, "package": "Microsoft.OpenJDK.{major}" }, "groups": ["reverse-engineering"], "why": "Java LTS (21 or later) for Ghidra, jadx and apktool" },
     { "id": "jadx", "tier": "optional", "kind": "winget", "package": "Skylot.jadx", "groups": ["reverse-engineering"], "why": "Java and Android decompiler (jadx CLI)" },
     { "id": "ilspy", "tier": "optional", "kind": "winget", "package": "icsharpcode.ILSpy", "groups": ["reverse-engineering"], "why": ".NET decompiler (GUI)" },
     { "id": "ilspycmd", "tier": "optional", "kind": "mise", "package": "dotnet:ilspycmd", "needs": "dotnet-sdk", "groups": ["reverse-engineering"], "why": ".NET decompiler (CLI: ilspycmd)" },

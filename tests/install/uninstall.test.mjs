@@ -440,6 +440,19 @@ test('-Keep: only the programs and tools not kept are uninstalled, a needed tool
   assert.match(unknown.output, /not a client program or toolkit item on this PC: no-such-tool/);
 });
 
+test('a runtime installed at another major than the pinned package (an LTS line resolved at install time) is found and uninstalled by its own id', { skip: noPwsh }, () => {
+  const layout = newLayout('runtime-line');
+  install(layout, 'claude');
+  const packages = { AGENTS_TEST_INSTALLED_PACKAGES: 'Git.Git,jdx.mise,mise:node,Microsoft.DotNet.SDK.11,Microsoft.DotNet.SDK.12,EclipseAdoptium.Temurin.25.JDK,Microsoft.OpenJDK.17x' };
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'dotnet-sdk,jdk', '-DryRun'], packages);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /dry-run: winget uninstall -e --id Microsoft\.DotNet\.SDK\.12 /, 'the newest installed major of the line');
+  assert.match(result.output, /dry-run: winget uninstall -e --id EclipseAdoptium\.Temurin\.25\.JDK /, 'the pinned id when it is installed');
+  const missing = uninstall(layout, ['-Clients', 'claude', '-Parts', 'toolkit', '-Tools', 'openjdk21', '-DryRun'], packages);
+  assert.notEqual(missing.status, 0, 'an id outside the line pattern is not the item');
+  assert.match(missing.output, /openjdk21/);
+});
+
 test('-KeepMcpServers: the repo\'s MCP servers stay in the OpenCode, Copilot and Codex configs while the rest of the set-up goes', { skip: noPwsh }, () => {
   const layout = newLayout('keep-mcp');
   install(layout, 'opencode,copilot,codex');

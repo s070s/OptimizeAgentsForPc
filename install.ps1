@@ -30,6 +30,10 @@ param(
     [ValidateSet('All', 'Essentials', 'Pick')]
     [string]$Set,
     [string[]]$Optional,
+    # Node, Java and .NET: Lts = the newest LTS the vendor's feed names at install time, Latest = the newest release.
+    # Left out: a question in a console, else this PC's last choice, else Lts.
+    [ValidateSet('Lts', 'Latest')]
+    [string]$RuntimeVersion,
     [switch]$SkipToolkit,
     [switch]$DryRun,
     # Claude Code: no `claude plugin` calls.
@@ -88,7 +92,7 @@ function Save-Selection($PreviousSelection, [string[]]$Clients) {
     $keptNames = @(if ($PreviousSelection) { @($PreviousSelection['chosen']) | Where-Object { ($_ -split ':-')[0] -notin $knownNames } })
     $previousMigrated = @(if ($PreviousSelection) { $PreviousSelection['migrated'] })
     $migrated = @($previousMigrated + $Clients | Where-Object { $_ } | Select-Object -Unique)
-    $document = [ordered]@{ chosen = @(@($Selection.chosen) + $keptNames | Select-Object -Unique); optional = @($Selection.optional); migrated = $migrated }
+    $document = [ordered]@{ chosen = @(@($Selection.chosen) + $keptNames | Select-Object -Unique); optional = @($Selection.optional); migrated = $migrated; runtimeVersion = $Selection.runtimeVersion }
     Write-Output '--- selection.json'
     Install-GeneratedFile -Path $SelectionPath -Text (($document | ConvertTo-Json -Depth 5) + "`n") -Label $SelectionPath
 }
@@ -223,13 +227,16 @@ try {
         toolIds   = Get-SelectedId $Inventory['tools'] $chosenOptional
         pluginIds = Get-SelectedId $(if ($Inventory.Contains('plugins')) { $Inventory['plugins'] }) $chosenOptional
         mcpIds    = Get-SelectedId $(if ($Inventory.Contains('mcp')) { $Inventory['mcp'] }) $chosenOptional
+        # the question only when the toolkit step runs
+        runtimeVersion = Resolve-RuntimeVersion -Choice $RuntimeVersion -PreviousSelection $previousSelection -Interactive ((Test-InteractiveConsole) -and -not $SkipToolkit)
     }
+    Write-Output "--- runtime versions: $(if ($Selection.runtimeVersion -eq 'Latest') { 'newest release' } else { 'newest LTS, found at install time' })"
     $optionalToolCount = @($Inventory['tools'] | Where-Object { $_['tier'] -eq 'optional' -and $_['id'] -in $chosenOptional -and (Test-InstallableItem $_) }).Count
     Write-Output "--- selection: essentials + $optionalToolCount optional tools; chosen: $(Get-ListText $chosenNames)"
     Save-Selection -PreviousSelection $previousSelection -Clients $requestedClients
     Save-ClientFolder -Clients $requestedClients
 
-    if (-not $SkipToolkit) { Install-Toolkit -SetupScript (Join-Path $firstToolkit 'scripts\setup.ps1') -ToolIds $Selection.toolIds }
+    if (-not $SkipToolkit) { Install-Toolkit -SetupScript (Join-Path $firstToolkit 'scripts\setup.ps1') -ToolIds $Selection.toolIds -RuntimeVersion $Selection.runtimeVersion }
     Write-NewIssue
     # After the toolkit, so a Git installed just now is found.
     $script:PcProfile = Get-PcProfile

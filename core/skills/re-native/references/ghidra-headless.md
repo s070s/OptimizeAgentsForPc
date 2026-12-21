@@ -1,6 +1,6 @@
 # Ghidra headless
 
-- Needs Ghidra (zip from https://github.com/NationalSecurityAgency/ghidra/releases, not in winget) and a JDK 21 (`winget install -e --id Microsoft.OpenJDK.21`). Unzip Ghidra outside the repo; `analyzeHeadless.bat` is in its `support` folder. `check_tools.py --ghidra-dir <folder>` finds a non-standard location.
+- Needs Ghidra (zip from https://github.com/NationalSecurityAgency/ghidra/releases, not in winget) and a JDK 21 or later (toolkit item `openjdk21`: the newest Microsoft OpenJDK LTS, e.g. `winget install -e --id Microsoft.OpenJDK.25`). Unzip Ghidra outside the repo; `analyzeHeadless.bat` is in its `support` folder. `check_tools.py --ghidra-dir <folder>` finds a non-standard location.
 - Projects, exports and logs go under `<temp>/re/<target>/`; delete the project folder when the target is done.
 - Analysis is CPU-heavy and takes minutes on a large file: run it as `node {{agents:config-dir}}/scripts/heavy.mjs -- "<ghidra>/support/analyzeHeadless.bat" ...` (or in the background), never in a foreground shell that a tool timeout can kill (the Ghidra child would keep running and lock the project). Add `-analysisTimeoutPerFile <seconds>` to the command, and `-deleteProject` at the end when no re-run with `-process` is planned.
 - Java post-script (preferred; works with plain `analyzeHeadless`):

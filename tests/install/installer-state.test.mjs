@@ -134,6 +134,23 @@ test('a broken selection.json is reported with its path, set aside, and the inst
   assert.match(result.output, /--- summary \(claude\)/);
 });
 
+test('-RuntimeVersion is saved in selection.json and pc-profile.json, and a later run without it keeps it', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'runtime-version');
+  const first = installClaude(layout);
+  assert.equal(first.status, 0, first.output);
+  assert.equal(readJson(layout.selection).runtimeVersion, 'Lts', 'LTS is the default');
+  const latest = installClaude(layout, ['-RuntimeVersion', 'Latest']);
+  assert.equal(latest.status, 0, latest.output);
+  assert.match(latest.output, /^--- runtime versions: newest release$/m);
+  assert.equal(readJson(layout.selection).runtimeVersion, 'Latest');
+  assert.equal(readJson(path.join(layout.claude, 'pc-profile.json')).selection.runtimeVersion, 'Latest');
+  const kept = installClaude(layout);
+  assert.equal(kept.status, 0, kept.output);
+  assert.equal(readJson(layout.selection).runtimeVersion, 'Latest', 'the last choice stays');
+  const refused = installClaude(layout, ['-RuntimeVersion', 'Newest']);
+  assert.notEqual(refused.status, 0, refused.output);
+});
+
 test('the closing steps name every temp folder on one antivirus line', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'one-antivirus-line');
   const result = runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials', '-DryRun']);
