@@ -156,7 +156,7 @@ test('a later first install of the other client still takes in its own old pc-pr
   writeTwoProfiles(layout);
   const claudeRun = runInstall(layout, ['-Clients', 'claude']);
   assert.equal(claudeRun.status, 0, claudeRun.output);
-  assert.deepEqual(readJson(layout.selection), { chosen: ['superpowers'], optional: ['superpowers'], migrated: ['claude'] });
+  assert.deepEqual(readJson(layout.selection), { chosen: ['superpowers'], optional: ['superpowers'], migrated: ['claude'], runtimeVersion: 'Lts' });
   const openCodeRun = runInstall(layout, ['-Clients', 'opencode']);
   assert.equal(openCodeRun.status, 0, openCodeRun.output);
   assert.match(openCodeRun.output, /chosen: microsoft-docs/);
