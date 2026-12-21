@@ -11,11 +11,12 @@ import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'core', 'scripts', 'workflow.mjs');
 const DEFAULTS = {
-  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'after',
+  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', deadline: 'off', implement: 'on', tests: 'after',
   test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off', review: 'sized', review_small: '80', review_at: 'auto',
   review_push: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
-const CEREMONY_KEYS = Object.keys(DEFAULTS).filter((key) => key !== 'ci' && key !== 'flow');
+// What a preset writes: every key but ci and flow (the project) and deadline (set on its own).
+const CEREMONY_KEYS = Object.keys(DEFAULTS).filter((key) => !['ci', 'flow', 'deadline'].includes(key));
 const LEVEL_NAMES = ['effective', 'balanced', 'efficient', 'prototype'];
 // The one table every preset is built from: a preset is its level in every area, plus implement=on.
 const AREA_LEVELS = {
@@ -104,6 +105,24 @@ test('preset keeps ci and flow it does not state', withSandbox(({ run }) => {
   assert.equal(values.flow, 'batch');
   assert.equal(values.tests, 'tdd');
 }));
+
+test('deadline: off by default, set to ask shows in show and line, and no preset or area changes it', withSandbox(({ run, userFile }) => {
+  assert.equal(effective(run).deadline, 'off');
+  assert.equal(run('set', 'deadline=ask').status, 0);
+  assert.equal(run('line').stdout, 'workflow: deadline=ask\n');
+  assert.equal(run('preset', 'prototype').status, 0);
+  assert.equal(run('area', 'planning=effective').status, 0);
+  assert.equal(readJson(userFile).deadline, 'ask');
+  assert.equal(effective(run).deadline, 'ask');
+  assert.equal(run('set', 'deadline=soon').status, 1);
+}));
+
+test('the workflow skill lists deadline among the Planning settings of the menu and says what requirements=full does before the plan', () => {
+  const skill = fs.readFileSync(path.join(path.dirname(SCRIPT_PATH), '..', 'skills', 'workflow', 'SKILL.md'), 'utf8');
+  assert.match(skill, /Planning \(`clarify`, `plan`, `requirements`, `tasks`, `deadline`, `docs`, `report`\)/);
+  assert.match(skill, /\| requirements \| full \| every functional and non-functional requirement[^|]*before the plan/);
+  assert.match(skill, /\| deadline \| ask \| /);
+});
 
 test('preset balanced is the defaults', () => {
   assert.deepEqual(PRESET_VALUES.balanced, Object.fromEntries(CEREMONY_KEYS.map((key) => [key, DEFAULTS[key]])));
@@ -252,7 +271,8 @@ test('precedence: default, then user, then project', withSandbox(({ run, project
 test('show prints every key with its source in plain text', withSandbox(({ run }) => {
   run('set', 'docs=off');
   const lines = run('show').stdout.trim().split('\n');
-  assert.equal(lines.length, 20);
+  assert.equal(lines.length, 21);
+  assert.ok(lines.includes('deadline=off (default)'));
   assert.ok(lines.includes('docs=off (user)'));
   assert.ok(lines.includes('review=sized (default)'));
   assert.ok(lines.includes('review_small=80 (default)'));
@@ -627,10 +647,10 @@ test('values lists every key with its allowed values and default, then every are
   const result = run('values');
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 20 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
+  assert.equal(lines.length, 21 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
   // every key lists its values most detailed, safest and most time-consuming first
   const expectedOrder = {
-    clarify: 'thorough|normal|blockers|off', plan: 'full|brief|off', requirements: 'full|light|off', tasks: 'files|list|off',
+    clarify: 'thorough|normal|blockers|off', plan: 'full|brief|off', requirements: 'full|light|off', tasks: 'files|list|off', deadline: 'ask|off',
     implement: 'on|off', tests: 'tdd|first|after|off', test_each_task: 'on|off', test_end: 'on|off', test_scope: 'all|related',
     test_gate: 'commit|push|off',
     review: 'strict|agent|sized|self|off', review_small: '40|80|150', review_at: 'task|auto|end|push', review_push: 'agent|off',
@@ -765,8 +785,8 @@ test('a "__proto__" entry in the file survives a set round trip', withSandbox(({
   assert.equal(Object.hasOwn(JSON.parse(written), '__proto__'), true);
 }));
 
-test('every preset names every ceremony key and never ci or flow', () => {
-  const ceremonyKeys = Object.keys(DEFAULTS).filter((key) => key !== 'ci' && key !== 'flow');
+test('every preset names every ceremony key and never ci, flow or deadline', () => {
+  const ceremonyKeys = Object.keys(DEFAULTS).filter((key) => !['ci', 'flow', 'deadline'].includes(key));
   assert.equal(ceremonyKeys.length, 18);
   for (const values of Object.values(PRESET_VALUES)) assert.deepEqual(Object.keys(values), ceremonyKeys);
 });
@@ -844,7 +864,7 @@ test('review_always: show prints one extra line and the array in --json only whe
   assert.equal(Object.hasOwn(JSON.parse(run('show', '--json').stdout), 'review_always'), false);
   assert.equal(run('set', 'review_always=a/*,b', '--project').status, 0);
   const lines = run('show').stdout.trim().split('\n');
-  assert.equal(lines.length, 21);
+  assert.equal(lines.length, 22);
   assert.equal(lines.at(-1), 'review_always = 2 globs (project)');
   assert.deepEqual(JSON.parse(run('show', '--json').stdout).review_always, { value: ['a/*', 'b'], source: 'project' });
 }));
@@ -1570,7 +1590,7 @@ test('a linked worktree of a repository without a project folder reads none', wi
 
 // ---- the workflow skill's level table and area table follow ALLOWED_VALUES and the area levels ----
 const SKILL_PATH = path.join(path.dirname(SCRIPT_PATH), '..', 'skills', 'workflow', 'SKILL.md');
-const COUNT_WORDS = { 16: 'Sixteen', 17: 'Seventeen', 18: 'Eighteen', 19: 'Nineteen', 20: 'Twenty' };
+const COUNT_WORDS = { 16: 'Sixteen', 17: 'Seventeen', 18: 'Eighteen', 19: 'Nineteen', 20: 'Twenty', 21: 'Twenty-one' };
 
 // The levels the skill's table lists per key: a key's first row names it, the rows below it have an empty key cell.
 function skillSection(skill, heading) {

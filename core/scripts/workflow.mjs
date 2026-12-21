@@ -58,6 +58,7 @@ const ALLOWED_VALUES = {
   plan: ['full', 'brief', 'off'],
   requirements: ['full', 'light', 'off'],
   tasks: ['files', 'list', 'off'],
+  deadline: ['ask', 'off'],
   implement: ['on', 'off'],
   tests: ['tdd', 'first', 'after', 'off'],
   test_each_task: ['on', 'off'],
@@ -78,13 +79,15 @@ const ALLOWED_VALUES = {
 const KEYS = Object.keys(ALLOWED_VALUES);
 
 const PROJECT_ONLY_KEYS = ['ci', 'flow'];
+// Changed only with `set`: no preset or area writes it.
+const SET_ONLY_KEYS = ['deadline'];
 // A list of globs instead of a fixed value set: read from the project file only, so it is not in ALLOWED_VALUES.
 const REVIEW_ALWAYS_KEY = 'review_always';
 const GLOB_LIST_MAX_ENTRIES = 50;
 const GLOB_MAX_LENGTH = 200;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const DEFAULTS = {
-  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'after',
+  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', deadline: 'off', implement: 'on', tests: 'after',
   test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off', review: 'sized', review_small: '80', review_at: 'auto',
   review_push: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
@@ -121,10 +124,10 @@ const AREA_LEVELS = {
 };
 const AREA_NAMES = Object.keys(AREA_LEVELS);
 // A preset is its level in every area plus implement=on: all 18 ceremony keys in key order, never ci or flow (those
-// describe the project, not the leniency).
+// describe the project, not the leniency) nor deadline (the owner's own choice).
 function presetOfLevel(levelName) {
   const merged = Object.assign({ implement: 'on' }, ...AREA_NAMES.map((areaName) => AREA_LEVELS[areaName][levelName]));
-  const ceremonyKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key));
+  const ceremonyKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) && !SET_ONLY_KEYS.includes(key));
   return Object.fromEntries(ceremonyKeys.map((key) => [key, merged[key]]));
 }
 const PRESETS = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetOfLevel(levelName)]));

@@ -5,7 +5,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 # Workflow
 
-Twenty settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
+Twenty-one settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
 The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line names only the keys a file sets (`workflow: defaults` when none does; every other key is at its default), and `ci` and `flow` are marked `(user)` when the user file sets them. A linked git worktree without its own `.agents/project` folder uses the main worktree's. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file (`(user)`), then the defaults (`ci=off`, `flow=per-task`). A line with `(ignored: …)` names keys in a file that the script skipped (unknown key or invalid value), or `whole file` when the file is not valid JSON or not an object; `(project file not read: …)` means git could not locate the project root (git not found, timed out or failed), so only the user file applies. Fix the file with `{{agents:skill-invoke}}workflow set` or `reset`.
 
@@ -33,7 +33,7 @@ Three steps of detail, coarse to fine: a strategy, one level per area, a single 
 | review | review, review_small, review_at, review_push | strict, 40, task, agent | sized, 80, auto, agent | sized, 80, end, off | off, 80, auto, off |
 | git | commit, push | ask, ask | auto, ask | auto, ask | auto, never |
 
-A strategy (`preset <name>`) writes its level in all four areas plus `implement=on`: every key except `ci` and `flow`. `area` writes only the keys of the areas it names and leaves the rest as they are. Any key can then be changed on its own with `set`; `implement`, `ci`, `flow` and `review_always` are changed only with `set`.
+A strategy (`preset <name>`) writes its level in all four areas plus `implement=on`: every key except `ci`, `flow` and `deadline`. `area` writes only the keys of the areas it names and leaves the rest as they are. Any key can then be changed on its own with `set`; `implement`, `deadline`, `ci`, `flow` and `review_always` are changed only with `set`.
 
 ## Menu (no arguments)
 Only a bare `workflow` with no argument starts the menu; every typed form (a strategy, `area`, `set`, `reset`, `values`, each with or without `--project`) just runs. Run `show` and print its effective values first; `show --json` gives each key's value and source. Ask with {{agents:workflow-menu-tool}}; with no such tool, use a {{agents:workflow-menu-fallback}} answered by its number. The script stays the only writer of the files: never edit them by hand.
@@ -41,7 +41,7 @@ Only a bare `workflow` with no argument starts the menu; every typed form (a str
 2. Detail: "one strategy for everything", "a level per area" or "single settings".
    - One strategy: the four strategies, each with its one-line meaning from "Strategies and areas".
    - A level per area: ask which areas to change (several allowed): planning, tests, review, git. Then for each picked area ask its level, each option with what it does in that area in plain words (from the table and "What each level means"), the current one marked when the area's keys match a level exactly.
-3. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `docs`, `report`), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values in the table's order, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
+3. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `deadline`, `docs`, `report`), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values in the table's order, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
 4. Show the command that will run (`preset <name>`, `area a=level ...` or `set k=v ...`, with `--project` when chosen) and the keys that change, old value to new. With the user-file scope, name each picked key whose source is `project` as "still overridden in this project by the project file", here and after the run. After a yes, run it; then run `show` and print the new effective values. If the script exits 1, show its message, say nothing was written, and go back to step 2 (step 1 for a project-root error). After a no, change nothing.
 
 ## What each level means
@@ -57,12 +57,14 @@ Every list of a key's values (this table, `values`, the menus) puts them most de
 | plan | full | a full plan with edge cases, failure scenarios and the checks as steps |
 | | brief | a short plan (steps, risks) before code |
 | | off | no written plan; start work |
-| requirements | full | REQUIREMENTS.md through skill project-requirements: numbered requirements with acceptance criteria; the report maps each to evidence |
+| requirements | full | every functional and non-functional requirement, business rule and edge case recorded in REQUIREMENTS.md through skill project-requirements before the plan, each with acceptance criteria; the report maps each to evidence |
 | | light | restate the request as a short checklist |
 | | off | no requirement list |
 | tasks | files | task files through skill project-tasks (`node {{agents:config-dir}}/scripts/tasks.mjs`): each names the files it touches and its test and follows that skill's task rules |
 | | list | a task list for work with 3 or more steps; each item is one clearly defined job of at most ~300 changed lines with its own check and acceptance criteria, no unrelated work, no guessed requirements |
 | | off | no task breakdown |
+| deadline | ask | each new task starts by asking for its target completion time, then tracks it with skill estimate-deadline |
+| | off | the default: a deadline only when the user asks for one |
 | implement | on | write the code |
 | | off | analysis and plan only; change no files |
 | tests | tdd | a failing test first for each behaviour, then the code |

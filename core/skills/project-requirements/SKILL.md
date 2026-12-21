@@ -5,7 +5,7 @@ description: "Record numbered requirements (FR, NFR, BR, edge cases). Use when s
 
 # Project requirements
 
-Turns a request into testable requirements in `.agents/project/REQUIREMENTS.md`, so tasks and reviews can point at IDs.
+Turns a request into testable requirements in `.agents/project/REQUIREMENTS.md`, so tasks and reviews can point at IDs. With `requirements=full` on the `workflow:` line it runs for every task before the plan step, and records every functional and non-functional requirement, business rule and edge case.
 
 ## Gather
 - Read the request, the existing docs (README, specs, issues) and the code paths it touches (current behaviour).
