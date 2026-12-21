@@ -20,10 +20,21 @@ function Get-KnownInventoryName($Inventory) {
     return @(Get-InventoryItem $Inventory | ForEach-Object { Get-PluginName $_['id'] }) + @($Inventory['groups'] | ForEach-Object { $_['id'] })
 }
 
-# The names this inventory knows, in the order given; names dropped from it since a choice was recorded are left out.
+# A chosen name split into its group or item name and the group members left out (terminal-for-you:-bat:-delta).
+function Split-ChosenName([string]$Name) {
+    $parts = @($Name -split ':-')
+    return [ordered]@{ name = $parts[0]; leftOut = @($parts | Select-Object -Skip 1 | Where-Object { $_ }) }
+}
+
+# The names this inventory knows, in the order given; names dropped from it since a choice was recorded are left out,
+# and so is a left-out member it dropped (there is nothing left to leave out).
 function Select-KnownName($Inventory, [string[]]$Names) {
     $knownNames = Get-KnownInventoryName $Inventory
-    return @($Names | Where-Object { $_ -in $knownNames })
+    return @(foreach ($name in $Names) {
+            $parts = Split-ChosenName $name
+            if ($parts.name -notin $knownNames) { continue }
+            (@($parts.name) + @($parts.leftOut | Where-Object { $_ -in $knownNames })) -join ':-'
+        })
 }
 
 function Get-InventoryItem($Inventory) {
@@ -72,7 +83,9 @@ function Get-MenuEntry($Inventory) {
     return , $entries
 }
 
-# Item names for group or item names (comma-separated allowed), plus everything they need, in inventory order.
+# Item names for group or item names (comma-separated allowed), plus everything they need, in inventory order. A
+# group name may leave optional members out (group:-item:-item); a left-out member still comes when another chosen
+# name or a member's needs bring it.
 function Resolve-InventoryName($Inventory, [string[]]$Names) {
     $items = Get-InventoryItem $Inventory
     $groupIds = @($Inventory['groups'] | ForEach-Object { $_['id'] })
@@ -80,14 +93,26 @@ function Resolve-InventoryName($Inventory, [string[]]$Names) {
     foreach ($item in $items) { $itemsByName[(Get-PluginName $item['id'])] = $item }
     # pwsh -File passes "a,b" as one string
     $requested = @($Names | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    $unknown = @($requested | Where-Object { $_ -notin $groupIds -and -not $itemsByName.ContainsKey($_) })
+    $unknown = @($requested | ForEach-Object { (Split-ChosenName $_).name } | Where-Object { $_ -notin $groupIds -and -not $itemsByName.ContainsKey($_) })
     if ($unknown.Count -gt 0) { throw "unknown group or item name(s): $($unknown -join ', '); groups: $($groupIds -join ', ')" }
 
     $pending = [System.Collections.Generic.Queue[string]]::new()
-    foreach ($name in $requested) {
-        if ($itemsByName.ContainsKey($name)) { $pending.Enqueue($name); continue }
+    foreach ($token in $requested) {
+        $parts = Split-ChosenName $token
+        $name = $parts.name
+        if ($itemsByName.ContainsKey($name)) {
+            if ($parts.leftOut.Count -gt 0) { throw "only a group can leave members out, not the item $name" }
+            $pending.Enqueue($name)
+            continue
+        }
+        $optionalNames = @(Get-GroupMember $Inventory $name | ForEach-Object { Get-PluginName $_['id'] })
+        $notMembers = @($parts.leftOut | Where-Object { $_ -notin $optionalNames })
+        if ($notMembers.Count -gt 0) { throw "$($notMembers -join ', ') is not a member of group $name (members: $($optionalNames -join ', '))" }
         $members = @($items | Where-Object { $_.Contains('groups') -and $name -in $_['groups'] })
-        foreach ($member in $members) { $pending.Enqueue((Get-PluginName $member['id'])) }
+        foreach ($member in $members) {
+            $memberName = Get-PluginName $member['id']
+            if ($memberName -notin $parts.leftOut) { $pending.Enqueue($memberName) }
+        }
     }
     $chosen = [System.Collections.Generic.HashSet[string]]::new()
     while ($pending.Count -gt 0) {

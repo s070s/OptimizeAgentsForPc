@@ -607,14 +607,30 @@ function Read-OptionalPick($Inventory, $MenuEntries) {
             $prompt = "Numbers go from 1 to $($MenuEntries.Count); numbers or group/tool names, comma-separated (empty = none)"
             continue
         }
-        $names = @($tokens | ForEach-Object { if ($_ -match '^\d+$') { $MenuEntries[[int]$_ - 1]['name'] } else { $_ } })
-        try {
-            Resolve-InventoryName -Inventory $Inventory -Names $names | Out-Null
-            return @($names | Select-Object -Unique)
-        }
+        $names = @($tokens | ForEach-Object { if ($_ -match '^\d+$') { $MenuEntries[[int]$_ - 1]['name'] } else { $_ } } | Select-Object -Unique)
+        try { Resolve-InventoryName -Inventory $Inventory -Names $names | Out-Null }
         catch {
             $prompt = "$($_.Exception.Message)`nNumbers or group/tool names, comma-separated (empty = none)"
+            continue
         }
+        $groupIds = @($Inventory['groups'] | ForEach-Object { $_['id'] })
+        return @($names | ForEach-Object { if ($_ -in $groupIds) { Read-GroupMemberPick $Inventory $_ } else { $_ } })
+    }
+}
+
+# A chosen group's optional members, all chosen; the answer names the ones to leave out. Returns the group name, with
+# :-<member> for each left out (terminal-for-you:-bat). Essentials are never listed: they always install.
+function Read-GroupMemberPick($Inventory, [string]$GroupId) {
+    $members = @(Get-GroupMember $Inventory $GroupId)
+    if ($members.Count -lt 2) { return $GroupId }
+    $names = @($members | ForEach-Object { Get-PluginName $_['id'] })
+    $lines = for ($index = 0; $index -lt $members.Count; $index++) { '{0,3}. {1}: {2}' -f ($index + 1), $names[$index], $members[$index]['why'] }
+    $prompt = "$GroupId members, all chosen:`n$($lines -join "`n")`nNumbers or names to leave out, comma-separated (empty = keep all)"
+    for (;;) {
+        $tokens = @((Read-Host -Prompt $prompt).Trim() -split '[,\s]+' | Where-Object { $_ })
+        $leftOut = @($tokens | ForEach-Object { if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $names.Count) { $names[[int]$_ - 1] } else { $_ } } | Select-Object -Unique)
+        if (@($leftOut | Where-Object { $_ -notin $names }).Count -eq 0) { return (@($GroupId) + $leftOut) -join ':-' }
+        $prompt = "Numbers go from 1 to $($names.Count), names as listed; numbers or names to leave out, comma-separated (empty = keep all)"
     }
 }
 
@@ -664,7 +680,7 @@ function Resolve-Selection($Inventory, $MenuEntries, $PreviousSelection, [string
     # Names not in this run's inventory (dropped since, or another client's plugins) are ignored here; selection.json keeps them.
     $keptNames = @(Select-KnownName $Inventory $previousNames)
     if ($interactive) { return @(Read-SetChoice -Inventory $Inventory -MenuEntries $MenuEntries -KeptNames $keptNames) }
-    $ignoredNames = @($previousNames | Where-Object { $_ -notin $keptNames })
+    $ignoredNames = @($previousNames | Where-Object { @(Select-KnownName $Inventory @($_)).Count -eq 0 })
     if ($ignoredNames.Count -gt 0) { Write-Information "ignored (not in this run's inventory; kept in selection.json for other clients): $($ignoredNames -join ', ')" -InformationAction Continue }
     return $keptNames
 }
@@ -859,8 +875,12 @@ function Get-PresentOptionalTool($Inventory, [string[]]$ChosenNames) {
 
 function Get-MachineRuleText($PcProfile, $Inventory, [string[]]$ChosenNames) {
     $groupIds = @($Inventory['groups'] | ForEach-Object { $_['id'] })
-    $chosenGroups = @($ChosenNames | Where-Object { $_ -in $groupIds })
-    $chosenItems = @($ChosenNames | Where-Object { $_ -notin $groupIds })
+    # a group with members left out (group:-a:-b) reads "group (without a, b)"
+    $chosenGroups = @($ChosenNames | Where-Object { ($_ -split ':-')[0] -in $groupIds } | ForEach-Object {
+            $parts = @($_ -split ':-')
+            if ($parts.Count -gt 1) { "$($parts[0]) (without $(@($parts | Select-Object -Skip 1) -join ', '))" } else { $_ }
+        })
+    $chosenItems = @($ChosenNames | Where-Object { ($_ -split ':-')[0] -notin $groupIds })
     $presentItems = @(Get-PresentOptionalTool $Inventory $ChosenNames)
     $ramText = if ($PcProfile.ramGb -gt 0) { "$($PcProfile.ramGb) GB RAM" } else { "RAM $UnknownValue" }
     return @(

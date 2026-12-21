@@ -78,7 +78,7 @@ Each client touches only its own folders, so you can add another one later with 
 | `-DryRun` | List what would be created, replaced or merged, and which live files differ; write nothing |
 | `-Set Essentials` | Toolkit: the essential tools only |
 | `-Set All` | Toolkit: every essential and optional tool |
-| `[-Set Pick] -Optional <groups or names>` | Toolkit: the essentials plus the optional groups or tools you name, e.g. `-Optional python,hyperfine` |
+| `[-Set Pick] -Optional <groups or names>` | Toolkit: the essentials plus the optional groups or tools you name, e.g. `-Optional python,hyperfine`. A group can leave members out with `:-<member>`, e.g. `-Optional terminal-for-you:-bat:-delta` (a left-out member still comes when another chosen group has it or a chosen tool needs it) |
 | `-SkipToolkit` | Install no tools, only the client set-ups |
 | `-SkipPlugins` | Claude Code: skip its plugins |
 | `-SkipApp` | Check and install no desktop app and no CLI |
@@ -87,7 +87,7 @@ Each client touches only its own folders, so you can add another one later with 
 | `-AgentModel searcher=<provider/model>` | OpenCode: the model of one agent (only agents OpenCode, the repo or the PC defines) |
 | `-CodexAgentModel searcher=<model-id>` | Codex: the model of `searcher`, `implementer` or `reviewer`, written as `model = "<id>"` into `agents/<role>.toml` (left out: a model line already there stays) |
 
-**Toolkit menu.** Without `-Set`, an interactive console shows a menu. Enter keeps the PC's last choice (or means the essentials only on a first install). A run that is not interactive uses the PC's last choice, else the essentials only. The choice is saved in `%LOCALAPPDATA%\TailorAgents\selection.json`.
+**Toolkit menu.** Without `-Set`, an interactive console shows a menu. Enter keeps the PC's last choice (or means the essentials only on a first install). With "essentials + groups you pick", each group you choose then lists its optional members, all chosen; name or number the ones to leave out (Enter keeps them all). Essentials are never listed: they always install. A run that is not interactive uses the PC's last choice, else the essentials only. The choice is saved in `%LOCALAPPDATA%\TailorAgents\selection.json`, left-out members included (`terminal-for-you:-bat`), so keeping the last choice restores exactly those items; a `selection.json` from before, with plain group names, still works.
 
 Example without any menu:
 ```powershell

@@ -14,7 +14,7 @@ and secrets are never written. A file
 an earlier run installed that the repo has since removed is moved to such a backup, unless it changed here
 (repo-files.json in each client's config dir records what was installed for that client only).
 The toolkit selection (-Set/-Optional, or a menu in an interactive console; else this PC's last choice; else the
-essentials only) is stored once in %LOCALAPPDATA%\TailorAgents\selection.json and copied into each client's
+essentials only; a group can leave members out: -Optional terminal-for-you:-bat) is stored once in %LOCALAPPDATA%\TailorAgents\selection.json and copied into each client's
 pc-profile.json. A client installed without issues has its repo config files recorded next to it in sync-state.json,
 so sync.ps1 can tell a later pull from this PC's own changes. -DryRun lists what would be written or merged and which
 live files differ, and writes nothing.
@@ -84,7 +84,8 @@ function Get-SelectedId($Items, [string[]]$ChosenOptional) {
 # the clients of this run join "migrated" (their pc-profile.json selection is taken in and never read again).
 function Save-Selection($PreviousSelection, [string[]]$Clients) {
     $knownNames = Get-KnownInventoryName $Inventory
-    $keptNames = @(if ($PreviousSelection) { @($PreviousSelection['chosen']) | Where-Object { $_ -notin $knownNames } })
+    # a group with members left out (group:-item) counts as its group
+    $keptNames = @(if ($PreviousSelection) { @($PreviousSelection['chosen']) | Where-Object { ($_ -split ':-')[0] -notin $knownNames } })
     $previousMigrated = @(if ($PreviousSelection) { $PreviousSelection['migrated'] })
     $migrated = @($previousMigrated + $Clients | Where-Object { $_ } | Select-Object -Unique)
     $document = [ordered]@{ chosen = @(@($Selection.chosen) + $keptNames | Select-Object -Unique); optional = @($Selection.optional); migrated = $migrated }

@@ -56,7 +56,7 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
 
 | Task | Where |
 |---|---|
-| Every install option, toolkit menu | [Install](docs/MANUAL.md#2-install) |
+| Every install option, toolkit menu (groups, and single members inside a group) | [Install](docs/MANUAL.md#2-install) |
 | Update after `git pull`, what is backed up and merged | [Update or reinstall](docs/MANUAL.md#3-update-or-reinstall) |
 | Remove a set-up, a program or tools (`uninstall.ps1`; `-KeepApps`, `-Keep` and `-KeepMcpServers` keep programs, tools and MCP servers) | [Remove](docs/MANUAL.md#4-remove) |
 | Remove everything and install one client anew | [Start fresh](docs/MANUAL.md#5-start-fresh-with-one-client) |

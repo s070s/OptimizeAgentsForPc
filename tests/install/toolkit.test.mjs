@@ -584,6 +584,72 @@ test('toolkit: names the inventory dropped since pc-profile.json recorded them a
   assert.ok(!/^name: gone-tool/m.test(result.output));
 });
 
+// Runs PowerShell lines after dot-sourcing installer/common.ps1 and the claude render's inventory.ps1, with $inventory
+// read and $entries the menu entries, as install.ps1 has them.
+function runInventoryLines(layout, lines) {
+  const inventoryPath = path.join(renders.claude, 'inventory.json');
+  return runPwsh(['-Command', [
+    "$ErrorActionPreference = 'Stop'", 'Set-StrictMode -Version 3.0', `$RepoDir = ${quotePwsh(REPO_DIR)}`,
+    `. ${quotePwsh(path.join(REPO_DIR, 'installer', 'common.ps1'))}`, `. ${quotePwsh(path.join(renders.claude, 'scripts', 'inventory.ps1'))}`,
+    `$inventory = Read-JsonFile ${quotePwsh(inventoryPath)}`, '$entries = Get-MenuEntry $inventory', ...lines,
+  ].join('\n')], scratchEnv(layout));
+}
+
+test('toolkit: a group with members left out (group:-item) installs the other members; a member another chosen group or a kept member needs stays', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'group-members');
+  const resolve = names => `"${names}: " + ((Resolve-InventoryName -Inventory $inventory -Names @(${names.split(' ').map(name => `'${name}'`).join(',')})) -join ',')`;
+  const result = runInventoryLines(layout, [
+    resolve('terminal-for-you:-bat'), resolve('terminal-for-you:-bat:-delta'), resolve('java:-gradle kotlin'),
+    resolve('dotnet:-dotnet-sdk'),
+    "try { Resolve-InventoryName -Inventory $inventory -Names @('terminal-for-you:-hyperfine') } catch { \"refused: $($_.Exception.Message)\" }",
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^terminal-for-you:-bat: fzf,delta$/m);
+  assert.match(result.output, /^terminal-for-you:-bat:-delta: fzf$/m);
+  assert.match(result.output, /^java:-gradle kotlin: .*\bgradle\b/m, 'kotlin keeps gradle');
+  assert.match(result.output, /^dotnet:-dotnet-sdk: dotnet-sdk,.*\broslynator\b/m, 'the members still pull in what they need');
+  assert.match(result.output, /^refused: hyperfine is not a member of group terminal-for-you \(members: fzf, bat, delta\)$/m);
+});
+
+test('toolkit: -Optional and the last choice keep group:-item names; an old group name still works; a left-out item the inventory dropped is ignored', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'group-members-choice');
+  const result = runInventoryLines(layout, [
+    "\"optional: \" + ((Resolve-Selection -Inventory $inventory -MenuEntries $entries -PreviousSelection $null -SetChoice 'Pick' -OptionalChoice @('terminal-for-you:-bat,hyperfine')) -join ',')",
+    "$previous = [ordered]@{ chosen = @('terminal-for-you:-bat', 'claude-workflow', 'claude-extending:-gone-item'); migrated = @() }",
+    "\"kept: \" + ((Resolve-Selection -Inventory $inventory -MenuEntries $entries -PreviousSelection $previous -SetChoice '' -OptionalChoice @()) -join ',')",
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^optional: terminal-for-you:-bat,hyperfine$/m);
+  assert.match(result.output, /^kept: terminal-for-you:-bat,claude-workflow,claude-extending$/m);
+});
+
+test('toolkit: the menu opens a chosen group\'s optional members, all kept, and the answer leaves some out', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'group-members-menu');
+  const result = runInventoryLines(layout, [
+    '$script:answers = [System.Collections.Generic.Queue[string]]::new()', '$script:prompts = ""',
+    'function Read-Host { param($Prompt) $script:prompts += "$Prompt`n"; $script:answers.Dequeue() }',
+    "$script:answers.Enqueue('terminal-for-you, hyperfine'); $script:answers.Enqueue('2')",
+    '"picked: " + ((Read-OptionalPick $inventory $entries) -join \',\')',
+    "$script:answers.Enqueue('claude-workflow'); $script:answers.Enqueue('')",
+    '"all: " + ((Read-OptionalPick $inventory $entries) -join \',\')', '$script:prompts',
+  ]);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^picked: terminal-for-you:-bat,hyperfine$/m);
+  assert.match(result.output, /^all: claude-workflow$/m);
+  assert.match(result.output, /terminal-for-you members, all chosen:\r?\n\s+1\. fzf: /);
+  assert.doesNotMatch(result.output, /members, all chosen:[^]*\. git: /, 'essentials are never listed');
+});
+
+test('toolkit: setup.ps1 -DryRun of a group with a member left out lists the other members only', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'group-members-setup');
+  fs.mkdirSync(layout.claude, { recursive: true });
+  const result = runPwsh(['-File', path.join(renders.claude, 'scripts', 'setup.ps1'), '-DryRun', '-Only', 'terminal-for-you:-bat'], scratchEnv(layout));
+  assert.equal(result.status, 0, result.output);
+  const tools = listedTools(result.output);
+  assert.ok(tools.includes('fzf') && tools.includes('delta'), result.output);
+  assert.ok(!tools.includes('bat'), result.output);
+});
+
 test('toolkit: install.ps1\'s menu keeps the PC\'s last choice on Enter, and says what it ignores', { skip: noPwsh }, () => {
   const layout = newHome(scratchRoot, 'menu-keep');
   const inventoryPath = path.join(renders.claude, 'inventory.json');

@@ -112,7 +112,7 @@ function Get-RequestedName {
     # Names dropped from the inventory since the choice was recorded are ignored, and said so.
     $recordedNames = @($pcProfile['selection']['optional'])
     $knownNames = @(Select-KnownName $Inventory $recordedNames)
-    $ignoredNames = @($recordedNames | Where-Object { $_ -notin $knownNames })
+    $ignoredNames = @($recordedNames | Where-Object { @(Select-KnownName $Inventory @($_)).Count -eq 0 })
     if ($ignoredNames.Count -gt 0) { Write-Information "ignored (not in this inventory): $($ignoredNames -join ', ')" -InformationAction Continue }
     return $knownNames
 }
