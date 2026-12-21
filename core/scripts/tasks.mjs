@@ -2020,7 +2020,9 @@ function commandAdopt(paths, sourceFolder, options) {
   const sourceConfig = path.join(source, "project.json");
   if (!fs.existsSync(sourceConfig)) fail(`no project.json in ${source}`);
   const project = readJson(sourceConfig);
-  const entries = loadTaskEntries(path.join(source, "tasks"));
+  // A handoffs project keeps its done tasks in tasks/done/ and the others in tasks/.
+  const sourceTasks = path.join(source, "tasks");
+  const entries = [...loadTaskEntries(sourceTasks), ...loadTaskEntries(path.join(sourceTasks, "done"))];
   const seenIds = new Set();
   entries.forEach((entry) => {
     if (!isSafeId(entry.data.task_id)) fail(`${entry.file}: task_id is not a safe file name`);

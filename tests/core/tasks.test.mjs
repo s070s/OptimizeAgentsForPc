@@ -157,7 +157,9 @@ function makeHandoffsFolder(dir, name = "Demo", { minimal = false } = {}) {
   });
   for (const row of SAMPLE_ROWS) {
     const task = readJsonFile(projectFile(scratch, "tasks", `${row.id}.json`));
-    writeJsonFile(path.join(folder, "tasks", `${row.id}.json`), downgradeTo20(task, "10.0.403"));
+    // The handoffs repo keeps done tasks in tasks/done/.
+    const taskFolder = task.tracking.status === "done" ? path.join(folder, "tasks", "done") : path.join(folder, "tasks");
+    writeJsonFile(path.join(taskFolder, `${row.id}.json`), downgradeTo20(task, "10.0.403"));
   }
   fs.writeFileSync(path.join(folder, "HANDOFF.md"), "# Handoff\n");
   fs.writeFileSync(path.join(folder, "TASKS.md"), "generated, not copied\n");
@@ -682,7 +684,11 @@ function assertAdopts(dir, originalFolder, label) {
   assert.deepEqual(config.stack.map((item) => item.name), project.target_frameworks ?? []);
   assert.deepEqual(config.validation_commands, project.validation_commands ?? []);
 
-  const sourceTasks = fs.readdirSync(path.join(source, "tasks")).filter((name) => name !== "index.json");
+  const doneNames = fs.readdirSync(path.join(source, "tasks", "done"));
+  assert.ok(doneNames.length > 0, "the handoffs fixture has a done task in tasks/done");
+  const openNames = fs.readdirSync(path.join(source, "tasks")).filter((name) => name.endsWith(".json") && name !== "index.json");
+  const sourceTasks = [...openNames, ...doneNames];
+  assert.equal(fs.readdirSync(projectFile(root, "tasks")).filter((name) => name.endsWith(".json") && name !== "index.json").length, sourceTasks.length);
   for (const name of sourceTasks) {
     const task = readJsonFile(projectFile(root, "tasks", name));
     assert.equal(task.schema_version, "2.3", name);
