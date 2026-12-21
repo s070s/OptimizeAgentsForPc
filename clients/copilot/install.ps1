@@ -66,7 +66,8 @@ function Clear-CopilotMcpConfig {
     $incoming.Remove('mcpServers')
     $withoutRepoServers = {
         param($Document)
-        if ($Document['mcpServers'] -isnot [System.Collections.IDictionary]) { return $Document }
+        # -KeepMcpServers: the repo's servers stay as the PC's own
+        if ($KeepMcpServers -or $Document['mcpServers'] -isnot [System.Collections.IDictionary]) { return $Document }
         $servers = Merge-Dictionary $Document['mcpServers'] ([ordered]@{})
         foreach ($name in (Clear-RepoEntry $servers $repoServers 'mcp-config.json: mcpServers' @('headers', 'env'))) { $RemovedServers.Add($name) }
         if ($servers.Count -eq 0) { $Document.Remove('mcpServers') } else { $Document['mcpServers'] = $servers }

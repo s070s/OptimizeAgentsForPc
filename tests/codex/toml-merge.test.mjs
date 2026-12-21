@@ -468,6 +468,18 @@ test('removeManagedBlock with the template keeps and lists a repo value the PC c
   assert.deepEqual(removeManagedBlock(merged, { blockTemplate: block }).kept, []);
 });
 
+test('removeManagedBlock with keepRoots leaves the repo tables under those roots as the PC\'s own, below its text', () => {
+  const own = 'model = "x"\n';
+  const merged = mergeManagedBlock(own, BLOCK).text;
+  const result = removeManagedBlock(merged, { blockTemplate: BLOCK, keepRoots: ['mcp_servers'] });
+  assert.equal(result.state, 'removed');
+  assert.equal(result.text, `${own}[mcp_servers.playwright]\ncommand = "npx"\nargs = ["-y", "@playwright/mcp@0.0.84"]\nenabled = false\n`);
+  assert.ok(!result.text.includes(START_MARKER), 'no managed block is left');
+  assert.ok(!result.text.includes('[agents.searcher]'), 'the other repo tables go');
+  assert.deepEqual(result.notes, ['[mcp_servers.playwright] stayed as your own (kept on request)']);
+  assert.deepEqual(plain(parseToml(result.text).data), { model: 'x', mcp_servers: { playwright: { command: 'npx', args: ['-y', '@playwright/mcp@0.0.84'], enabled: false } } });
+});
+
 test('removeManagedBlock leaves a file without a block, an empty one and invalid TOML alone', () => {
   assert.equal(removeManagedBlock('model = "x"\n').state, 'unchanged');
   assert.deepEqual(removeManagedBlock(''), { state: 'unchanged', text: '', notes: [], kept: [] });
@@ -500,6 +512,11 @@ test('the command line prints merge and check results as JSON', () => {
     const removed = JSON.parse(spawnSync(process.execPath, [TOOL, 'remove', live, block, '--remove-changed'], { encoding: 'utf8' }).stdout);
     assert.deepEqual([removed.state, removed.text, removed.kept], ['removed', '', []]);
     assert.equal(spawnSync(process.execPath, [TOOL, 'remove', live, '--remove-changed', block], { encoding: 'utf8' }).status, 2, 'the flag goes last');
+    fs.writeFileSync(live, mergeManagedBlock('', BLOCK).text);
+    const keptServers = JSON.parse(spawnSync(process.execPath, [TOOL, 'remove', live, block, '--keep', 'mcp_servers', '--remove-changed'], { encoding: 'utf8' }).stdout);
+    assert.equal(keptServers.state, 'removed');
+    assert.ok(keptServers.text.startsWith('[mcp_servers.playwright]\n'), keptServers.text);
+    assert.equal(spawnSync(process.execPath, [TOOL, 'remove', live, block, '--keep'], { encoding: 'utf8' }).status, 2, '--keep needs a root');
     // export of a file with a broken marker pair: one { error } line and exit 1, no stack trace
     const spec = path.join(dir, 'spec.json');
     fs.writeFileSync(spec, JSON.stringify({ paths: [], secrets: { namePattern: 'x^', valuePatterns: [] } }));

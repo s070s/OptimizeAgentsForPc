@@ -1,6 +1,7 @@
 # Uninstaller functions, dot-sourced by uninstall.ps1 after installer/common.ps1 (the caller's strict mode and error
 # preference apply). Besides the state common.ps1 describes they read the caller's $ChangedItems (what the PC changed
-# and so stayed, per client), $RemoveChangedValues (true: those go too), $RemovedFiles (every file this run removed)
+# and so stayed, per client), $RemoveChangedValues (true: those go too), $KeepMcpServers (true: the repo's MCP server
+# entries stay in the configs, -KeepMcpServers), $RemovedFiles (every file this run removed)
 # $RemovedFolders (every folder this run removed: its path -> the files that were in it), $TouchedConfigFiles
 # (every config file this run rewrote), $BackupRoot (this run's backup folder), $BackedUpCount (files copied there) and $BackupFailures (files
 # whose copy failed, which therefore stay).

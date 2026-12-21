@@ -58,7 +58,7 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
 |---|---|
 | Every install option, toolkit menu | [Install](docs/MANUAL.md#2-install) |
 | Update after `git pull`, what is backed up and merged | [Update or reinstall](docs/MANUAL.md#3-update-or-reinstall) |
-| Remove a set-up, a program or tools (`uninstall.ps1`) | [Remove](docs/MANUAL.md#4-remove) |
+| Remove a set-up, a program or tools (`uninstall.ps1`; `-KeepApps`, `-Keep` and `-KeepMcpServers` keep programs, tools and MCP servers) | [Remove](docs/MANUAL.md#4-remove) |
 | Remove everything and install one client anew | [Start fresh](docs/MANUAL.md#5-start-fresh-with-one-client) |
 | `/workflow`, `settings.json`, your own rules, `sync.ps1` | [Configure](docs/MANUAL.md#6-configure-after-installing) |
 | Sign-ins and other steps only you can do | [Steps only you can do](docs/MANUAL.md#7-steps-only-you-can-do) |

@@ -117,7 +117,8 @@ function Clear-OpenCodeConfig {
             $kept = @($Document['permissions'] | Where-Object { (Get-RuleKey $_) -notin $repoRuleKeys })
             if ($kept.Count -eq 0) { $Document.Remove('permissions') } else { $Document['permissions'] = $kept }
         }
-        if ($Document['mcp'] -is [System.Collections.IDictionary] -and $Document['mcp']['servers'] -is [System.Collections.IDictionary]) {
+        # -KeepMcpServers: the repo's servers stay as the PC's own
+        if (-not $KeepMcpServers -and $Document['mcp'] -is [System.Collections.IDictionary] -and $Document['mcp']['servers'] -is [System.Collections.IDictionary]) {
             $mcp = Merge-Dictionary $Document['mcp'] ([ordered]@{})
             $servers = Merge-Dictionary $mcp['servers'] ([ordered]@{})
             [void](Clear-RepoEntry $servers $repoServers 'opencode.json: mcp.servers' @('environment', 'headers', 'disabled'))

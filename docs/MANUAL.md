@@ -113,7 +113,7 @@ Codex only: where winget gives Codex no `codex` command (no Developer Mode, so n
 
 ### Parts
 
-`uninstall.ps1` removes by part. Pick them with `-Parts` (or answer one question per part in a console; a run that is not interactive needs `-Parts`):
+`uninstall.ps1` removes by part. Pick them with `-Parts`, or run it in a console without `-Parts`: it first asks whether to keep every client program, toolkit tool and Claude Code plugin, then asks about the `setup`, `backups` and `temp` parts one by one, and (unless you kept them all) shows one list of the programs and toolkit items on this PC, each marked `[keep]`, where you name or number the ones to uninstall. A run that is not interactive needs `-Parts`.
 
 | Part | Removes |
 |---|---|
@@ -133,7 +133,10 @@ Other options:
 | `-Clients <names>` | As for install |
 | `-RemoveChanged` | Also remove files and config values you changed since the install, after backing them up (normally they stay and are listed as `kept (changed on this PC): ...`; in a console a question offers to take them too) |
 | `-Tools <names>\|all` | With the `toolkit` part: which tools and plugins |
-| `-DryRun` | List what would go; remove nothing |
+| `-KeepApps` | Keep every client program, toolkit tool and Claude Code plugin: only the `setup`, `backups` and `temp` parts are removed (`-Parts all -KeepApps` means those three). Not together with `-Tools` or `-Keep` |
+| `-Keep <names>` | Keep these programs and toolkit items while the rest of the chosen parts go. Programs are named `<client>-desktop` and `<client>-cli` (`claude-desktop`, `codex-cli`); toolkit items by their name as the list shows it. With the `toolkit` part and no `-Tools`, every toolkit item except these goes. A name that is not on this PC stops the run |
+| `-KeepMcpServers` | When a set-up goes, the repo's MCP server entries stay in the OpenCode, Copilot and Codex configs and become yours (Codex: the `[mcp_servers.*]` tables move out of the managed block) |
+| `-DryRun` | List what would go; remove nothing. With `-KeepApps`, `-Keep`, `-KeepMcpServers` or the console list it also prints a `keeps: ...` line per thing that stays |
 
 Safety built in:
 - **Your hand edits are backed up first.** Before any of these goes, it is copied into one backup folder per run, in your home folder beside the clients' config folders: `%USERPROFILE%\TailorAgents-backup\<date-time>\<client>\<same path as in the config dir>` (Codex's skills under `codex\skills\`):
@@ -147,7 +150,8 @@ Safety built in:
 - A running client is left alone. Claude Code plugins follow the same rule from a plain terminal; run from inside a Claude Code session, they go anyway and a step says to restart it.
 - Programs are removed the way they were installed (winget, npm or Claude Code's own installer). Removing a program keeps its sign-in, sessions, history and own settings. A packaged desktop app may lose its own data with it (Windows decides), so you may need to sign in again after a reinstall. The Claude desktop app keeps its data.
 - A tool something still needs is refused, with the reason: Git and Node while a set-up stays, ripgrep (the guard hooks use it) while a set-up stays, uv for the skills' scripts, PowerShell 7, mise while a mise tool stays, a tool's runtime (Node for npm tools, uv for pipx tools), and the PC's own mise and npm tools that need Node or uv. Only PowerShell modules that PowerShellGet installed are offered (Windows' own old Pester is not). The shell profile lines and the PATH entry the toolkit added for a removed tool go with it (the PowerShell profile's PATH repair line with the last of mise and direnv); git config stays. An essential tool comes back with the next install unless you pass `-SkipToolkit`.
-- In a run that is not interactive, `-Parts all` leaves the toolkit out unless `-Tools` names tools.
+- In a run that is not interactive, `-Parts all` leaves the toolkit out unless `-Tools` or `-Keep` names tools.
+- A kept program still counts: a tool it needs (Node for an npm-installed CLI, Git for Claude Code) is refused like any other needed tool.
 - A config file it cannot clean (comments, a broken marker) keeps the set-up files it names, and the run says which file to fix.
 - At the end every client is checked: its config still reads, names no removed file, and its command still starts.
 
@@ -169,9 +173,17 @@ Remove every set-up, keep every program and tool:
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients all -Parts setup,backups,temp
 ```
+Remove every set-up part, keep every program, tool and plugin, and keep the MCP servers in the configs:
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients all -Parts all -KeepApps -KeepMcpServers
+```
 Remove some toolkit tools:
 ```powershell
 pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients all -Parts toolkit -Tools hyperfine,python
+```
+Remove the programs and toolkit tools except a few:
+```powershell
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\uninstall.ps1 -Clients all -Parts app,toolkit -Keep claude-desktop,git,node -DryRun
 ```
 
 ## 5. Start fresh with one client

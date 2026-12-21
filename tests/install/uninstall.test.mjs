@@ -404,6 +404,68 @@ test('uninstall needs -Parts in a non-interactive run and refuses an unknown par
   assert.match(unknown.output, /unknown part\(s\): everything/);
 });
 
+test('-KeepApps: a dry run removes the set-up parts, keeps every program and tool, and uninstalls none', { skip: noPwsh }, () => {
+  const layout = newLayout('keep-apps');
+  install(layout, 'claude');
+  const packages = { AGENTS_TEST_INSTALLED_PACKAGES: 'Anthropic.Claude,Anthropic.ClaudeCode,sharkdp.hyperfine' };
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'all', '-KeepApps', '-DryRun'], packages);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /would remove/);
+  assert.match(result.output, /^keeps: every client program, toolkit tool and Claude Code plugin \(-KeepApps\)\r?$/m);
+  assert.match(result.output, /^keeps: claude-desktop \(Claude desktop app\)\r?$/m);
+  assert.match(result.output, /^keeps: claude-cli \(Claude Code CLI\)\r?$/m);
+  assert.doesNotMatch(result.output, /winget uninstall|npm uninstall|mise unuse|plugin uninstall|Uninstall-Module/);
+
+  const both = uninstall(layout, ['-Clients', 'claude', '-Parts', 'all', '-KeepApps', '-Tools', 'hyperfine', '-DryRun'], packages);
+  assert.notEqual(both.status, 0);
+  assert.match(both.output, /-KeepApps keeps every client program and toolkit item: leave out -Tools and -Keep/);
+});
+
+test('-Keep: only the programs and tools not kept are uninstalled, a needed tool is still refused, an unknown name is refused', { skip: noPwsh }, () => {
+  const layout = newLayout('keep-items');
+  install(layout, 'claude');
+  const packages = { AGENTS_TEST_INSTALLED_PACKAGES: 'Anthropic.Claude,Anthropic.ClaudeCode,Git.Git,jdx.mise,mise:node,sharkdp.hyperfine,sharkdp.fd' };
+  const result = uninstall(layout, ['-Clients', 'claude', '-Parts', 'app,toolkit', '-Keep', 'claude-desktop,hyperfine', '-DryRun'], packages);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^keeps: claude-desktop \(Claude desktop app\)\r?$/m);
+  assert.match(result.output, /^keeps: hyperfine\r?$/m);
+  assert.match(result.output, /dry-run: winget uninstall -e --id Anthropic\.ClaudeCode /);
+  assert.match(result.output, /dry-run: winget uninstall -e --id sharkdp\.fd /);
+  assert.doesNotMatch(result.output, /--id (Anthropic\.Claude|sharkdp\.hyperfine) /);
+  assert.match(result.output, /stays: git, needed by the set-up of claude/);
+  assert.match(result.output, /stays: node, needed by the set-up of claude/);
+
+  const unknown = uninstall(layout, ['-Clients', 'claude', '-Parts', 'app,toolkit', '-Keep', 'no-such-tool', '-DryRun'], packages);
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.output, /not a client program or toolkit item on this PC: no-such-tool/);
+});
+
+test('-KeepMcpServers: the repo\'s MCP servers stay in the OpenCode, Copilot and Codex configs while the rest of the set-up goes', { skip: noPwsh }, () => {
+  const layout = newLayout('keep-mcp');
+  install(layout, 'opencode,copilot,codex');
+  const opencodePath = path.join(layout.opencode, 'opencode.json');
+  const copilotPath = path.join(layout.copilot, 'mcp-config.json');
+  const codexPath = path.join(layout.codex, 'config.toml');
+  const opencodeServers = readJson(opencodePath).mcp.servers;
+  const copilotServers = readJson(copilotPath).mcpServers;
+  const codexServers = parseToml(readText(codexPath)).data.mcp_servers;
+  assert.ok(Object.keys(opencodeServers).length > 0 && Object.keys(copilotServers).length > 0 && Object.keys(codexServers).length > 0, 'the install wrote servers');
+
+  const result = uninstall(layout, ['-Clients', 'opencode,copilot,codex', '-Parts', 'setup', '-KeepMcpServers']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /^keeps: the repo's MCP servers in the client configs \(-KeepMcpServers\)\r?$/m);
+  const opencode = readJson(opencodePath);
+  assert.deepEqual(opencode.mcp.servers, opencodeServers);
+  assert.ok(!('agents' in opencode) && !('permissions' in opencode), 'the rest of the repo\'s opencode.json went');
+  assert.deepEqual(readJson(copilotPath).mcpServers, copilotServers);
+  const codexText = readText(codexPath);
+  assert.ok(!codexText.includes(INSTRUCTION_START.replace('<!-- ', '# ')), 'the managed block went');
+  const codex = parseToml(codexText).data;
+  assert.deepEqual(Object.keys(codex.mcp_servers), Object.keys(codexServers));
+  assert.ok(!('agents' in codex), 'the repo\'s agent tables went');
+  assert.ok(!fs.existsSync(path.join(layout.opencode, OWN_MANIFEST)), 'the set-up files went');
+});
+
 test('install puts the desktop app and the CLI of each client; -SkipCli leaves out the CLIs', { skip: noPwsh }, () => {
   const layout = newLayout('apps');
   const run = extra => runInstall(layout, ['-Clients', 'claude,codex,copilot', '-Set', 'Essentials', '-SkipToolkit', '-SkipPlugins', '-DryRun', ...extra], { keepSteps: true });

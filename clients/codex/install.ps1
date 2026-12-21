@@ -98,6 +98,8 @@ function Clear-CodexConfig {
         $arguments += $blockPath
     }
     if ($RemoveChangedValues) { $arguments += '--remove-changed' }
+    # -KeepMcpServers: the repo's server tables stay as the PC's own
+    if ($KeepMcpServers) { $arguments += @('--keep', 'mcp_servers') }
     $PSNativeCommandUseErrorActionPreference = $false
     $output = & node @arguments 2>&1
     if ($LASTEXITCODE -ne 0) { $Issues.Add("config.toml: toml-merge.mjs failed: $(($output | ForEach-Object { "$_" }) -join ' ')"); return }

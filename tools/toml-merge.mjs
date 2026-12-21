@@ -11,9 +11,10 @@
 //       -> { state: created|merged|unchanged|refused, text, notes[], kept[] }; the file is not written
 //   node tools/toml-merge.mjs export <live config.toml> <repo template> <spec.json>
 //       -> { text, secretPaths[], notes[] }: the repo template with the live managed block's tables (sync.ps1)
-//   node tools/toml-merge.mjs remove <live config.toml> [<block template>] [--remove-changed]
+//   node tools/toml-merge.mjs remove <live config.toml> [<block template>] [--remove-changed] [--keep <root>]...
 //       -> { state: removed|unchanged|refused, text, notes[], kept[] }: the managed block taken out (uninstall.ps1);
-//          with the template, repo values the PC changed stay and are named in kept, unless --remove-changed
+//          with the template, repo values the PC changed stay and are named in kept, unless --remove-changed; the
+//          repo tables under a --keep root (mcp_servers) stay whole as the PC's own
 //   node tools/toml-merge.mjs check <file>   -> { valid, error? }
 // merge: a missing or empty file gets the block alone; a file without markers gets the block before its first table
 // (TOML keys above any table belong to the root table, so the block never goes above them); a file with markers gets
@@ -852,8 +853,9 @@ function repoTableRest(section, liveText, template, repoKeys, { removeChanged, n
 }
 
 // The removal on LF text: { text, notes[], kept[] }, or null when the text has no managed block. With the block
-// template, a repo value the PC changed stays and is named in kept (removeChanged: it goes too).
-function removeText(liveText, blockTemplate, removeChanged) {
+// template, a repo value the PC changed stays and is named in kept (removeChanged: it goes too). The repo tables under
+// keepRoots (first key, such as mcp_servers) stay whole as the PC's own text.
+function removeText(liveText, blockTemplate, removeChanged, keepRoots) {
   const notes = [];
   const kept = [];
   const templates = new Map((blockTemplate ? templateSections(blockTemplate.replace(/\r\n/g, '\n'), []) : []).map(section => [keyId(section.key), section]));
@@ -870,8 +872,10 @@ function removeText(liveText, blockTemplate, removeChanged) {
   const keptPreamble = preamble.statements.some(statement => statement.kind === 'pair') ? preamble.text : '';
   const foreign = inner.filter(section => !ownedIds.has(keyId(section.key)));
   for (const section of foreign) notes.push(`[${section.key.join('.')}] was inside the managed block but is not the repo's: it stayed`);
+  const keptWhole = inner.filter(section => ownedIds.has(keyId(section.key)) && keepRoots.has(section.key[0]));
+  for (const section of keptWhole) notes.push(`[${section.key.join('.')}] stayed as your own (kept on request)`);
   const rests = inner
-    .filter(section => ownedIds.has(keyId(section.key)))
+    .filter(section => ownedIds.has(keyId(section.key)) && !keepRoots.has(section.key[0]))
     .map(section => {
       const template = templates.get(keyId(section.key));
       // an older block has no repo-keys line: the template's keys stand in for it
@@ -886,7 +890,7 @@ function removeText(liveText, blockTemplate, removeChanged) {
   // the blank line merge added above the block goes with it
   const beforeBlock = liveText.slice(0, block.start);
   const before = (block.addedBlank && beforeBlock.endsWith('\n\n') ? beforeBlock.slice(0, -1) : beforeBlock) + keptPreamble;
-  const moved = foreign.map(section => section.text).join('');
+  const moved = [...foreign, ...keptWhole].map(section => ensureNewline(section.text)).join('');
   const head = `${before}${moved !== '' ? ensureNewline(moved) : ''}`;
   // the blank line merge put after the block is not doubled
   const after = head.endsWith('\n\n') || head === '' ? liveText.slice(block.end).replace(/^\n+/, '') : liveText.slice(block.end);
@@ -911,12 +915,13 @@ function removeText(liveText, blockTemplate, removeChanged) {
 }
 
 // config.toml text (or '' when missing) -> { state: removed|unchanged|refused, text, notes, kept }. blockTemplate (the
-// rendered block, optional): repo values the PC changed stay and are listed in kept, unless removeChanged.
-export function removeManagedBlock(rawLive, { blockTemplate = '', removeChanged = false } = {}) {
+// rendered block, optional): repo values the PC changed stay and are listed in kept, unless removeChanged. keepRoots:
+// the first keys (mcp_servers) whose repo tables stay as the PC's own.
+export function removeManagedBlock(rawLive, { blockTemplate = '', removeChanged = false, keepRoots = [] } = {}) {
   const layout = detectLayout(rawLive || '');
   if (layout.text.trim() === '') return { state: 'unchanged', text: rawLive || '', notes: [], kept: [] };
   try {
-    const result = removeText(layout.text, blockTemplate, removeChanged);
+    const result = removeText(layout.text, blockTemplate, removeChanged, new Set(keepRoots));
     if (!result) return { state: 'unchanged', text: rawLive, notes: ['config.toml has no managed block'], kept: [] };
     const text = result.text === '' ? '' : restoreLineEndings(result.text, layout);
     return { state: text === rawLive ? 'unchanged' : 'removed', text, notes: result.notes, kept: result.kept };
@@ -1112,12 +1117,7 @@ function main(args) {
     }
     return print(mergeManagedBlock(readText(rest[0]), readText(rest[1]), { omit }));
   }
-  if (command === 'remove' && rest.length >= 1 && rest.length <= 3) {
-    const removeChanged = rest.includes('--remove-changed');
-    const files = rest.filter(argument => argument !== '--remove-changed');
-    if (files.length < 1 || files.length > 2 || (removeChanged && rest.at(-1) !== '--remove-changed')) return usage();
-    return print(removeManagedBlock(readText(files[0]), { blockTemplate: files[1] ? readText(files[1]) : '', removeChanged }));
-  }
+  if (command === 'remove') return removeCommand(rest);
   if (command === 'export' && rest.length === 3) {
     const spec = JSON.parse(readText(rest[2]).replace(/^﻿/, ''));
     try {
@@ -1141,8 +1141,24 @@ function main(args) {
   return usage();
 }
 
+// remove <live> [<block>], then the flags: --remove-changed and --keep <root> (any number, any order).
+function removeCommand(args) {
+  const firstFlag = args.findIndex(argument => argument.startsWith('--'));
+  const files = firstFlag === -1 ? args : args.slice(0, firstFlag);
+  const flags = firstFlag === -1 ? [] : args.slice(firstFlag);
+  if (files.length < 1 || files.length > 2) return usage();
+  let removeChanged = false;
+  const keepRoots = [];
+  for (let index = 0; index < flags.length; index++) {
+    if (flags[index] === '--remove-changed') removeChanged = true;
+    else if (flags[index] === '--keep' && flags[index + 1] !== undefined && !flags[index + 1].startsWith('--')) keepRoots.push(flags[++index]);
+    else return usage();
+  }
+  return print(removeManagedBlock(readText(files[0]), { blockTemplate: files[1] ? readText(files[1]) : '', removeChanged, keepRoots }));
+}
+
 function usage() {
-  console.error('usage: node tools/toml-merge.mjs merge <live> <block> [--omit <key>]... | remove <live> [<block>] [--remove-changed] | export <live> <template> <spec.json> | check <file>');
+  console.error('usage: node tools/toml-merge.mjs merge <live> <block> [--omit <key>]... | remove <live> [<block>] [--remove-changed] [--keep <root>]... | export <live> <template> <spec.json> | check <file>');
   return USAGE_EXIT_CODE;
 }
 
