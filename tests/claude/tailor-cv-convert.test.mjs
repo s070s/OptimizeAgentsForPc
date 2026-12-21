@@ -13,7 +13,7 @@ const TREE_DIR = renderClients(['claude'])[0].treeDir;
 const CONVERT = path.join(TREE_DIR, 'skills', 'tailor-cv', 'scripts', 'convert.ps1');
 const RUN_TIMEOUT_MS = 180000;
 const BAD_ARGUMENTS = 2;
-const MISSING_PROGRAM = /needs Microsoft Word|not installed/;
+const MISSING_PROGRAM = /needs Microsoft Word|not installed|Neither Microsoft Word nor LibreOffice is installed/;
 
 // The three parts Word and LibreOffice need to open a .docx.
 const DOCX_PARTS = {
