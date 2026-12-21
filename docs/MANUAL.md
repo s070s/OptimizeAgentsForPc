@@ -238,7 +238,7 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 | `/workflow prototype` | Almost nothing: no tests, no review, auto commit, never push |
 | `/workflow area tests=efficient review=effective` | One level (the same four names) for single areas: `planning`, `tests`, `review`, `git` |
 | `/workflow set tests=scoped full_suite=push` | Change single keys (tests, review, commit, push and the rest each on their own) |
-| `/workflow values` | Every key with its allowed values |
+| `/workflow values` | Every key with its allowed values, most detailed and safest first |
 | `/workflow reset` | Back to the defaults |
 | add `--project` | Only for the current repo (written to `.agents/project/workflow.json`) |
 

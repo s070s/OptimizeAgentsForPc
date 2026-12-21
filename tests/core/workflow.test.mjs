@@ -220,7 +220,7 @@ test('set is atomic: one bad pair writes nothing and lists the allowed values', 
   const badValue = run('set', 'tests=tdd', 'review=sometimes');
   assert.equal(badValue.status, 1);
   assert.match(badValue.stderr, /invalid value "sometimes" for review/);
-  assert.match(badValue.stderr, /review: off\|self\|sized\|agent\|strict; review_small: 40\|80\|150; review_at: auto\|task\|end\|push; review_push: off\|agent/);
+  assert.match(badValue.stderr, /review: strict\|agent\|sized\|self\|off; review_small: 40\|80\|150; review_at: task\|auto\|end\|push; review_push: agent\|off/);
   const badKey = run('set', 'tests=tdd', 'mood=happy');
   assert.equal(badKey.status, 1);
   assert.match(badKey.stderr, /unknown key "mood"/);
@@ -543,7 +543,14 @@ test('values lists every key with its allowed values and default, then every are
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
   assert.equal(lines.length, 18 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
-  assert.ok(lines.includes('tests: off|scoped|full|tdd|end|related (default scoped)'));
+  // every key lists its values most detailed, safest and most time-consuming first
+  const expectedOrder = {
+    clarify: 'thorough|normal|blockers|off', plan: 'full|brief|off', requirements: 'full|light|off', tasks: 'files|list|off',
+    implement: 'on|off', tests: 'tdd|full|end|scoped|related|off', full_suite: 'commit|push|end|auto|never', test_writing: 'on|off',
+    review: 'strict|agent|sized|self|off', review_small: '40|80|150', review_at: 'task|auto|end|push', review_push: 'agent|off',
+    commit: 'ask|auto|off', push: 'never|ask|auto', docs: 'on|off', report: 'full|brief', ci: 'github-actions|off', flow: 'per-task|batch',
+  };
+  for (const [key, order] of Object.entries(expectedOrder)) assert.ok(lines.includes(`${key}: ${order} (default ${DEFAULTS[key]})`), `${key}: ${order}`);
   for (const areaName of AREA_NAMES) {
     for (const levelName of LEVEL_NAMES) {
       const pairs = Object.entries(AREA_LEVELS[areaName][levelName]).map(([key, value]) => `${key}=${value}`).join(' ');
@@ -551,11 +558,8 @@ test('values lists every key with its allowed values and default, then every are
     }
   }
   assert.equal(lines.at(-1), 'presets: effective|balanced|efficient|prototype (that level in every area, plus implement=on)');
-  assert.ok(lines.includes('review: off|self|sized|agent|strict (default sized)'));
-  assert.ok(lines.includes('review_small: 40|80|150 (default 80)'));
-  assert.ok(lines.includes('review_push: off|agent (default agent)'));
   assert.ok(lines.some((line) => line.startsWith('review_always: list of globs, project file only (set review_always=<glob>,<glob> --project;')));
-  assert.equal(lines[0], 'clarify: off|blockers|normal|thorough (default normal)');
+  assert.equal(lines[0], 'clarify: thorough|normal|blockers|off (default normal)');
   assert.ok(lines.includes('flow: per-task|batch (default per-task)'));
   assert.equal(run('values', 'extra').status, 2);
   assert.equal(run('values', '--json').status, 2);
@@ -1517,7 +1521,9 @@ test('the workflow skill names the setting count, every key with its levels, and
   for (const key of keys) {
     for (const level of allowed[key]) assert.ok(levelsByKey[key]?.includes(level), `skill table row for ${key}=${level}`);
     for (const level of levelsByKey[key]) assert.ok(allowed[key].includes(level), `skill table level ${key}=${level} is allowed`);
+    assert.deepEqual(levelsByKey[key], allowed[key], `the skill lists ${key} in the order values gives`);
   }
+  assert.match(skill, /most detailed, safest and most time-consuming first/, 'the skill states the ordering rule');
   // The area table: "| area | keys | effective | balanced | efficient | prototype |", values in the order of the keys.
   const areaRows = skillSection(skill, 'Strategies and areas').split('\n').filter((line) => line.startsWith('| '))
     .map((row) => row.split('|').slice(1, -1).map((cell) => cell.trim()));

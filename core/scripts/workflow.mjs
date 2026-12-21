@@ -50,24 +50,26 @@ const USAGE_TEXT = 'usage: node workflow.mjs show [--json] | preset <name> [--pr
   + '| reset [--project] | line | values | review-kind [--base <ref> | --range <a>..<b>] [--json]   '
   + '(options: --config-dir <dir>, --root <dir>)';
 
+// Each key's values most detailed, safest and most time-consuming first (the order `values`, the menus and the skill's
+// tables use). Where these differ the safest comes first: push=never does the least but can publish nothing.
 const ALLOWED_VALUES = {
-  clarify: ['off', 'blockers', 'normal', 'thorough'],
-  plan: ['off', 'brief', 'full'],
-  requirements: ['off', 'light', 'full'],
-  tasks: ['off', 'list', 'files'],
+  clarify: ['thorough', 'normal', 'blockers', 'off'],
+  plan: ['full', 'brief', 'off'],
+  requirements: ['full', 'light', 'off'],
+  tasks: ['files', 'list', 'off'],
   implement: ['on', 'off'],
-  tests: ['off', 'scoped', 'full', 'tdd', 'end', 'related'],
-  full_suite: ['auto', 'never', 'end', 'commit', 'push'],
+  tests: ['tdd', 'full', 'end', 'scoped', 'related', 'off'],
+  full_suite: ['commit', 'push', 'end', 'auto', 'never'],
   test_writing: ['on', 'off'],
-  review: ['off', 'self', 'sized', 'agent', 'strict'],
+  review: ['strict', 'agent', 'sized', 'self', 'off'],
   review_small: ['40', '80', '150'],
-  review_at: ['auto', 'task', 'end', 'push'],
-  review_push: ['off', 'agent'],
-  commit: ['off', 'ask', 'auto'],
+  review_at: ['task', 'auto', 'end', 'push'],
+  review_push: ['agent', 'off'],
+  commit: ['ask', 'auto', 'off'],
   push: ['never', 'ask', 'auto'],
-  docs: ['off', 'on'],
-  report: ['brief', 'full'],
-  ci: ['off', 'github-actions'],
+  docs: ['on', 'off'],
+  report: ['full', 'brief'],
+  ci: ['github-actions', 'off'],
   flow: ['per-task', 'batch'],
 };
 const KEYS = Object.keys(ALLOWED_VALUES);

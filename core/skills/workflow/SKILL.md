@@ -41,65 +41,67 @@ Only a bare `workflow` with no argument starts the menu; every typed form (a str
 2. Detail: "one strategy for everything", "a level per area" or "single settings".
    - One strategy: the four strategies, each with its one-line meaning from "Strategies and areas".
    - A level per area: ask which areas to change (several allowed): planning, tests, review, git. Then for each picked area ask its level, each option with what it does in that area in plain words (from the table and "What each level means"), the current one marked when the area's keys match a level exactly.
-3. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `docs`, `report`), Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
+3. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `docs`, `report`), Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values in the table's order, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
 4. Show the command that will run (`preset <name>`, `area a=level ...` or `set k=v ...`, with `--project` when chosen) and the keys that change, old value to new. With the user-file scope, name each picked key whose source is `project` as "still overridden in this project by the project file", here and after the run. After a yes, run it; then run `show` and print the new effective values. If the script exits 1, show its message, say nothing was written, and go back to step 2 (step 1 for a project-root error). After a no, change nothing.
 
 ## What each level means
 
+Every list of a key's values (this table, `values`, the menus) puts them most detailed, safest and most time-consuming first, as the strategies run from `effective` to `prototype`. Where safest and most detailed differ, safest comes first: `push=never` does the least but publishes nothing; `commit=ask` before `auto` and `off` (an approval per commit, and a committed history to go back to).
+
 | Key | Level | Agent behaviour |
 |---|---|---|
-| clarify | off | never ask; decide and state the choice in the report |
-| | blockers | ask only when blocked (no safe default, or an ask-first item) |
+| clarify | thorough | confirm scope, edge cases and acceptance criteria before planning |
 | | normal | ask once, batched, what changes the plan or result |
-| | thorough | confirm scope, edge cases and acceptance criteria before planning |
-| plan | off | no written plan; start work |
+| | blockers | ask only when blocked (no safe default, or an ask-first item) |
+| | off | never ask; decide and state the choice in the report |
+| plan | full | a full plan with edge cases, failure scenarios and the checks as steps |
 | | brief | a short plan (steps, risks) before code |
-| | full | a full plan with edge cases, failure scenarios and the checks as steps |
-| requirements | off | no requirement list |
+| | off | no written plan; start work |
+| requirements | full | REQUIREMENTS.md through skill project-requirements: numbered requirements with acceptance criteria; the report maps each to evidence |
 | | light | restate the request as a short checklist |
-| | full | REQUIREMENTS.md through skill project-requirements: numbered requirements with acceptance criteria; the report maps each to evidence |
-| tasks | off | no task breakdown |
+| | off | no requirement list |
+| tasks | files | task files through skill project-tasks (`node {{agents:config-dir}}/scripts/tasks.mjs`): each names the files it touches and its test and follows that skill's task rules |
 | | list | a task list for work with 3 or more steps; each item is one clearly defined job of at most ~300 changed lines with its own check and acceptance criteria, no unrelated work, no guessed requirements |
-| | files | task files through skill project-tasks (`node {{agents:config-dir}}/scripts/tasks.mjs`): each names the files it touches and its test and follows that skill's task rules |
+| | off | no task breakdown |
 | implement | on | write the code |
 | | off | analysis and plan only; change no files |
-| tests | off | run no tests |
-| | scoped | run the tests for the changed code and its dependents |
+| tests | tdd | failing test first, then the code; plus the full suite once at the end |
 | | full | scoped tests plus the full suite once at the end |
-| | tdd | failing test first, then the code; plus the full suite once at the end |
 | | end | write the tests first (happy paths, errors, edge cases), then the code; run no test while working; the full suite once after the last task |
+| | scoped | run the tests for the changed code and its dependents |
 | | related | like `end`, but after the last task only the tests related to the whole change run once (the changed code, its dependents and the tests that read the changed files); no full suite |
-| full_suite | auto | as `tests` says (scoped and related: never; full, tdd and end: once at the end) |
-| | never | never run the full suite; scoped tests only |
-| | end | once at the end of the work, on the committed tree |
-| | commit | the full suite passes before every commit |
+| | off | run no tests |
+| full_suite | commit | the full suite passes before every commit |
 | | push | scoped tests while working; the full suite must pass on the exact tree before every push, and nothing is pushed while it fails |
+| | end | once at the end of the work, on the committed tree |
+| | auto | as `tests` says (scoped and related: never; full, tdd and end: once at the end) |
+| | never | never run the full suite; scoped tests only |
 | test_writing | on | add or update tests for every changed behaviour (in the project's existing test setup; a new setup is ask-first) |
 | | off | write no new tests; run the existing ones as `tests` says |
-| review | off | no review |
-| | self | review your own diff |
-| | sized | the default: self-review of the diff for a small low-risk change, else one `reviewer` pass as under `agent`; risky = built-in guard, security, permission, installer, migration, CI or dependency paths, or the project's `review_always` globs |
+| review | strict | same, plus a re-review after every fix round, at most 2, then the main session |
 | | agent | one `reviewer` pass per task, fix every finding; re-review only after a Critical/High fix, at most once (global Agents rules) |
-| | strict | same, plus a re-review after every fix round, at most 2, then the main session |
+| | sized | the default: self-review of the diff for a small low-risk change, else one `reviewer` pass as under `agent`; risky = built-in guard, security, permission, installer, migration, CI or dependency paths, or the project's `review_always` globs |
+| | self | review your own diff |
+| | off | no review |
 | review_small | 40, 80, 150 | `sized` only: the most changed lines (added + deleted) a self-review may cover; default 80 |
-| review_at | auto | as `flow` says (per-task: after each task; batch: once over the whole diff) |
-| | task | after each task, before its commit |
+| review_at | task | after each task, before its commit |
+| | auto | as `flow` says (per-task: after each task; batch: once over the whole diff) |
 | | end | once over the whole diff, after the last task |
 | | push | once over everything not yet pushed, before the push |
 | review_push | agent | the default: before a push, one `reviewer` pass over the unpushed commits that had only a self-review (the range); never a lighter review |
 | | off | no review before a push |
-| commit | off | never commit; leave changes uncommitted |
-| | ask | ask before each commit |
+| commit | ask | ask before each commit |
 | | auto | commit at each working boundary |
+| | off | never commit; leave changes uncommitted |
 | push | never | never push |
 | | ask | ask before every push |
 | | auto | a standing instruction: push the current branch to its upstream after the checks pass |
-| docs | off | do not touch docs unless the task names them |
-| | on | update README and docs in the same change |
-| report | brief | fewest words that carry every needed fact |
-| | full | changes, commands run, evidence per requirement, what is not verified |
-| ci | off | never add, edit or wait for CI; every check runs locally |
-| | github-actions | keep the project's workflows working; after a push, watch CI once |
+| docs | on | update README and docs in the same change |
+| | off | do not touch docs unless the task names them |
+| report | full | changes, commands run, evidence per requirement, what is not verified |
+| | brief | fewest words that carry every needed fact |
+| ci | github-actions | keep the project's workflows working; after a push, watch CI once |
+| | off | never add, edit or wait for CI; every check runs locally |
 | flow | per-task | implement, scoped tests, review, fix, commit for each task; full suite once at the end when tests is full or tdd |
 | | batch | implement all tasks, scoped tests, full suite, one review of the whole diff, fix, commit |
 
