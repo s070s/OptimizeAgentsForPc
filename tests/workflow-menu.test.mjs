@@ -22,3 +22,14 @@ for (const client of ALL_CLIENTS) {
     assert.ok(menuParagraph(skillText).includes(`\`${toolName}\``), `menu names \`${toolName}\``);
   });
 }
+
+for (const client of ALL_CLIENTS) {
+  test(`${client}: the workflow menu asks "change values or reset to defaults" before the scope, and reset runs after a yes`, () => {
+    const menu = menuParagraph(renderClient(client).get('skills/workflow/SKILL.md').toString('utf8'));
+    const choiceAt = menu.indexOf('1. Action: "change values" or "reset to defaults"');
+    const scopeAt = menu.indexOf('2. Scope: "this project only"');
+    assert.ok(choiceAt >= 0, 'the first question is change values or reset to defaults');
+    assert.ok(scopeAt > choiceAt, 'the scope question comes after it');
+    assert.match(menu, /Reset: ask the scope[^\n]*`reset` \(with `--project`[^\n]*after a yes/);
+  });
+}

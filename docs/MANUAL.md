@@ -231,7 +231,7 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 
 | Command | Does |
 |---|---|
-| `/workflow` | Show the current values and where each comes from, then a menu |
+| `/workflow` | Show the current values and where each comes from, then a menu: change values or reset to defaults, then this project or all projects |
 | `/workflow effective` | Most checks, best result: full plan, failing test first, reviewer agent on every task, asks before commit and push |
 | `/workflow balanced` | The defaults |
 | `/workflow efficient` | Least usage that still ends checked: asks only when blocked, tests written first and all run once at the end, one review at the end |

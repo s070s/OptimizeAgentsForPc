@@ -315,6 +315,16 @@ test('reset removes only the chosen file', withSandbox(({ run, userFile, project
   assert.deepEqual(effective(run), DEFAULTS);
 }));
 
+test('reset of the user file leaves the project file untouched', withSandbox(({ run, userFile, projectFile }) => {
+  run('set', 'docs=off');
+  run('set', 'tests=first', '--project');
+  const projectBefore = fs.readFileSync(projectFile, 'utf8');
+  assert.equal(run('reset').status, 0);
+  assert.equal(fs.existsSync(userFile), false);
+  assert.equal(fs.readFileSync(projectFile, 'utf8'), projectBefore);
+  assert.equal(effective(run).tests, 'first');
+}));
+
 test('--root picks the project, and --project without any root fails', withSandbox(({ run, configDir, sandboxDir, projectFile }) => {
   assert.equal(run('preset', 'efficient', '--project').status, 0);
   assert.deepEqual(readJson(projectFile), PRESET_VALUES.efficient);
