@@ -11,9 +11,9 @@ import { SCRATCH_BASE } from '../support/rendered-clients.mjs';
 
 const SCRIPT_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'core', 'scripts', 'workflow.mjs');
 const DEFAULTS = {
-  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
-  full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
-  commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
+  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'after',
+  test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off', review: 'sized', review_small: '80', review_at: 'auto',
+  review_push: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
 const CEREMONY_KEYS = Object.keys(DEFAULTS).filter((key) => key !== 'ci' && key !== 'flow');
 const LEVEL_NAMES = ['effective', 'balanced', 'efficient', 'prototype'];
@@ -26,10 +26,10 @@ const AREA_LEVELS = {
     prototype: { clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', docs: 'off', report: 'brief' },
   },
   tests: {
-    effective: { tests: 'tdd', full_suite: 'commit', test_writing: 'on' },
-    balanced: { tests: 'scoped', full_suite: 'auto', test_writing: 'on' },
-    efficient: { tests: 'end', full_suite: 'auto', test_writing: 'on' },
-    prototype: { tests: 'off', full_suite: 'never', test_writing: 'off' },
+    effective: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'commit' },
+    balanced: { tests: 'after', test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off' },
+    efficient: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all', test_gate: 'off' },
+    prototype: { tests: 'off', test_each_task: 'off', test_end: 'off', test_scope: 'related', test_gate: 'off' },
   },
   review: {
     effective: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
@@ -154,11 +154,11 @@ test('area takes several areas at once and the same level in every area equals t
 }));
 
 test('area merges into the file: other areas, implement, ci and flow stay', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'ci=github-actions', 'flow=batch', 'implement=off', 'tests=full', 'push=auto').status, 0);
+  assert.equal(run('set', 'ci=github-actions', 'flow=batch', 'implement=off', 'tests=first', 'push=auto').status, 0);
   assert.equal(run('area', 'review=effective', 'planning=prototype').status, 0);
   assert.deepEqual(readJson(userFile), {
     ...AREA_LEVELS.planning.prototype, ...AREA_LEVELS.review.effective,
-    implement: 'off', tests: 'full', push: 'auto', ci: 'github-actions', flow: 'batch',
+    implement: 'off', tests: 'first', push: 'auto', ci: 'github-actions', flow: 'batch',
   });
 }));
 
@@ -199,15 +199,6 @@ test('area without a pair and with a flag it does not take are usage errors', wi
   assert.equal(fs.existsSync(userFile), false);
 }));
 
-test('area tests is refused while the project file turns test writing off', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
-  const result = run('area', 'tests=efficient');
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /tests=end needs test_writing=on/);
-  assert.equal(fs.existsSync(userFile), false);
-  assert.equal(run('area', 'tests=prototype').status, 0);
-}));
-
 test('set writes valid pairs as 2-space JSON with a final LF', withSandbox(({ run, userFile }) => {
   assert.equal(run('set', 'tests=tdd', 'push=never').status, 0);
   const text = fs.readFileSync(userFile, 'utf8');
@@ -228,12 +219,12 @@ test('set is atomic: one bad pair writes nothing and lists the allowed values', 
   assert.equal(fs.existsSync(userFile), false);
 }));
 
-test('set takes the test and review gates: full suite before push, review at the end', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'tests=scoped', 'full_suite=push', 'review_at=end', 'test_writing=off').status, 0);
-  assert.deepEqual(readJson(userFile), { tests: 'scoped', full_suite: 'push', review_at: 'end', test_writing: 'off' });
-  const bad = run('set', 'full_suite=sometimes');
+test('set takes the test gate and the review stage together', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'tests=after', 'test_gate=push', 'review_at=end', 'test_end=on').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'after', test_gate: 'push', review_at: 'end', test_end: 'on' });
+  const bad = run('set', 'test_gate=sometimes');
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /full_suite: auto|never|end|commit|push/);
+  assert.match(bad.stderr, /test_gate: commit\|push\|off/);
 }));
 
 test('set without a pair is a usage error', withSandbox(({ run }) => {
@@ -242,26 +233,26 @@ test('set without a pair is a usage error', withSandbox(({ run }) => {
 }));
 
 test('set merges into the existing file', withSandbox(({ run, userFile }) => {
-  run('set', 'tests=tdd');
+  run('set', 'tests=first');
   run('set', 'docs=off');
-  assert.deepEqual(readJson(userFile), { tests: 'tdd', docs: 'off' });
+  assert.deepEqual(readJson(userFile), { tests: 'first', docs: 'off' });
 }));
 
 test('precedence: default, then user, then project', withSandbox(({ run, projectFile }) => {
-  assert.equal(effective(run).tests, 'scoped');
-  run('set', 'tests=full', 'review=self');
-  run('set', 'tests=tdd', '--project');
+  assert.equal(effective(run).tests, 'after');
+  run('set', 'tests=first', 'review=self');
+  run('set', 'tests=after', '--project');
   const parsed = JSON.parse(run('show', '--json').stdout);
-  assert.deepEqual(parsed.tests, { value: 'tdd', source: 'project' });
+  assert.deepEqual(parsed.tests, { value: 'after', source: 'project' });
   assert.deepEqual(parsed.review, { value: 'self', source: 'user' });
   assert.deepEqual(parsed.push, { value: 'ask', source: 'default' });
-  assert.deepEqual(readJson(projectFile), { tests: 'tdd' });
+  assert.deepEqual(readJson(projectFile), { tests: 'after' });
 }));
 
 test('show prints every key with its source in plain text', withSandbox(({ run }) => {
   run('set', 'docs=off');
   const lines = run('show').stdout.trim().split('\n');
-  assert.equal(lines.length, 18);
+  assert.equal(lines.length, 20);
   assert.ok(lines.includes('docs=off (user)'));
   assert.ok(lines.includes('review=sized (default)'));
   assert.ok(lines.includes('review_small=80 (default)'));
@@ -273,9 +264,9 @@ test('line names only the keys a file sets, and says defaults when none is set',
   assert.equal(run('line').stdout, 'workflow: defaults\n');
   run('set', 'docs=off');
   assert.equal(run('line').stdout, 'workflow: docs=off\n');
-  run('set', 'tests=tdd', 'review=strict', '--project');
+  run('set', 'tests=first', 'review=strict', '--project');
   const withOverrides = run('line').stdout;
-  assert.equal(withOverrides, 'workflow: tests=tdd review=strict docs=off (project overrides: tests, review)\n');
+  assert.equal(withOverrides, 'workflow: tests=first review=strict docs=off (project overrides: tests, review)\n');
   assert.equal(withOverrides.trim().split('\n').length, 1);
 }));
 
@@ -294,7 +285,7 @@ test('line omits ci and flow while they are defaults and shows them once a file 
 
 test('reset removes only the chosen file', withSandbox(({ run, userFile, projectFile }) => {
   run('set', 'docs=off');
-  run('set', 'tests=tdd', '--project');
+  run('set', 'tests=first', '--project');
   assert.equal(run('reset', '--project').status, 0);
   assert.equal(fs.existsSync(projectFile), false);
   assert.equal(fs.existsSync(userFile), true);
@@ -338,7 +329,7 @@ test('invalid entries in a hand-edited file are ignored with a warning', withSan
   assert.equal(result.status, 0);
   assert.match(result.stderr, /ignoring tests/);
   const parsed = JSON.parse(result.stdout);
-  assert.deepEqual(parsed.tests, { value: 'scoped', source: 'default' });
+  assert.deepEqual(parsed.tests, { value: 'after', source: 'default' });
   assert.deepEqual(parsed.docs, { value: 'off', source: 'user' });
 }));
 
@@ -396,62 +387,71 @@ test('extra words and flags that do not apply are usage errors', withSandbox(({ 
   assert.equal(fs.existsSync(userFile), false);
 }));
 
-const TDD_WITHOUT_TESTS = /tests=tdd needs test_writing=on/;
+// ---- test keys: how tests are written (tests) and when they run (test_each_task, test_end, test_scope, test_gate) ----
+for (const value of ['tdd', 'first', 'after', 'off']) {
+  test(`set tests=${value} is accepted and shown`, withSandbox(({ run, userFile }) => {
+    const result = run('set', `tests=${value}`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readJson(userFile), { tests: value });
+    // A lone tdd or off is also an old value, so show reads it with the run keys of the old meaning.
+    if (value === 'first' || value === 'after') assert.deepEqual(JSON.parse(run('show', '--json').stdout).tests, { value, source: 'user' });
+  }));
+}
 
-test('set and preset refuse tests=tdd together with test_writing=off and write nothing', withSandbox(({ run, userFile, projectFile }) => {
-  const direct = run('set', 'tests=tdd', 'test_writing=off');
-  assert.equal(direct.status, 1);
-  assert.match(direct.stderr, TDD_WITHOUT_TESTS);
+test('set Tests=FIRST is case-insensitive', withSandbox(({ run, userFile }) => {
+  assert.equal(run('set', 'Tests=FIRST').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'first' });
+}));
+
+test('the old test values and keys are no longer accepted by set', withSandbox(({ run, userFile }) => {
+  for (const pair of ['tests=scoped', 'tests=full', 'tests=end', 'tests=related']) {
+    const result = run('set', pair);
+    assert.equal(result.status, 1, pair);
+    assert.match(result.stderr, new RegExp(`invalid value "${pair.split('=')[1]}" for tests`));
+  }
+  assert.match(run('set', 'full_suite=push').stderr, /unknown key "full_suite"/);
+  assert.match(run('set', 'test_writing=off').stderr, /unknown key "test_writing"/);
+  assert.match(run('set', 'test_scope=none').stderr, /invalid value "none" for test_scope/);
   assert.equal(fs.existsSync(userFile), false);
-  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
-  const before = fs.readFileSync(projectFile, 'utf8');
-  const merged = run('set', 'tests=tdd');
-  assert.equal(merged.status, 1, 'the project file turns test writing off, the user file asks for tdd');
-  assert.match(merged.stderr, TDD_WITHOUT_TESTS);
-  const preset = run('preset', 'effective');
-  assert.equal(preset.status, 1);
-  assert.match(preset.stderr, TDD_WITHOUT_TESTS);
-  assert.equal(fs.existsSync(userFile), false);
-  assert.equal(fs.readFileSync(projectFile, 'utf8'), before);
 }));
 
-test('over an existing user file the refusal leaves it unchanged and a preset that fixes the pair passes', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'test_writing=off').status, 0);
-  const before = fs.readFileSync(userFile, 'utf8');
-  assert.equal(run('set', 'tests=tdd').status, 1);
-  assert.equal(fs.readFileSync(userFile, 'utf8'), before);
-  assert.equal(run('preset', 'effective').status, 0, 'the effective preset states test_writing=on itself');
-  assert.equal(effective(run).test_writing, 'on');
-}));
+const RUN_COMBINATIONS = [];
+for (const eachTask of ['on', 'off']) {
+  for (const end of ['on', 'off']) {
+    for (const scope of ['all', 'related']) RUN_COMBINATIONS.push({ test_each_task: eachTask, test_end: end, test_scope: scope });
+  }
+}
+for (const combination of RUN_COMBINATIONS) {
+  const label = Object.entries(combination).map(([key, value]) => `${key}=${value}`).join(' ');
+  test(`set ${label} is accepted and shown by show and line`, withSandbox(({ run, userFile }) => {
+    const result = run('set', ...label.split(' '));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readJson(userFile), combination);
+    assert.deepEqual(effective(run), { ...DEFAULTS, ...combination });
+    const lines = run('show').stdout.split('\n');
+    for (const [key, value] of Object.entries(combination)) assert.ok(lines.includes(`${key}=${value} (user)`), `${key}=${value}`);
+    assert.equal(run('line').stdout, `workflow: ${label}\n`);
+  }));
+}
 
-test('a set of other keys is not refused for an existing tdd and test_writing=off pair', withSandbox(({ run, userFile }) => {
-  fs.writeFileSync(userFile, '{"tests":"tdd","test_writing":"off"}\n');
-  assert.equal(run('set', 'commit=ask').status, 0);
-  assert.deepEqual(readJson(userFile), { tests: 'tdd', test_writing: 'off', commit: 'ask' });
-}));
+for (const value of ['commit', 'push', 'off']) {
+  test(`set test_gate=${value} is accepted and shown by show and line`, withSandbox(({ run, userFile }) => {
+    assert.equal(run('set', `test_gate=${value}`).status, 0);
+    assert.deepEqual(readJson(userFile), { test_gate: value });
+    assert.ok(run('show').stdout.split('\n').includes(`test_gate=${value} (user)`));
+    assert.equal(run('line').stdout, `workflow: test_gate=${value}\n`);
+  }));
+}
 
-// ---- tests=end: tests are written first, none run while working, the full suite once at the end ----
-const END_WITHOUT_TESTS = /tests=end needs test_writing=on/;
-
-test('set tests=end writes it and show and line report it', withSandbox(({ run, userFile }) => {
-  const result = run('set', 'tests=end');
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(readJson(userFile), { tests: 'end' });
-  assert.deepEqual(JSON.parse(run('show', '--json').stdout).tests, { value: 'end', source: 'user' });
-  assert.equal(run('line').stdout, 'workflow: tests=end\n');
-}));
-
-test('set Tests=END is case-insensitive', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'Tests=END').status, 0);
-  assert.deepEqual(readJson(userFile), { tests: 'end' });
-}));
-
-test('preset efficient gives tests=end with one review at the end and keeps the other keys separately settable', withSandbox(({ run }) => {
+test('preset efficient gives tests=first with one review at the end and keeps the other keys separately settable', withSandbox(({ run }) => {
   assert.equal(run('preset', 'efficient').status, 0);
   assert.equal(run('set', 'review=self', 'push=never').status, 0);
   const values = effective(run);
-  assert.equal(values.tests, 'end');
-  assert.equal(values.full_suite, 'auto');
+  assert.equal(values.tests, 'first');
+  assert.equal(values.test_each_task, 'off');
+  assert.equal(values.test_end, 'on');
+  assert.equal(values.test_scope, 'all');
+  assert.equal(values.test_gate, 'off');
   assert.equal(values.review, 'self');
   assert.equal(values.review_at, 'end');
   assert.equal(values.review_push, 'off');
@@ -460,65 +460,150 @@ test('preset efficient gives tests=end with one review at the end and keeps the 
 }));
 
 test('a project file still wins over the efficient preset in the user file', withSandbox(({ run }) => {
-  assert.equal(run('set', 'tests=scoped', '--project').status, 0);
+  assert.equal(run('set', 'tests=after', '--project').status, 0);
   assert.equal(run('preset', 'efficient').status, 0);
   const parsed = JSON.parse(run('show', '--json').stdout);
-  assert.deepEqual(parsed.tests, { value: 'scoped', source: 'project' });
+  assert.deepEqual(parsed.tests, { value: 'after', source: 'project' });
   assert.deepEqual(parsed.review_at, { value: 'end', source: 'user' });
 }));
 
-test('set refuses tests=end together with test_writing=off and writes nothing', withSandbox(({ run, userFile, projectFile }) => {
-  const direct = run('set', 'tests=end', 'test_writing=off');
-  assert.equal(direct.status, 1);
-  assert.match(direct.stderr, END_WITHOUT_TESTS);
-  assert.match(direct.stderr, /nothing written/);
-  assert.equal(fs.existsSync(userFile), false);
-  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
-  const before = fs.readFileSync(projectFile, 'utf8');
-  const merged = run('set', 'tests=end');
-  assert.equal(merged.status, 1, 'the project file turns test writing off, the user file asks for end');
-  assert.match(merged.stderr, END_WITHOUT_TESTS);
-  const preset = run('preset', 'efficient');
-  assert.equal(preset.status, 1);
-  assert.match(preset.stderr, END_WITHOUT_TESTS);
-  assert.equal(fs.existsSync(userFile), false);
-  assert.equal(fs.readFileSync(projectFile, 'utf8'), before);
-}));
-
-test('a tests=end refusal over an existing user file leaves its bytes unchanged', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'test_writing=off', 'docs=off').status, 0);
-  const before = fs.readFileSync(userFile, 'utf8');
-  assert.equal(run('set', 'tests=end').status, 1);
-  assert.equal(fs.readFileSync(userFile, 'utf8'), before);
-  assert.equal(run('set', 'test_writing=off', '--project').status, 0);
-  assert.equal(run('set', 'tests=end', 'test_writing=on').status, 1, 'the project file still turns test writing off');
-  assert.equal(fs.readFileSync(userFile, 'utf8'), before);
-}));
-
-test('a set of other keys is not refused for an existing end and test_writing=off pair', withSandbox(({ run, userFile }) => {
-  fs.writeFileSync(userFile, '{"tests":"end","test_writing":"off"}\n');
-  assert.equal(run('set', 'commit=ask').status, 0);
-  assert.deepEqual(readJson(userFile), { tests: 'end', test_writing: 'off', commit: 'ask' });
-}));
-
-test('tests=end with test_writing=on and other test levels with test_writing=off are accepted', withSandbox(({ run, userFile }) => {
-  assert.equal(run('set', 'tests=end', 'test_writing=on').status, 0);
-  assert.deepEqual(readJson(userFile), { tests: 'end', test_writing: 'on' });
-  assert.equal(run('set', 'tests=full', 'test_writing=off').status, 0);
-  assert.deepEqual(readJson(userFile), { tests: 'full', test_writing: 'off' });
-}));
-
-// ---- tests=related: tests are written first, none run while working, only the related tests once at the end ----
-test('set tests=related writes it, line reports it, and it needs test_writing=on like end', withSandbox(({ run, userFile }) => {
-  const refused = run('set', 'tests=related', 'test_writing=off');
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /tests=related needs test_writing=on/);
-  assert.equal(fs.existsSync(userFile), false);
-  const result = run('set', 'tests=related');
+// ---- old test keys in a workflow.json are read as their new equivalent (migrateOldTestKeys) ----
+const MIGRATED_LINE = {
+  scoped: 'workflow: test_each_task=on test_end=off\n',
+  full: 'workflow: test_each_task=on test_end=on test_scope=all\n',
+  tdd: 'workflow: tests=tdd test_each_task=on test_end=on test_scope=all\n',
+  end: 'workflow: tests=first test_each_task=off test_end=on test_scope=all\n',
+  related: 'workflow: tests=first test_each_task=off test_end=on test_scope=related\n',
+  off: 'workflow: test_each_task=off test_end=off\n',
+};
+const MIGRATED_FILE = {
+  scoped: { test_each_task: 'on', test_end: 'off' },
+  full: { test_each_task: 'on', test_end: 'on', test_scope: 'all' },
+  tdd: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all' },
+  end: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all' },
+  related: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'related' },
+  off: { test_each_task: 'off', test_end: 'off' },
+};
+const writeSettings = (filePath, settings) => {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(settings)}\n`);
+};
+// The line `line` prints for an old file, which it must not rewrite.
+const lineOfOldFile = (run, userFile, settings) => {
+  writeSettings(userFile, settings);
+  const before = fs.readFileSync(userFile);
+  const result = run('line');
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(readJson(userFile), { tests: 'related' });
-  assert.equal(run('line').stdout, 'workflow: tests=related\n');
-  assert.equal(effective(run).full_suite, 'auto', 'full_suite stays auto: the skill reads it as never for related');
+  assert.deepEqual(fs.readFileSync(userFile), before, 'line leaves the file byte-identical');
+  return result.stdout;
+};
+
+// tdd and off are new values too: only a file that also has an old key (here full_suite=auto, which adds nothing) is old.
+const oldFileWithTests = (oldValue) => (['tdd', 'off'].includes(oldValue) ? { tests: oldValue, full_suite: 'auto' } : { tests: oldValue });
+
+for (const oldValue of Object.keys(MIGRATED_LINE)) {
+  test(`old tests=${oldValue} is read as its new keys by line and written as them by show`, withSandbox(({ run, userFile }) => {
+    assert.equal(lineOfOldFile(run, userFile, oldFileWithTests(oldValue)), MIGRATED_LINE[oldValue]);
+    assert.equal(run('show').status, 0);
+    assert.deepEqual(readJson(userFile), MIGRATED_FILE[oldValue]);
+  }));
+}
+
+const MIGRATED_FULL_SUITE = [
+  { old: { full_suite: 'auto' }, line: 'workflow: defaults\n', file: {} },
+  { old: { full_suite: 'never' }, line: 'workflow: test_end=off\n', file: { test_end: 'off' } },
+  { old: { full_suite: 'never', test_scope: 'related' }, line: 'workflow: test_scope=related\n', file: { test_scope: 'related' } },
+  { old: { tests: 'related', full_suite: 'never' }, line: MIGRATED_LINE.related, file: MIGRATED_FILE.related },
+  { old: { tests: 'full', full_suite: 'never' }, line: 'workflow: test_each_task=on test_end=off test_scope=all\n', file: { test_each_task: 'on', test_end: 'off', test_scope: 'all' } },
+  { old: { full_suite: 'end' }, line: 'workflow: test_end=on test_scope=all\n', file: { test_end: 'on', test_scope: 'all' } },
+  { old: { full_suite: 'commit' }, line: 'workflow: test_gate=commit\n', file: { test_gate: 'commit' } },
+  { old: { full_suite: 'push' }, line: 'workflow: test_gate=push\n', file: { test_gate: 'push' } },
+  { old: { test_writing: 'off' }, line: 'workflow: tests=off\n', file: { tests: 'off' } },
+  { old: { test_writing: 'on' }, line: 'workflow: defaults\n', file: {} },
+];
+for (const { old, line, file } of MIGRATED_FULL_SUITE) {
+  test(`old ${JSON.stringify(old)} is migrated`, withSandbox(({ run, userFile }) => {
+    assert.equal(lineOfOldFile(run, userFile, old), line);
+    assert.equal(run('show').status, 0);
+    assert.deepEqual(readJson(userFile), file);
+  }));
+}
+
+test('tests=tdd or tests=off set alone keeps its new meaning: show and a later set leave it as written', withSandbox(({ run, userFile }) => {
+  for (const value of ['tdd', 'off']) {
+    assert.equal(run('set', `tests=${value}`).status, 0);
+    assert.equal(run('show').status, 0);
+    assert.equal(run('set', 'docs=off').status, 0);
+    assert.deepEqual(readJson(userFile), { tests: value, docs: 'off' });
+    assert.equal(run('line').stdout, `workflow: tests=${value} docs=off\n`);
+  }
+}));
+
+test('a mix of old keys migrates all of them', withSandbox(({ run, userFile }) => {
+  const mixed = { tests: 'scoped', full_suite: 'push', test_writing: 'off' };
+  assert.equal(lineOfOldFile(run, userFile, mixed), 'workflow: tests=off test_each_task=on test_end=off test_gate=push\n');
+  assert.equal(run('show').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'off', test_each_task: 'on', test_end: 'off', test_gate: 'push' });
+}));
+
+test('new keys already in an old file win over the derived ones', withSandbox(({ run, userFile }) => {
+  const settings = { tests: 'scoped', test_each_task: 'off', full_suite: 'push', test_gate: 'commit' };
+  assert.equal(lineOfOldFile(run, userFile, settings), 'workflow: test_each_task=off test_end=off test_gate=commit\n');
+}));
+
+test('a file in the new style is not touched by line, show or an unrelated set', withSandbox(({ run, userFile }) => {
+  const newStyle = '{"tests":"tdd","test_gate":"push","docs":"off"}\n';
+  fs.writeFileSync(userFile, newStyle);
+  assert.equal(run('line').stdout, 'workflow: tests=tdd test_gate=push docs=off\n');
+  assert.equal(run('show').status, 0);
+  assert.equal(fs.readFileSync(userFile, 'utf8'), newStyle);
+  fs.writeFileSync(userFile, '{"tests":"first","test_end":"on"}\n');
+  assert.equal(run('set', 'docs=off').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'first', test_end: 'on', docs: 'off' });
+}));
+
+test('migration leaves unknown and invalid entries as they are', withSandbox(({ run, userFile }) => {
+  writeSettings(userFile, { tests: 'scoped', mood: 'x', full_suite: 'sometimes', docs: 'off' });
+  assert.equal(run('show').status, 0);
+  assert.deepEqual(readJson(userFile), { test_each_task: 'on', test_end: 'off', docs: 'off', full_suite: 'sometimes', mood: 'x' });
+}));
+
+test('show rewrites the user file and the project file without the old keys', withSandbox(({ run, userFile, projectFile }) => {
+  writeSettings(userFile, { tests: 'full', docs: 'off' });
+  writeSettings(projectFile, { full_suite: 'push', test_writing: 'off', review_always: ['a/*'] });
+  const result = run('show', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr.includes('ignoring'), false, result.stderr);
+  assert.deepEqual(readJson(userFile), { test_each_task: 'on', test_end: 'on', test_scope: 'all', docs: 'off' });
+  assert.deepEqual(readJson(projectFile), { tests: 'off', test_gate: 'push', review_always: ['a/*'] });
+  const parsed = JSON.parse(result.stdout);
+  assert.deepEqual(parsed.test_gate, { value: 'push', source: 'project' });
+  assert.deepEqual(parsed.test_end, { value: 'on', source: 'user' });
+  assert.deepEqual(fs.readdirSync(path.dirname(userFile)), ['workflow.json']);
+}));
+
+test('line does not list the old keys as ignored', withSandbox(({ run, userFile }) => {
+  writeSettings(userFile, { tests: 'scoped', full_suite: 'commit', test_writing: 'on' });
+  const result = run('line');
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, 'workflow: test_each_task=on test_end=off test_gate=commit\n');
+}));
+
+test('a set of an unrelated key over an old file writes the migrated file', withSandbox(({ run, userFile }) => {
+  writeSettings(userFile, { tests: 'end', full_suite: 'commit', docs: 'off' });
+  assert.equal(run('set', 'push=never').status, 0);
+  assert.deepEqual(readJson(userFile), {
+    tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all', test_gate: 'commit', docs: 'off', push: 'never',
+  });
+}));
+
+test('a preset and an area write over an old file without its old keys', withSandbox(({ run, userFile }) => {
+  writeSettings(userFile, { tests: 'scoped', full_suite: 'push', test_writing: 'off', docs: 'off' });
+  assert.equal(run('area', 'git=prototype').status, 0);
+  assert.deepEqual(readJson(userFile), { tests: 'off', test_each_task: 'on', test_end: 'off', test_gate: 'push', docs: 'off', ...AREA_LEVELS.git.prototype });
+  assert.equal(run('preset', 'balanced').status, 0);
+  assert.equal(Object.hasOwn(readJson(userFile), 'full_suite'), false);
+  assert.equal(Object.hasOwn(readJson(userFile), 'test_writing'), false);
 }));
 
 test('line names a whole settings file it could not read under ignored', withSandbox(({ run, userFile }) => {
@@ -542,11 +627,12 @@ test('values lists every key with its allowed values and default, then every are
   const result = run('values');
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 18 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
+  assert.equal(lines.length, 20 + 1 + AREA_NAMES.length * LEVEL_NAMES.length + 1);
   // every key lists its values most detailed, safest and most time-consuming first
   const expectedOrder = {
     clarify: 'thorough|normal|blockers|off', plan: 'full|brief|off', requirements: 'full|light|off', tasks: 'files|list|off',
-    implement: 'on|off', tests: 'tdd|full|end|scoped|related|off', full_suite: 'commit|push|end|auto|never', test_writing: 'on|off',
+    implement: 'on|off', tests: 'tdd|first|after|off', test_each_task: 'on|off', test_end: 'on|off', test_scope: 'all|related',
+    test_gate: 'commit|push|off',
     review: 'strict|agent|sized|self|off', review_small: '40|80|150', review_at: 'task|auto|end|push', review_push: 'agent|off',
     commit: 'ask|auto|off', push: 'never|ask|auto', docs: 'on|off', report: 'full|brief', ci: 'github-actions|off', flow: 'per-task|batch',
   };
@@ -666,14 +752,14 @@ test('object and number values are ignored with a warning', withSandbox(({ run, 
   assert.match(result.stderr, /ignoring tests/);
   assert.match(result.stderr, /ignoring docs/);
   const parsed = JSON.parse(result.stdout);
-  assert.deepEqual(parsed.tests, { value: 'scoped', source: 'default' });
+  assert.deepEqual(parsed.tests, { value: 'after', source: 'default' });
   assert.deepEqual(parsed.docs, { value: 'on', source: 'default' });
   assert.deepEqual(parsed.push, { value: 'never', source: 'user' });
 }));
 
 test('a "__proto__" entry in the file survives a set round trip', withSandbox(({ run, userFile }) => {
   fs.writeFileSync(userFile, '{"__proto__":"x","docs":"off"}\n');
-  assert.equal(run('set', 'tests=tdd').status, 0);
+  assert.equal(run('set', 'tests=first').status, 0);
   const written = fs.readFileSync(userFile, 'utf8');
   assert.ok(written.includes('"__proto__": "x"'), written);
   assert.equal(Object.hasOwn(JSON.parse(written), '__proto__'), true);
@@ -681,7 +767,7 @@ test('a "__proto__" entry in the file survives a set round trip', withSandbox(({
 
 test('every preset names every ceremony key and never ci or flow', () => {
   const ceremonyKeys = Object.keys(DEFAULTS).filter((key) => key !== 'ci' && key !== 'flow');
-  assert.equal(ceremonyKeys.length, 16);
+  assert.equal(ceremonyKeys.length, 18);
   for (const values of Object.values(PRESET_VALUES)) assert.deepEqual(Object.keys(values), ceremonyKeys);
 });
 
@@ -758,7 +844,7 @@ test('review_always: show prints one extra line and the array in --json only whe
   assert.equal(Object.hasOwn(JSON.parse(run('show', '--json').stdout), 'review_always'), false);
   assert.equal(run('set', 'review_always=a/*,b', '--project').status, 0);
   const lines = run('show').stdout.trim().split('\n');
-  assert.equal(lines.length, 19);
+  assert.equal(lines.length, 21);
   assert.equal(lines.at(-1), 'review_always = 2 globs (project)');
   assert.deepEqual(JSON.parse(run('show', '--json').stdout).review_always, { value: ['a/*', 'b'], source: 'project' });
 }));
@@ -1464,10 +1550,10 @@ function withLinkedWorktree(testBody) {
 }
 
 test("a linked worktree reads the main repository's untracked project settings", withLinkedWorktree(({ run, rootDir, worktreeDir, lineIn }) => {
-  assert.equal(run('set', 'tests=tdd', '--project').status, 0);
+  assert.equal(run('set', 'tests=first', '--project').status, 0);
   assert.equal(fs.existsSync(path.join(worktreeDir, '.agents')), false);
-  assert.equal(lineIn(rootDir).stdout, 'workflow: tests=tdd (project overrides: tests)\n');
-  assert.equal(lineIn(worktreeDir).stdout, 'workflow: tests=tdd (project overrides: tests)\n');
+  assert.equal(lineIn(rootDir).stdout, 'workflow: tests=first (project overrides: tests)\n');
+  assert.equal(lineIn(worktreeDir).stdout, 'workflow: tests=first (project overrides: tests)\n');
 }));
 
 test("a linked worktree's own project folder wins over the main repository's", withLinkedWorktree(({ run, worktreeDir, lineIn }) => {

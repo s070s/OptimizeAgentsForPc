@@ -237,18 +237,18 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 | `/workflow efficient` | Least usage that still ends checked: asks only when blocked, tests written first and all run once at the end, one review at the end |
 | `/workflow prototype` | Almost nothing: no tests, no review, auto commit, never push |
 | `/workflow area tests=efficient review=effective` | One level (the same four names) for single areas: `planning`, `tests`, `review`, `git` |
-| `/workflow set tests=scoped full_suite=push` | Change single keys (tests, review, commit, push and the rest each on their own) |
+| `/workflow set test_end=on test_scope=related` | Change single keys (tests, review, commit, push and the rest each on their own) |
 | `/workflow values` | Every key with its allowed values, most detailed and safest first |
 | `/workflow reset` | Back to the defaults |
 | add `--project` | Only for the current repo (written to `.agents/project/workflow.json`) |
 
 The settings for all projects live in `~/.claude/workflow.json`; a project file overrides them. A change applies from the next session. The full key list is in the installed `skills/workflow/SKILL.md`.
 
-There are three steps of detail. A strategy sets everything. `area` sets one level for an area and leaves the others alone: Planning (questions, plan, requirements, tasks, docs, report), Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`) and Git (`commit`, `push`); a strategy is simply the same level in all four. `set` changes a single setting, after a strategy too. The menu offers the same three: "one strategy for everything", "a level per area" or "single settings". The table of what each level writes is in the installed `skills/workflow/SKILL.md`.
+There are three steps of detail. A strategy sets everything. `area` sets one level for an area and leaves the others alone: Planning (questions, plan, requirements, tasks, docs, report), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`) and Git (`commit`, `push`); a strategy is simply the same level in all four. `set` changes a single setting, after a strategy too. The menu offers the same three: "one strategy for everything", "a level per area" or "single settings". The table of what each level writes is in the installed `skills/workflow/SKILL.md`.
 
-`tests=end` (in `efficient`) means the agent writes the tests for each change first, covering happy paths, errors and edge cases. It runs no test while working and runs the full suite once, after the last task. Like `tdd`, it needs `test_writing=on`. Example: `/workflow set tests=end review=self push=never`.
+Five settings decide the tests. `tests` says how they are written: `tdd` (a failing test first), `first` (all of the change's tests first: happy paths, errors, edge cases), `after` (the default: code, then its tests) or `off` (none). `test_each_task` (on by default) runs the tests related to each task after it. `test_end` (off by default) adds one run after the last task, and `test_scope` says what that run covers: `all` (the whole suite) or `related` (the tests related to the whole change: the changed code, what depends on it and the tests that read the changed files). `test_gate` (`commit`, `push` or `off`) makes the whole suite pass before every commit or every push.
 
-`tests=related` works the same way, but after the last task the agent runs only the tests related to the change (the changed code, what depends on it and the tests that read the changed files), once, and never the full suite. Example: `/workflow set tests=related`.
+`efficient` writes the tests first, runs none while working and the whole suite once at the end: `/workflow set tests=first test_each_task=off test_end=on`. A `workflow.json` from before these settings (its old test settings) is converted the next time `/workflow` shows or changes the settings.
 
 ### Claude Code settings (`~/.claude/settings.json`)
 

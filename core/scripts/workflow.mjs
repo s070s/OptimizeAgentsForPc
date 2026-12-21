@@ -15,7 +15,8 @@
 // them), so a project instruction-file `Settings:` line beats a default, and it names ignored settings and an unread project file. `values` prints every key
 // with its allowed values, every area level and the presets. A preset is one level (effective, balanced, efficient,
 // prototype) in all four areas; `area` writes one level for single areas and leaves every other key as it is.
-// `set`, `area` and `preset` refuse tests=tdd, tests=end or tests=related together with test_writing=off.
+// A file that still holds the old test keys (tests=scoped|full|end|related, full_suite, test_writing) is read as its new-key
+// equivalent (migrateOldTestKeys); `show` and every write rewrite such a file with the new keys, `line` only reads.
 // review_always is a list of globs, read only from the project file (set it with `set review_always=<glob>,<glob> --project`;
 // an empty value removes it); it is not in `line`. `review-kind` is read-only: it prints which review (none, off, self, agent)
 // the effective settings ask for, for the working tree against HEAD (or --base <ref>), or for each commit of --range <a>..<b>.
@@ -58,9 +59,11 @@ const ALLOWED_VALUES = {
   requirements: ['full', 'light', 'off'],
   tasks: ['files', 'list', 'off'],
   implement: ['on', 'off'],
-  tests: ['tdd', 'full', 'end', 'scoped', 'related', 'off'],
-  full_suite: ['commit', 'push', 'end', 'auto', 'never'],
-  test_writing: ['on', 'off'],
+  tests: ['tdd', 'first', 'after', 'off'],
+  test_each_task: ['on', 'off'],
+  test_end: ['on', 'off'],
+  test_scope: ['all', 'related'],
+  test_gate: ['commit', 'push', 'off'],
   review: ['strict', 'agent', 'sized', 'self', 'off'],
   review_small: ['40', '80', '150'],
   review_at: ['task', 'auto', 'end', 'push'],
@@ -81,9 +84,9 @@ const GLOB_LIST_MAX_ENTRIES = 50;
 const GLOB_MAX_LENGTH = 200;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const DEFAULTS = {
-  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'scoped',
-  full_suite: 'auto', test_writing: 'on', review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent',
-  commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
+  clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', implement: 'on', tests: 'after',
+  test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off', review: 'sized', review_small: '80', review_at: 'auto',
+  review_push: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
 // The one table behind every ready-made choice. Each area has the same four levels: effective = most checks, balanced =
 // the defaults, efficient = least usage that still ends tested and reviewed once, prototype = almost none.
@@ -96,11 +99,11 @@ const AREA_LEVELS = {
     prototype: { clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', docs: 'off', report: 'brief' },
   },
   tests: {
-    effective: { tests: 'tdd', full_suite: 'commit', test_writing: 'on' },
-    balanced: { tests: 'scoped', full_suite: 'auto', test_writing: 'on' },
-    // Tests written before the code, none run while working, the full suite once after the last task.
-    efficient: { tests: 'end', full_suite: 'auto', test_writing: 'on' },
-    prototype: { tests: 'off', full_suite: 'never', test_writing: 'off' },
+    effective: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'commit' },
+    balanced: { tests: 'after', test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off' },
+    // Tests written first, none run while working, the whole suite once after the last task.
+    efficient: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all', test_gate: 'off' },
+    prototype: { tests: 'off', test_each_task: 'off', test_end: 'off', test_scope: 'related', test_gate: 'off' },
   },
   review: {
     effective: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
@@ -117,7 +120,7 @@ const AREA_LEVELS = {
   },
 };
 const AREA_NAMES = Object.keys(AREA_LEVELS);
-// A preset is its level in every area plus implement=on: all 16 ceremony keys in key order, never ci or flow (those
+// A preset is its level in every area plus implement=on: all 18 ceremony keys in key order, never ci or flow (those
 // describe the project, not the leniency).
 function presetOfLevel(levelName) {
   const merged = Object.assign({ implement: 'on' }, ...AREA_NAMES.map((areaName) => AREA_LEVELS[areaName][levelName]));
@@ -125,8 +128,19 @@ function presetOfLevel(levelName) {
   return Object.fromEntries(ceremonyKeys.map((key) => [key, merged[key]]));
 }
 const PRESETS = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetOfLevel(levelName)]));
-// Test levels that write tests before the code, so they need test_writing=on.
-const TEST_WRITING_LEVELS = ['tdd', 'end', 'related'];
+// The old test keys (tests=scoped|full|end|related, full_suite, test_writing) and the new keys they become.
+const OLD_TESTS_VALUES = ['scoped', 'full', 'end', 'related'];
+// A mapping without "tests" drops the key, so writing falls back to its default.
+const OLD_TESTS_MAPPING = {
+  scoped: { test_each_task: 'on', test_end: 'off' },
+  full: { test_each_task: 'on', test_end: 'on', test_scope: 'all' },
+  tdd: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all' },
+  end: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all' },
+  related: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'related' },
+  off: { test_each_task: 'off', test_end: 'off' },
+};
+const OLD_FULL_SUITE_VALUES = ['commit', 'push', 'end', 'auto', 'never'];
+const OLD_TEST_WRITING_VALUES = ['on', 'off'];
 // Flags each command accepts besides --config-dir and --root.
 const COMMAND_FLAGS = {
   show: ['json'], preset: ['project'], area: ['project'], set: ['project'], reset: ['project'], line: [], values: [],
@@ -327,6 +341,55 @@ function projectFileLookup(parsed, required, gitTimeoutMs = GIT_TIMEOUT_MS) {
   return { filePath: folderRoot ? path.join(folderRoot, PROJECT_SETTINGS_SUBPATH) : null, problem, root };
 }
 
+// True when the file was written for the old test keys: it has full_suite or test_writing, or a tests value only the old
+// keys had. tests=tdd or tests=off alone is read as the new meaning, so a value just set is never converted again.
+function isOldTestFile(settings) {
+  if (Object.hasOwn(settings, 'full_suite') || Object.hasOwn(settings, 'test_writing')) return true;
+  return OLD_TESTS_VALUES.includes(settings.tests);
+}
+
+// The new keys the old full_suite value stands for; scope is the test_scope the file ends up with.
+function derivedFromFullSuite(fullSuite, scope) {
+  if (fullSuite === 'never') return scope === 'related' ? {} : { test_end: 'off' };
+  if (fullSuite === 'end') return { test_end: 'on', test_scope: 'all' };
+  if (fullSuite === 'commit' || fullSuite === 'push') return { test_gate: fullSuite };
+  return {};
+}
+
+function isSameSettings(first, second) {
+  const firstKeys = Object.keys(first);
+  const hasSameKeys = firstKeys.length === Object.keys(second).length && firstKeys.every((key) => Object.hasOwn(second, key));
+  return hasSameKeys && firstKeys.every((key) => JSON.stringify(first[key]) === JSON.stringify(second[key]));
+}
+
+// Maps the old test keys of ONE settings file to the new ones: { settings: new object, changed }. A file in the new style,
+// and any entry that is unknown or invalid, stays as it is; new keys the file already has win over derived ones.
+function migrateOldTestKeys(settings) {
+  if (!isOldTestFile(settings)) return { settings, changed: false };
+  const result = { ...settings };
+  let derived = {};
+  const hasOldTestsValue = typeof settings.tests === 'string' && Object.hasOwn(OLD_TESTS_MAPPING, settings.tests);
+  if (hasOldTestsValue) {
+    derived = { ...OLD_TESTS_MAPPING[settings.tests] };
+    if (!Object.hasOwn(derived, 'tests')) delete result.tests;
+  }
+  const fullSuiteIsOld = OLD_FULL_SUITE_VALUES.includes(settings.full_suite);
+  if (fullSuiteIsOld) {
+    const scope = settings.test_scope ?? derived.test_scope;
+    derived = { ...derived, ...derivedFromFullSuite(settings.full_suite, scope) };
+    delete result.full_suite;
+  }
+  if (OLD_TEST_WRITING_VALUES.includes(settings.test_writing)) {
+    if (settings.test_writing === 'off') derived.tests = 'off';
+    delete result.test_writing;
+  }
+  for (const [key, value] of Object.entries(derived)) {
+    const isWinningNewKey = key !== 'tests' && Object.hasOwn(settings, key);
+    if (!isWinningNewKey) result[key] = value;
+  }
+  return { settings: result, changed: !isSameSettings(settings, result) };
+}
+
 // Reads one settings file; keeps only valid pairs and warns on stderr about the rest (unless quiet), adding the keys it
 // ignored to ignoredKeys. Missing file = empty. allowList: the file may hold review_always (the project file).
 function readSettingsFile(filePath, { ignoredKeys = [], quiet = false, allowList = false } = {}) {
@@ -346,7 +409,7 @@ function readSettingsFile(filePath, { ignoredKeys = [], quiet = false, allowList
     return {};
   }
   const valid = {};
-  for (const [key, value] of Object.entries(data)) {
+  for (const [key, value] of Object.entries(migrateOldTestKeys(data).settings)) {
     const problem = entryProblem(key, value, allowList);
     if (problem) {
       warn(`workflow: ignoring ${key} in ${filePath} (${problem})\n`);
@@ -440,27 +503,6 @@ function targetFilePath(parsed) {
   return parsed.project ? projectFileLookup(parsed, true).filePath : userFilePath(parsed);
 }
 
-// Only the valid pairs of a settings object, as the lenient reader would keep them.
-function validPairs(settings) {
-  return Object.fromEntries(Object.entries(settings).filter(([key, value]) => pairProblem(key, value) === null));
-}
-
-// Refuses a write of tests or test_writing whose merged result would be tests=tdd, tests=end or tests=related with test_writing=off:
-// both need tests to be written. A write of other keys is never refused for a pair it does not touch. newTarget is the target
-// file's content after the write, read under the lock, so two concurrent writers cannot both pass.
-function checkCombination(parsed, changes, newTarget) {
-  if (!Object.hasOwn(changes, 'tests') && !Object.hasOwn(changes, 'test_writing')) return;
-  const quiet = { quiet: true };
-  const target = validPairs(newTarget);
-  const user = parsed.project ? readSettingsFile(userFilePath(parsed), quiet) : target;
-  const project = parsed.project ? target : readSettingsFile(projectFileLookup(parsed, false).filePath, quiet);
-  const { values } = mergeLayers(user, project);
-  if (TEST_WRITING_LEVELS.includes(values.tests) && values.test_writing === 'off') {
-    const pair = `tests=${values.tests}`;
-    throw new FailedError(`refused: ${pair} needs test_writing=on (the merged settings would have ${pair} and test_writing=off); nothing written`);
-  }
-}
-
 // Takes over a stale lock only while it is still the one that was seen: a waiter that lost the race finds a fresh lock
 // (another mtime) and leaves it alone.
 function removeLockIfUnchanged(lockPath, seenMtimeMs) {
@@ -523,18 +565,37 @@ function applyChanges(parsed, changes) {
     const realPath = linkTargetPath(filePath);
     fs.mkdirSync(path.dirname(realPath), { recursive: true });
     return withLock(realPath, () => {
-      const newSettings = { ...readSettingsFileStrict(realPath), ...changes };
+      const newSettings = { ...migrateOldTestKeys(readSettingsFileStrict(realPath)).settings, ...changes };
       // An undefined change removes the key.
       for (const key of Object.keys(changes)) if (changes[key] === undefined) delete newSettings[key];
-      checkCombination(parsed, changes, newSettings);
       writeSettingsFile(realPath, newSettings);
       return filePath;
     });
   });
 }
 
+// Rewrites a settings file that still holds the old test keys, under the lock of a normal write. A file that is missing,
+// unreadable or already new is left alone; a failed rewrite only warns, because the migrated values are still shown.
+function rewriteMigratedFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  try {
+    failureOnFileError(filePath, () => {
+      const realPath = linkTargetPath(filePath);
+      withLock(realPath, () => {
+        const { settings, changed } = migrateOldTestKeys(readSettingsFileStrict(realPath));
+        if (changed) writeSettingsFile(realPath, settings);
+      });
+    });
+  } catch (error) {
+    if (!(error instanceof FailedError)) throw error;
+    process.stderr.write(`workflow: not rewriting ${filePath} (${error.message})\n`);
+  }
+}
+
 function showCommand(parsed) {
   checkCommandShape(parsed, 1);
+  rewriteMigratedFile(userFilePath(parsed));
+  rewriteMigratedFile(projectFileLookup(parsed, false).filePath);
   const { values, sources, reviewAlways } = effectiveSettings(parsed);
   if (parsed.json) {
     const output = {};

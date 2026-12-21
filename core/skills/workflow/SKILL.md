@@ -5,7 +5,7 @@ description: "Show or set workflow leniency: questions, plan, tests, review, com
 
 # Workflow
 
-Eighteen settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
+Twenty settings decide how much ceremony the agent adds to a task. They live in two JSON files: the user file `{{agents:config-dir}}/workflow.json` and the project file `<project root>/.agents/project/workflow.json`. Effective value = default, overridden by the user file, overridden by the project file.
 
 The `workflow:` line printed at session start is authoritative for the session. Follow it over any remembered setting. A project file beats the user file. The line names only the keys a file sets (`workflow: defaults` when none does; every other key is at its default), and `ci` and `flow` are marked `(user)` when the user file sets them. A linked git worktree without its own `.agents/project` folder uses the main worktree's. Their order of precedence: the project file (marked under "project overrides"), then a `Settings:` line in the project's instruction file, then the user file (`(user)`), then the defaults (`ci=off`, `flow=per-task`). A line with `(ignored: …)` names keys in a file that the script skipped (unknown key or invalid value), or `whole file` when the file is not valid JSON or not an object; `(project file not read: …)` means git could not locate the project root (git not found, timed out or failed), so only the user file applies. Fix the file with `{{agents:skill-invoke}}workflow set` or `reset`.
 
@@ -16,7 +16,7 @@ The `workflow:` line printed at session start is authoritative for the session. 
 | `{{agents:skill-invoke}}workflow` | show effective values and where each comes from, then the menu below |
 | `{{agents:skill-invoke}}workflow <strategy>` | write a strategy (preset) for everything: `effective`, `balanced`, `efficient` or `prototype` |
 | `{{agents:skill-invoke}}workflow area a=level ...` | write one level for single areas (`planning`, `tests`, `review`, `git`), e.g. `area tests=efficient review=effective` |
-| `{{agents:skill-invoke}}workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set tests=scoped full_suite=push` (scoped tests while working, the full suite must pass before every push) |
+| `{{agents:skill-invoke}}workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set test_gate=push` (the related tests after each task, the whole suite must pass before every push) |
 | `{{agents:skill-invoke}}workflow values` | list every key with its allowed values, every area level and the strategies |
 | `{{agents:skill-invoke}}workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
@@ -29,7 +29,7 @@ Three steps of detail, coarse to fine: a strategy, one level per area, a single 
 | Area | Keys | effective | balanced | efficient | prototype |
 |---|---|---|---|---|---|
 | planning | clarify, plan, requirements, tasks, docs, report | thorough, full, full, files, on, full | normal, brief, light, list, on, brief | blockers, brief, off, list, on, brief | off, off, off, off, off, brief |
-| tests | tests, full_suite, test_writing | tdd, commit, on | scoped, auto, on | end, auto, on | off, never, off |
+| tests | tests, test_each_task, test_end, test_scope, test_gate | tdd, on, on, all, commit | after, on, off, all, off | first, off, on, all, off | off, off, off, related, off |
 | review | review, review_small, review_at, review_push | strict, 40, task, agent | sized, 80, auto, agent | sized, 80, end, off | off, 80, auto, off |
 | git | commit, push | ask, ask | auto, ask | auto, ask | auto, never |
 
@@ -41,7 +41,7 @@ Only a bare `workflow` with no argument starts the menu; every typed form (a str
 2. Detail: "one strategy for everything", "a level per area" or "single settings".
    - One strategy: the four strategies, each with its one-line meaning from "Strategies and areas".
    - A level per area: ask which areas to change (several allowed): planning, tests, review, git. Then for each picked area ask its level, each option with what it does in that area in plain words (from the table and "What each level means"), the current one marked when the area's keys match a level exactly.
-3. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `docs`, `report`), Tests (`tests`, `full_suite`, `test_writing`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values in the table's order, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
+3. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `docs`, `report`), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values in the table's order, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
 4. Show the command that will run (`preset <name>`, `area a=level ...` or `set k=v ...`, with `--project` when chosen) and the keys that change, old value to new. With the user-file scope, name each picked key whose source is `project` as "still overridden in this project by the project file", here and after the run. After a yes, run it; then run `show` and print the new effective values. If the script exits 1, show its message, say nothing was written, and go back to step 2 (step 1 for a project-root error). After a no, change nothing.
 
 ## What each level means
@@ -65,19 +65,19 @@ Every list of a key's values (this table, `values`, the menus) puts them most de
 | | off | no task breakdown |
 | implement | on | write the code |
 | | off | analysis and plan only; change no files |
-| tests | tdd | failing test first, then the code; plus the full suite once at the end |
-| | full | scoped tests plus the full suite once at the end |
-| | end | write the tests first (happy paths, errors, edge cases), then the code; run no test while working; the full suite once after the last task |
-| | scoped | run the tests for the changed code and its dependents |
-| | related | like `end`, but after the last task only the tests related to the whole change run once (the changed code, its dependents and the tests that read the changed files); no full suite |
-| | off | run no tests |
-| full_suite | commit | the full suite passes before every commit |
-| | push | scoped tests while working; the full suite must pass on the exact tree before every push, and nothing is pushed while it fails |
-| | end | once at the end of the work, on the committed tree |
-| | auto | as `tests` says (scoped and related: never; full, tdd and end: once at the end) |
-| | never | never run the full suite; scoped tests only |
-| test_writing | on | add or update tests for every changed behaviour (in the project's existing test setup; a new setup is ask-first) |
-| | off | write no new tests; run the existing ones as `tests` says |
+| tests | tdd | a failing test first for each behaviour, then the code |
+| | first | write the change's tests first (happy paths, errors, edge cases), then the code |
+| | after | the default: the code, then tests for every changed behaviour (in the project's existing test setup; a new setup is ask-first) |
+| | off | write no new tests |
+| test_each_task | on | the default: after each task, run the tests related to it (the changed code, its dependents and the tests that read the changed files) |
+| | off | no test runs while working |
+| test_end | on | one run after the last task, on the committed tree, covering what `test_scope` says |
+| | off | the default: no run at the end |
+| test_scope | all | the default: the end run is the whole suite |
+| | related | the end run is the tests related to the whole change |
+| test_gate | commit | the whole suite passes before every commit |
+| | push | the whole suite passes on the exact tree before every push; nothing is pushed while it fails |
+| | off | the default: no gate |
 | review | strict | same, plus a re-review after every fix round, at most 2, then the main session |
 | | agent | one `reviewer` pass per task, fix every finding; re-review only after a Critical/High fix, at most once (global Agents rules) |
 | | sized | the default: self-review of the diff for a small low-risk change, else one `reviewer` pass as under `agent`; risky = built-in guard, security, permission, installer, migration, CI or dependency paths, or the project's `review_always` globs |
@@ -102,17 +102,17 @@ Every list of a key's values (this table, `values`, the menus) puts them most de
 | | brief | fewest words that carry every needed fact |
 | ci | github-actions | keep the project's workflows working; after a push, watch CI once |
 | | off | never add, edit or wait for CI; every check runs locally |
-| flow | per-task | implement, scoped tests, review, fix, commit for each task; full suite once at the end when tests is full or tdd |
-| | batch | implement all tasks, scoped tests, full suite, one review of the whole diff, fix, commit |
+| flow | per-task | implement, the task's related tests (`test_each_task`), review, fix, commit for each task; the end run (`test_end`) after the last |
+| | batch | implement all tasks, each task's related tests, the end run, one review of the whole diff, fix, commit |
 
 ## Combinations
-- `tests=off` wins over `full_suite`: no tests run at all.
+- `tests=off` writes no tests; the runs still happen as `test_each_task`, `test_end` and `test_gate` say (existing tests).
+- `test_each_task=off`: no scoped or single-test runs during the work, the per-task flow included.
 - `review=off` wins over `review_at` and `review_push`.
 - `push=never`: the push review runs once at the end of the work.
-- A gate tied to an event that never happens (`full_suite=push` or `review_at=push` with `push=never`; `full_suite=commit` with `commit=off`) runs once at the end instead.
-- `full_suite=end` runs on the final tree, after the last commit when commits are allowed.
-- `tests=tdd`, `tests=end` and `tests=related` need `test_writing=on`; the script refuses the pair. If the line still shows both (a hand edit, or a user file and a project file that combine), follow `test_writing=off` and treat `tests` as `full`.
-- `tests=end` and `tests=related`: no scoped or single-test runs during the work, the per-task flow included; a `full_suite` other than `auto` still decides when the full suite runs.
+- A gate tied to an event that never happens (`test_gate=push` or `review_at=push` with `push=never`; `test_gate=commit` with `commit=off`) runs once at the end instead.
+- `test_end=on` runs on the final tree, after the last commit when commits are allowed.
+- An older `workflow.json` (with `full_suite`, `test_writing`, or `tests=scoped`, `full`, `end` or `related`) is converted to these keys by `show` and by any write; `line` reads it converted without writing. `tests=tdd` or `off` alone is read with its new meaning.
 
 ## What is enforced
 Most levels are instructions to the agent. Hooks check two: the stop check skips its "uncommitted changes" reminder when `commit=off` and, when `commit=ask`, tells the agent to ask before committing; every `git push`, and every `land.mjs` run without `--no-push` and `gated-push.mjs` run without `--dry-run`, needs the user's approval: a dialog in Claude Code (none in bypassPermissions mode, where it counts as approved; refused in plan mode until the plan is approved) and OpenCode, a Codex prompt rule in Codex for `git push` and a guard refusal there for the two scripts, and a guard refusal in Copilot (ask in chat; the user runs the push). OpenCode's own rule also asks for `land.mjs --no-push` (its rules cannot leave out one flag). `push=never` and the full-suite and review gates before a push are followed by the agent, not by a hook. The size call of `review=sized` is a tool result, not the agent's guess: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" review-kind [--base <ref>|--range <a>..<b>|--range <ref>] [--json] --config-dir "{{agents:config-dir-home}}"` prints `self` or `agent` with the reason (changed lines against `review_small`, risky paths); with `--range` it lists each commit and the ones the push review must cover. A change that touches only documentation (`.md`, `.mdx` and `.rst` files, none under a `.agents/project`, rules, skills, agents, commands, instructions or prompts folder, none risky; code under `docs/` is not documentation) is `self` whatever its size, reason `docs only`. It is read-only.
