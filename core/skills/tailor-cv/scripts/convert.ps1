@@ -5,7 +5,9 @@ Converts a CV between Word and PDF: .docx -> .pdf (same look) or .pdf -> .docx (
 .DESCRIPTION
 Microsoft Word (COM) is used first because a .docx drawn by Word gives the PDF that looks exactly like it.
 Without Word, .docx -> .pdf falls back to LibreOffice; .pdf -> .docx needs Word.
-Exit codes: 0 converted, 1 no converter or the conversion failed, 2 bad arguments.
+Word gets -TimeoutSeconds (default 240): a PDF can take minutes to open on a loaded PC and Word never gives up by
+itself, so the Word instance this script started is stopped after that time.
+Exit codes: 0 converted, 1 no converter, the conversion failed or Word ran out of time, 2 bad arguments.
 .EXAMPLE
 pwsh -NoProfile -NonInteractive -File convert.ps1 -In "C:\CV\CV.docx" -Out "C:\CV\CV.pdf"
 #>
@@ -13,7 +15,8 @@ pwsh -NoProfile -NonInteractive -File convert.ps1 -In "C:\CV\CV.docx" -Out "C:\C
 param(
     [Parameter(Mandatory)] [string] $In,
     [Parameter(Mandatory)] [string] $Out,
-    [ValidateSet('auto', 'word', 'libreoffice')] [string] $Engine = 'auto'
+    [ValidateSet('auto', 'word', 'libreoffice')] [string] $Engine = 'auto',
+    [ValidateRange(1, 3600)] [int] $TimeoutSeconds = 240
 )
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -33,14 +36,35 @@ function Exit-WithMessage([string] $Message, [int] $Code) {
     exit $Code
 }
 
-function Convert-WithWord([string] $Source, [string] $Target, [string] $Direction) {
+# The Word process that New-Object just started: the one WINWORD that was not running before. $null when there is not
+# exactly one (COM may hand back a Word that was already open), so a Word the user opened is never stopped.
+function Get-NewWordProcess([int[]] $IdsBefore) {
+    $started = @(Get-Process WINWORD -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $IdsBefore })
+    if ($started.Count -ne 1) { return $null }
+    return $started[0]
+}
+
+# A hidden pwsh that stops $WordProcess after $Seconds. A COM call cannot be interrupted from this thread, so the
+# limit runs in its own process; it also cleans up when a caller kills this script. It compares the start time, so a
+# process that reused the id is left alone.
+function Register-WordTimeLimit([Diagnostics.Process] $WordProcess, [int] $Seconds) {
+    $command = "Start-Sleep -Seconds $Seconds; " +
+    "`$word = Get-Process -Id $($WordProcess.Id) -ErrorAction SilentlyContinue; " +
+    "if (`$word -and `$word.StartTime.Ticks -eq $($WordProcess.StartTime.Ticks)) { Stop-Process -Id $($WordProcess.Id) -Force }"
+    return Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $command -WindowStyle Hidden -PassThru
+}
+
+function Convert-WithWord([string] $Source, [string] $Target, [string] $Direction, [int] $TimeLimitSeconds) {
     $word = $null
+    $idsBefore = @(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object Id)
     try {
         $word = New-Object -ComObject Word.Application
     }
     catch {
         return $false
     }
+    $wordProcess = Get-NewWordProcess $idsBefore
+    $watchdog = if ($wordProcess) { Register-WordTimeLimit $wordProcess $TimeLimitSeconds } else { $null }
     try {
         $word.Visible = $false
         $word.DisplayAlerts = 0
@@ -55,11 +79,18 @@ function Convert-WithWord([string] $Source, [string] $Target, [string] $Directio
             }
         }
         finally {
-            $document.Close($WORD_CLOSE_WITHOUT_SAVING)
+            if (-not ($wordProcess -and $wordProcess.HasExited)) { $document.Close($WORD_CLOSE_WITHOUT_SAVING) }
         }
     }
+    catch {
+        if ($wordProcess -and $wordProcess.HasExited) {
+            Exit-WithMessage "Microsoft Word did not finish within $TimeLimitSeconds s and was stopped (-TimeoutSeconds sets the limit)." 1
+        }
+        throw
+    }
     finally {
-        $word.Quit($WORD_CLOSE_WITHOUT_SAVING)
+        if ($watchdog -and -not $watchdog.HasExited) { Stop-Process -Id $watchdog.Id -Force }
+        if (-not ($wordProcess -and $wordProcess.HasExited)) { $word.Quit($WORD_CLOSE_WITHOUT_SAVING) }
         [void][Runtime.InteropServices.Marshal]::ReleaseComObject($word)
     }
     return $true
@@ -112,7 +143,7 @@ if (-not (Test-Path -LiteralPath $targetFolder -PathType Container)) {
 }
 
 if ($Engine -in 'auto', 'word') {
-    if (Convert-WithWord -Source $source -Target $target -Direction $direction) {
+    if (Convert-WithWord -Source $source -Target $target -Direction $direction -TimeLimitSeconds $TimeoutSeconds) {
         Write-Output "Converted with Microsoft Word: $target"
         exit 0
     }

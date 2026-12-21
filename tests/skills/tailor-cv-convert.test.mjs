@@ -12,7 +12,8 @@ import { SCRATCH_BASE, ALL_CLIENTS, FULL_RUN_CLIENT, renderClients } from '../su
 
 const TREE_DIR = renderClients([FULL_RUN_CLIENT])[0].treeDir;
 const CONVERT = path.join(TREE_DIR, 'skills', 'tailor-cv', 'scripts', 'convert.ps1');
-const RUN_TIMEOUT_MS = 180000;
+// Above convert.ps1's own Word limit (240 s by default), so the script reports a time-out instead of being killed.
+const RUN_TIMEOUT_MS = 300000;
 const BAD_ARGUMENTS = 2;
 const MISSING_PROGRAM = /needs Microsoft Word|not installed|Neither Microsoft Word nor LibreOffice is installed/;
 
@@ -102,6 +103,26 @@ test('.docx -> .pdf with the default engine, then the PDF back to .docx through 
   if (skipWhenMissing(t, toDocx)) return;
   assert.equal(toDocx.status, 0, toDocx.stderr);
   assert.equal(fs.readFileSync(backPath).subarray(0, 2).toString('latin1'), 'PK', 'the .docx is a zip package');
+});
+
+function wordProcessIds() {
+  const list = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
+    '@(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object Id) -join ","'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+  return list.stdout.trim().split(',').filter(Boolean);
+}
+
+test('Word past -TimeoutSeconds exits 1 with a message and leaves no Word of its own running', t => {
+  const pdfPath = path.join(testDir, 'CV-for-timeout.pdf');
+  const toPdf = runConvert('-In', docxPath, '-Out', pdfPath, '-Engine', 'word');
+  if (skipWhenMissing(t, toPdf)) return;
+  assert.equal(toPdf.status, 0, toPdf.stderr);
+
+  const idsBefore = wordProcessIds();
+  // Opening a PDF makes Word reflow it, which takes far longer than one second.
+  const run = runConvert('-In', pdfPath, '-Out', path.join(testDir, 'CV-timeout.docx'), '-TimeoutSeconds', '1');
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /Microsoft Word did not finish within 1 s and was stopped/);
+  assert.deepEqual(wordProcessIds().filter(id => !idsBefore.includes(id)), [], 'a Word started by the script is still running');
 });
 
 test('.docx -> .pdf with LibreOffice', t => {
