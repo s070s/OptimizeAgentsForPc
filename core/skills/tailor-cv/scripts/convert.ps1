@@ -46,11 +46,14 @@ function Get-NewWordProcess([int[]] $IdsBefore) {
 
 # A hidden pwsh that stops $WordProcess after $Seconds. A COM call cannot be interrupted from this thread, so the
 # limit runs in its own process; it also cleans up when a caller kills this script. It compares the start time, so a
-# process that reused the id is left alone.
+# process that reused the id is left alone. Opening a PDF also starts Word's PDFREFLOW.EXE helper through COM, not as
+# a child of Word, and it stays running after Word is stopped, so the helpers started since Word started go too.
 function Register-WordTimeLimit([Diagnostics.Process] $WordProcess, [int] $Seconds) {
     $command = "Start-Sleep -Seconds $Seconds; " +
     "`$word = Get-Process -Id $($WordProcess.Id) -ErrorAction SilentlyContinue; " +
-    "if (`$word -and `$word.StartTime.Ticks -eq $($WordProcess.StartTime.Ticks)) { Stop-Process -Id $($WordProcess.Id) -Force }"
+    "if (`$word -and `$word.StartTime.Ticks -eq $($WordProcess.StartTime.Ticks)) { " +
+    "Stop-Process -Id $($WordProcess.Id) -Force; " +
+    "Get-Process PDFREFLOW -ErrorAction SilentlyContinue | Where-Object { `$_.StartTime.Ticks -ge $($WordProcess.StartTime.Ticks) } | Stop-Process -Force }"
     return Start-Process pwsh -ArgumentList '-NoProfile', '-NonInteractive', '-Command', $command -WindowStyle Hidden -PassThru
 }
 

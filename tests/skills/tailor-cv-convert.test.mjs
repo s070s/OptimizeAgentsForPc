@@ -105,24 +105,26 @@ test('.docx -> .pdf with the default engine, then the PDF back to .docx through 
   assert.equal(fs.readFileSync(backPath).subarray(0, 2).toString('latin1'), 'PK', 'the .docx is a zip package');
 });
 
-function wordProcessIds() {
+function processIds(processName) {
   const list = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
-    '@(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object Id) -join ","'], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
+    `@(Get-Process ${processName} -ErrorAction SilentlyContinue | ForEach-Object Id) -join ","`], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
   return list.stdout.trim().split(',').filter(Boolean);
 }
 
-test('Word past -TimeoutSeconds exits 1 with a message and leaves no Word of its own running', t => {
+test('Word past -TimeoutSeconds exits 1 with a message and leaves no Word or PDF reflow helper of its own running', t => {
   const pdfPath = path.join(testDir, 'CV-for-timeout.pdf');
   const toPdf = runConvert('-In', docxPath, '-Out', pdfPath, '-Engine', 'word');
   if (skipWhenMissing(t, toPdf)) return;
   assert.equal(toPdf.status, 0, toPdf.stderr);
 
-  const idsBefore = wordProcessIds();
+  const wordIdsBefore = processIds('WINWORD');
+  const reflowIdsBefore = processIds('PDFREFLOW');
   // Opening a PDF makes Word reflow it, which takes far longer than one second.
   const run = runConvert('-In', pdfPath, '-Out', path.join(testDir, 'CV-timeout.docx'), '-TimeoutSeconds', '1');
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /Microsoft Word did not finish within 1 s and was stopped/);
-  assert.deepEqual(wordProcessIds().filter(id => !idsBefore.includes(id)), [], 'a Word started by the script is still running');
+  assert.deepEqual(processIds('WINWORD').filter(id => !wordIdsBefore.includes(id)), [], 'a Word started by the script is still running');
+  assert.deepEqual(processIds('PDFREFLOW').filter(id => !reflowIdsBefore.includes(id)), [], 'a PDF reflow helper started by the script is still running');
 });
 
 test('.docx -> .pdf with LibreOffice', t => {
