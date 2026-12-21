@@ -97,8 +97,7 @@ File names: `<First Last> - CV - <Company>.docx` and `.pdf` in the save folder.
 - No removed personal detail is left (header, footer, document properties: author is fine, nothing else personal).
 
 ## 9. Job document (private, not for the employer)
-`PRIVATE - <Company> - <Role> - job notes.docx` and `.pdf` in the save folder, built with the docx skill, converted
-with `convert.ps1`. Contents as reference.md "Job document": the employer's problem and pitch, the requirement map,
+`PRIVATE - <Company> - <Role> - job notes.docx` and `.pdf` in the save folder, {{agents:tailor-cv-job-notes}}. Contents as reference.md "Job document": the employer's problem and pitch, the requirement map,
 red flags with interview answers, cover letter, recruiter messages, keyword coverage, changes against the master.
 
 ## 10. Report

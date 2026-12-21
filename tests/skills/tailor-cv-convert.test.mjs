@@ -1,8 +1,9 @@
 // Checks the skill tailor-cv's scripts/convert.ps1. Its code is the same in every render except the temp folder, so
 // the conversions run only against the claude render, and every render is checked for its own temp folder. Bad
 // arguments exit 2 with a message and write nothing; a small generated .docx becomes a PDF with the default engine and
-// with LibreOffice, and that PDF turns back into a .docx through Word. A conversion whose program is not on this PC
-// (Word, LibreOffice) is skipped with the script's own message as the reason.
+// with LibreOffice, and that PDF turns back into a .docx through Word; a small generated .html page becomes a .docx
+// with both engines, and that .docx a PDF. A conversion whose program is not on this PC (Word, LibreOffice) is skipped
+// with the script's own message as the reason.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -24,8 +25,14 @@ const DOCX_PARTS = {
   'word/document.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Alex Example - Experience</w:t></w:r></w:p></w:body></w:document>',
 };
 
+// A job-notes page as a skill writes it: UTF-8, a heading, a list and a table.
+const NOTES_HTML = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Job notes</title></head><body>' +
+  '<h1>Job notes</h1><ul><li>Requirement: C# – strong</li></ul>' +
+  '<table><tr><th>Keyword</th><th>Found</th></tr><tr><td>.NET</td><td>yes</td></tr></table></body></html>';
+
 let testDir;
 let docxPath;
+let htmlPath;
 
 function runConvert(...argumentList) {
   return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', CONVERT, ...argumentList], { encoding: 'utf8', timeout: RUN_TIMEOUT_MS });
@@ -55,7 +62,13 @@ before(() => {
     '$ErrorActionPreference="Stop"; [IO.Compression.ZipFile]::CreateFromDirectory($env:FIXTURE_PARTS, $env:FIXTURE_DOCX)'],
   { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: { ...process.env, FIXTURE_PARTS: partsDir, FIXTURE_DOCX: docxPath } });
   assert.equal(zip.status, 0, zip.stderr);
+  htmlPath = path.join(testDir, 'notes.html');
+  fs.writeFileSync(htmlPath, NOTES_HTML);
 });
+
+function assertDocx(filePath) {
+  assert.equal(fs.readFileSync(filePath).subarray(0, 2).toString('latin1'), 'PK', `${filePath} is a zip package`);
+}
 
 test('every render\'s convert.ps1 keeps its scratch files in its own client\'s temp folder', () => {
   for (const target of renderClients(ALL_CLIENTS)) {
@@ -75,7 +88,15 @@ test('an unsupported pair of file types exits 2 and writes nothing', () => {
   const target = path.join(testDir, 'CV.txt');
   const run = runConvert('-In', docxPath, '-Out', target);
   assert.equal(run.status, BAD_ARGUMENTS);
-  assert.match(run.stderr, /Only \.docx -> \.pdf and \.pdf -> \.docx/);
+  assert.match(run.stderr, /Only \.docx -> \.pdf, \.pdf -> \.docx and \.html -> \.docx are supported, not \.docx>\.txt/);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('.html -> .pdf exits 2 and writes nothing', () => {
+  const target = path.join(testDir, 'notes.pdf');
+  const run = runConvert('-In', htmlPath, '-Out', target);
+  assert.equal(run.status, BAD_ARGUMENTS);
+  assert.match(run.stderr, /are supported, not \.html>\.pdf/);
   assert.equal(fs.existsSync(target), false);
 });
 
@@ -135,3 +156,20 @@ test('.docx -> .pdf with LibreOffice', t => {
   assert.match(run.stdout, /Converted with LibreOffice/);
   assertPdf(pdfPath);
 });
+
+// The .docx made from the page is checked by converting it on to a PDF with the same engine: that opens it.
+for (const engine of ['auto', 'libreoffice']) {
+  test(`.html -> .docx with the ${engine === 'auto' ? 'default engine' : 'LibreOffice engine'}, then that .docx to .pdf`, t => {
+    const notesDocx = path.join(testDir, `notes-${engine}.docx`);
+    const toDocx = runConvert('-In', htmlPath, '-Out', notesDocx, '-Engine', engine);
+    if (skipWhenMissing(t, toDocx)) return;
+    assert.equal(toDocx.status, 0, toDocx.stderr);
+    if (engine === 'libreoffice') assert.match(toDocx.stdout, /Converted with LibreOffice/);
+    assertDocx(notesDocx);
+
+    const notesPdf = path.join(testDir, `notes-${engine}.pdf`);
+    const toPdf = runConvert('-In', notesDocx, '-Out', notesPdf, '-Engine', engine);
+    assert.equal(toPdf.status, 0, toPdf.stderr);
+    assertPdf(notesPdf);
+  });
+}

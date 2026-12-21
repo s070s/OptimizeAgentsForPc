@@ -277,5 +277,9 @@
     "rebuild the `.docx` with the docx",
     "  skill matching the master's fonts (`pdffonts`), sizes, margins and section order, and say so. Then edit that copy",
     "  the same way as a `.docx` master."
+  ],
+  "tailor-cv-job-notes": [
+    "built with the docx skill, converted",
+    "with `convert.ps1`"
   ]
 }

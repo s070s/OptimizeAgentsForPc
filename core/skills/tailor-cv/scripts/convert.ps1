@@ -1,10 +1,11 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-Converts a CV between Word and PDF: .docx -> .pdf (same look) or .pdf -> .docx (to edit a PDF master CV).
+Converts a CV between Word and PDF: .docx -> .pdf (same look) or .pdf -> .docx (to edit a PDF master CV); also
+.html -> .docx (job notes written as a web page).
 .DESCRIPTION
 Microsoft Word (COM) is used first because a .docx drawn by Word gives the PDF that looks exactly like it.
-Without Word, .docx -> .pdf falls back to LibreOffice; .pdf -> .docx needs Word.
+Without Word, .docx -> .pdf and .html -> .docx fall back to LibreOffice; .pdf -> .docx needs Word.
 Word gets -TimeoutSeconds (default 240): a PDF can take minutes to open on a loaded PC and Word never gives up by
 itself, so the Word instance this script started is stopped after that time.
 Exit codes: 0 converted, 1 no converter, the conversion failed or Word ran out of time, 2 bad arguments.
@@ -108,7 +109,7 @@ function Find-LibreOffice {
     return $null
 }
 
-function Convert-WithLibreOffice([string] $Source, [string] $Target) {
+function Convert-WithLibreOffice([string] $Source, [string] $Target, [string] $Direction) {
     $soffice = Find-LibreOffice
     if (-not $soffice) { return $false }
     # LibreOffice names its output after the source, so it writes into a private folder first.
@@ -116,10 +117,17 @@ function Convert-WithLibreOffice([string] $Source, [string] $Target) {
     New-Item -ItemType Directory -Force -Path $workFolder, $LIBREOFFICE_PROFILE | Out-Null
     # Its own profile keeps an open LibreOffice window from taking the job over.
     $profileUrl = 'file:///' + ($LIBREOFFICE_PROFILE -replace '\\', '/')
-    & $soffice "-env:UserInstallation=$profileUrl" --headless --norestore --convert-to pdf --outdir $workFolder $Source | Out-Null
-    $produced = Join-Path $workFolder ([IO.Path]::GetFileNameWithoutExtension($Source) + '.pdf')
+    $formatArguments = @('--convert-to', 'pdf')
+    $extension = '.pdf'
+    if ($Direction -eq 'html-to-docx') {
+        # A web page opens in Writer/Web, which has no Word export, so it is loaded as a Writer document instead.
+        $formatArguments = @('--infilter=HTML (StarWriter)', '--convert-to', 'docx:MS Word 2007 XML')
+        $extension = '.docx'
+    }
+    & $soffice "-env:UserInstallation=$profileUrl" --headless --norestore @formatArguments --outdir $workFolder $Source | Out-Null
+    $produced = Join-Path $workFolder ([IO.Path]::GetFileNameWithoutExtension($Source) + $extension)
     if (-not (Test-Path -LiteralPath $produced)) {
-        Exit-WithMessage "LibreOffice did not produce a PDF for $Source" 1
+        Exit-WithMessage "LibreOffice did not produce a $extension file for $Source" 1
     }
     Move-Item -LiteralPath $produced -Destination $Target -Force
     Remove-Item -LiteralPath $workFolder -Recurse -Force
@@ -138,7 +146,8 @@ $pair = [IO.Path]::GetExtension($source).ToLowerInvariant() + '>' + [IO.Path]::G
 $direction = switch ($pair) {
     '.docx>.pdf' { 'docx-to-pdf' }
     '.pdf>.docx' { 'pdf-to-docx' }
-    default { Exit-WithMessage "Only .docx -> .pdf and .pdf -> .docx are supported, not $pair" 2 }
+    '.html>.docx' { 'html-to-docx' }
+    default { Exit-WithMessage "Only .docx -> .pdf, .pdf -> .docx and .html -> .docx are supported, not $pair" 2 }
 }
 $targetFolder = Split-Path -Parent $target
 if (-not (Test-Path -LiteralPath $targetFolder -PathType Container)) {
@@ -155,7 +164,7 @@ if ($Engine -in 'auto', 'word') {
 if ($direction -eq 'pdf-to-docx') {
     Exit-WithMessage 'Turning a PDF into an editable .docx needs Microsoft Word, which is not installed.' 1
 }
-if (Convert-WithLibreOffice -Source $source -Target $target) {
+if (Convert-WithLibreOffice -Source $source -Target $target -Direction $direction) {
     Write-Output "Converted with LibreOffice: $target"
     exit 0
 }

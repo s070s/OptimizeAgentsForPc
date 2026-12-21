@@ -170,5 +170,10 @@
     "the layout cannot be kept",
     "  without a Word editing tool: say so and ask for the master's `.docx`; with it, go on as a `.docx` master; without",
     "  it, edit the converted copy the same way and say in the report that its layout differs from the master's."
+  ],
+  "tailor-cv-job-notes": [
+    "written as one HTML page",
+    "in the scratch folder, turned into the `.docx` with `convert.ps1` (`.html` in, `.docx` out) and that `.docx` into the",
+    "`.pdf` the same way"
   ]
 }
