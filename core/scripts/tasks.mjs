@@ -597,8 +597,8 @@ export function migrateTask(task) {
   return migrated;
 }
 
-// Every task file that reads as JSON, and one "tasks/<name>: <message>" line for each that does not.
-function readTaskEntries(tasksDir) {
+// Every task file that reads as JSON, and one "<label>/<name>: <message>" line for each that does not.
+function readTaskEntries(tasksDir, label = "tasks") {
   const entries = [];
   const errors = [];
   if (!fs.existsSync(tasksDir)) return { entries, errors };
@@ -607,15 +607,15 @@ function readTaskEntries(tasksDir) {
     try {
       entries.push({ file: name, data: migrateTask(JSON.parse(fs.readFileSync(path.join(tasksDir, name), "utf8").replace(/^﻿/, ""))) });
     } catch (error) {
-      errors.push(`tasks/${name}: ${error.message}`);
+      errors.push(`${label}/${name}: ${error.message}`);
     }
   }
   return { entries, errors };
 }
 
 // Every task file, or a stop naming all the broken ones at once: a list built without a file would be wrong.
-function loadTaskEntries(tasksDir) {
-  const { entries, errors } = readTaskEntries(tasksDir);
+function loadTaskEntries(tasksDir, label = "tasks") {
+  const { entries, errors } = readTaskEntries(tasksDir, label);
   if (errors.length > 0) fail(`${errors.length} task file(s) cannot be read (fix them, then run again):\n${errors.join("\n")}`);
   return entries;
 }
@@ -2022,7 +2022,8 @@ function commandAdopt(paths, sourceFolder, options) {
   const project = readJson(sourceConfig);
   // A handoffs project keeps its done tasks in tasks/done/ and the others in tasks/.
   const sourceTasks = path.join(source, "tasks");
-  const entries = [...loadTaskEntries(sourceTasks), ...loadTaskEntries(path.join(sourceTasks, "done"))];
+  const doneEntries = loadTaskEntries(path.join(sourceTasks, "done"), "tasks/done").map((entry) => ({ ...entry, file: `done/${entry.file}` }));
+  const entries = [...loadTaskEntries(sourceTasks), ...doneEntries];
   const seenIds = new Set();
   entries.forEach((entry) => {
     if (!isSafeId(entry.data.task_id)) fail(`${entry.file}: task_id is not a safe file name`);

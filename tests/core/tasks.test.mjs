@@ -886,6 +886,16 @@ test("adopt rejects a duplicate task_id and sets the repository root", () => {
     assert.equal(fs.existsSync(projectFile(root, "config.json")), false);
 
     fs.rmSync(path.join(folder, "tasks", "DM-003-copy.json"));
+
+    // A stale open copy of a task that moved to tasks/done/ is a duplicate too, named by its folder.
+    const doneCopy = path.join(folder, "tasks", "DM-001.json");
+    fs.copyFileSync(path.join(folder, "tasks", "done", "DM-001.json"), doneCopy);
+    const staleCopy = run(root, "adopt", "--root", root, folder);
+    assert.equal(staleCopy.code, 1);
+    assert.match(staleCopy.out, /done\/DM-001\.json: duplicate task_id DM-001/);
+    assert.equal(fs.existsSync(projectFile(root, "config.json")), false);
+    fs.rmSync(doneCopy);
+
     task.context.repository_root = "C:\\demo";
     writeJsonFile(taskPath, task);
     assert.equal(run(root, "adopt", "--root", root, folder).code, 0);
