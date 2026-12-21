@@ -14,7 +14,7 @@ The `workflow:` line printed at session start is authoritative for the session. 
 | Command | Does |
 |---|---|
 | `{{agents:skill-invoke}}workflow` | show effective values and where each comes from, then the menu below |
-| `{{agents:skill-invoke}}workflow <strategy>` | write a strategy (preset) for everything: `effective`, `balanced`, `efficient` or `prototype` |
+| `{{agents:skill-invoke}}workflow <strategy>` | write a strategy (preset) for everything: `strict`, `effective`, `tdd`, `balanced`, `autonomous`, `efficient` or `prototype` (table below) |
 | `{{agents:skill-invoke}}workflow area a=level ...` | write one level for single areas (`planning`, `tests`, `review`, `git`), e.g. `area tests=efficient review=effective` |
 | `{{agents:skill-invoke}}workflow set k=v ...` | change single keys, e.g. `set tests=tdd commit=ask`, or `set test_gate=push` (the related tests after each task, the whole suite must pass before every push) |
 | `{{agents:skill-invoke}}workflow values` | list every key with its allowed values, every area level and the strategies |
@@ -23,31 +23,42 @@ The `workflow:` line printed at session start is authoritative for the session. 
 
 Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|area a=level ...|set k=v ...|reset|line|values|review-kind> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys, values, areas and levels given to `set` and `area` are case-insensitive; preset names and the files are lower-case. A bad key, value, area or level, a key or area given twice, or `tests=tdd` or `tests=end` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
+## Strategies (most thorough first)
+| Strategy | Purpose |
+|---|---|
+| `strict` | every check at its most thorough: full planning, failing test first, the whole suite before every commit, strict review of every task, asks before commit and push |
+| `effective` | the same planning and tests, an agent review of every task, the whole suite before every push, automatic commits |
+| `tdd` | the defaults, but a failing test first and the whole suite once after the last task |
+| `balanced` | the defaults |
+| `autonomous` | the defaults without mid-way questions: asks only when blocked, commits on its own, asks once before a push; tests and review stay on |
+| `efficient` | least usage that still ends checked: tests written first and run once at the end, one review at the end |
+| `prototype` | almost nothing: no tests, no review, never pushes |
+
 ## Strategies and areas
-Three steps of detail, coarse to fine: a strategy, one level per area, a single key. The four level names mean the same in every area: `effective` = most checks, best result; `balanced` = the defaults; `efficient` = least usage that still ends tested and reviewed once; `prototype` = almost no checks, never pushes. Each cell lists the values in the order of the area's keys.
+Three steps of detail, coarse to fine: a strategy, one level per area, a single key. The five level names mean the same in every area: `strict` = the most thorough value of every key; `effective` = most checks without an approval per commit; `balanced` = the defaults; `efficient` = least usage that still ends tested and reviewed once; `prototype` = almost no checks, never pushes. Each cell lists the values in the order of the area's keys.
 
-| Area | Keys | effective | balanced | efficient | prototype |
-|---|---|---|---|---|---|
-| planning | clarify, plan, requirements, tasks, docs, report | thorough, full, full, files, on, full | normal, brief, light, list, on, brief | blockers, brief, off, list, on, brief | off, off, off, off, off, brief |
-| tests | tests, test_each_task, test_end, test_scope, test_gate | tdd, on, on, all, commit | after, on, off, all, off | first, off, on, all, off | off, off, off, related, off |
-| review | review, review_small, review_at, review_push | strict, 40, task, agent | sized, 80, auto, agent | sized, 80, end, off | off, 80, auto, off |
-| git | commit, push | ask, ask | auto, ask | auto, ask | auto, never |
+| Area | Keys | strict | effective | balanced | efficient | prototype |
+|---|---|---|---|---|---|---|
+| planning | clarify, plan, requirements, tasks, docs, report | thorough, full, full, files, on, full | thorough, full, full, files, on, full | normal, brief, light, list, on, brief | blockers, brief, off, list, on, brief | off, off, off, off, off, brief |
+| tests | tests, test_each_task, test_end, test_scope, test_gate | tdd, on, on, all, commit | tdd, on, on, all, push | after, on, off, all, off | first, off, on, all, off | off, off, off, related, off |
+| review | review, review_small, review_at, review_push | strict, 40, task, agent | agent, 80, task, agent | sized, 80, auto, agent | sized, 80, end, off | off, 80, auto, off |
+| git | commit, push | ask, ask | auto, ask | auto, ask | auto, ask | auto, never |
 
-A strategy (`preset <name>`) writes its level in all four areas plus `implement=on`: every key except `ci`, `flow` and `deadline`. `area` writes only the keys of the areas it names and leaves the rest as they are. Any key can then be changed on its own with `set`; `implement`, `deadline`, `ci`, `flow` and `review_always` are changed only with `set`.
+A level strategy (`preset <name>`) writes its level in all four areas plus `implement=on`; `tdd` and `autonomous` write `balanced` with their changes (`values` lists them): every key except `ci`, `flow` and `deadline`. `area` writes only the keys of the areas it names and leaves the rest as they are. Any key can then be changed on its own with `set`; `implement`, `deadline`, `ci`, `flow` and `review_always` are changed only with `set`.
 
 ## Menu (no arguments)
 Only a bare `workflow` with no argument starts the menu; every typed form (a strategy, `area`, `set`, `reset`, `values`, each with or without `--project`) just runs. Run `show` and print its effective values first; `show --json` gives each key's value and source. Ask with {{agents:workflow-menu-tool}}; with no such tool, use a {{agents:workflow-menu-fallback}} answered by its number. The script stays the only writer of the files: never edit them by hand.
 1. Action: "change values" or "reset to defaults". Reset: ask the scope (as in step 2), show the keys that file sets, each going back to the value it gets without that file (the user file's or the default, from `show --json`), then run `reset` (with `--project` for this project) after a yes, run `show` and print the new effective values; after a no, change nothing. Change values: go on with step 2.
 2. Scope: "this project only" (adds `--project`) or "default for all projects" (the user file).
 3. Detail: "one strategy for everything", "a level per area" or "single settings".
-   - One strategy: the four strategies, each with its one-line meaning from "Strategies and areas".
+   - One strategy: the seven strategies, most thorough first, each with its purpose from the strategy table (split into rounds as the question tool needs).
    - A level per area: ask which areas to change (several allowed): planning, tests, review, git. Then for each picked area ask its level, each option with what it does in that area in plain words (from the table and "What each level means"), the current one marked when the area's keys match a level exactly.
 4. Single settings: ask which areas to change (several allowed): Planning (`clarify`, `plan`, `requirements`, `tasks`, `deadline`, `docs`, `report`), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`), Git (`commit`, `push`), Other (`implement`, `ci`, `flow`). Then ask which keys of each picked area to change (several allowed). Then for each picked key list its allowed values in the table's order, each with the one-line meaning from the table "What each level means" below (the allowed values also print with `values`), and mark the current value (with the user-file scope, the value in the user file from `show --json`: source `user`, else the default). Do not restate a second list. A value the user types instead (an "Other" answer) goes to the script as given; it refuses a bad one. `review_always` takes globs, asked as typed text, and only with `--project` (the script refuses it for the user file).
 5. Show the command that will run (`preset <name>`, `area a=level ...` or `set k=v ...`, with `--project` when chosen) and the keys that change, old value to new. With the user-file scope, name each picked key whose source is `project` as "still overridden in this project by the project file", here and after the run. After a yes, run it; then run `show` and print the new effective values. If the script exits 1, show its message, say nothing was written, and go back to step 3 (step 2 for a project-root error). After a no, change nothing.
 
 ## What each level means
 
-Every list of a key's values (this table, `values`, the menus) puts them most detailed, safest and most time-consuming first, as the strategies run from `effective` to `prototype`. Where safest and most detailed differ, safest comes first: `push=never` does the least but publishes nothing; `commit=ask` before `auto` and `off` (an approval per commit, and a committed history to go back to).
+Every list of a key's values (this table, `values`, the menus) puts them most detailed, safest and most time-consuming first, as the strategies run from `strict` to `prototype`. Where safest and most detailed differ, safest comes first: `push=never` does the least but publishes nothing; `commit=ask` before `auto` and `off` (an approval per commit, and a committed history to go back to).
 
 | Key | Level | Agent behaviour |
 |---|---|---|

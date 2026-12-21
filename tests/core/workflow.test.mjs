@@ -17,29 +17,33 @@ const DEFAULTS = {
 };
 // What a preset writes: every key but ci and flow (the project) and deadline (set on its own).
 const CEREMONY_KEYS = Object.keys(DEFAULTS).filter((key) => !['ci', 'flow', 'deadline'].includes(key));
-const LEVEL_NAMES = ['effective', 'balanced', 'efficient', 'prototype'];
+const LEVEL_NAMES = ['strict', 'effective', 'balanced', 'efficient', 'prototype'];
 // The one table every preset is built from: a preset is its level in every area, plus implement=on.
 const AREA_LEVELS = {
   planning: {
+    strict: { clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', docs: 'on', report: 'full' },
     effective: { clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', docs: 'on', report: 'full' },
     balanced: { clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', docs: 'on', report: 'brief' },
     efficient: { clarify: 'blockers', plan: 'brief', requirements: 'off', tasks: 'list', docs: 'on', report: 'brief' },
     prototype: { clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', docs: 'off', report: 'brief' },
   },
   tests: {
-    effective: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'commit' },
+    strict: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'commit' },
+    effective: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'push' },
     balanced: { tests: 'after', test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off' },
     efficient: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all', test_gate: 'off' },
     prototype: { tests: 'off', test_each_task: 'off', test_end: 'off', test_scope: 'related', test_gate: 'off' },
   },
   review: {
-    effective: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
+    strict: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
+    effective: { review: 'agent', review_small: '80', review_at: 'task', review_push: 'agent' },
     balanced: { review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent' },
     efficient: { review: 'sized', review_small: '80', review_at: 'end', review_push: 'off' },
     prototype: { review: 'off', review_small: '80', review_at: 'auto', review_push: 'off' },
   },
   git: {
-    effective: { commit: 'ask', push: 'ask' },
+    strict: { commit: 'ask', push: 'ask' },
+    effective: { commit: 'auto', push: 'ask' },
     balanced: { commit: 'auto', push: 'ask' },
     efficient: { commit: 'auto', push: 'ask' },
     prototype: { commit: 'auto', push: 'never' },
@@ -50,8 +54,16 @@ function presetValues(levelName) {
   const merged = Object.assign({ implement: 'on' }, ...AREA_NAMES.map((areaName) => AREA_LEVELS[areaName][levelName]));
   return Object.fromEntries(CEREMONY_KEYS.map((key) => [key, merged[key]]));
 }
-const PRESET_VALUES = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetValues(levelName)]));
-const REMOVED_PRESET_NAMES = ['strict', 'fast', 'test-first', 'test-first-lean'];
+// Two strategies that are no area level: balanced with a few keys changed.
+const VARIANT_CHANGES = {
+  tdd: { tests: 'tdd', test_end: 'on' },
+  autonomous: { clarify: 'blockers' },
+};
+// Every strategy, most thorough first.
+const PRESET_NAMES = ['strict', 'effective', 'tdd', 'balanced', 'autonomous', 'efficient', 'prototype'];
+const PRESET_VALUES = Object.fromEntries(PRESET_NAMES.map((name) => [name,
+  LEVEL_NAMES.includes(name) ? presetValues(name) : { ...presetValues('balanced'), ...VARIANT_CHANGES[name] }]));
+const REMOVED_PRESET_NAMES = ['fast', 'test-first', 'test-first-lean'];
 
 function withSandbox(testBody) {
   return (t) => {
@@ -124,6 +136,29 @@ test('the workflow skill lists deadline among the Planning settings of the menu 
   assert.match(skill, /\| deadline \| ask \| /);
 });
 
+test('the strategies: strict is the most thorough value of every key (push ask), tdd and autonomous are balanced with their changes', () => {
+  assert.deepEqual(PRESET_VALUES.strict, {
+    clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', implement: 'on', tests: 'tdd', test_each_task: 'on',
+    test_end: 'on', test_scope: 'all', test_gate: 'commit', review: 'strict', review_small: '40', review_at: 'task',
+    review_push: 'agent', commit: 'ask', push: 'ask', docs: 'on', report: 'full',
+  });
+  assert.equal(PRESET_VALUES.tdd.tests, 'tdd');
+  assert.equal(PRESET_VALUES.tdd.test_each_task, 'on');
+  assert.equal(PRESET_VALUES.tdd.test_end, 'on');
+  assert.equal(PRESET_VALUES.autonomous.clarify, 'blockers');
+  assert.equal(PRESET_VALUES.autonomous.commit, 'auto');
+  assert.equal(PRESET_VALUES.autonomous.push, 'ask');
+  assert.notEqual(PRESET_VALUES.autonomous.review, 'off');
+  assert.notDeepEqual(PRESET_VALUES.strict, PRESET_VALUES.effective);
+});
+
+test('the workflow skill lists every strategy, most thorough first, each with a one-line purpose', () => {
+  const skill = fs.readFileSync(path.join(path.dirname(SCRIPT_PATH), '..', 'skills', 'workflow', 'SKILL.md'), 'utf8');
+  const rows = [...skill.matchAll(/^\| `([a-z]+)` \| ([^|]+) \|$/gm)].map((match) => [match[1], match[2].trim()]);
+  assert.deepEqual(rows.map(([name]) => name), PRESET_NAMES);
+  for (const [name, purpose] of rows) assert.ok(purpose.length > 10, `purpose of ${name}`);
+});
+
 test('preset balanced is the defaults', () => {
   assert.deepEqual(PRESET_VALUES.balanced, Object.fromEntries(CEREMONY_KEYS.map((key) => [key, DEFAULTS[key]])));
 });
@@ -137,7 +172,7 @@ test('preset balanced keeps ci=github-actions', withSandbox(({ run }) => {
 test('unknown preset exits 1 and writes nothing', withSandbox(({ run, userFile }) => {
   const result = run('preset', 'reckless');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /allowed: effective, balanced, efficient, prototype$/m);
+  assert.match(result.stderr, /allowed: strict, effective, tdd, balanced, autonomous, efficient, prototype$/m);
   assert.equal(fs.existsSync(userFile), false);
 }));
 
@@ -197,12 +232,14 @@ test('area refuses an unknown area, an unknown level, a key name and an area giv
   const unknownArea = run('area', 'docs=efficient');
   assert.equal(unknownArea.status, 1);
   assert.match(unknownArea.stderr, /unknown area "docs"/);
-  assert.match(unknownArea.stderr, /Areas: planning, tests, review, git; levels: effective, balanced, efficient, prototype/);
+  assert.match(unknownArea.stderr, /Areas: planning, tests, review, git; levels: strict, effective, balanced, efficient, prototype/);
   const unknownLevel = run('area', 'tests=end');
   assert.equal(unknownLevel.status, 1);
   assert.match(unknownLevel.stderr, /unknown level "end" for area tests/);
-  const removedName = run('area', 'review=strict');
-  assert.equal(removedName.status, 1);
+  // tdd and autonomous are strategies, not area levels.
+  const strategyOnly = run('area', 'tests=tdd');
+  assert.equal(strategyOnly.status, 1);
+  assert.match(strategyOnly.stderr, /unknown level "tdd" for area tests/);
   const twice = run('area', 'git=balanced', 'git=prototype');
   assert.equal(twice.status, 1);
   assert.match(twice.stderr, /area "git" given twice/);
@@ -673,7 +710,7 @@ test('values lists every key with its allowed values and default, then every are
       assert.ok(lines.includes(`area ${areaName} ${levelName}: ${pairs}`), `area ${areaName} ${levelName}`);
     }
   }
-  assert.equal(lines.at(-1), 'presets: effective|balanced|efficient|prototype (that level in every area, plus implement=on)');
+  assert.equal(lines.at(-1), 'presets: strict|effective|tdd|balanced|autonomous|efficient|prototype (a level name: that level in every area, plus implement=on; tdd: balanced with tests=tdd test_end=on; autonomous: balanced with clarify=blockers)');
   assert.ok(lines.some((line) => line.startsWith('review_always: list of globs, project file only (set review_always=<glob>,<glob> --project;')));
   assert.equal(lines[0], 'clarify: thorough|normal|blockers|off (default normal)');
   assert.ok(lines.includes('flow: per-task|batch (default per-task)'));
@@ -1459,7 +1496,7 @@ test('review_always: more than 4 ** in a glob is refused, repeated **/ means one
 
 test('review_always: preset --project keeps an existing list', withSandbox(({ run, projectFile }) => {
   assert.equal(run('set', 'review_always=a/*', '--project').status, 0);
-  assert.equal(run('preset', 'effective', '--project').status, 0);
+  assert.equal(run('preset', 'strict', '--project').status, 0);
   assert.deepEqual(readJson(projectFile).review_always, ['a/*']);
   assert.equal(readJson(projectFile).review, 'strict');
 }));
@@ -1651,8 +1688,7 @@ test('the workflow skill names the setting count, every key with its levels, and
       assert.equal(levelCells[index], Object.values(AREA_LEVELS[areaName][levelName]).join(', '), `area ${areaName} ${levelName}`);
     });
   }
-  // `strict` stays a level of the review key, so only the other removed names must be gone.
-  for (const name of REMOVED_PRESET_NAMES.filter((removed) => removed !== 'strict')) {
+  for (const name of REMOVED_PRESET_NAMES) {
     assert.ok(!skill.includes(`\`${name}\``), `the skill no longer names preset ${name}`);
   }
 }));

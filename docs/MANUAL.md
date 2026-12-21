@@ -232,11 +232,14 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 | Command | Does |
 |---|---|
 | `/workflow` | Show the current values and where each comes from, then a menu: change values or reset to defaults, then this project or all projects |
-| `/workflow effective` | Most checks, best result: full plan, failing test first, reviewer agent on every task, asks before commit and push |
+| `/workflow strict` | Every check at its most thorough: full plan, failing test first, the whole suite before every commit, strict review of every task, asks before commit and push |
+| `/workflow effective` | Most checks without an approval per commit: full plan, failing test first, reviewer agent on every task, the whole suite before every push, commits on its own |
+| `/workflow tdd` | The defaults, but a failing test first and the whole suite once at the end |
 | `/workflow balanced` | The defaults |
+| `/workflow autonomous` | The defaults without mid-way questions: asks only when blocked, commits on its own, asks once before a push; tests and review stay on |
 | `/workflow efficient` | Least usage that still ends checked: asks only when blocked, tests written first and all run once at the end, one review at the end |
 | `/workflow prototype` | Almost nothing: no tests, no review, auto commit, never push |
-| `/workflow area tests=efficient review=effective` | One level (the same four names) for single areas: `planning`, `tests`, `review`, `git` |
+| `/workflow area tests=efficient review=effective` | One level (`strict`, `effective`, `balanced`, `efficient`, `prototype`) for single areas: `planning`, `tests`, `review`, `git` |
 | `/workflow set test_end=on test_scope=related` | Change single keys (tests, review, commit, push and the rest each on their own) |
 | `/workflow values` | Every key with its allowed values, most detailed and safest first |
 | `/workflow reset` | Back to the defaults |
@@ -244,7 +247,7 @@ Type `/workflow` in Claude Code (Codex: `$workflow`) for a menu, or use a comman
 
 The settings for all projects live in `~/.claude/workflow.json`; a project file overrides them. A change applies from the next session. The full key list is in the installed `skills/workflow/SKILL.md`.
 
-There are three steps of detail. A strategy sets everything. `area` sets one level for an area and leaves the others alone: Planning (questions, plan, requirements, tasks, docs, report), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`) and Git (`commit`, `push`); a strategy is simply the same level in all four. `set` changes a single setting, after a strategy too. The menu offers the same three: "one strategy for everything", "a level per area" or "single settings". The table of what each level writes is in the installed `skills/workflow/SKILL.md`.
+There are three steps of detail. A strategy sets everything. `area` sets one level for an area and leaves the others alone: Planning (questions, plan, requirements, tasks, docs, report), Tests (`tests`, `test_each_task`, `test_end`, `test_scope`, `test_gate`), Review (`review`, `review_small`, `review_at`, `review_push`) and Git (`commit`, `push`); a strategy is the same level in all four (`tdd` and `autonomous` are `balanced` with a few keys changed). `set` changes a single setting, after a strategy too. The menu offers the same three: "one strategy for everything", "a level per area" or "single settings". The table of what each level writes is in the installed `skills/workflow/SKILL.md`.
 
 Two Planning settings change how work starts: `requirements=full` records every functional and non-functional requirement, business rule and edge case (skill project-requirements) before the plan, and `deadline=ask` makes each new task start by asking for its target completion time, which the agent then tracks (`/workflow set requirements=full deadline=ask`). `deadline` is changed only with `set`; no strategy touches it.
 

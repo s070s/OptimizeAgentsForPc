@@ -91,32 +91,37 @@ const DEFAULTS = {
   test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off', review: 'sized', review_small: '80', review_at: 'auto',
   review_push: 'agent', commit: 'auto', push: 'ask', docs: 'on', report: 'brief', ci: 'off', flow: 'per-task',
 };
-// The one table behind every ready-made choice. Each area has the same four levels: effective = most checks, balanced =
-// the defaults, efficient = least usage that still ends tested and reviewed once, prototype = almost none.
-const LEVEL_NAMES = ['effective', 'balanced', 'efficient', 'prototype'];
+// The one table behind every ready-made choice. Each area has the same five levels: strict = the most thorough value of
+// every key, effective = most checks without stopping at each commit, balanced = the defaults, efficient = least usage
+// that still ends tested and reviewed once, prototype = almost none.
+const LEVEL_NAMES = ['strict', 'effective', 'balanced', 'efficient', 'prototype'];
 const AREA_LEVELS = {
   planning: {
+    strict: { clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', docs: 'on', report: 'full' },
     effective: { clarify: 'thorough', plan: 'full', requirements: 'full', tasks: 'files', docs: 'on', report: 'full' },
     balanced: { clarify: 'normal', plan: 'brief', requirements: 'light', tasks: 'list', docs: 'on', report: 'brief' },
     efficient: { clarify: 'blockers', plan: 'brief', requirements: 'off', tasks: 'list', docs: 'on', report: 'brief' },
     prototype: { clarify: 'off', plan: 'off', requirements: 'off', tasks: 'off', docs: 'off', report: 'brief' },
   },
   tests: {
-    effective: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'commit' },
+    strict: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'commit' },
+    effective: { tests: 'tdd', test_each_task: 'on', test_end: 'on', test_scope: 'all', test_gate: 'push' },
     balanced: { tests: 'after', test_each_task: 'on', test_end: 'off', test_scope: 'all', test_gate: 'off' },
     // Tests written first, none run while working, the whole suite once after the last task.
     efficient: { tests: 'first', test_each_task: 'off', test_end: 'on', test_scope: 'all', test_gate: 'off' },
     prototype: { tests: 'off', test_each_task: 'off', test_end: 'off', test_scope: 'related', test_gate: 'off' },
   },
   review: {
-    effective: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
+    strict: { review: 'strict', review_small: '40', review_at: 'task', review_push: 'agent' },
+    effective: { review: 'agent', review_small: '80', review_at: 'task', review_push: 'agent' },
     balanced: { review: 'sized', review_small: '80', review_at: 'auto', review_push: 'agent' },
     // One review over the whole diff after the last task, none added before a push.
     efficient: { review: 'sized', review_small: '80', review_at: 'end', review_push: 'off' },
     prototype: { review: 'off', review_small: '80', review_at: 'auto', review_push: 'off' },
   },
   git: {
-    effective: { commit: 'ask', push: 'ask' },
+    strict: { commit: 'ask', push: 'ask' },
+    effective: { commit: 'auto', push: 'ask' },
     balanced: { commit: 'auto', push: 'ask' },
     efficient: { commit: 'auto', push: 'ask' },
     prototype: { commit: 'auto', push: 'never' },
@@ -130,7 +135,15 @@ function presetOfLevel(levelName) {
   const ceremonyKeys = KEYS.filter((key) => !PROJECT_ONLY_KEYS.includes(key) && !SET_ONLY_KEYS.includes(key));
   return Object.fromEntries(ceremonyKeys.map((key) => [key, merged[key]]));
 }
-const PRESETS = Object.fromEntries(LEVEL_NAMES.map((levelName) => [levelName, presetOfLevel(levelName)]));
+// Two strategies that are no area level: balanced with a few keys changed.
+const VARIANT_CHANGES = {
+  tdd: { tests: 'tdd', test_end: 'on' },
+  autonomous: { clarify: 'blockers' },
+};
+// Every strategy, most thorough first.
+const PRESET_NAMES = ['strict', 'effective', 'tdd', 'balanced', 'autonomous', 'efficient', 'prototype'];
+const PRESETS = Object.fromEntries(PRESET_NAMES.map((name) => [name,
+  LEVEL_NAMES.includes(name) ? presetOfLevel(name) : { ...presetOfLevel('balanced'), ...VARIANT_CHANGES[name] }]));
 // The old test keys (tests=scoped|full|end|related, full_suite, test_writing) and the new keys they become.
 const OLD_TESTS_VALUES = ['scoped', 'full', 'end', 'related'];
 // A mapping without "tests" drops the key, so writing falls back to its default.
@@ -637,7 +650,9 @@ function valuesCommand(parsed) {
     const pairs = Object.entries(AREA_LEVELS[areaName][levelName]).map(([key, value]) => `${key}=${value}`);
     return `area ${areaName} ${levelName}: ${pairs.join(' ')}`;
   }));
-  const presetLine = `presets: ${LEVEL_NAMES.join('|')} (that level in every area, plus implement=on)`;
+  const variantText = Object.entries(VARIANT_CHANGES)
+    .map(([name, changes]) => `${name}: balanced with ${Object.entries(changes).map(([key, value]) => `${key}=${value}`).join(' ')}`);
+  const presetLine = `presets: ${PRESET_NAMES.join('|')} (a level name: that level in every area, plus implement=on; ${variantText.join('; ')})`;
   const listLine = `${REVIEW_ALWAYS_KEY}: list of globs, project file only (set review_always=<glob>,<glob> --project; `
     + '* within a path segment, ** across segments, ? one character; an empty value removes it; no default)';
   return `${[...keyLines, listLine, ...areaLines, presetLine].join('\n')}\n`;
