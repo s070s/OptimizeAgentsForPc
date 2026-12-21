@@ -5,7 +5,7 @@
   "phrases": "clients/claude/phrases.json",
   "exclude": [],
   "clientOnlyNames": ["CLAUDE_SKILL_DIR", "preview_start", "SendMessage", "TodoWrite", "ExitPlanMode", "mcp__ccd_",
-    "claude mcp add", "claude plugin"],
+    "claude mcp add", "claude plugin", "anthropic-skills:", "publish_files"],
   "targets": {
     "policy/shell-policy.json": "hooks/cc/shell-policy.json",
     "rules/global.md": "CLAUDE.md"

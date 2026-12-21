@@ -1,15 +1,16 @@
-// Checks the Claude-only skill tailor-cv's scripts/convert.ps1 in a scratch render of the claude tree: bad arguments
-// exit 2 with a message and write nothing; a small generated .docx becomes a PDF with the default engine and with
-// LibreOffice, and that PDF turns back into a .docx through Word. A conversion whose program is not on this PC
+// Checks the skill tailor-cv's scripts/convert.ps1. Its code is the same in every render except the temp folder, so
+// the conversions run only against the claude render, and every render is checked for its own temp folder. Bad
+// arguments exit 2 with a message and write nothing; a small generated .docx becomes a PDF with the default engine and
+// with LibreOffice, and that PDF turns back into a .docx through Word. A conversion whose program is not on this PC
 // (Word, LibreOffice) is skipped with the script's own message as the reason.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCRATCH_BASE, renderClients } from '../support/rendered-clients.mjs';
+import { SCRATCH_BASE, ALL_CLIENTS, FULL_RUN_CLIENT, renderClients } from '../support/rendered-clients.mjs';
 
-const TREE_DIR = renderClients(['claude'])[0].treeDir;
+const TREE_DIR = renderClients([FULL_RUN_CLIENT])[0].treeDir;
 const CONVERT = path.join(TREE_DIR, 'skills', 'tailor-cv', 'scripts', 'convert.ps1');
 const RUN_TIMEOUT_MS = 180000;
 const BAD_ARGUMENTS = 2;
@@ -53,6 +54,14 @@ before(() => {
     '$ErrorActionPreference="Stop"; [IO.Compression.ZipFile]::CreateFromDirectory($env:FIXTURE_PARTS, $env:FIXTURE_DOCX)'],
   { encoding: 'utf8', timeout: RUN_TIMEOUT_MS, env: { ...process.env, FIXTURE_PARTS: partsDir, FIXTURE_DOCX: docxPath } });
   assert.equal(zip.status, 0, zip.stderr);
+});
+
+test('every render\'s convert.ps1 keeps its scratch files in its own client\'s temp folder', () => {
+  for (const target of renderClients(ALL_CLIENTS)) {
+    const script = fs.readFileSync(path.join(target.treeDir, 'skills', 'tailor-cv', 'scripts', 'convert.ps1'), 'utf8');
+    const tempFolders = [...script.matchAll(/Join-Path \$env:TEMP ['"]([^\\'"]+)\\tailor-cv\\/g)].map(match => match[1]);
+    assert.deepEqual(tempFolders, [target.tempName, target.tempName], `${target.id}: temp folders ${tempFolders.join(', ')}`);
+  }
 });
 
 test('a missing input file exits 2 with a message', () => {

@@ -1,6 +1,6 @@
 ---
 name: session-closeout
-description: Use when a session or milestone ends and notes must be left true for the next one (wrap up), and at session START to re-check pending cleanups. Not for a multi-session ledger (program-ledger).
+description: Use when a session or milestone ends (wrap up - leave notes true for the next one), and at session START to re-check pending cleanups. Not for program-ledger.
 ---
 
 # Session closeout

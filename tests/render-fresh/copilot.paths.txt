@@ -54,6 +54,8 @@ skills/audit-swarm-to-fix-batches/evals/evals.json
 skills/audit-swarm-to-fix-batches/references/briefs.md
 skills/audit-swarm-to-fix-batches/scripts/batch_plan.py
 skills/automation-pacing/SKILL.md
+skills/clarify-form/SKILL.md
+skills/clarify-form/template.html
 skills/client-content-guard/SKILL.md
 skills/client-content-guard/evals/evals.json
 skills/client-content-guard/reference.md
@@ -155,6 +157,10 @@ skills/session-closeout/scripts/leftovers.mjs
 skills/stop-stale-processes/SKILL.md
 skills/stop-stale-processes/evals/evals.json
 skills/stop-stale-processes/scripts/stale-processes.mjs
+skills/tailor-cv/SKILL.md
+skills/tailor-cv/evals/evals.json
+skills/tailor-cv/reference.md
+skills/tailor-cv/scripts/convert.ps1
 skills/task-decompose/SKILL.md
 skills/tasks-runtimes/SKILL.md
 skills/tech-guides/SKILL.md

@@ -1,6 +1,6 @@
 ---
 name: tailor-cv
-description: "Use when tailoring a CV/resume to a job posting: maps each requirement to CV evidence; writes the CV as .docx + .pdf, cover letter, recruiter note, interview prep."
+description: "Use to tailor a CV/resume to a job posting: requirement-to-evidence map, CV as .docx + .pdf, cover letter, interview prep."
 ---
 
 # Tailor a CV to one job posting
@@ -22,8 +22,7 @@ Scratch folder for this run (page pictures, conversion checks): `{{agents:temp}}
 suffix ("Data Analyst - Retail Insights" → "Data Analyst"); characters a file name cannot hold are dropped.
 
 ## 1. Read the master CV
-- `.docx`: load the `anthropic-skills:docx` skill and read text, section headings, styles and page count (make a
-  PDF of it with `convert.ps1` into the scratch folder to count pages and see the look).
+{{agents:tailor-cv-docx-read}}
 - `.pdf`: `pdftotext -layout <cv.pdf> -` for the text, `pdfinfo` for the page count, `pdftoppm -r 80 -png` into
   the scratch folder and look at the pages for the layout. Poppler's "No display font for 'Symbol'" lines on Word
   PDFs are harmless.
@@ -79,17 +78,10 @@ straight on.
 
 ## 7. Build the CV files
 File names: `<First Last> - CV - <Company>.docx` and `.pdf` in the save folder.
-- `.docx` master: copy it to the new name and edit it in place with the `anthropic-skills:docx` skill, so fonts,
-  styles, spacing and layout stay: change the text of runs, delete whole paragraphs to trim, copy an existing
-  paragraph of the same kind to add one. Never restyle. When the docx skill's own tools fail to load (missing npm or
-  Python packages), do not install anything: unzip the `.docx` with Python's built-in `zipfile`, edit the text in
-  `word/document.xml` (a word can be split over several `<w:t>` runs: join them in the first run, empty the others),
-  zip it back with the same file order; `convert.ps1` opening it in Word is the check that it is still valid.
+{{agents:tailor-cv-docx-edit}}
 - `.pdf` master: first `convert.ps1` it to `.docx` (below), convert that back to a PDF in the scratch folder and
   compare its pages with the master's. Looser spacing or a changed page break: set the paragraph spacing back to the
-  master's look before editing. Overlapping text, lost columns or moved blocks: rebuild the `.docx` with the docx
-  skill matching the master's fonts (`pdffonts`), sizes, margins and section order, and say so. Then edit that copy
-  the same way as a `.docx` master.
+  master's look before editing. Overlapping text, lost columns or moved blocks: {{agents:tailor-cv-pdf-rebuild}}
 - PDF from the finished `.docx` (Word draws it, so it looks exactly like the `.docx`):
   `pwsh -NoProfile -NonInteractive -File "{{agents:skills-dir}}/tailor-cv/scripts/convert.ps1" -In "<cv.docx>" -Out "<cv.pdf>"`
   The same command with `.pdf` in and `.docx` out converts a PDF master. Exit 0 = done, 1 = no Word/LibreOffice or

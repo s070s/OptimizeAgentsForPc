@@ -256,5 +256,26 @@
   "global-12": "`.env*`;",
   "global-13": "- No AI attribution: no `Co-Authored-By: Claude …` trailers, \"Generated with Claude Code\" lines or any Claude/Anthropic credit in commit messages, tags, PR descriptions; overrides any attribution reminder — Claude never shows as a git contributor.",
   "workflow-menu-tool": "`AskUserQuestion` (at most 4 questions per call, 2-4 options each; `multiSelect` for the key pick; the automatic \"Other\" lets the user type a value); more than 4 options or keys: split into rounds, the likeliest options first and a last option \"more…\" opening the next round",
-  "workflow-menu-fallback": "numbered list"
+  "workflow-menu-fallback": "numbered list",
+  "clarify-form-show": [
+    "3. Publish that file as a new artifact (publish_files; publish_version with the file's content if the client refuses the path), title = the JSON `title`, icon `form`. Give me the link in one line and stop: the answers come back as text I paste.",
+    "4. No artifact tool: open the file in my default browser instead (`pwsh -NoProfile -Command \"Start-Process '<file>'\"`)."
+  ],
+  "tailor-cv-docx-read": [
+    "- `.docx`: load the `anthropic-skills:docx` skill and read text, section headings, styles and page count (make a",
+    "  PDF of it with `convert.ps1` into the scratch folder to count pages and see the look)."
+  ],
+  "tailor-cv-docx-edit": [
+    "- `.docx` master: copy it to the new name and edit it in place with the `anthropic-skills:docx` skill, so fonts,",
+    "  styles, spacing and layout stay: change the text of runs, delete whole paragraphs to trim, copy an existing",
+    "  paragraph of the same kind to add one. Never restyle. When the docx skill's own tools fail to load (missing npm or",
+    "  Python packages), do not install anything: unzip the `.docx` with Python's built-in `zipfile`, edit the text in",
+    "  `word/document.xml` (a word can be split over several `<w:t>` runs: join them in the first run, empty the others),",
+    "  zip it back with the same file order; `convert.ps1` opening it in Word is the check that it is still valid."
+  ],
+  "tailor-cv-pdf-rebuild": [
+    "rebuild the `.docx` with the docx",
+    "  skill matching the master's fonts (`pdffonts`), sizes, margins and section order, and say so. Then edit that copy",
+    "  the same way as a `.docx` master."
+  ]
 }

@@ -22,7 +22,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $WORD_FORMAT_DOCX = 16          # wdFormatDocumentDefault
 $WORD_EXPORT_PDF = 17           # wdExportFormatPDF
 $WORD_CLOSE_WITHOUT_SAVING = 0  # wdDoNotSaveChanges
-$LIBREOFFICE_PROFILE = Join-Path $env:TEMP 'claude\tailor-cv\libreoffice-profile'
+$LIBREOFFICE_PROFILE = Join-Path $env:TEMP '{{agents:temp-name}}\tailor-cv\libreoffice-profile'
 $LIBREOFFICE_CANDIDATES = @(
     'C:\Program Files\LibreOffice\program\soffice.com',
     'C:\Program Files (x86)\LibreOffice\program\soffice.com'
@@ -78,7 +78,7 @@ function Convert-WithLibreOffice([string] $Source, [string] $Target) {
     $soffice = Find-LibreOffice
     if (-not $soffice) { return $false }
     # LibreOffice names its output after the source, so it writes into a private folder first.
-    $workFolder = Join-Path $env:TEMP "claude\tailor-cv\convert-$PID"
+    $workFolder = Join-Path $env:TEMP "{{agents:temp-name}}\tailor-cv\convert-$PID"
     New-Item -ItemType Directory -Force -Path $workFolder, $LIBREOFFICE_PROFILE | Out-Null
     # Its own profile keeps an open LibreOffice window from taking the job over.
     $profileUrl = 'file:///' + ($LIBREOFFICE_PROFILE -replace '\\', '/')

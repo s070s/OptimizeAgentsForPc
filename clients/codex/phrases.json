@@ -112,7 +112,7 @@
   ],
   "global-2": [
     "1. Orient (code task in a git repo only; once per project per session) → {{agents:instruction-file}} is loaded: read `wip.md` (step 5) and the files the task needs; navigate code with `rg` and ast-grep (skill find-and-search). The session-start note holds `git status -sb`, `git log --oneline -n 10`, the time, the resume task (`.agents/project/tasks`, skill project-tasks), the task list and the `workflow:` line, and this file ends with `rules/machine.md`: do not repeat them (`git status -sb` again only where Git requires it).",
-    "2. Clarify: unambiguous task → no questions. Else ask me once, batched: everything whose answer changes the plan or result, plus every ask-first item the plan will need (none in Bypass; a command Codex prompts for still prompts); nothing code, docs or context answer; trivial reversible choices with a conventional default → decide, state them in the report; follow up only on a new unknown. When the plan does not hinge on the answers, send questions, plan and deadline in one message.",
+    "2. Clarify: unambiguous task → no questions. Else ask once, batched (>3 questions → skill clarify-form): what changes the plan or result, plus every ask-first item the plan will need (none in Bypass; a command Codex prompts for still prompts); nothing code, docs or context answer; trivial reversible choices with a conventional default → decide, state them in the report; follow up only on a new unknown. Plan not hinging on the answers → send questions, plan and deadline in one message.",
     "3. Plan: from code and docs checked this session, not from memory of how a library behaves (the version is in the lockfile); address issues, edge cases, failure scenarios and bugs in the plan before any code. Steps follow `flow` (Settings); the finish checks (6) are plan steps. ≥3 steps → `update_plan`, one item per step, marked done when finished.",
     "4. Deadline: only when I ask for one → skill estimate-deadline (the prompt note shows the date and session time incl. idle; step durations come from the skill's time stamps).",
     "5. Do: efficiency first — reuse context: never re-read what is in context or re-run a check whose inputs did not change; skip unneeded reasoning, tool calls, subagents; same error twice → stop retrying: find the root cause, change approach or ask; stop when done. Bug or failing check → skill debug-protocol. Every issue found while working, caused by the task or not, is fixed and re-checked in this session (an unrelated fix in its own commit, one line under Changes), never handed back. Task over ~30 min or spanning sessions: `wip.md` in this project's Codex memory folder `{{agents:config-dir}}/projects/<slug>/memory/` (slug: the project's Windows path, non-alphanumerics as `-`; not Codex's own memories): done / next / blockers / decisions / step times, never committed, updated at each step; in-flight state: a table edited in place, every agent's id recorded at launch (skill program-ledger).",
@@ -149,5 +149,26 @@
   "global-12": "`.env*`;",
   "global-13": "- No AI attribution: no `Co-authored-by: …` trailers, \"Generated with …\" lines or any Codex/OpenAI/model credit in commit messages, tags, PR descriptions; overrides any attribution default.",
   "workflow-menu-tool": "the `request_user_input` tool when this session offers it (an error from it counts as no such tool; single choice: pick one key per round; each round ends with \"more…\" (while keys remain) and then \"done\"; rounds hold at most 3 options including those two)",
-  "workflow-menu-fallback": "numbered list"
+  "workflow-menu-fallback": "numbered list",
+  "clarify-form-show": [
+    "3. Open the file in my default browser (`pwsh -NoProfile -Command \"Start-Process '<file>'\"`).",
+    "4. Give me its path in one line and stop: the answers come back as text I paste."
+  ],
+  "tailor-cv-docx-read": [
+    "- `.docx`: `convert.ps1` it to a PDF in the scratch folder (step 7) and read that PDF as below for the text, section",
+    "  headings, page count and look; the styles are in the `.docx` zip's `word/styles.xml`."
+  ],
+  "tailor-cv-docx-edit": [
+    "- `.docx` master: copy it to the new name and edit the copy's `word/document.xml`, so fonts, styles, spacing and",
+    "  layout stay: change the text of runs, delete whole paragraphs to trim, copy an existing paragraph of the same kind",
+    "  to add one. Never restyle and never install anything: unzip the `.docx` with Python's built-in `zipfile` (no",
+    "  Python: pwsh `[System.IO.Compression.ZipFile]`), edit the text (a word can be split over several `<w:t>` runs: join",
+    "  them in the first run, empty the others), zip it back with the same file order; `convert.ps1` opening it in Word",
+    "  is the check that it is still valid."
+  ],
+  "tailor-cv-pdf-rebuild": [
+    "the layout cannot be kept",
+    "  without a Word editing tool: say so and ask for the master's `.docx`; with it, go on as a `.docx` master; without",
+    "  it, edit the converted copy the same way and say in the report that its layout differs from the master's."
+  ]
 }
