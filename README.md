@@ -15,6 +15,8 @@ The source lives in `core/` (shared by every client) and `clients/<client>/` (wh
 
 When the variable sets the config dir, the installed rules, skills and agents name that folder instead of the default, and so does OpenCode's `external_directory` allow rule for its own config dir (`install.ps1` renders with `tools/render.mjs --config-dir <dir>`).
 
+Every client gets the same skills, agents, rules, guard hooks and helper scripts in its own form; [docs/PARITY.md](docs/PARITY.md) lists each item per client as present, its equivalent, or a gap with the reason (`node tools/parity-inventory.mjs` checks it against the renders).
+
 The toolkit choice is stored once for the PC in `%LOCALAPPDATA%\TailorAgents\selection.json`; only the installer reads it. Next to it, `clients.json` records each installed client's config dir, install roots, temp folder and owned paths; only the installer writes it, and every client's guards read it, so they refuse another client's folders wherever its variable put them (a missing or broken file leaves the built-in defaults).
 
 ## Supported PCs
@@ -75,6 +77,7 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
   - `project-spec`: a development specification (flows, data, interfaces, errors, edge cases, acceptance) on top of the requirements.
   - `project-task-list`: the complete task list from the spec; `tasks.mjs coverage` proves every requirement has a task.
 - Work skills:
+  - `orient`: orient in a project before planning (workflow step 1): `wip.md`, the git state and task list from the session start, only the files the task needs, a 5-line summary (OpenCode: also the `/orient` command).
   - `refactor-modular`: refactor for DRY, single responsibility and reusable modules, behaviour unchanged, tests first.
   - `task-decompose`: split a task into small self-contained subtasks with exact briefs, repeated until a cheaper model can do each one.
   - `audit`: audit the whole project, named files or the current changes, for the areas you pick from a 14-domain catalog (or `auto`) and the severities you pick (critical, high, medium, low, info); one verified pass for small scopes, auditors with adversarial verifiers for large ones; read-only until you approve fixes.
