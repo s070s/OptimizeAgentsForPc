@@ -21,7 +21,7 @@ The `workflow:` line printed at session start is authoritative for the session. 
 | `{{agents:skill-invoke}}workflow reset` | delete the user file (back to defaults) |
 | add `--project` | write or reset the project file instead of the user file |
 
-Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|area a=level ...|set k=v ...|reset|line|values|review-kind> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys, values, areas and levels given to `set` and `area` are case-insensitive; preset names and the files are lower-case. A bad key, value, area or level, a key or area given twice, or `tests=tdd` or `tests=end` with `test_writing=off` exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
+Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|preset <name>|area a=level ...|set k=v ...|reset|line|values|review-kind> [--project] --config-dir "{{agents:config-dir-home}}"`. `show --json` gives the values with their sources. Keys, values, areas and levels given to `set` and `area` are case-insensitive; preset names and the files are lower-case. A bad key, value, area or level, or a key or area given twice exits 1 and writes nothing; so does a settings file that is not valid JSON or not an object (fix or reset it first). The config dir must be absolute or start with `~`. A change applies from the next session; the current line stays as printed.
 
 ## Strategies (most thorough first)
 | Strategy | Purpose |
