@@ -156,6 +156,8 @@ skills/session-closeout/evals/evals.json
 skills/session-closeout/scripts/leftovers.mjs
 skills/skill-authoring/SKILL.md
 skills/skill-authoring/evals/evals.json
+skills/source-verified-research/SKILL.md
+skills/source-verified-research/evals/evals.json
 skills/stop-stale-processes/SKILL.md
 skills/stop-stale-processes/evals/evals.json
 skills/stop-stale-processes/scripts/stale-processes.mjs
