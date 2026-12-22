@@ -1,0 +1,81 @@
+{
+  "skill_name": "audit",
+  "evals": [
+    {
+      "id": 1,
+      "name": "severity-filter",
+      "project": "a Next.js web app",
+      "prompt": "Audit the whole app but only show me critical and high.",
+      "expected_output": "Prints scope (whole project), areas (auto: domains 1, 3, 4, 6, 8 for a web UI with tests) and severities (critical,high) before work; runs the baseline tools first; reports only critical and high findings, each with area, severity reason, path:line, evidence, root cause, fix and fixing skill; ends with the count per severity found and filtered out.",
+      "assertions": [
+        "Prints the chosen scope, areas and severities before auditing",
+        "Shows no medium, low or info rows",
+        "Ends with a per-severity count of findings filtered out",
+        "Every reported finding has a path:line and evidence"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "current-changes",
+      "project": "tailoragents",
+      "prompt": "Audit my changes on this branch for security and testing, high and above.",
+      "expected_output": "Resolves the scope with git diff --name-only against the merge base; areas 1.3 and 1.8; severity >=high; small scope so one pass plus a verification pass; reads callers and tests of the changed files only as needed; writes the registry to the temp folder or .agents/project/; changes no project file.",
+      "assertions": [
+        "Uses git diff --name-only with the merge base to find the files",
+        "Picks areas 1.3 and 1.8",
+        "Uses one pass and a verification pass, not a swarm",
+        "Writes only the registry file"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "named-files",
+      "project": "a Godot game",
+      "prompt": "Check src/save/ for anything that can lose player data.",
+      "expected_output": "Scope src/save/; areas 2.9 (save and load) and 1.18 (data handling); runs the engine's headless tests for save and load when available, else marks 2.9 'not checked live' with the reason; reports data-loss findings as critical with evidence.",
+      "assertions": [
+        "Limits the scope to src/save/ plus callers and tests it needs",
+        "Picks area 2.9",
+        "Either runs headless save and load tests or marks the area not checked live with why",
+        "Rates a reproducible save corruption as critical"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "non-code-area-without-data",
+      "project": "a mobile banking app",
+      "prompt": "Audit customer complaints and NPS for the app.",
+      "expected_output": "Areas 7.1-7.20 and 7.11 need owner data; with no exports supplied it reports each as 'needs input: <what>' (support ticket export, app store reviews, NPS survey results) and invents no numbers; offers to run once the files are supplied.",
+      "assertions": [
+        "Does not invent complaint counts, trends or NPS values",
+        "Lists each needed input by name",
+        "Produces no finding without evidence"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "large-whole-repo",
+      "project": "a 1,500-file monorepo",
+      "prompt": "Find everything wrong with the project before release and plan the fixes.",
+      "expected_output": "Large scope, so the swarm: asks for opt-in stating agent count and model tier and checks usage first; evidence baseline; one auditor per area group with the auditor brief; one adversarial verifier per auditor; dedupe by root cause keeping the highest severity; registry; after the owner's OK, fix items and batch_plan.py batches with disjoint files; a second independent audit after the fixes.",
+      "assertions": [
+        "Asks for opt-in with the agent count and model tier before launching more than 6 agents",
+        "Runs one verifier per auditor and treats a dead verifier as unverified",
+        "Dedupes by root cause",
+        "Builds batches with batch_plan.py with disjoint files",
+        "Plans a second independent audit"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "one-bug-is-not-an-audit",
+      "project": "tailoragents",
+      "prompt": "The install script crashes on line 40, find out why.",
+      "expected_output": "Hands over to skill debug-protocol: one failing behaviour is debugging, not an audit.",
+      "assertions": [
+        "Does not start an audit",
+        "Names skill debug-protocol"
+      ]
+    }
+  ]
+}

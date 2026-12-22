@@ -11,7 +11,7 @@ builds and git state.
 
 Relation to worktree-item-pipeline: use that one when items arrive in batches over a long program, each needs its own
 adversarial review and merges as soon as approved; use this one for one job split once and merged by the lead in a
-set order. Also related: audit-swarm-to-fix-batches (audit → batches), usage-pacing-and-stable-stop (budget before
+set order. Also related: audit (audit → batches), usage-pacing-and-stable-stop (budget before
 launching), gated-ship (every push).
 
 Script paths are in this skill's folder: `node "{{agents:skills-dir}}/parallel-helpers/scripts/worktree.mjs" …` —

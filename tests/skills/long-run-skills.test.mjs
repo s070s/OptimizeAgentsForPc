@@ -1,4 +1,4 @@
-// Checks the helper scripts of the multi-agent and long-run skills (audit-swarm batch_plan.py, wired-one-end pair_scan.py,
+// Checks the helper scripts of the multi-agent and long-run skills (audit batch_plan.py, wired-one-end pair_scan.py,
 // usage-pacing stop_math.py, session-closeout leftovers.mjs, parallel-helpers worktree.mjs, the lock of merge_item.sh and
 // par_run.sh) and the texts of those skills, against the scratch render of every client. Tests that need python or a
 // POSIX bash skip with a reason when it is missing.
@@ -13,7 +13,7 @@ import { SCRATCH_BASE, ALL_CLIENTS, describeEachClient } from '../support/render
 
 describeEachClient(ALL_CLIENTS, target => {
   const SKILLS_DIR = path.join(target.treeDir, 'skills');
-  const BATCH_PLAN = path.join(SKILLS_DIR, 'audit-swarm-to-fix-batches', 'scripts', 'batch_plan.py');
+  const BATCH_PLAN = path.join(SKILLS_DIR, 'audit', 'scripts', 'batch_plan.py');
   const PAIR_SCAN = path.join(SKILLS_DIR, 'wired-one-end-hunter', 'scripts', 'pair_scan.py');
   const STOP_MATH = path.join(SKILLS_DIR, 'usage-pacing-and-stable-stop', 'scripts', 'stop_math.py');
   const LEFTOVERS = path.join(SKILLS_DIR, 'session-closeout', 'scripts', 'leftovers.mjs');
@@ -467,7 +467,7 @@ describeEachClient(ALL_CLIENTS, target => {
   });
 
   test('scripts are named with an interpreter and the skills folder: batch_plan, pair_scan, repeat_run, par_run', () => {
-    assert.match(skillText('audit-swarm-to-fix-batches', 'SKILL.md'), /python -I -X utf8 "[^"]*\/audit-swarm-to-fix-batches\/scripts\/batch_plan\.py"/);
+    assert.match(skillText('audit', 'SKILL.md'), /python -I -X utf8 "[^"]*\/audit\/scripts\/batch_plan\.py"/);
     assert.match(skillText('wired-one-end-hunter', 'SKILL.md'), /python -I -X utf8 "[^"]*\/wired-one-end-hunter\/scripts\/pair_scan\.py"/);
     assert.match(skillText('flake-triage', 'SKILL.md'), /bash "[^"]*\/flake-triage\/scripts\/repeat_run\.sh"/);
     assert.match(skillText('worktree-item-pipeline', 'SKILL.md'), /heavy\.mjs" -- bash "[^"]*\/worktree-item-pipeline\/scripts\/par_run\.sh"/);
@@ -485,10 +485,10 @@ describeEachClient(ALL_CLIENTS, target => {
   });
 
   test('the auditor brief points at rg -uu, never at Bash grep, and keeps the one kinds list', () => {
-    const briefs = skillText('audit-swarm-to-fix-batches', 'references', 'briefs.md');
+    const briefs = skillText('audit', 'references', 'briefs.md');
     assert.doesNotMatch(briefs, /Bash grep/);
     assert.match(briefs, /rg -uu/);
-    const skill = skillText('audit-swarm-to-fix-batches', 'SKILL.md');
+    const skill = skillText('audit', 'SKILL.md');
     assert.doesNotMatch(skill, /exploits \(repeatable rewards\), wired on one end/);
     assert.match(skill, /More than 6 agents need the user's opt-in/);
   });
