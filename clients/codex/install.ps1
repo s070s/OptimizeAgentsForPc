@@ -268,6 +268,7 @@ function Merge-ClientConfig {
 
 function Complete-ClientInstall {
     Add-MissingCodexSecretStep
+    Add-CodexMcpTokenStep
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
         $ManualSteps.Add('install Node.js (mise use -g node@lts): Codex starts the guard hooks with node, and without it no guard runs')
     }
@@ -620,6 +621,15 @@ function Install-CodexInstruction {
 function Add-CodexOverrideStep {
     if (Test-Path -LiteralPath (Join-Path $ConfigDir $OverrideFileName)) {
         $ManualSteps.Add("$OverrideFileName in $ConfigDir replaces $InstructionFileName, so Codex ignores this setup's rules while it exists: move its text into $InstructionFileName (outside the marked block) and delete it")
+    }
+}
+
+# The github MCP server reads its token from this variable (bearer_token_env_var); only a PC that chose that server
+# needs it.
+function Add-CodexMcpTokenStep {
+    if ('github' -notin $Selection.mcpIds) { return }
+    if (-not (Test-EnvValueSet 'GITHUB_MCP_TOKEN')) {
+        $ManualSteps.Add('to use the github MCP server set the user environment variable GITHUB_MCP_TOKEN (a GitHub token of yours) and set enabled = true for [mcp_servers.github] in a project''s .codex/config.toml; gh covers GitHub without it')
     }
 }
 

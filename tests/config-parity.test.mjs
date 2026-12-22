@@ -85,7 +85,7 @@ test('the agent role descriptions in Codex config.toml equal the OpenCode and Co
 test('Codex config.toml sets the same non-interactive shell environment as OpenCode env.json (OXPCFG-06)', () => {
   const policy = codexConfigOf(codex).shell_environment_policy;
   const shared = readJson(path.join(opencode.treeDir, 'env.json'));
-  for (const name of ['CI', 'PAGER', 'GIT_PAGER', 'GH_PAGER', 'NO_COLOR', 'FORCE_COLOR', 'GIT_TERMINAL_PROMPT']) {
+  for (const name of ['CI', 'PAGER', 'GIT_PAGER', 'GH_PAGER', 'NO_COLOR', 'FORCE_COLOR', 'GIT_TERMINAL_PROMPT', 'DIRENV_LOG_FORMAT']) {
     assert.equal(policy.set[name], shared[name], name);
   }
 });

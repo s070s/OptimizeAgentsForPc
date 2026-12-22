@@ -39,6 +39,7 @@
     "  \"mcp\": [",
     "    { \"id\": \"playwright\", \"tier\": \"essential\", \"disabled\": true, \"why\": \"browser checks of web apps (Playwright MCP); disabled until a project enables it\" },",
     "    { \"id\": \"microsoft-docs\", \"tier\": \"optional\", \"disabled\": true, \"groups\": [\"dotnet\"], \"why\": \"Microsoft and Azure documentation search (remote MCP server)\" },",
+    "    { \"id\": \"github\", \"tier\": \"optional\", \"disabled\": true, \"groups\": [\"devops\"], \"why\": \"GitHub MCP server; stays disabled (needs a token in GITHUB_MCP_TOKEN), gh covers GitHub\" },",
     "    { \"id\": \"ghidra-mcp\", \"tier\": \"optional\", \"disabled\": true, \"groups\": [\"reverse-engineering\"], \"why\": \"Ghidra MCP server (GhidraMCP, pinned commit; needs Ghidra 12.1.4 with its extension installed by you, plugin port 8080 without a login); off until a project enables it\" },",
     "    { \"id\": \"rea\", \"tier\": \"optional\", \"disabled\": true, \"groups\": [\"reverse-engineering\"], \"why\": \"reverse-engineering MCP server (rea-agents 6.10.1; its code-running tools stay behind the approval; downloads about 42 MB on first start); off until a project enables it\" }"
   ],
