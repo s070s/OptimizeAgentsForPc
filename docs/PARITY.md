@@ -100,6 +100,7 @@ A cell is `present` (the client's render holds the item), `equivalent: <what the
 | `skill:jq-yq` | present | present | present | present |
 | `skill:licensed-asset-sourcing` | present | present | present | present |
 | `skill:lighthouse` | present | present | present | present |
+| `skill:maintainable-code` | present | present | present | present |
 | `skill:measure` | present | present | present | present |
 | `skill:optimize-performance` | present | present | present | present |
 | `skill:orient` | present | present | present | present |
@@ -124,7 +125,6 @@ A cell is `present` (the client's render holds the item), `equivalent: <what the
 | `skill:re-start` | present | present | present | present |
 | `skill:re-triage` | present | present | present | present |
 | `skill:re-verify` | present | present | present | present |
-| `skill:refactor-modular` | present | present | present | present |
 | `skill:repomix` | present | present | present | present |
 | `skill:security-audit` | present | present | present | present |
 | `skill:session-closeout` | present | present | present | present |
@@ -156,6 +156,7 @@ The other clients run a skill by name, so a command that loads a skill is that s
 |---|---|---|---|---|
 | `command:deadline` | equivalent: skill `/estimate-deadline` | present | equivalent: skill `$estimate-deadline` | equivalent: skill `/estimate-deadline` |
 | `command:finish` | equivalent: skill `/finish-checklist` | present | equivalent: skill `$finish-checklist` | equivalent: skill `/finish-checklist` |
+| `command:maintainable-code` | equivalent: skill `/maintainable-code` | present | equivalent: skill `$maintainable-code` | equivalent: skill `/maintainable-code` |
 | `command:orient` | equivalent: skill `/orient` | present | equivalent: skill `$orient` | equivalent: skill `/orient` |
 | `command:project-conventions` | equivalent: skill `/project-conventions` | present | equivalent: skill `$project-conventions` | equivalent: skill `/project-conventions` |
 | `command:project-init` | equivalent: skill `/project-init` | present | equivalent: skill `$project-init` | equivalent: skill `/project-init` |
@@ -163,7 +164,6 @@ The other clients run a skill by name, so a command that loads a skill is that s
 | `command:project-spec` | equivalent: skill `/project-spec` | present | equivalent: skill `$project-spec` | equivalent: skill `/project-spec` |
 | `command:project-task-list` | equivalent: skill `/project-task-list` | present | equivalent: skill `$project-task-list` | equivalent: skill `/project-task-list` |
 | `command:project-tasks` | equivalent: skill `/project-tasks` | present | equivalent: skill `$project-tasks` | equivalent: skill `/project-tasks` |
-| `command:refactor-modular` | equivalent: skill `/refactor-modular` | present | equivalent: skill `$refactor-modular` | equivalent: skill `/refactor-modular` |
 | `command:reverse-engineer` | equivalent: skill `/re-start` | present | equivalent: skill `$re-start` | equivalent: skill `/re-start` |
 | `command:task-decompose` | equivalent: skill `/task-decompose` | present | equivalent: skill `$task-decompose` | equivalent: skill `/task-decompose` |
 | `command:workflow` | equivalent: skill `/workflow` | present | equivalent: skill `$workflow` | equivalent: skill `/workflow` |

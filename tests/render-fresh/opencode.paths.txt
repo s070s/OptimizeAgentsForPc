@@ -5,6 +5,7 @@ agents/reviewer.md
 agents/searcher.md
 commands/deadline.md
 commands/finish.md
+commands/maintainable-code.md
 commands/orient.md
 commands/project-conventions.md
 commands/project-init.md
@@ -12,7 +13,6 @@ commands/project-requirements.md
 commands/project-spec.md
 commands/project-task-list.md
 commands/project-tasks.md
-commands/refactor-modular.md
 commands/reverse-engineer.md
 commands/task-decompose.md
 commands/workflow.md
@@ -110,6 +110,7 @@ skills/licensed-asset-sourcing/evals/evals.json
 skills/licensed-asset-sourcing/references/recipes.md
 skills/licensed-asset-sourcing/scripts/gdrive_tree.py
 skills/lighthouse/SKILL.md
+skills/maintainable-code/SKILL.md
 skills/measure/SKILL.md
 skills/optimize-performance/SKILL.md
 skills/optimize-performance/scripts/plan.mjs
@@ -169,7 +170,6 @@ skills/re-triage/scripts/extract_endpoints.py
 skills/re-triage/scripts/triage.py
 skills/re-verify/SKILL.md
 skills/re-verify/scripts/parity.py
-skills/refactor-modular/SKILL.md
 skills/repomix/SKILL.md
 skills/rules-powershell/SKILL.md
 skills/rules-tests/SKILL.md

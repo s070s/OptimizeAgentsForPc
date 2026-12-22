@@ -3,6 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -498,4 +499,43 @@ test('the machine rules do not list the members of a chosen group or the tools t
   ]);
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /groups shell-automation; single items none\. .*already on this PC \(use them, no question\): hyperfine\./);
+});
+
+// A home an earlier install left with the skill and the OpenCode command under their old names (before the rename to
+// maintainable-code): the files are planted as that install recorded them, then the next run must retire them.
+test('a reinstall retires the renamed maintainability skill and OpenCode command of every client and leaves only backups', { skip: noPwsh }, () => {
+  const layout = newHome(scratchRoot, 'renamed-skill');
+  const install = () => runInstall(layout, ['-Clients', 'all', '-Set', 'Essentials']);
+  const first = install();
+  assert.equal(first.status, 0, first.output);
+
+  const oldName = ['refactor', 'modular'].join('-');
+  const newName = 'maintainable-code';
+  const skillOf = name => path.join('skills', name, 'SKILL.md');
+  const commandOf = name => path.join('commands', `${name}.md`);
+  const planted = [
+    { root: layout.claude, fileOf: skillOf },
+    { root: layout.opencode, fileOf: skillOf },
+    { root: layout.opencode, fileOf: commandOf },
+    { root: layout.copilot, fileOf: skillOf },
+    { root: layout.agentsSkills, fileOf: name => path.join(name, 'SKILL.md') },
+  ];
+  const oldText = 'the text an earlier install put here\n';
+  const oldHash = crypto.createHash('sha256').update(oldText).digest('hex').toUpperCase();
+  for (const { root, fileOf } of planted) {
+    writeTree(root, { [fileOf(oldName)]: oldText });
+    const recordPath = path.join(root, 'repo-files.json');
+    writeJson(recordPath, { ...readJson(recordPath), [fileOf(oldName)]: oldHash });
+  }
+
+  const second = install();
+  assert.equal(second.status, 0, second.output);
+  for (const { root, fileOf } of planted) {
+    const oldPath = path.join(root, fileOf(oldName));
+    assert.ok(fs.existsSync(path.join(root, fileOf(newName))), `${fileOf(newName)} is installed in ${root}`);
+    assert.ok(!fs.existsSync(oldPath), `${oldPath} is gone`);
+    const backups = fs.readdirSync(path.dirname(oldPath)).filter(entry => entry.startsWith(`${path.basename(oldPath)}.bak-`));
+    assert.equal(backups.length, 1, `${oldPath}: ${backups.join(', ')}`);
+    if (fileOf(oldName).endsWith('SKILL.md')) assert.deepEqual(fs.readdirSync(path.dirname(oldPath)), backups, 'the old skill folder holds the backup only');
+  }
 });
