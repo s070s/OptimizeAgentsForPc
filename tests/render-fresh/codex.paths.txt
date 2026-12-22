@@ -103,6 +103,7 @@ skills/measure/SKILL.md
 skills/optimize-performance/SKILL.md
 skills/optimize-performance/scripts/plan.mjs
 skills/optimize-performance/stacks.json
+skills/orient/SKILL.md
 skills/owner-report/SKILL.md
 skills/owner-report/evals/evals.json
 skills/parallel-helpers/SKILL.md
