@@ -125,6 +125,9 @@ skills/program-ledger/assets/ledger-template.md
 skills/program-ledger/assets/plan-skeleton.md
 skills/program-ledger/evals/evals.json
 skills/project-conventions/SKILL.md
+skills/project-docs/SKILL.md
+skills/project-docs/evals/evals.json
+skills/project-docs/references/catalog.md
 skills/project-init/SKILL.md
 skills/project-requirements/SKILL.md
 skills/project-spec/SKILL.md
