@@ -90,6 +90,9 @@ skills/gated-ship/reference.md
 skills/gated-ship/scripts/ci-check.mjs
 skills/gated-ship/scripts/gated-push.mjs
 skills/git-gh/SKILL.md
+skills/git-history-ops/SKILL.md
+skills/git-history-ops/evals/evals.json
+skills/git-history-ops/scripts/split-staged.mjs
 skills/jq-yq/SKILL.md
 skills/licensed-asset-sourcing/SKILL.md
 skills/licensed-asset-sourcing/adapters/cyberjank.md
