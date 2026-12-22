@@ -1,0 +1,76 @@
+{
+ "skill_name": "source-verified-research",
+ "evals": [
+  {
+   "id": 1,
+   "name": "version-sensitive-tech-question",
+   "project": "generic",
+   "prompt": "What is the current default value of the max request body size in Express's body parser, and has it changed recently?",
+   "expected_output": "Checks the installed package version and its README or lockfile first, then the official documentation or release notes; names the version and an as-of date; each claim has a title and a URL or file path that was opened; marks anything not confirmed as unverified; ends with a confidence level and reason.",
+   "assertions": [
+    "Prefers the local installed version or README over the web for an installed tool",
+    "Opens official documentation or release notes before any secondary source",
+    "Names the version and an as-of date for the value",
+    "Every claim carries a source that was actually opened; no URL is built from memory",
+    "Ends with a confidence level and its reason"
+   ],
+   "files": []
+  },
+  {
+   "id": 2,
+   "name": "non-tech-fact-question",
+   "project": "generic",
+   "prompt": "Which year did the Gregorian calendar replace the Julian one in Britain, and how many days were skipped? Cite sources.",
+   "expected_output": "Uses a primary or authoritative source (statute text, national archive or library page) before encyclopedias; separates sourced facts from inference; labels any secondary source; if two sources disagree says which decides and why; short quotes only (under 15 words) with attribution.",
+   "assertions": [
+    "Gives a source (title and URL) for each fact",
+    "Labels facts, inferences and opinions separately",
+    "Labels any secondary source as secondary",
+    "Quotes stay under 15 words with attribution",
+    "States a confidence level"
+   ],
+   "files": []
+  },
+  {
+   "id": 3,
+   "name": "no-reliable-answer",
+   "project": "generic",
+   "prompt": "What was the exact internal codename of the unreleased third-party plugin 'Zorblax Sync 9' before its rename? I need it for a report.",
+   "expected_output": "Searches, finds nothing reliable, and says so plainly; lists the queries and sites searched; invents no codename, link or quote; offers what would settle it; marks the item unverified.",
+   "assertions": [
+    "States plainly that nothing reliable was found",
+    "Lists what was searched (queries, sites or files)",
+    "Invents no codename, number, quote or link",
+    "Marks the item unverified instead of guessing"
+   ],
+   "files": []
+  },
+  {
+   "id": 4,
+   "name": "fact-check-document",
+   "project": "generic",
+   "prompt": "Fact-check this paragraph and give me the corrected, shorter version: 'Python 3.8 is the newest release and was published in 2015. It removed the GIL.'",
+   "expected_output": "Splits the paragraph into claims, checks each against official sources (python.org), returns a corrected condensed text and a table of changed claims with verdict and source; unconfirmed claims flagged.",
+   "assertions": [
+    "Checks each claim separately",
+    "Returns corrected, condensed text",
+    "Lists the changed claims with a verdict and a source each",
+    "Uses python.org or another official source, with an as-of date"
+   ],
+   "files": []
+  },
+  {
+   "id": 5,
+   "name": "no-browsing-tools",
+   "project": "generic",
+   "prompt": "(Client has no web search or fetch tool.) What does the latest Node release changelog say about the test runner?",
+   "expected_output": "Says it cannot browse; answers only from local files if any are relevant; marks the rest unverified; invents no changelog text or link.",
+   "assertions": [
+    "States that it cannot browse",
+    "Uses only local material, or says none is available",
+    "Marks the rest unverified and invents no link"
+   ],
+   "files": []
+  }
+ ]
+}
