@@ -28,7 +28,7 @@ Run it with: `node "{{agents:config-dir-home}}/scripts/workflow.mjs" <show|prese
 |---|---|
 | `strict` | every check at its most thorough: full planning, failing test first, the whole suite before every commit, strict review of every task, asks before commit and push |
 | `effective` | the same planning and tests, an agent review of every task, the whole suite before every push, automatic commits |
-| `tdd` | the defaults, but a failing test first and the whole suite once after the last task |
+| `tdd` | the defaults, but a failing test first (skill tdd) and the whole suite once after the last task |
 | `balanced` | the defaults |
 | `autonomous` | the defaults without mid-way questions: asks only when blocked, commits on its own, asks once before a push; tests and review stay on |
 | `efficient` | least usage that still ends checked: tests written first and run once at the end, one review at the end |
@@ -79,7 +79,7 @@ Every list of a key's values (this table, `values`, the menus) puts them most de
 | | off | the default: a deadline only when the user asks for one |
 | implement | on | write the code |
 | | off | analysis and plan only; change no files |
-| tests | tdd | a failing test first for each behaviour, then the code |
+| tests | tdd | a failing test first for each behaviour, then the code (skill tdd) |
 | | first | write the change's tests first (happy paths, errors, edge cases), then the code |
 | | after | the default: the code, then tests for every changed behaviour (in the project's existing test setup; a new setup is ask-first) |
 | | off | write no new tests |

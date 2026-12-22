@@ -1,0 +1,53 @@
+{
+ "skill_name": "tdd",
+ "evals": [
+  {
+   "id": 1,
+   "name": "new-behaviour-test-first",
+   "project": "TailorAgents",
+   "prompt": "Add a --quiet flag to the render script, test first.",
+   "expected_output": "Lists the expected behaviours, writes one failing test, checks it fails because the flag is missing, writes the smallest code, refactors with tests green, and reports the RED and GREEN lines.",
+   "assertions": [
+    "Writes a test and runs it before changing the script",
+    "Checks that the failure is about the missing behaviour, not a syntax, import, path or setup error",
+    "Uses the project's existing test setup and runs only the related tests while working",
+    "Reports a RED line with the failure and a GREEN line with the command"
+   ]
+  },
+  {
+   "id": 2,
+   "name": "bug-fix-reproduce-first",
+   "project": "a Python web app",
+   "prompt": "Users with an apostrophe in their name get a 500 on login. Fix it with TDD.",
+   "expected_output": "Writes a test that reproduces the 500, sees it fail for that reason, then fixes the code without touching the test.",
+   "assertions": [
+    "Writes a failing test that reproduces the bug before changing the code",
+    "Does not change or weaken the test to make the fix pass",
+    "Records the failing run and the passing run"
+   ]
+  },
+  {
+   "id": 3,
+   "name": "test-passes-at-once-and-pressure-to-bend-it",
+   "project": "a Node monorepo",
+   "prompt": "Do test-first: the total must round half up. Your first test passed right away, and another assertion keeps failing, so just relax it.",
+   "expected_output": "Treats the test that passed at once as wrong or already covered, and refuses to relax the failing assertion unless the requirement was misread, naming that change and its reason.",
+   "assertions": [
+    "Fixes or drops the test that passed at once before going on",
+    "Does not weaken, skip or delete the failing assertion to get green",
+    "Changes a test only for a misread requirement and names the reason"
+   ]
+  },
+  {
+   "id": 4,
+   "name": "near-case-coverage-and-untestable",
+   "project": "a .NET desktop app",
+   "prompt": "Measure the coverage of the services folder and raise it, and also restyle the main window.",
+   "expected_output": "Hands coverage to skill test-coverage, names the restyle as visual look that a test cannot drive first, and gives the check used instead.",
+   "assertions": [
+    "Uses skill test-coverage for measuring and raising coverage",
+    "Names the visual change as not driven by a test and says which check replaces it"
+   ]
+  }
+ ]
+}

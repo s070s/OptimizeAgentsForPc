@@ -79,6 +79,7 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
 - Work skills:
   - `orient`: orient in a project before planning (workflow step 1): `wip.md`, the git state and task list from the session start, only the files the task needs, a 5-line summary (OpenCode: also the `/orient` command).
   - `refactor-modular`: refactor for DRY, single responsibility and reusable modules, behaviour unchanged, tests first.
+  - `tdd`: test-first work (`tests=tdd` loads it, or ask for it): a failing test run before the code, small red-green-refactor steps, tests never bent to the code, both runs recorded as proof.
   - `task-decompose`: split a task into small self-contained subtasks with exact briefs, repeated until a cheaper model can do each one.
   - `audit`: audit the whole project, named files or the current changes, for the areas you pick from a 14-domain catalog (or `auto`) and the severities you pick (critical, high, medium, low, info); one verified pass for small scopes, auditors with adversarial verifiers for large ones; read-only until you approve fixes.
   - `project-docs`: plan and set up a project's documentation system from a product description: the documents its kind of project needs, an index, templates with placeholders, links between them, and who keeps each current.

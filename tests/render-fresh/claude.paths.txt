@@ -179,6 +179,8 @@ skills/tailor-cv/reference.md
 skills/tailor-cv/scripts/convert.ps1
 skills/task-decompose/SKILL.md
 skills/tasks-runtimes/SKILL.md
+skills/tdd/SKILL.md
+skills/tdd/evals/evals.json
 skills/tech-guides/SKILL.md
 skills/tech-guides/command-line/bash.md
 skills/tech-guides/command-line/powershell.md
