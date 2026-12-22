@@ -1,6 +1,6 @@
 ---
 name: wired-one-end-hunter
-description: Use when a feature is reported done and tests are green but nothing happens in real use; to audit for unlistened signals, never-read config keys, unreachable classes. Not for lint.
+description: "Use when a feature is done and green but nothing happens in real use: unlistened signals, never-read config keys, unreachable classes. Not for lint."
 ---
 
 # Wired-one-end hunter

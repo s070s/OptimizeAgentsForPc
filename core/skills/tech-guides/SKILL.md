@@ -1,6 +1,6 @@
 ---
 name: tech-guides
-description: "Rules per tech (databases, data science, .NET, Python, web, low level, shell, games): correctness, security, edge cases. Use before writing or reviewing code in one."
+description: "Rules per tech (databases, data science, .NET, Python, web, low level, shell, games). Use before writing or reviewing code in one."
 ---
 
 Read only the guides for the techs the task touches. In a tech guide read Correctness, Errors and causes, Bad practices

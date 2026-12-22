@@ -1,6 +1,6 @@
 ---
 name: web-quality-audit
-description: Use when asked how readable or well-built a website is - contrast, fonts, headings, WCAG, versus another site, or a check before handover. Not for changing client content or Lighthouse.
+description: Use when asked how readable or well-built a website is (contrast, fonts, headings, WCAG) or before handover. Not for client content or Lighthouse.
 ---
 
 # Web quality audit

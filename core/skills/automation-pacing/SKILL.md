@@ -1,6 +1,6 @@
 ---
 name: automation-pacing
-description: "Input speed and browser-profile rules for UI automation (Chrome, Playwright, terminator, computer use): own apps fast, internet sites human-paced. Use before the first automated click."
+description: "Input speed and browser-profile rules for UI automation: own apps fast, internet sites human-paced. Use before the first automated click."
 ---
 
 - Pick the mode from the target before the first input. Own app = localhost, 127.0.0.1, ::1, file://, a preview or dev server this session started, a desktop app this session built, or a URL I named as mine. Every other site = internet site. Unsure → internet site.

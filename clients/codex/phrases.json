@@ -96,13 +96,13 @@
   "worktree-item-pipeline-recovery-5": "| Integrator's tests ran in the main checkout | a `cd` applied to only part of a command | runner refuses the main checkout; every command starts `cd <wt>;` (PowerShell: `Set-Location <wt>;`) |",
   "rule-powershell-frontmatter": [
     "name: rules-powershell",
-    "description: \"Use before writing, editing or running PowerShell: .ps1, .psm1, .psd1 files and pwsh commands. Script header, naming, output and analyzer rules.\""
+    "description: \"Use before writing, editing or running PowerShell (.ps1, .psm1, .psd1, pwsh commands): header, naming, output, analyzer rules.\""
   ],
   "rule-powershell-1": "the shell tool, which is pwsh already: run a script directly as `& ./x.ps1`, or start a fresh pwsh as shown",
   "rule-powershell-2": "",
   "rule-tests-frontmatter": [
     "name: rules-tests",
-    "description: \"Use before running or writing any test (test, spec, Tests.cs files, test folders, vitest/jest/playwright configs). Scoping, failure handling and full-suite rules.\""
+    "description: \"Use before running or writing any test (test or spec files, test folders, test runner configs): scoping, failures, full-suite rules.\""
   ],
   "global-1": [
     "- How asking works here: Codex cannot show a hook's question. Ask-first commands (push, branch deletes, `gh pr merge`, `mise use`, installs, `rm`, `Remove-Item` and aliases, forced `git rm` and worktree removal, content-clearing commands; full list: `{{agents:config-dir}}/hooks/cc/shell-policy.json`) get Codex's approval prompt only as a plain top-level command spelled as in `{{agents:config-dir}}/rules/tailor-agents.rules`; the {{agents:pre-bash-hook}} refuses every other form (variables, quotes, wildcards, redirects, other letter case, wrappers like `pwsh -Command \"…\"` or `xargs rm`) and the push runs of land.mjs and gated-push.mjs: run the plain form so Codex asks, else ask me in chat and let me run it. Codex's prompt is the approval; other ask-first items: ask in chat, batched. Other commands run unasked.",

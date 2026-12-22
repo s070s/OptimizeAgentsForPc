@@ -127,13 +127,13 @@
   "worktree-item-pipeline-recovery-5": "| Integrator's tests ran in the main checkout | a `cd` applied to only part of a command | runner refuses the main checkout; every command starts `cd <wt> &&` |",
   "rule-powershell-frontmatter": [
     "name: rules-powershell",
-    "description: \"Use before writing, editing or running PowerShell: .ps1, .psm1, .psd1 files and pwsh commands. Script header, naming, output and analyzer rules.\""
+    "description: \"Use before writing, editing or running PowerShell (.ps1, .psm1, .psd1, pwsh commands): header, naming, output, analyzer rules.\""
   ],
   "rule-powershell-1": "the shell tool",
   "rule-powershell-2": "",
   "rule-tests-frontmatter": [
     "name: rules-tests",
-    "description: \"Use before running or writing any test (test, spec, Tests.cs files, test folders, vitest/jest/playwright configs). Scoping, failure handling and full-suite rules.\""
+    "description: \"Use before running or writing any test (test or spec files, test folders, test runner configs): scoping, failures, full-suite rules.\""
   ],
   "global-1": [
     "- How asking works here: for the ask-first commands (push, branch deletes, `gh pr merge`, `mise use`, installs, `rm`, `Remove-Item`, in any form, wrapped ones such as `bash -c \"…\"` or `xargs rm` included) the {{agents:pre-bash-hook}} turns the call into OpenCode's own permission dialog, which is the question; the user's answer is the approval; for every other ask-first item ask in chat, batched (the `question` tool, else a plain message). Every other shell command runs without asking.",
