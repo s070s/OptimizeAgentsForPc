@@ -1,6 +1,6 @@
 ---
 name: tdd
-description: "Use for test-first work: TDD, tests=tdd, red-green. Not for coverage (test-coverage)."
+description: "Use for TDD or test-first work."
 ---
 
 # Test-driven development
