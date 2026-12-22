@@ -83,7 +83,14 @@ test('one winget install helper: --no-upgrade, nothing-to-do codes count as done
   const failed = runApps('winget-failed', ['$worked = Invoke-WingetInstall -PackageId Pkg.A -Name "App A"', '"worked=$worked"', '$Issues | ForEach-Object { "issue: $_" }'],
     { env: { FAKE_WINGET_INSTALL_EXIT: '-1978335212', FAKE_WINGET_INSTALL_TEXT: 'No package found matching input criteria.' } });
   assert.match(failed.output, /worked=False/);
-  assert.match(failed.output, /issue: App A install failed: .*No package found matching input criteria/);
+  assert.match(failed.output, /issue: App A install failed \(exit -1978335212\): No package found matching input criteria\.$/m);
+  // winget prints a long license notice before its reason (a Store package that needs administrator rights): the
+  // issue keeps the end of the text, where the reason is
+  const preamble = 'Found ChatGPT [OpenAI.ChatGPT] Version 1 This application is licensed to you by its owner. Microsoft is not responsible for, nor does it grant any licenses to, third-party packages. Successfully verified installer hash Starting package install...';
+  const reason = 'Installer failed with exit code: 0x80073d28 : The package installation failed because administrator privileges are required.';
+  const late = runApps('winget-failed-late-reason', ['[void](Invoke-WingetInstall -PackageId Pkg.A -Name "App A")', '$Issues | ForEach-Object { "issue: $_" }'],
+    { env: { FAKE_WINGET_INSTALL_EXIT: '-2147009240', FAKE_WINGET_INSTALL_TEXT: `${preamble} ${reason}` } });
+  assert.match(late.output, /issue: App A install failed \(exit -2147009240\): .*administrator privileges are required\.$/m);
 });
 
 test('Invoke-WingetInstall refreshes the session PATH after a done install, also for "nothing to do", not after a failure (I5-02)', { skip: noPwsh }, () => {

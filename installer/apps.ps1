@@ -183,7 +183,7 @@ function Install-AppPackage($App) {
 
 # The one winget install of a client program (the desktop apps and every CLI use it): a package already there is left
 # alone (--no-upgrade, like setup.ps1), "nothing to do" exit codes count as done and the session PATH is refreshed.
-# Prints "done: ..." or adds an issue with the first 200 characters of winget's text; returns whether it worked (the
+# Prints "done: ..." or adds an issue with the exit code and the last 200 characters of winget's text; returns whether it worked (the
 # line goes to the information stream, not the output, which carries the result). $ProgramChanged is set only by a real
 # install.
 function Invoke-WingetInstall([string]$PackageId, [string]$Name) {
@@ -199,7 +199,8 @@ function Invoke-WingetInstall([string]$PackageId, [string]$Name) {
         if (Get-Command Add-RegistryPathToSession -ErrorAction SilentlyContinue) { Add-RegistryPathToSession }
         return $true
     }
-    $text = ($output -join ' ')
-    $Issues.Add("$Name install failed: $($text.Substring(0, [Math]::Min(200, $text.Length)))")
+    # winget's reason comes last, after its license notice and progress lines: keep the end of the text
+    $text = ($output -join ' ').Trim()
+    $Issues.Add("$Name install failed (exit $exitCode): $($text.Substring([Math]::Max(0, $text.Length - 200)))")
     return $false
 }
