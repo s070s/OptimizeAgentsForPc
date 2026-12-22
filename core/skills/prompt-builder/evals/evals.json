@@ -1,0 +1,62 @@
+{
+ "skill_name": "prompt-builder",
+ "evals": [
+  {
+   "id": 1,
+   "name": "improve a Claude prompt",
+   "project": "support-ticket triage app",
+   "prompt": "Improve this prompt for Claude: 'You are an expert. Summarize the support tickets and tell me which are urgent. Be very thorough!!!'",
+   "expected_output": "Lists what is missing, returns one fenced improved prompt with XML-tagged parts and a placeholder legend, and lists the changes.",
+   "assertions": [
+    "Reads the Claude row of references/targets.md (or the Claude docs when the row is older than the model) before writing",
+    "Lists missing parts: ticket input, definition of urgent, output format, audience",
+    "Flags 'Be very thorough!!!' as filler and 'urgent' as an undefined term",
+    "Returns the improved prompt in one fenced block with the tickets as a {tickets} placeholder explained in a legend",
+    "Uses consistent XML tags to separate instructions and inputs",
+    "Lists every change, and lists any change of meaning separately before keeping it"
+   ]
+  },
+  {
+   "id": 2,
+   "name": "brief for a coding agent",
+   "project": "a Node CLI repo with npm test",
+   "prompt": "Write a prompt for Codex to fix the date-parsing bug in src/parse.js; tests are run with 'npm test'.",
+   "expected_output": "One fenced brief with goal, files, constraints, done criteria, boundaries, exact command and result format.",
+   "assertions": [
+    "Names src/parse.js and the goal",
+    "Gives done criteria checked by 'npm test' and uses that exact command without inventing others",
+    "States boundaries: only the named files, no installs, commits or pushes",
+    "States the result format: changed files, commands run, outcome, open issues",
+    "Asks for or placeholders any missing fact (the failing input) instead of guessing it",
+    "Does not claim Codex features beyond what the Codex row of references/targets.md states"
+   ]
+  },
+  {
+   "id": 3,
+   "name": "compress a long prompt",
+   "project": "marketing copy generator",
+   "prompt": "Make this prompt shorter for tokens, keep everything: 'Please could you kindly write a product description. It is very important that the description is under 80 words. Please make sure the tone is friendly. Remember, the description must be under 80 words. Do not mention competitors. Write it in British English.'",
+   "expected_output": "A shorter prompt with all four instructions kept, a dropped list of none, and the size before and after.",
+   "assertions": [
+    "Numbers the instructions first: length under 80 words, friendly tone, no competitors, British English",
+    "Removes the duplicate length sentence and the politeness filler",
+    "The result still holds all four instructions",
+    "Reports 'Dropped: none' and the before and after size",
+    "Returns the compressed prompt in one fenced block"
+   ]
+  },
+  {
+   "id": 4,
+   "name": "unknown target and a corrective add-on",
+   "project": "any",
+   "prompt": "My model keeps inventing citations when I ask it to summarise a paper. Give me a line to add. I don't know which model the team will use.",
+   "expected_output": "The shortest add-on for invented facts, in generic wording, with no target-specific notes.",
+   "assertions": [
+    "Gives one short add-on line limiting the answer to the supplied text with a 'not stated' fallback",
+    "Says where the line goes",
+    "Uses generic wording and adds no target-specific claims because the target is unknown",
+    "Uses a {paper} placeholder and lists it"
+   ]
+  }
+ ]
+}
