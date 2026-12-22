@@ -14,4 +14,5 @@ Sets up a repo so every agent client reads the same rules and records. The scrip
 5. **`AGENTS.md`** at the repo root, the canonical rules for every agent client, short: one-line purpose; the commands from step 4, each with what it does and how to scope a test run; `.agents/project/` and what each file holds; a pointer to `.agents/project/CONVENTIONS.md` (skill project-conventions writes it); project rules the owner states.
 6. **`CLAUDE.md`** at the repo root holds exactly one line: `@AGENTS.md`.
 7. **Existing `AGENTS.md` or `CLAUDE.md`: never overwrite.** Show the owner a merge proposal (what you would add, what conflicts) and write only after a yes. A `CLAUDE.md` with rules of its own: propose moving them into `AGENTS.md` and leaving `@AGENTS.md`.
-8. **Finish.** `tasks.mjs check` prints ok. Report the git mode, the files created, and the open points (versions not pinned, commands not found).
+8. A product's wider documentation set (guides, runbooks, templates) is skill project-docs, not these files.
+9. **Finish.** `tasks.mjs check` prints ok. Report the git mode, the files created, and the open points (versions not pinned, commands not found).

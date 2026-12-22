@@ -1,0 +1,47 @@
+{
+ "skill_name": "project-docs",
+ "evals": [
+  {
+   "id": 1,
+   "name": "small-cli-tool",
+   "prompt": "I wrote a small command-line tool that renames photo files by date. Just me, I will put it on GitHub. Set up its documentation.",
+   "expected_output": "A small set: README, command reference, license and notices, placeholder register, governance, index with completeness check. No runbook, no compliance record, no UI guide, no game design document. Unknown values are TBD.",
+   "assertions": [
+    "docs/index.md lists README and a command reference as Mandatory",
+    "License and third-party notices is included because it is distributed publicly",
+    "No runbook, deployment guide, compliance record or game design document is included",
+    "Every listed document has a class and a one-line reason",
+    "Unknown values (author name, license) are TBD, not invented"
+   ],
+   "files": []
+  },
+  {
+   "id": 2,
+   "name": "web-app-with-users",
+   "prompt": "We are 4 people building a web app where customers sign up, store their profile and pay a monthly fee. It runs on our own server. We need proper documentation.",
+   "expected_output": "Adds compliance and privacy record (personal data, payments), data model and retention, API reference, architecture, threat model, deployment guide, runbook with backup and restore, user guide, support contacts, release process. Traceability links requirements to design, tests and release documents.",
+   "assertions": [
+    "Compliance and privacy record is Mandatory because of personal and payment data",
+    "Deployment guide and runbook with backup and restore are included",
+    "Data model and retention and an API reference are included",
+    "docs/traceability.md links requirement IDs to design, test and release documents",
+    "docs/governance.md names an owner role per document and the update triggers"
+   ],
+   "files": []
+  },
+  {
+   "id": 3,
+   "name": "game",
+   "prompt": "Two of us are making a 2D platformer game for Steam. Here is the pitch: pixel art, 30 levels, local save files, no online play. What docs do we need?",
+   "expected_output": "Game design document, UI/UX guide, store listing notes, release checklist, third-party asset notices, contributing guide, test plan. No API reference, no deployment guide, no runbook; no privacy record unless data leaves the PC (asked or marked TBD).",
+   "assertions": [
+    "Game design document is Mandatory",
+    "Store listing notes and license and third-party asset notices are included",
+    "No API reference, deployment guide or runbook is included",
+    "Asks at most about factors that change the set (for example whether any data leaves the PC), in one batch",
+    "Existing docs are read first and kept, extended or listed as conflicts"
+   ],
+   "files": []
+  }
+ ]
+}
