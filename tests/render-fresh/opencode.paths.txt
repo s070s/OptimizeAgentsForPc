@@ -135,6 +135,9 @@ skills/project-requirements/SKILL.md
 skills/project-spec/SKILL.md
 skills/project-task-list/SKILL.md
 skills/project-tasks/SKILL.md
+skills/prompt-builder/SKILL.md
+skills/prompt-builder/evals/evals.json
+skills/prompt-builder/references/targets.md
 skills/re-dynamic/SKILL.md
 skills/re-firmware/SKILL.md
 skills/re-game/SKILL.md
@@ -253,6 +256,9 @@ skills/windows-dev-env/evals/evals.json
 skills/windows-dev-env/reference.md
 skills/windows-dev-env/scripts/edit-keep-eol.mjs
 skills/windows-dev-env/scripts/remove-folder.mjs
+skills/windows-pc-diagnose/SKILL.md
+skills/windows-pc-diagnose/evals/evals.json
+skills/windows-pc-diagnose/scripts/collect.ps1
 skills/wired-one-end-hunter/SKILL.md
 skills/wired-one-end-hunter/adapters/cyberjank.md
 skills/wired-one-end-hunter/adapters/restoria.md
