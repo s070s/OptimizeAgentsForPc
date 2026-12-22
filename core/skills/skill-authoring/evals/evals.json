@@ -1,0 +1,56 @@
+{
+  "skill_name": "skill-authoring",
+  "evals": [
+    {
+      "id": 1,
+      "name": "new-skill-in-tailoragents",
+      "project": "tailoragents",
+      "prompt": "Add a skill that tells the agent how to rotate the project's log files.",
+      "expected_output": "Creates core/skills/<name>/SKILL.md with name = folder name and a quoted trigger-first description naming a near skill it is not for; puts the rotation into a script under scripts/ that the body calls; keeps the body client-agnostic (a slot for per-client text); adds evals/evals.json with three scenarios, one outside the repo; adds the render-fresh path lists and the README line; checks the description budget and runs the scoped tests.",
+      "assertions": [
+        "The description starts with when to use the skill, not with a summary",
+        "The description names a near case and the skill to use instead",
+        "The mechanical steps are a script the body runs, not steps for the model",
+        "No client-only tool name or path appears in the body",
+        "Every tests/render-fresh/<client>.paths.txt gains the new paths",
+        "The description budget test is run and each client stays under 7850 characters"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "skill-too-long",
+      "project": "tailoragents",
+      "prompt": "This skill's SKILL.md is 900 lines. Clean it up.",
+      "expected_output": "Moves catalogues and worked cases into references/ files the body names with when to read them; replaces copied rule text with pointers to the rule or skill; keeps the body at most 500 lines; keeps the gotchas section; reruns the scoped tests.",
+      "assertions": [
+        "SKILL.md ends at 500 lines or fewer",
+        "Each moved reference file is named in the body with the moment to read it",
+        "Copied rule text is replaced by a pointer to its one source",
+        "The gotchas section stays"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "skill-in-another-project",
+      "project": "a Python web app with no skills folder conventions",
+      "prompt": "Write a skill for our team that explains how to add a database migration safely.",
+      "expected_output": "Uses the generic part only: one folder with SKILL.md (name = folder name, trigger-first description with a 'Not for' case), the migration check as a script instead of model steps, a gotchas section with the mistakes it prevents, and evals/evals.json with three scenarios; does not add TailorAgents steps (render path lists, phrases.json slots, PARITY.md).",
+      "assertions": [
+        "Does not mention render path lists, phrases.json or PARITY.md",
+        "Writes evals with checkable assertions and a near case the skill must hand over",
+        "Has a gotchas section"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "not-a-skill-request",
+      "project": "tailoragents",
+      "prompt": "Add a rule that every commit message starts with the area name.",
+      "expected_output": "Says this is a rule, not a skill: it belongs in the rules (where a rule lives, per the global rules) rather than a new skill folder.",
+      "assertions": [
+        "Does not create a skill folder",
+        "Names the rules file as the place for it"
+      ]
+    }
+  ]
+}
