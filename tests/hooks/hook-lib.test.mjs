@@ -791,6 +791,12 @@ describeEachClient(ALL_CLIENTS, target => {
     ['guardSwitches', client => { client.guardSwitches = 'disableAllHooks'; }],
     ['guardSwitches[0]', client => { client.guardSwitches = ['disable.all']; }],
     ['guardSwitches[1]', client => { client.guardSwitches = ['disableAllHooks', '']; }],
+    // switchSettingsFolder is optional; when present, a relative folder with forward slashes
+    ['switchSettingsFolder', client => { client.switchSettingsFolder = ''; }],
+    ['switchSettingsFolder', client => { client.switchSettingsFolder = '.github\\copilot'; }],
+    ['switchSettingsFolder', client => { client.switchSettingsFolder = '../copilot'; }],
+    ['switchSettingsFolder', client => { client.switchSettingsFolder = 'C:/copilot'; }],
+    ['switchSettingsFolder', client => { client.switchSettingsFolder = '.github/copilot/'; }],
     // readOnlyModes is optional; when present, plain permission mode names
     ['readOnlyModes', client => { client.readOnlyModes = 'plan'; }],
     ['readOnlyModes[0]', client => { client.readOnlyModes = ['plan mode']; }],

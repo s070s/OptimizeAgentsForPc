@@ -813,9 +813,9 @@ function ownCopyHint() {
 }
 
 // client.json guardSwitches (Claude Code's disableAllHooks) are settings keys that switch every hook off, and a
-// project's settings file (<repo>/<folder>/settings.json or settings.local.json, <folder> the name of the default
-// config dir) wins over the user's. The pattern of such a key set to true in JSON text (with escaped quotes too, as in
-// a shell string); null when the client has none.
+// project's settings file (<repo>/<folder>/settings.json or settings.local.json, <folder> client.json
+// switchSettingsFolder or else the name of the default config dir) wins over the user's. The pattern of such a key
+// set to true in JSON text (with escaped quotes too, as in a shell string); null when the client has none.
 function guardSwitchPattern() {
   const names = client.guardSwitches || [];
   if (names.length === 0) return null;
@@ -833,21 +833,30 @@ const PROJECT_SETTINGS_NAME = /^settings(?:\.local)?\.json$/i;
 // The separators, dots and spaces that end a path, which Windows drops (settings.json\. opens settings.json).
 const TRAILING_SEPARATORS_DOTS_SPACES = /[\\/. ]+$/;
 
+// The project folder whose settings files can set a guard switch, as its folder names: client.json
+// switchSettingsFolder (Copilot's .github/copilot), else the config dir's folder name; null when there is none.
+function switchSettingsFolderParts() {
+  const folder = client.switchSettingsFolder || projectSettingsFolder();
+  return folder ? folder.split('/') : null;
+}
+
 // True for a settings file (settings.json, settings.local.json) in a folder of that name, where a guard switch turns
 // the hooks off; . and .. segments, trailing separators, dots and spaces and an NTFS stream are dropped first.
 function isSwitchSettingsFile(filePath) {
-  const folder = projectSettingsFolder();
+  const folderParts = switchSettingsFolderParts();
   const text = path.win32.normalize(String(filePath)).replace(TRAILING_SEPARATORS_DOTS_SPACES, '').replace(/\\/g, '/');
   const parts = (withoutStream(text) || text).replace(TRAILING_SEPARATORS_DOTS_SPACES, '').split('/');
   const name = parts.pop() || '';
-  return folder !== null && PROJECT_SETTINGS_NAME.test(name) && (parts.pop() || '').toLowerCase() === folder.toLowerCase();
+  if (folderParts === null || !PROJECT_SETTINGS_NAME.test(name) || parts.length < folderParts.length) return false;
+  return parts.slice(-folderParts.length).join('/').toLowerCase() === folderParts.join('/').toLowerCase();
 }
 
 // True when a text names such a settings file (<folder>/settings.local.json, <folder>\settings.json).
 function namesSwitchSettingsFile(text) {
-  const folder = projectSettingsFolder();
-  if (folder === null) return false;
-  return new RegExp(String.raw`(?:^|[\\/'"\s=])${spellings.escapeRegExp(folder)}[\\/]+settings(?:\.local)?\.json`, 'i').test(text);
+  const folderParts = switchSettingsFolderParts();
+  if (folderParts === null) return false;
+  const folder = folderParts.map(spellings.escapeRegExp).join(String.raw`[\\/]+`);
+  return new RegExp(String.raw`(?:^|[\\/'"\s=])${folder}[\\/]+settings(?:\.local)?\.json`, 'i').test(text);
 }
 
 // The installed guard (its entry: ~/<config>/hooks, ~/<config>/settings.json, the config dir) a text, a word or an

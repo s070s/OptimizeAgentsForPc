@@ -30,6 +30,9 @@ const GUARD_FILE_ENTRY = /^(?!\/)(?![A-Za-z]:)(?!.*(^|\/)\.\.?(\/|$))[^\\]+$/;
 // guardSwitches (optional): settings keys that switch every hook off when true (Claude Code's disableAllHooks); a
 // project's settings file wins over the user's, so pre-edit-write and pre-bash refuse turning one on there
 const GUARD_SWITCH_ENTRY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// switchSettingsFolder (optional): the project folder whose settings.json and settings.local.json can set a guard
+// switch, relative with forward slashes (Copilot's .github/copilot); without it, the config dir's own folder name
+const SWITCH_SETTINGS_FOLDER = /^(?!\/)(?![A-Za-z]:)(?!.*(^|\/)\.\.?(\/|$))(?!.*\/$)[^\\]+$/;
 // readOnlyModes (optional): permission modes (the hook input's permission_mode) in which pre-edit-write refuses every
 // edit outside the client's own config dir and temp folder (Claude Code's plan mode, whose dialogs are all approved)
 const READ_ONLY_MODE_ENTRY = /^[A-Za-z]+$/;
@@ -147,6 +150,9 @@ function invalidInnerFields(client) {
     client.guardSwitches.forEach((item, index) => {
       if (!isText(item) || !GUARD_SWITCH_ENTRY.test(item)) invalid.push(`guardSwitches[${index}]`);
     });
+  }
+  if (client.switchSettingsFolder !== undefined && !(isText(client.switchSettingsFolder) && SWITCH_SETTINGS_FOLDER.test(client.switchSettingsFolder))) {
+    invalid.push('switchSettingsFolder');
   }
   if (client.readOnlyModes !== undefined && !Array.isArray(client.readOnlyModes)) invalid.push('readOnlyModes');
   if (Array.isArray(client.readOnlyModes)) {

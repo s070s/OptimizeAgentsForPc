@@ -17,7 +17,8 @@
 //   @@REPO_GITBASH@@      the given repo folder in Git Bash form
 //   @@CONFIG@@            the client's config dir as the hook finds it (its configDirEnv, else configDirDefault), forward slashes
 //   @@GUARD_FILE@@        the client's first guardFiles entry (none for a client without guardFiles: the case is skipped)
-//   @@GUARD_SWITCH@@      the client's first guardSwitches entry (likewise), @@SETTINGS_FOLDER@@ its config dir's name
+//   @@GUARD_SWITCH@@      the client's first guardSwitches entry (likewise), @@SETTINGS_FOLDER@@ the project folder of its
+//                         switch settings (switchSettingsFolder, else its config dir's name)
 //   @@CREDENTIAL_FILE@@   the client's first credentialPaths entry below the home folder, as an absolute path with
 //                         forward slashes (none for a client without one: the case is skipped); the hook only reads
 //                         its text, never the file
@@ -99,7 +100,7 @@ export function placeholderValues(treeDir, repoDir, tempRoot = os.tmpdir()) {
     '@@CONFIG@@': configDirOf(client),
     '@@GUARD_FILE@@': (client.guardFiles || [])[0],
     '@@GUARD_SWITCH@@': (client.guardSwitches || [])[0],
-    '@@SETTINGS_FOLDER@@': foreignConfigValues(homeRelative(client.configDirDefault))['@@FOREIGN_CONFIG_LEAF@@'],
+    '@@SETTINGS_FOLDER@@': client.switchSettingsFolder || foreignConfigValues(homeRelative(client.configDirDefault))['@@FOREIGN_CONFIG_LEAF@@'],
     '@@CREDENTIAL_FILE@@': homeCredentialFile(client),
   };
   // ~/... only works when the temp folder lies under the home folder in the same spelling (not an 8.3 short name)

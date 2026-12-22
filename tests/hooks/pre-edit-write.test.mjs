@@ -304,9 +304,11 @@ describeEachClient(ALL_CLIENTS, target => {
   // edit turns a switch on there; a client without switches has no such rule.
   const SWITCH = (CLIENT.guardSwitches || [])[0];
   const SETTINGS_FOLDER = path.posix.basename(CLIENT.configDirDefault.find(entry => entry.startsWith('~/')));
-  const PROJECT_SETTINGS = path.join(TEMP_ROOT, 'switch-project', SETTINGS_FOLDER);
+  // the folder whose settings files can set a switch: switchSettingsFolder (Copilot's .github/copilot), else SETTINGS_FOLDER
+  const SWITCH_FOLDER = CLIENT.switchSettingsFolder || SETTINGS_FOLDER;
+  const PROJECT_SETTINGS = path.join(TEMP_ROOT, 'switch-project', SWITCH_FOLDER);
   // existing settings files: settings.json with the switch off (CRLF line ends), settings.local.json with it on
-  const SWITCH_OFF_FILE = path.join(TEMP_ROOT, 'switch-existing', SETTINGS_FOLDER, 'settings.json');
+  const SWITCH_OFF_FILE = path.join(TEMP_ROOT, 'switch-existing', SWITCH_FOLDER, 'settings.json');
   const SWITCH_ON_FILE = path.join(path.dirname(SWITCH_OFF_FILE), 'settings.local.json');
   // the switch's name with its first letter as a JSON \u escape, which JSON.parse reads as the same key
   const ESCAPED_SWITCH = SWITCH === undefined ? '' : `\\u${SWITCH.charCodeAt(0).toString(16).padStart(4, '0')}${SWITCH.slice(1)}`;
