@@ -70,3 +70,5 @@ Script paths: `{{agents:skills-dir}}/worktree-item-pipeline/scripts/<file>`. {{a
 | Asking "go?" after the user said to run it | an explicit request to run the batch is the opt-in; take the usage reading and launch |
 | Hand-merged generated file | regenerate |
 | `git branch -d` chained after merge | separate step after verifying the merge |
+
+Reshaping history outside an item (collapsing branches and worktrees, trial merges, merging another repo): skill `git-history-ops`.

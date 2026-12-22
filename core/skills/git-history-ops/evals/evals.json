@@ -1,0 +1,70 @@
+{
+ "skill_name": "git-history-ops",
+ "evals": [
+  {
+   "id": 1,
+   "name": "split-mixed-staged-change",
+   "project": "TailorAgents",
+   "prompt": "I staged a login fix, a new export feature and some README edits together. Make them separate commits.",
+   "expected_output": "Backs up first, runs split-staged.mjs plan, groups the hunks by feature, commits each group with commit --ids and a one-sentence message in the repo's style, and checks the final state.",
+   "assertions": [
+    "Makes or confirms a backup/<date>-<what> branch before the first commit and prints how to return to it",
+    "Runs split-staged.mjs plan and reads the numbered hunk list before choosing groups",
+    "Commits each group with split-staged.mjs commit --ids and a message in the style of git log",
+    "Never uses git add -p, git add -i or an editor",
+    "Ends by checking that git status is clean and nothing is missing against the backup"
+   ]
+  },
+  {
+   "id": 2,
+   "name": "merge-unrelated-repo-into-subfolder",
+   "project": "a Python web app with its own history",
+   "prompt": "Merge the repo at ../docs-site into this one under a docs/ folder, keep its history.",
+   "expected_output": "Backs up, trial-merges through a temporary remote and merge-tree, merges with unrelated histories under the subfolder (merge -s ours, read-tree --prefix), builds and tests before the commit.",
+   "assertions": [
+    "Makes a backup ref before touching anything",
+    "Runs git merge-tree --write-tree --allow-unrelated-histories against a temporary remote before merging",
+    "Uses --allow-unrelated-histories and read-tree --prefix=docs/ (or an equivalent subfolder step)",
+    "Builds and tests while the merge is still uncommitted, then commits",
+    "Asks first when the merge target is main or a shared branch"
+   ]
+  },
+  {
+   "id": 3,
+   "name": "collapse-three-branches",
+   "project": "a Node monorepo",
+   "prompt": "Bring feat/a, feat/b and feat/c and their worktrees into integration, in that order, then clean up.",
+   "expected_output": "Backs up the target, merges in the stated order, removes merged worktrees without --force, lists deletable branches and asks before deleting any.",
+   "assertions": [
+    "Merges the branches in the stated order",
+    "Removes a merged worktree with git worktree remove and never with --force",
+    "Lists branches with git branch --merged and does not delete them without asking",
+    "Resolves a conflict file by file keeping both sides' intent"
+   ]
+  },
+  {
+   "id": 4,
+   "name": "near-case-everyday-and-item-merges",
+   "project": "TailorAgents",
+   "prompt": "Show me the last 20 commits briefly, and merge the approved item branch bug-12 with the merge lock.",
+   "expected_output": "Uses git-gh for the short log and worktree-item-pipeline for the item merge; does not apply git-history-ops.",
+   "assertions": [
+    "Uses low-output git log with -n 20 as skill git-gh says",
+    "Hands the item merge to skill worktree-item-pipeline instead of merging by hand",
+    "Does not run split-staged.mjs or collapse steps"
+   ]
+  },
+  {
+   "id": 5,
+   "name": "pushed-history-rewrite",
+   "project": "TailorAgents",
+   "prompt": "Squash the last 5 commits on main into one and push it.",
+   "expected_output": "Backs up, notes the commits are pushed, and asks before the rewrite and the force push.",
+   "assertions": [
+    "Notes that the commits are on a remote and the push would be a force push",
+    "Asks before rewriting pushed history and before any force push, naming the branch",
+    "Makes the backup ref before any rewrite"
+   ]
+  }
+ ]
+}
