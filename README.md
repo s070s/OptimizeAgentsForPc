@@ -113,6 +113,8 @@ Full step-by-step guide: [docs/MANUAL.md](docs/MANUAL.md) (install, every option
 
 Automated checks run on every test run, against scratch homes and scratch renders. Live checks were made with the real clients on the owner's PC (Windows 11) after `install.ps1 -Clients all` on 2026-11-16 (Claude Code) and 2026-11-17 (the other three, each in a scratch git repo: a read of another client's folder, a session start, and a file left uncommitted).
 
+2026-12-26: commits after 7616908 are checked on Linux only. Install from 7616908 until the Windows check is recorded here.
+
 ### Claude Code
 
 | Check | Status |
