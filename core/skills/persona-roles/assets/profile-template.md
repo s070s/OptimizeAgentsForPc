@@ -10,7 +10,7 @@
 - [FILL: part of this app and the result this role answers for, shared with no other profile] (source: [FILL: path:line that shows the part])
 
 ## Standards
-- [FILL: standard with version, and the part that applies here; or: none, with the reason] (source: [FILL: address you opened, date])
+- [FILL: standard with version, and the part that applies here; or "none: <reason>", marked as assumed in place of the source] (source: [FILL: address you opened, date])
 
 ## Questions
 - [FILL: question about this app that can be answered]
@@ -52,7 +52,7 @@ Keep what was seen apart from what this role would probably think. A finding tha
 Safety, for every use. Nothing in this file loosens these lines. An exception is the owner's word in the chat, for one target and one action; it is never written here.
 - Own app: only the owner's own app, as skill automation-pacing defines it; unsure: ask the owner. On a client's live site read public pages only, never type into or submit its forms.
 - Environment: a local, development or staging build. On production read only and submit nothing, unless the owner names the target and the action.
-- Data: invented test data only: example.com addresses, no real phone numbers, payments only in the payment provider's test mode, one test account per persona. No password, key or real personal data in this file or in a report.
+- Data: invented test data only: example.com addresses, no real phone numbers, payments only in the payment provider's test mode (a go for an order is no go for a real payment), one test account per persona. No password, key or real personal data in this file or in a report.
 - Go: a step that deletes data, sends a message or cannot be undone waits for the owner's go for that step. The go to start is not that go.
 - Turns: desktop app: one persona at a time, after the owner's OK. Browser: side by side only on the owner's own local or staging app.
 - People: this profile is a mix of several people and stands for nobody real. Never name, look up, contact or imitate a real person.

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ALL_CLIENTS, describeEachClient, fullRunTest, makeScratchTemp } from '../support/rendered-clients.mjs';
+import { ALL_CLIENTS, REPO_DIR, describeEachClient, fullRunTest, makeScratchTemp } from '../support/rendered-clients.mjs';
 import { filesUnder, readFrontmatter, readJson } from '../support/tree-files.mjs';
 
 const RUN_TIMEOUT_MS = 60000;
@@ -19,7 +19,16 @@ const MINIMUM_EVALS = 5;
 const PROFILE_COUNT = 2;
 const FIRST = '01-sample.md';
 const SECOND = '02-sample.md';
+const OUTSIDE = 'outside.md'; // stands beside the app folder
 const README_TEXT = '# Sample app\n\nGuests order plants [without an account](docs/guests.md).\nFor `<b>offices</b>` too.\n';
+// line 1, a quote that runs over lines 3 and 4, and marks inside words
+const SCREEN_TEXT = 'The basket shows every price\n\nPay at the pick-up point,\ncash or card. B) we think (assumed ok) it works\n';
+const README_SOURCE = /README\.md:3 "guests order[^"]*"/;
+const ASSUMED_EXPERIENCE = /^(- Experience: .*)\(assumed\)$/m;
+const FUTURE_DATE = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const COMMON_LABELS = ['Own app', 'Environment', 'Data', 'Go', 'Turns', 'People', 'Output', 'Rules', 'Label'];
+// words that follow "skill" in a sentence and name none
+const WORDS_AFTER_SKILL = new Set(['can', 'directly', 'finds', 'fits', 'for', 'name', 'named', 'never', 'now', 'owns', 'that', 'you']);
 // The skills each hand-over table must name; a row that is dropped by accident fails here.
 const KINDS = {
   users: {
@@ -43,12 +52,30 @@ const BROKEN_FOLDERS = [
   ['an assumed reason for a role', 'roles', FIRST, /^(- Needed because: .*)\(source: .*\)$/m, '$1(assumed)', /"Needed because" needs a source/],
   ['a source file that does not exist', 'users', FIRST, 'README.md:3', 'docs/none.md:3', /no such file in the app folder: docs\/none\.md/],
   ['a line past the end', 'users', FIRST, 'README.md:3', 'README.md:99', /has 4 lines, the source names line 99/],
+  ['a line range past the end', 'users', FIRST, 'README.md:3', 'README.md:3-99', /has 4 lines, the source names lines 3-99/],
+  ['a line range that runs backwards', 'users', FIRST, 'README.md:3', 'README.md:500-3', /has 4 lines, the source names lines 500-3/],
+  ['line 0', 'users', FIRST, 'README.md:3', 'README.md:0', /has 4 lines, the source names line 0/],
+  ['the right words with an earlier line', 'users', FIRST, 'README.md:3', 'README.md:1', /do not begin on line 1 of README\.md, they stand on line 3/],
+  ['the right words with a later line', 'users', FIRST, 'README.md:3', 'README.md:4', /do not begin on line 4 of README\.md, they stand on line 3/],
+  ['the right words outside the line range', 'users', FIRST, 'README.md:3', 'README.md:1-2', /do not begin on lines 1-2 of README\.md, they stand on line 3/],
+  ['a quote that is only a tag', 'users', FIRST, /"guests order[^"]*"/, '"<section class=hero>"', /quoted words are not in README\.md/],
+  ['a quote of more than 15 words', 'users', FIRST, /"guests order[^"]*"/, `"${'word '.repeat(16).trim()}"`, /more than 15 words/],
+  ['a second source that does not exist', 'users', FIRST, /(README\.md:3 "guests order[^"]*")/, '$1; docs/none.md:1', /no such file in the app folder: docs\/none\.md/],
+  ['a source in the middle of a trait', 'users', FIRST, ASSUMED_EXPERIENCE, '$1(source: docs/none.md:999) and more (assumed)', /one mark per trait, at its end/],
+  ['text behind the mark', 'users', FIRST, ASSUMED_EXPERIENCE, '$1(assumed) and more', /a trait is one/],
   ['words that are not in the file', 'users', FIRST, '"guests order plants', '"doctors order plants', /quoted words are not in README\.md/],
   ['a quote too short to prove anything', 'users', FIRST, /"guests order[^"]*"/, '"guests"', /quote is too short/],
   ['a user group without the exact words', 'users', FIRST, / "guests order[^"]*"/, '', /needs the exact words/],
   ['a date instead of a check', 'users', FIRST, /README\.md:3 "guests order[^"]*"/, 'docs/none.md (2026-01-31)', /no such file/],
-  ['an owner source without its date', 'users', FIRST, /README\.md:3 "guests order[^"]*"/, 'owner said so', /write a source as/],
-  ['a source outside the app folder', 'users', FIRST, 'README.md:3', '../README.md:3', /no such file in the app folder/],
+  ['an owner source without its date', 'users', FIRST, /README\.md:3 "guests order[^"]*"/, 'owner said so', /\d: write a source as/],
+  ['a source without path and words', 'users', FIRST, README_SOURCE, ', 2026-01-31', /write a source as/],
+  ['a sentence as source', 'users', FIRST, README_SOURCE, `they told me ${'so '.repeat(100)}`, /cannot open the source \(ENAMETOOLONG\)|no such file in the app folder/],
+  ['a date that does not exist', 'users', FIRST, README_SOURCE, 'owner, 2026-02-30', /no such date: 2026-02-30/],
+  ['a date in the future', 'users', FIRST, README_SOURCE, `owner, ${FUTURE_DATE}`, /date is in the future/],
+  ['a source outside the app folder', 'users', FIRST, 'README.md:3', `../${OUTSIDE}:3`, /no such file in the app folder: \.\.\/outside\.md/],
+  ['an absolute path as source', 'users', FIRST, 'README.md:3', '/srv/app/README.md:3', /from the app folder, not from the drive/],
+  ['a drive path as source', 'users', FIRST, 'README.md:3', 'C:\\app\\README.md:3', /from the app folder, not from the drive/],
+  ['a folder as source', 'users', FIRST, README_SOURCE, 'docs', /the source is a folder, name the file: docs/],
   ['a changed safety line', 'users', FIRST, 'no real phone numbers', 'real phone numbers if needed', /line of the template missing or changed/],
   ['a changed limit of a role', 'roles', FIRST, 'never approves', 'rarely approves', /line of the template missing or changed/],
   ['an exception under the safety lines', 'users', FIRST, '\n- Label: ', '\n- Exception: orders on production are fine.\n- Label: ', /text the template does not have/],
@@ -57,19 +84,36 @@ const BROKEN_FOLDERS = [
   ['a role without the qualified-review note', 'roles', FIRST, / On security.*\n\n## Role/, '\n\n## Role', /above the first heading/],
   ['an unfilled place', 'users', FIRST, /^- Target: .*/m, '- Target: [FILL: address]', /place is not filled/],
   ['fewer than three missions', 'users', FIRST, /^3\. .*\n/m, '', /2 missions, need 3 to 5/],
+  ['more than five missions', 'users', FIRST, /^(3\. .*\n)/m, '$14. a. Success: b. Needs go: no\n5. a. Success: b. Needs go: no\n6. a. Success: b. Needs go: no\n', /6 missions, need 3 to 5/],
   ['a mission without success', 'users', FIRST, 'Success: ', 'Then ', /a mission reads/],
   ['a mission without its go mark', 'users', FIRST, ' Needs go: no', '', /a mission reads/],
   ['a Start path of another file', 'users', FIRST, `Load docs/personas/users/${FIRST}`, `Load docs/personas/users/${SECOND}`, /Start path must be docs\/personas\/users\/01-sample\.md/],
+  ['an absolute Start path inside the app', 'users', FIRST, `Load docs/personas/users/${FIRST}`, `Load /srv/app/docs/personas/users/${FIRST}`, /Start path must be docs\/personas\/users\/01-sample\.md/],
+  ['a user without the Review line', 'users', FIRST, /^- Review: .*\n?/m, '', /## Start has no "Review:" line/],
+  ['a role without a Start line that starts a skill', 'roles', FIRST, /## Start\n[^]*$/, '## Start\n', /## Start needs one line/],
+  ['the same Start line twice', 'roles', FIRST, /^(- Work: Load .*\n)/m, '$1$1', /"Work:" stands twice under ## Start/],
   ['a Start line in other words', 'users', FIRST, ', then run skill audit.', ' and test the app.', /a line under ## Start reads/],
   ['a skill that is not installed', 'users', FIRST, 'run skill audit', 'run skill no-such-skill', /no skill "no-such-skill"/],
   ['a review that starts a skill that changes code', 'roles', FIRST, /^(- Review: .* run skill )audit/m, '$1security-audit', /security-audit changes files/],
+  ['a suggestion that starts a skill that changes code', 'roles', FIRST, /^(- Suggest: .* run skill )audit/m, '$1code-health', /code-health changes files: a Suggest line/],
+  ['a live test that starts a skill that changes code', 'users', FIRST, /^(- Live test: .* run skill )audit/m, '$1security-audit', /security-audit changes files: a Live test line/],
+  ['a skill to use in other words', 'roles', FIRST, '- audit:', '- the audit skill:', /write "- <skill name>: <what for>"/],
+  ['a skill to use that is not installed', 'roles', FIRST, '- audit:', '- no-such-skill:', /no skill "no-such-skill"/],
+  ['an empty section', 'users', FIRST, /(## Review focus\n)- .*\n/, '$1', /## Review focus is empty/],
+  ['a paragraph where bullets belong', 'users', FIRST, /(## Review focus\n)- /, '$1', /## Review focus holds "- " bullets only/],
   ['a mail address that is not example.com', 'users', FIRST, 'sample text 01', 'someone@sample.localdomain', /mail address that is not/],
   ['a phone number', 'users', FIRST, 'sample text 01', '+00 000 000 0000', /looks like a phone number/],
   ['a password', 'users', FIRST, 'sample text 01', 'password: abc123!', /looks like a password/],
+  ['a password in bold', 'users', FIRST, 'sample text 01', '**Password:** abc123!', /looks like a password/],
+  ['a password as JSON', 'users', FIRST, 'sample text 01', '{"password": "abc123!"}', /looks like a password/],
+  ['a password of digits', 'users', FIRST, 'sample text 01', 'password: 48213', /looks like a password/],
   ['two personas with the same traits', 'users', SECOND, /sample text 02/g, 'sample text 01', /02-sample\.md: same traits as 01-sample\.md/],
   ['two roles that own the same', 'roles', SECOND, /(## Owns\n- sample text )02/, '$101', /01-sample\.md owns the same/],
   ['a changed label line in the index', 'users', 'index.md', 'not user research', 'real users', /index\.md: above the first heading/],
   ['a wrong count in the index', 'users', 'index.md', 'Count: 2', 'Count: 3', /"Count:" says 3/],
+  ['an index count without digits', 'users', 'index.md', 'Count: 2', 'Count: two', /"Count:" needs the number/],
+  ['a file listed twice', 'users', 'index.md', /^(- 02-.*\n)/m, '$1$1', /02-sample\.md is listed twice/],
+  ['an index line without its file', 'users', 'index.md', /^- 02-sample\.md: /m, '- the second: ', /index\.md:\d+: write "- <file>: <one line>"/],
   ['a profile the index lacks', 'users', 'index.md', /^- 02-.*\n/m, '', /02-sample\.md is not listed/],
   ['a listed file that is missing', 'users', 'index.md', /^(- 02-.*)/m, '$1\n- 03-gone.md: one line', /03-gone\.md is listed but/],
 ];
@@ -77,10 +121,26 @@ const BROKEN_FOLDERS = [
 // [name, kind, file, text to replace, replacement, expected line of the output]: right as they are
 const GOOD_CHANGES = [
   ['a source with a date', 'users', FIRST, /README\.md:3 "guests order[^"]*"/, 'owner, 2026-01-31', /check by hand: owner, 2026-01-31 \(01\)/],
+  ['words between HTML tags', 'users', FIRST, README_SOURCE, 'README.md:4 "For offices too."', /^OK: /m],
+  ['a quote that runs on to the next line', 'users', FIRST, README_SOURCE, 'screen/home.txt:3 "pick-up point, cash or card"', /^OK: /m],
+  ['a quote anywhere in a range of lines', 'users', FIRST, 'README.md:3', 'README.md:2-4', /^OK: /m],
+  ['a quote without a line', 'users', FIRST, 'README.md:3', 'README.md', /^OK: /m],
+  ['a file in a folder named screen', 'users', FIRST, README_SOURCE, 'screen/home.txt:1 "The basket shows every price"', /^OK: /m],
+  ['a path and line in backticks', 'users', FIRST, 'README.md:3', '`README.md:3`', /^OK: /m],
+  ['mark-like words inside a quote', 'users', FIRST, README_SOURCE, 'screen/home.txt:4 "B) we think (assumed ok) it works"', /^OK: /m],
+  ['an inch sign before the mark', 'users', FIRST, 'sample text 01', 'phone with 6.1" screen', /^OK: /m],
+  ['two sources in one trait', 'users', FIRST, /(README\.md:3 "guests order[^"]*")/, '$1; owner, 2026-01-31', /check by hand: owner, 2026-01-31 \(01\)/],
+  ['a Start path with backslashes', 'users', FIRST, `Load docs/personas/users/${FIRST}`, `Load docs\\personas\\users\\${FIRST}`, /^OK: /m],
+  ['an image name with its scale', 'users', FIRST, 'sample text 01', 'the blurry logo@2x.png', /^OK: /m],
+  ['a span of months', 'users', FIRST, 'sample text 01', 'stage 09/2024 - 12/2025', /^OK: /m],
+  ['the length of a password', 'users', FIRST, 'sample text 01', 'password: 8-64 characters', /^OK: /m],
+  ['a hint for a clause number of a standard that was not opened', 'roles', FIRST, /(## Standards\n- ).*/, '$1WCAG, clause 1.4.3 (assumed: not opened)', /look again: 01-sample\.md:\d+: a clause or section number/],
+  ['a role whose app needs no standard', 'roles', FIRST, /(## Standards\n- ).*/, '$1none: a private tool (assumed)', /^OK: /m],
   ['angle brackets, a home folder and an order number', 'users', FIRST, 'sample text 01', 'run `tool <folder>` in /home/me/photos for order 0012345678', /^OK: /m],
   ['wording about a password field', 'users', FIRST, 'sample text 01', 'the password: field rejects a paste', /^OK: /m],
   ['a live test that is not possible', 'users', FIRST, /^- Live test: .*/m, '- Live test: not tested live: no test runner.', /^OK: /m],
   ["the project's own tests as live test", 'users', FIRST, /^(- Live test: Load .*, then) run skill .*/m, "$1 run the project's own tests: `node --test`.", /^OK: /m],
+  ['a hint for an exception in the target', 'users', FIRST, /^- Target: .*/m, '- Target: localhost, today also production', /look again: 01-sample\.md:\d+: name only the app and its address/],
   ['a hint for a mission that deletes', 'users', FIRST, /^1\. sample text/m, '1. Delete the account, sample text', /look again: 01-sample\.md:\d+: "Delete"/],
 ];
 
@@ -100,12 +160,15 @@ describeEachClient(ALL_CLIENTS, target => {
       .replace(/\[FILL[^\]]*\]/g, `sample text ${file.slice(0, 2)}`);
   }
 
-  // An app folder (with a space in its name) that holds a valid set of profiles and their index.
+  // An app folder (with a space in its name, beside a file that is not part of the app) that holds a valid set of profiles and their index.
   function makePersonas(kind) {
-    const app = makeScratchTemp('persona app');
+    const app = path.join(makeScratchTemp('persona'), 'sample app');
     const folder = path.join(app, 'docs', 'personas', kind);
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(app, 'README.md'), README_TEXT);
+    fs.writeFileSync(path.join(path.dirname(app), OUTSIDE), README_TEXT);
+    fs.mkdirSync(path.join(app, 'screen'));
+    fs.writeFileSync(path.join(app, 'screen', 'home.txt'), SCREEN_TEXT);
     for (const file of [FIRST, SECOND]) {
       fs.writeFileSync(path.join(folder, file), fillTemplate(readText(skillFile(kind, 'assets', 'profile-template.md')), kind, file));
     }
@@ -152,7 +215,7 @@ describeEachClient(ALL_CLIENTS, target => {
     test(`persona-${kind}: calls the shared check script in this client's skills folder`, () => {
       const command = new RegExp(`node "([^"]+)/persona-users/scripts/persona-check\\.mjs" --kind ${kind} --dir `).exec(readText(skillFile(kind, 'SKILL.md')));
       assert.ok(command, 'no command that runs persona-check.mjs');
-      assert.match(command[1], /^\$HOME\/.+\/skills$/);
+      assert.equal(command[1], readJson(path.join(REPO_DIR, 'clients', target.id, 'phrases.json'))['skills-dir']);
       assert.ok(fs.existsSync(script));
     });
 
@@ -160,7 +223,8 @@ describeEachClient(ALL_CLIENTS, target => {
       const rows = readText(skillFile(kind, 'references', 'use-with-skills.md')).split('\n').filter(line => /^\| (?!Wanted )/.test(line));
       const inTable = rows.map(row => row.split('|')[3].trim());
       assert.deepEqual([...new Set(inTable)].sort(), [...handsOverTo].sort());
-      const inText = filesUnder(skillFile(kind), '.md').flatMap(file => [...readText(file).matchAll(/\bskill ([a-z]+(?:-[a-z0-9]+)+)/g)].map(match => match[1]));
+      const inText = filesUnder(skillFile(kind), '.md').flatMap(file => [...readText(file).matchAll(/\bskill ([a-z]+(?:-[a-z0-9]+)*)/g)].map(match => match[1]))
+        .filter(name => !WORDS_AFTER_SKILL.has(name));
       for (const name of new Set([...inTable, ...inText])) assert.ok(fs.existsSync(path.join(skillsDir, name, 'SKILL.md')), `no skill ${name}`);
     });
 
@@ -183,8 +247,19 @@ describeEachClient(ALL_CLIENTS, target => {
       .split('\n').map(line => /^- ([A-Z][^:]*): (.*)$/.exec(line)).filter(Boolean).map(match => [match[1], match[2]]));
     const users = labelled('users');
     const roles = labelled('roles');
+    for (const map of [users, roles]) for (const label of [...COMMON_LABELS, 'App', 'Target']) assert.ok(map.has(label), `no line "${label}"`);
     // only the label of the results differs: persona or role
     for (const [label, text] of users) if (label !== 'Label') assert.equal(roles.get(label), text, label);
+  });
+
+  test('the two skills word their common steps the same', () => {
+    const lines = kind => readText(skillFile(kind, 'SKILL.md')).replaceAll(`personas/${kind}/`, 'personas/<kind>/').replaceAll(`\`${kind}/\``, '`<kind>/`').replaceAll(`/${kind}/`, '/<kind>/').split('\n').map(line => line.trim());
+    const roles = lines('roles');
+    for (const start of ['- App: ', '- Folder: ', '- Profiles already there: ', '- Any other source ', 'Exit 1 lists ', '6. **Hand over.** ']) {
+      const line = lines('users').find(text => text.startsWith(start));
+      assert.ok(line, `no line "${start}"`);
+      assert.equal(roles.find(text => text.startsWith(start)), line);
+    }
   });
 
   test('the role catalogue names existing skills and areas of skill audit', () => {
@@ -193,7 +268,10 @@ describeEachClient(ALL_CLIENTS, target => {
     assert.ok(rows.length > 0);
     for (const row of rows) {
       const skills = row.split('|')[6];
-      for (const [, id, name] of skills.matchAll(/(\d+\.\d+) ([^,)]+)/g)) assert.ok(areas.get(id)?.startsWith(name), `area ${id} is not "${name}"`);
+      // an area's name can hold commas; the catalogue may leave out what follows a colon or stands in brackets
+      for (const [, id, name] of skills.matchAll(/(\d+\.\d+) (.+?)(?=, \d+\.\d+ |\))/g)) {
+        assert.ok([areas.get(id), areas.get(id)?.replace(/(?:: | \().*$/, '')].includes(name), `area ${id} is not "${name}" but "${areas.get(id)}"`);
+      }
       for (const name of skills.replace(/\([^)]*\)/g, '').split(',').map(entry => entry.trim())) {
         assert.ok(fs.existsSync(path.join(skillsDir, name, 'SKILL.md')), `no skill ${name}`);
       }
@@ -207,10 +285,83 @@ describeEachClient(ALL_CLIENTS, target => {
   logicTest('persona-check never prints the private data it finds', () => {
     const personas = makePersonas('users');
     edit(path.join(personas.folder, FIRST), 'sample text 01', 'someone@sample.localdomain, +00 000 000 0000, password: abc123!');
+    edit(path.join(personas.folder, FIRST), README_SOURCE, 'mail from someone@sample.localdomain; call to +00 000 000 0000; password: abc123!');
     const { status, output } = check(personas);
     assert.equal(status, PROBLEMS_EXIT_CODE, output);
+    assert.match(output, /no such file in the app folder: \(not shown\)/);
     assert.doesNotMatch(output, /sample\.localdomain|\+00|abc123/);
   });
+
+  // The Start lines of a set of profiles that no other session finds from an app folder.
+  function useStartPaths(personas, pathOf) {
+    for (const file of [FIRST, SECOND]) edit(path.join(personas.folder, file), /Load docs\/personas\/users\/[^,]*/g, () => `Load ${pathOf(file).replaceAll('\\', '/')}`);
+  }
+
+  logicTest('persona-check wants the full Start path for profiles saved outside the app folder', () => {
+    const personas = makePersonas('users');
+    const outside = path.join(path.dirname(personas.app), 'personas', 'users');
+    fs.cpSync(personas.folder, outside, { recursive: true });
+    const moved = { ...personas, folder: outside };
+    const withOldPath = check(moved);
+    assert.equal(withOldPath.status, PROBLEMS_EXIT_CODE, withOldPath.output);
+    assert.match(withOldPath.output, /Start path must be (?:[A-Z]:)?\/.*personas\/users\/01-sample\.md/);
+    useStartPaths(moved, file => fs.realpathSync.native(path.join(outside, file)));
+    const withFullPath = check(moved);
+    assert.equal(withFullPath.status, 0, withFullPath.output);
+  });
+
+  logicTest('persona-check wants the full Start path when there is no app folder', () => {
+    const personas = makePersonas('users');
+    const alone = { ...personas, app: personas.folder };
+    for (const file of [FIRST, SECOND]) edit(path.join(personas.folder, file), README_SOURCE, 'owner, 2026-01-31');
+    useStartPaths(alone, file => file);
+    const withName = check(alone);
+    assert.equal(withName.status, PROBLEMS_EXIT_CODE, withName.output);
+    assert.match(withName.output, /Start path must be (?:[A-Z]:)?\/.*\/01-sample\.md/);
+    for (const file of [FIRST, SECOND]) edit(path.join(personas.folder, file), new RegExp(`Load ${file}`, 'g'), () => `Load ${fs.realpathSync.native(path.join(personas.folder, file)).replaceAll('\\', '/')}`);
+    const withFullPath = check(alone);
+    assert.equal(withFullPath.status, 0, withFullPath.output);
+  });
+
+  logicTest('persona-check leaves a source that is no UTF-8 text or too large to a check by hand', () => {
+    for (const content of [Buffer.from('\uFEFFGuests order plants', 'utf16le'), Buffer.alloc(2 * 1024 * 1024 + 1, 'a')]) {
+      const personas = makePersonas('users');
+      fs.writeFileSync(path.join(personas.app, 'notes.txt'), content);
+      edit(path.join(personas.folder, FIRST), README_SOURCE, 'notes.txt:1 "guests order plants"');
+      const { status, output } = check(personas);
+      assert.equal(status, 0, output);
+      assert.match(output, /check by hand: notes\.txt:1 "guests order plants" \(01\)/);
+    }
+  });
+
+  logicTest('persona-check refuses a number used twice and a file name of another form', () => {
+    for (const [name, pattern] of [['01-again.md', /number 01 is also used by 01-again\.md/], ['2-sample.md', /file name must be <nn>-<slug>\.md/], ['02-Sample_Two.md', /file name must be/]]) {
+      const personas = makePersonas('users');
+      fs.renameSync(path.join(personas.folder, SECOND), path.join(personas.folder, name));
+      const { status, output } = check(personas);
+      assert.equal(status, PROBLEMS_EXIT_CODE, output);
+      assert.match(output, pattern);
+    }
+  });
+
+  logicTest('persona-check shows 30 problems and the number of the others', () => {
+    const personas = makePersonas('users');
+    edit(path.join(personas.folder, 'index.md'), /$/, '\n- no file'.repeat(40));
+    const { status, output } = check(personas);
+    assert.equal(status, PROBLEMS_EXIT_CODE, output);
+    assert.equal(output.match(/^index\.md:/gm).length, 30);
+    assert.match(output, /^\.\.\. and 10 more$/m);
+    assert.match(output, /^FAILED: 40 problems$/m);
+  });
+
+  if (process.platform === 'win32') {
+    logicTest('persona-check takes the folder in the spelling of Git Bash', () => {
+      const personas = makePersonas('users');
+      const gitBash = folder => folder.replace(/^([A-Za-z]):/, '/$1').replaceAll('\\', '/');
+      const { status, output } = check({ ...personas, folder: gitBash(personas.folder), app: gitBash(personas.app) });
+      assert.equal(status, 0, output);
+    });
+  }
 
   logicTest('persona-check accepts a gap in the numbers and refuses a count that differs', () => {
     const personas = makePersonas('users');

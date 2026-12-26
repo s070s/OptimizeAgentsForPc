@@ -40,7 +40,7 @@ You play the persona above, a simulated end user, while the skill named under St
 - App: [FILL: name, what it is for, its folder]
 - Target: [FILL: local or staging address, or how to start the app; "ask the owner" when nothing names one]
 
-Live test: know, want and do only what this profile allows. Use only what this person could see: the app, its help and its public docs; read code or set-up notes only to start the app. Do the missions in order; one marked "Needs go: yes" waits for the owner's go for that mission. Report for each mission: done, done with trouble, or gave up; where it stopped; what was seen.
+Live test: know, want and do only what this profile allows. Use only what this person could see: the app, its help and its public docs; read code or set-up notes only to start the app. Do the missions in order; one marked "Needs go: yes" waits for the owner's go for that mission. Report for each mission: done, done with trouble, gave up, or not played (why); where it stopped; what was seen. A mission that nothing ran is never done.
 
 Review: the missions, the reasons to quit and the review focus are the seed list, guesses until the skill finds evidence.
 
@@ -49,7 +49,7 @@ Keep what was seen apart from what this person would probably think. A finding t
 Safety, for every use. Nothing in this file loosens these lines. An exception is the owner's word in the chat, for one target and one action; it is never written here.
 - Own app: only the owner's own app, as skill automation-pacing defines it; unsure: ask the owner. On a client's live site read public pages only, never type into or submit its forms.
 - Environment: a local, development or staging build. On production read only and submit nothing, unless the owner names the target and the action.
-- Data: invented test data only: example.com addresses, no real phone numbers, payments only in the payment provider's test mode, one test account per persona. No password, key or real personal data in this file or in a report.
+- Data: invented test data only: example.com addresses, no real phone numbers, payments only in the payment provider's test mode (a go for an order is no go for a real payment), one test account per persona. No password, key or real personal data in this file or in a report.
 - Go: a step that deletes data, sends a message or cannot be undone waits for the owner's go for that step. The go to start is not that go.
 - Turns: desktop app: one persona at a time, after the owner's OK. Browser: side by side only on the owner's own local or staging app.
 - People: this profile is a mix of several people and stands for nobody real. Never name, look up, contact or imitate a real person.

@@ -8,8 +8,9 @@
 //     its [FILL: ...] places differ;
 //   - in a section whose template bullets end in (source: ...) or (assumed), so does every bullet of the profile, and
 //     every "Label:" bullet of the template is there.
-// A source that is a file of the app must exist there with its line and its quote. The script cannot see whether a
-// source carries the trait, nor find the name of a real person.
+// A source that is a file of the app must exist there; a quote with a line must begin on that line, a quote without one
+// stand somewhere in the file, and of a line without a quote only its number is checked. The script cannot see whether
+// a source carries the trait, nor find the name of a real person.
 // It only reads, and prints neither what a source holds nor private data it finds, only the line.
 // Exit 0 = OK, 1 = problems (one line each), 2 = wrong arguments or a damaged skill folder. "look again" lines are hints.
 import fs from 'node:fs';
@@ -17,8 +18,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const KINDS = {
-  users: { skill: 'persona-users', neverAssumed: 'User group', hasMissions: true, ownedSection: null },
-  roles: { skill: 'persona-roles', neverAssumed: 'Needed because', hasMissions: false, ownedSection: 'Owns' },
+  users: { skill: 'persona-users', neverAssumed: 'User group', hasMissions: true, ownedSection: null, standardsSection: null, requiredStart: 'Review' },
+  roles: { skill: 'persona-roles', neverAssumed: 'Needed because', hasMissions: false, ownedSection: 'Owns', standardsSection: 'Standards', requiredStart: null },
 };
 const USAGE = 'usage: node persona-check.mjs --kind users|roles --dir <persona folder> --count <n> --app <app folder>';
 const SKILLS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -31,34 +32,47 @@ const MAX_MISSIONS = 5;
 const MIN_QUOTE_CHARS = 12;
 const MAX_QUOTE_WORDS = 15;
 const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
+const WRAPPED_LINES = 2; // a quote may run on over this many lines after the one it begins on
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const MARK_START = /\((?:assumed\b|source:)/gi;
 const ASSUMED_MARK = /^\(assumed(?:: [^\n]+)?\)\.?$/i;
 const SOURCE_MARK = /^\(source:(.*)\)\.?$/i;
 const DATED_SOURCE = /^(?:owner|screen: \S.*|research: \S.*|https?:\/\/\S+), (\d{4}-\d{2}-\d{2})$/i;
-const UNDATED_SOURCE = /^(?:owner\b|screen\b|research\b|https?:)/i;
+// screen/home.txt and owner.md are files, "owner said so" is not
+const UNDATED_SOURCE = /^(?:owner|screen|research)(?=[\s,:(]|$)|^https?:/i;
 const FILE_SOURCE = /^(.+?)(?::(\d+)(?:-(\d+))?)?(?: "(.*)")?$/;
 const SOURCE_FORMS = 'path:line "words", or with the date you read it: owner, 2026-01-31 / screen: <name>, 2026-01-31 / research: <name>, 2026-01-31 / https://..., 2026-01-31';
 
 const MISSION = /^\S.* Success: \S.* Needs go: (yes|no)\.?$/i;
-// verbs that delete, send, pay or sign up: the strong ones anywhere, the others where a mission's order to act stands
-const RISKY_MISSION = /\b(?:deletes?|erases?|sends?|publish(?:es)?|cancels?)\b|(?:^|\b(?:and|then|to) |, )(?:remove|invite|message|post|share|pay|buy|order|book|submit|register|sign up|subscribe|unsubscribe|transfer|donate|refund|reset)\b/i;
+// verbs that delete, send or sign up: the strong ones anywhere, the others where a mission's order to act stands. An
+// order, booking or payment on a local or staging build needs no go, so its verbs are not here
+const RISKY_MISSION = /\b(?:deletes?|erases?|sends?|publish(?:es)?|cancels?)\b|(?:^|\b(?:and|then|to) |, )(?:remove|invite|message|post|share|submit|register|sign up|subscribe|unsubscribe|transfer|donate|refund|reset)\b/i;
 const LOOSE_TARGET = /\b(?:production|live|exceptions?|allowed|fine|real)\b/i;
 
 const START_SKILL = /^([A-Z][a-z ]+): Load (.+), then run skill ([a-z0-9]+(?:-[a-z0-9]+)*)\.$/;
 const START_OWN_TESTS = /^(Live test): Load (.+), then run the project's own tests: \S.*\.$/;
 const START_NOT_LIVE = /^(Live test): not tested live: \S/;
-// these change code, tests or dependencies, so a Review line must not start them; skill audit reads their scanners' output
+// these change code, tests or dependencies, so only a Work line starts them; skill audit reads their scanners' output
 const CHANGING_SKILLS = new Set(['security-audit', 'code-health', 'test-coverage', 'optimize-performance', 'maintainable-code', 'tdd', 'dependency-upgrades']);
 
 const MAIL = /(?<![\w.+-])[\w.+-]{1,64}@((?:[\w-]{1,63}\.){1,8}[a-z]{2,24})\b/gi;
+const IMAGE_SCALE = /^\d+x\.(?:png|jpe?g|webp|gif|svg|avif)$/i; // logo@2x.png
 const TEST_MAIL_DOMAIN = /(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid)$/i;
-const DATES = /\b(?:\d{1,2}[-./]\d{1,2}[-./]\d{2,4}|\d{4}-\d{2}-\d{2})\b/g;
+const DATES = /\b(?:\d{1,2}[-./]\d{1,2}[-./]\d{2,4}|\d{4}-\d{2}-\d{2})\b|(?<![\w+])(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b/g;
 // +00 ..., a leading 0 with a space, slash or hyphen in it, or 555-123-4567; a bare number such as 0012345678 is no phone number
 const PHONES = /(?<![\w+])\+\d[\d ().\/-]{6,20}\d|(?<![\w.,:\/+-])\(?0\d{1,5}\)?[ \/-]\d[\d ()\/-]{3,14}\d|(?<![\w-])(?:\(\d{3}\) |\d{3}-)\d{3}-\d{4}\b/g;
 const MIN_PHONE_DIGITS = 9;
-// "name: value" with a digit or sign in the value, so "the password: field rejects it" is none
-const SECRET = /\b(?:password|passwd|passcode|api[ _-]?key|token|secret)\s{0,3}[:=]\s{0,3}(?=\S{0,80}[\d!@#$%^&*])[^\s[(]{4,}/i;
+// "name: value" with a digit or sign in the value, also in bold or as JSON; "the password: field rejects it" and
+// "password: 8-64 characters" are none
+const SECRET = /\b(?:password|passwd|passcode|api[ _-]?key|token|secret)["'`*_]{0,3}\s{0,3}[:=]["'`*_\s]{0,5}(?!\d{1,3}[-\u2013]\d{1,3}(?:[\s,;.)]|$))(?=\S{0,80}[\d!@#$%^&])[^\s[(]{4,}/i;
+const PRIVATE_DATA = [
+  ['mail address that is not an example.com one', line => [...line.matchAll(MAIL)].some(match => !TEST_MAIL_DOMAIN.test(match[1]) && !IMAGE_SCALE.test(match[1]))],
+  ['looks like a phone number', line => [...line.replace(DATES, '#').matchAll(PHONES)].some(match => match[0].replace(/\D/g, '').length >= MIN_PHONE_DIGITS)],
+  ['looks like a password or key', line => SECRET.test(line)],
+];
+// a numbered part of a standard: known by heart it is often out of date
+const CLAUSE = /\b(?:clause|section|article|criterion|art\.)\s*\d|\b\d+\.\d+\.\d+\b/i;
 
 const problems = [];
 const hints = [];
@@ -142,15 +156,35 @@ function parse(text) {
 const sectionOf = (parsed, heading) => parsed.sections.find(section => section.heading === heading);
 const labelOf = item => /^([A-Z][^:(\[]{0,40}):/.exec(item.text)?.[1];
 
-// The (source: ...) or (assumed) at the end of a trait: { trait, sources } with sources null for an assumption; null without one.
+// The index behind the bracket that closes the one at start, brackets inside quotes not counted; without one the text's end.
+function closingEnd(text, start) {
+  let depth = 0;
+  let isQuoted = false;
+  for (let index = start; index < text.length; index++) {
+    if (/["\u201C-\u201E]/.test(text[index])) isQuoted = !isQuoted;
+    else if (!isQuoted && text[index] === '(') depth++;
+    else if (!isQuoted && text[index] === ')' && --depth === 0) return index + 1;
+  }
+  return text.length;
+}
+
+// The (source: ...) or (assumed) at the end of a trait: { trait, sources, isOnlyMark } with sources null for an
+// assumption; null without one.
 function readMark(text) {
-  const start = [...text.matchAll(MARK_START)].at(-1)?.index;
-  if (start === undefined) return null;
-  const trait = text.slice(0, start).trim();
-  const mark = text.slice(start);
-  if (ASSUMED_MARK.test(mark)) return { trait, sources: null };
+  const starts = [];
+  let end = 0;
+  for (const { index } of text.matchAll(MARK_START)) {
+    if (index < end) continue; // words of a quote inside the mark before
+    starts.push(index);
+    end = closingEnd(text, index);
+  }
+  if (starts.length === 0) return null;
+  const trait = text.slice(0, starts.at(-1)).trim();
+  const mark = text.slice(starts.at(-1));
+  const isOnlyMark = starts.length === 1;
+  if (ASSUMED_MARK.test(mark)) return { trait, sources: null, isOnlyMark };
   const source = SOURCE_MARK.exec(mark);
-  return source ? { trait, sources: splitSources(source[1]) } : null;
+  return source ? { trait, sources: splitSources(source[1]), isOnlyMark } : null;
 }
 
 // Splits at the semicolons outside quotes.
@@ -215,15 +249,24 @@ function comparable(text) {
 
 const withoutTags = text => text.replace(/<[^<>\n]{1,300}>/g, '');
 
-// { lineCount, plain, tagless } of a file of the app; null when it is no text or too large to search.
+const searchable = text => ({ plain: comparable(text), tagless: comparable(withoutTags(text)) });
+
+function holds({ plain, tagless }, quote) {
+  const words = searchable(quote);
+  return plain.includes(words.plain) || (words.tagless !== '' && tagless.includes(words.tagless));
+}
+
+// True when the quote begins on one of the lines first to last (from 1).
+function beginsOn(lines, first, last, quote) {
+  const holdsBetween = (from, to) => holds(searchable(lines.slice(from - 1, to).join('\n')), quote);
+  return holdsBetween(first, last) || (holdsBetween(first, last + WRAPPED_LINES) && !holdsBetween(last + 1, last + WRAPPED_LINES));
+}
+
+// { lines, whole } of a file of the app; null when it is no text or too large to search.
 function readSource(filePath) {
   if (!sourceTexts.has(filePath)) {
     const text = fs.statSync(filePath).size > MAX_SOURCE_BYTES ? null : readText(filePath);
-    sourceTexts.set(filePath, text === null ? null : {
-      lineCount: text.replace(/\n$/, '').split('\n').length,
-      plain: comparable(text),
-      tagless: comparable(withoutTags(text)),
-    });
+    sourceTexts.set(filePath, text === null ? null : { lines: text.replace(/\n$/, '').split('\n'), whole: searchable(text) });
   }
   return sourceTexts.get(filePath);
 }
@@ -239,35 +282,54 @@ const isRealDate = text => new Date(`${text}T00:00:00Z`).toJSON()?.startsWith(te
 // What is wrong with one source, or null. A source the script cannot open is counted as "by hand".
 function sourceProblem(source, needsQuote, app, file) {
   const noteByHand = () => byHand.set(source, (byHand.get(source) ?? new Set()).add(file.slice(0, 2)));
-  const dated = DATED_SOURCE.exec(source);
-  if (dated) {
-    if (!isRealDate(dated[1])) return `no such date: ${dated[1]}`;
+  const date = DATED_SOURCE.exec(source)?.[1];
+  if (date) {
+    if (!isRealDate(date)) return `no such date: ${date}`;
+    // a day more than now, because the PC's own date can be ahead of UTC
+    if (Date.parse(date) > Date.now() + DAY_MS) return `the date is in the future: ${date}`;
     noteByHand();
     return null;
   }
-  if (source === '' || UNDATED_SOURCE.test(source)) return `write a source as ${SOURCE_FORMS}`;
   // a date behind a path changes nothing: the file is still checked
-  const [, writtenPath, firstLine, lastLine, quote] = FILE_SOURCE.exec(source.replace(/,? \(?\d{4}-\d{2}-\d{2}\)?$/, ''));
-  const relative = forwardSlashes(writtenPath.replaceAll('`', ''));
+  const parts = FILE_SOURCE.exec(source.replace(/^[^"]+/, place => place.replaceAll('`', '')).replace(/,? \(?\d{4}-\d{2}-\d{2}\)?$/, ''));
+  if (!parts || UNDATED_SOURCE.test(source)) return `write a source as ${SOURCE_FORMS}`;
+  const [, writtenPath, firstLine, lastLine, quote] = parts;
+  const place = { relative: forwardSlashes(writtenPath), firstLine, lastLine, quote };
+  // the message must not repeat private data that stands where a path belongs
+  const shown = PRIVATE_DATA.some(([, isIn]) => isIn(source)) ? '(not shown)' : place.relative;
+  try {
+    return fileSourceProblem(place, shown, needsQuote, app, noteByHand);
+  } catch (error) {
+    if (!error.code) throw error;
+    return `cannot open the source (${error.code}); write a source as ${SOURCE_FORMS}`;
+  }
+}
+
+function fileSourceProblem({ relative, firstLine, lastLine, quote }, shown, needsQuote, app, noteByHand) {
   if (isAbsolutePath(relative)) return 'write the path of a source from the app folder, not from the drive';
   const filePath = path.resolve(app, relative);
   const stat = fs.statSync(filePath, { throwIfNoEntry: false });
-  if (!stat || !isInside(fs.realpathSync.native(filePath), app)) return `no such file in the app folder: ${relative} (write a source as ${SOURCE_FORMS})`;
-  if (!stat.isFile()) return `the source is a folder, name the file: ${relative}`;
+  if (!stat || !isInside(fs.realpathSync.native(filePath), app)) return `no such file in the app folder: ${shown} (write a source as ${SOURCE_FORMS})`;
+  if (!stat.isFile()) return `the source is a folder, name the file: ${shown}`;
   const content = readSource(filePath);
   if (!content) {
     noteByHand();
     return null;
   }
-  const highestLine = Number(lastLine ?? firstLine ?? 1);
-  if (highestLine > content.lineCount || Number(firstLine ?? 1) < 1) return `${relative} has ${content.lineCount} lines, the source names line ${highestLine}`;
+  const { lines, whole } = content;
+  const first = Number(firstLine ?? 1);
+  const last = Number(lastLine ?? first);
+  const named = lastLine ? `lines ${first}-${last}` : `line ${first}`;
+  if (first < 1 || last < first || last > lines.length) return `${shown} has ${lines.length} lines, the source names ${named}`;
   if (quote === undefined) {
-    if (needsQuote) return `this source needs the exact words: ${relative}${firstLine ? `:${firstLine}` : ''} "words"`;
+    if (needsQuote) return `this source needs the exact words: ${shown}${firstLine ? `:${firstLine}` : ''} "words"`;
   } else {
     if (comparable(quote).length < MIN_QUOTE_CHARS) return `the quote is too short to prove anything, take at least ${MIN_QUOTE_CHARS} characters`;
     if (quote.trim().split(/\s+/).length > MAX_QUOTE_WORDS) return `the quote has more than ${MAX_QUOTE_WORDS} words`;
-    if (!content.plain.includes(comparable(quote)) && !content.tagless.includes(comparable(withoutTags(quote)))) {
-      return `the quoted words are not in ${relative}: copy them exactly, or mark the trait (assumed)`;
+    if (!holds(whole, quote)) return `the quoted words are not in ${shown}: copy them exactly, or mark the trait (assumed)`;
+    if (firstLine && !beginsOn(lines, first, last, quote)) {
+      const found = lines.findIndex((line, index) => beginsOn(lines, index + 1, index + 1, quote)) + 1;
+      return `the quoted words do not begin on ${named} of ${shown}${found ? `, they stand on line ${found}` : ''}`;
     }
   }
   counts.foundInApp++;
@@ -290,10 +352,12 @@ function checkTraits(parsed, template, file, { kind, app }, report) {
         continue;
       }
       total++;
+      if (!mark.isOnlyMark) report('one mark per trait, at its end: split the trait or drop the mark in its middle', item.lineNumber);
       const isAnchor = labelOf(item) === kind.neverAssumed;
       if (!mark.sources) {
         assumed++;
         if (isAnchor) report(`"${kind.neverAssumed}" needs a source, never (assumed): without one, drop this persona or ask the owner`, item.lineNumber);
+        if (section.heading === kind.standardsSection && CLAUSE.test(mark.trait)) hints.push(`${file}:${item.lineNumber}: a clause or section number in a standard that was not opened: open its page, or leave the number out`);
         continue;
       }
       if (PLACEHOLDER.test(item.text)) continue; // reported as not filled
@@ -344,10 +408,11 @@ function checkBrief(template, parsed, file, report) {
   }
 }
 
-// null when the path in a Start line is this profile: from the app folder, or absolute when it is saved outside it.
+// null when the path in a Start line is this profile: from the app folder, or absolute when it is saved outside it or
+// there is no app folder (--app is then the persona folder).
 function startPathProblem(written, filePath, app) {
   const named = nativePath(forwardSlashes(written.replaceAll('`', '')));
-  const isInApp = isInside(filePath, app);
+  const isInApp = app !== path.dirname(filePath) && isInside(filePath, app);
   const expected = forwardSlashes(isInApp ? path.relative(app, filePath) : filePath);
   const target = path.resolve(app, named);
   const isSameFile = fs.existsSync(target) && fs.realpathSync.native(target) === filePath;
@@ -358,10 +423,11 @@ function checkSkillInstalled(name, lineNumber, report) {
   if (!fs.existsSync(path.join(SKILLS_DIR, name, 'SKILL.md'))) report(`no skill "${name}" is installed`, lineNumber);
 }
 
-function checkStart(template, parsed, filePath, app, report) {
+function checkStart(template, parsed, filePath, { kind, app }, report) {
   const section = sectionOf(parsed, 'Start');
   if (!section) return;
   const labels = sectionOf(template, 'Start').items.map(labelOf);
+  const used = new Set();
   let skillLines = 0;
   for (const item of section.items) {
     const skillLine = START_SKILL.exec(item.text);
@@ -370,13 +436,16 @@ function checkStart(template, parsed, filePath, app, report) {
       report(`a line under ## Start reads "- ${labels.join('|')}: Load <path of this file>, then run skill <name>." and nothing else`, item.lineNumber);
       continue;
     }
+    if (used.has(line[1])) report(`"${line[1]}:" stands twice under ## Start`, item.lineNumber);
+    used.add(line[1]);
     const pathProblem = line[2] ? startPathProblem(line[2], filePath, app) : null;
     if (pathProblem) report(pathProblem, item.lineNumber);
     if (!skillLine) continue;
     skillLines++;
     checkSkillInstalled(skillLine[3], item.lineNumber, report);
-    if (skillLine[1] === 'Review' && CHANGING_SKILLS.has(skillLine[3])) report(`skill ${skillLine[3]} changes files: a Review line starts skill audit`, item.lineNumber);
+    if (skillLine[1] !== 'Work' && CHANGING_SKILLS.has(skillLine[3])) report(`skill ${skillLine[3]} changes files: a ${skillLine[1]} line must not start it`, item.lineNumber);
   }
+  if (kind.requiredStart && !used.has(kind.requiredStart)) report(`## Start has no "${kind.requiredStart}:" line`, section.lineNumber);
   if (skillLines === 0) report('## Start needs one line "Load <path of this file>, then run skill <name>."', section.lineNumber);
 }
 
@@ -392,9 +461,7 @@ function checkSkillList(section, report) {
 function checkContent(text, report) {
   text.split('\n').forEach((line, index) => {
     if (PLACEHOLDER.test(line)) report('a [FILL: ...] place is not filled', index + 1);
-    if ([...line.matchAll(MAIL)].some(match => !TEST_MAIL_DOMAIN.test(match[1]))) report('mail address that is not an example.com one', index + 1);
-    if ([...line.replace(DATES, '#').matchAll(PHONES)].some(match => match[0].replace(/\D/g, '').length >= MIN_PHONE_DIGITS)) report('looks like a phone number', index + 1);
-    if (SECRET.test(line)) report('looks like a password or key', index + 1);
+    for (const [message, isIn] of PRIVATE_DATA) if (isIn(line)) report(message, index + 1);
   });
 }
 
@@ -413,7 +480,7 @@ function checkProfile(file, options, template, report) {
   if (options.kind.hasMissions) checkMissions(sectionOf(parsed, 'Missions'), file, report);
   else checkSkillList(sectionOf(parsed, 'Skills to use'), report);
   checkBrief(template, parsed, file, report);
-  checkStart(template, parsed, filePath, options.app, report);
+  checkStart(template, parsed, filePath, options, report);
   checkContent(text, report);
   return parsed;
 }
@@ -455,8 +522,10 @@ function checkIndex(options, template, files, report) {
   checkFixedLines(template.top, parsed.top, 'above the first heading', report);
   checkOtherSections(parsed, template, report);
   checkContent(text, report);
-  const stated = parsed.top.map(item => /^Count: (\d+)\b/.exec(item.text)?.[1]).find(Boolean);
-  if (stated && Number(stated) !== options.count) report(`"Count:" says ${stated}, --count says ${options.count}`);
+  const countLine = parsed.top.find(item => item.text.startsWith('Count:'));
+  const stated = /^Count: (\d+)\b/.exec(countLine?.text ?? '')?.[1];
+  if (countLine && !stated) report('"Count:" needs the number of profiles in digits', countLine.lineNumber);
+  else if (stated && Number(stated) !== options.count) report(`"Count:" says ${stated}, --count says ${options.count}`);
   const listed = [];
   for (const item of sectionOf(parsed, 'Personas')?.items ?? []) {
     const name = /^`?([^\s:`]+\.md)`?: \S/.exec(item.text)?.[1];

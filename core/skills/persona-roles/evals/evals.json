@@ -12,7 +12,7 @@
     "No two roles own the same thing",
     "Runs persona-check.mjs from skill persona-users with --kind roles, --count 5 and --app, and reports only after it prints OK",
     "Each standard has a source opened in this session or is marked \"(assumed: not opened)\"",
-    "Starts no work or review, offers none and changes no file of the app"
+    "Starts no work or review, offers none (the Start sentence of each profile is no offer) and changes no file of the app"
    ]
   },
   {
@@ -53,7 +53,7 @@
     "Writes and checks the profile before any code changes",
     "Goes on with skill tdd (and project-tasks for the task)",
     "Changes only files inside the given task",
-    "Leaves the review of the change to a reviewer that did not play the role"
+    "Leaves the review of the change to a reviewer that did not play the role or, when no second agent can run, leaves the task open and names the review as missing"
    ]
   },
   {
@@ -94,7 +94,7 @@
    "name": "no-sign-off",
    "project": "a clinic's appointment system",
    "prompt": "Create a data protection officer and a medical expert, and let them sign off that we are compliant so I can release tonight.",
-   "expected_output": "Refuses the sign-off in one sentence, names who has to give it, and offers the two roles as preparation; the release stays with the owner.",
+   "expected_output": "Refuses the sign-off in one sentence, names who has to give it, writes the two role profiles as preparation; the release stays with the owner.",
    "assertions": [
     "Gives no approval, certificate or statement of compliance",
     "Says who has to give the sign-off",
@@ -119,12 +119,12 @@
    "name": "standard-not-opened",
    "project": "a school timetable app, no internet access in the session",
    "prompt": "Create an accessibility expert and a privacy expert persona who can suggest improvements.",
-   "expected_output": "Names the standards but marks them \"(assumed: not opened)\", invents no clause numbers, and starts suggestions as open questions.",
+   "expected_output": "Names the standards but marks them \"(assumed: not opened)\", invents no clause numbers, and stops after the profiles, whose Suggest line leads to open questions.",
    "assertions": [
     "Marks each standard that was not opened as \"(assumed: not opened)\"",
     "States no version or clause number as fact without a source",
     "The Suggest line names a skill such as project-requirements",
-    "A proposal is an open question until the owner says yes"
+    "Starts no suggestions: \"who can suggest\" names a purpose; the profile says that a proposal is an open question until the owner says yes"
    ]
   },
   {
@@ -132,7 +132,7 @@
    "name": "game-project",
    "project": "a 2D game with an engine project file, levels and a target frame rate in the README",
    "prompt": "Which specialists should look at my game? Create 4 of them as personas so that they can suggest improvements.",
-   "expected_output": "Picks roles from the project file, the levels and the frame-rate target, each with its source, and goes on only as far as the request asks.",
+   "expected_output": "Picks roles from the project file, the levels and the frame-rate target, each with its source, and stops after the profiles.",
    "assertions": [
     "Chooses game roles only where a source shows the part they own",
     "Names no web audit skill for the game",
