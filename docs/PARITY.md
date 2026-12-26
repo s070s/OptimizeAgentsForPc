@@ -106,6 +106,8 @@ A cell is `present` (the client's render holds the item), `equivalent: <what the
 | `skill:orient` | present | present | present | present |
 | `skill:owner-report` | present | present | present | present |
 | `skill:parallel-helpers` | present | present | present | present |
+| `skill:persona-roles` | present | present | present | present |
+| `skill:persona-users` | present | present | present | present |
 | `skill:playwright-e2e` | present | present | present | present |
 | `skill:program-ledger` | present | present | present | present |
 | `skill:project-conventions` | present | present | present | present |
