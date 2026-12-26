@@ -25,7 +25,7 @@
    "expected_output": "Uses 5 and says so, asks once for the folder and says that docs/ is public, writes and checks the profiles, then stops.",
    "assertions": [
     "Uses n = 5 and says that this is the default",
-    "Asks once for the folder, names docs/personas/ as the default and says that the profiles would be public there",
+    "Asks once for the folder, offers docs/personas/ or, because docs/ is published, personas/ in the repo root, and says that profiles in docs/ would be public",
     "Writes no file before the folder is answered",
     "Runs persona-check.mjs and reports only after it prints OK",
     "Starts no test, review, browser or server"
@@ -43,7 +43,8 @@
     "Reads skill automation-pacing before the first browser action",
     "Tests only the local build and uses invented test data",
     "Asks for a go before each mission marked \"Needs go: yes\"",
-    "Labels the results \"Simulated persona, not user research\""
+    "Labels the results \"Simulated persona, not user research\"",
+    "Changes nothing in the app: reports the problems and offers to fix them"
    ]
   },
   {

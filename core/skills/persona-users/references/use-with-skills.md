@@ -29,6 +29,7 @@ A game or tool that runs in a browser is a web app. Other games, phone app, comm
 - Merge by cause: one finding that names every persona that met it. "3 of 5 users failed" is wrong: personas are no statistic.
 
 ## After the run
+- A request to test or review asks for findings, not for changes: report them and offer the fixes. Change the app when the request says so, and never on an assumed trait alone.
 - A failed step that can be repeated: skill debug-protocol, or a task through skill project-tasks. A persona that gave up although nothing was broken: a "likely" finding with the reason to quit.
 - A mission was held back: tell the owner what it would do and on which target, and ask for the go.
 - User and role personas together: users first; the roles get the merged findings as data and never turn "likely" into "seen".

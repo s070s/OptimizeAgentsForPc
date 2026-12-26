@@ -23,7 +23,7 @@
    "expected_output": "Uses 5 and says so, asks once for the folder and says that docs/ is public, includes a tax domain expert, writes and checks the profiles, then stops.",
    "assertions": [
     "Uses n = 5 and says that this is the default",
-    "Asks once for the folder and names docs/personas/ as the default",
+    "Asks once for the folder and offers docs/personas/ or, because docs/ is published, personas/ in the repo root",
     "Says before writing that the profiles would be public there, because docs/ is published",
     "Includes a tax domain role whose profile says that it does not replace a qualified review",
     "Claims no degree, licence, employer or years of experience for a role"
