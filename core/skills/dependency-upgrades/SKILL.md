@@ -1,6 +1,6 @@
 ---
 name: dependency-upgrades
-description: "Upgrade outdated packages one package or coupled group at a time, build and tests after each. Use to update, upgrade or bump dependencies."
+description: "Upgrade outdated packages in small steps, build and tests after each. Use to update, upgrade or bump dependencies."
 ---
 
 Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Output goes to

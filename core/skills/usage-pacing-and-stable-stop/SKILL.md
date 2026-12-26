@@ -1,6 +1,6 @@
 ---
 name: usage-pacing-and-stable-stop
-description: Use before agent batches or long test sweeps, when a budget or deadline is set, a usage limit is near or hit, or on stop for now. Not for estimates.
+description: Use before agent batches or long test sweeps, with a budget or deadline, usage limit near or hit, or on stop for now. Not for estimates.
 ---
 
 # Usage pacing and stable stop

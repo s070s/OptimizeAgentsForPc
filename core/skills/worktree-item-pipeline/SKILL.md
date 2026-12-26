@@ -1,6 +1,6 @@
 ---
 name: worktree-item-pipeline
-description: Use when several independent items (bugs, plan items) are built in parallel, each in its own git worktree, reviewed and merged as approved.
+description: Use to build several independent items (bugs, plan items) in parallel, each in its own git worktree, reviewed and merged as approved.
 ---
 
 # Worktree item pipeline

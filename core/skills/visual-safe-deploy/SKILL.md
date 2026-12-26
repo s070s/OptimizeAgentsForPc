@@ -1,6 +1,6 @@
 ---
 name: visual-safe-deploy
-description: Use before and during a deploy or engine upgrade of a live client website (is this build identical to live?). Not for content changes or test verdicts.
+description: Use for any deploy or engine upgrade of a live client website (is this build identical to live?). Not for content changes or test verdicts.
 ---
 
 # Visual-safe deploy

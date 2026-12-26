@@ -1,6 +1,6 @@
 ---
 name: finish-checklist
-description: "Final checks before reporting: request re-read, lint, build, scoped tests, live-check, processes stopped, commit, wip deleted. Use at the end of every task."
+description: "Final checks before reporting: lint, build, scoped tests, live-check, commit. Use at the end of every task."
 ---
 
 "Tests" = {{agents:finish-checklist-1}} it before running tests.

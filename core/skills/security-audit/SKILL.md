@@ -1,6 +1,6 @@
 ---
 name: security-audit
-description: "Scan for vulnerable dependencies, leaked secrets and insecure code with the stack's scanners; fix the findings. Use for a security check or audit."
+description: "Scan for vulnerable dependencies, leaked secrets and insecure code; fix the findings. Use for a security check or audit."
 ---
 
 Every build, test and tool run below is a heavy job: `node {{agents:config-dir}}/scripts/heavy.mjs -- <cmd>`. Notes go to

@@ -1,6 +1,6 @@
 ---
 name: owner-report
-description: "Use when writing to the project's non-technical Owner: final report, progress reply, decision needed, human-only steps. Not for client or commit messages."
+description: "Use to write to the non-technical Owner: final report, progress reply, decision needed, human-only steps. Not for client or commit messages."
 ---
 
 # Owner report
