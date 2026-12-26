@@ -36,17 +36,19 @@ const WRAPPED_LINES = 2; // a quote may run on over this many lines after the on
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const MARK_START = /\((?:assumed\b|source:)/gi;
+// words in quotes, with no other quote sign between the two; the inch sign of 6.1" opens none, because a digit stands before it
+const QUOTED_WORDS = /(?<![\p{L}\p{N}])["\u201C-\u201E](?=\S)[^"\u201C-\u201E]*(?<=\S)["\u201C-\u201E](?![\p{L}\p{N}])/gu;
 const ASSUMED_MARK = /^\(assumed(?:: [^\n]+)?\)\.?$/i;
 const SOURCE_MARK = /^\(source:(.*)\)\.?$/i;
 const DATED_SOURCE = /^(?:owner|screen: \S.*|research: \S.*|https?:\/\/\S+), (\d{4}-\d{2}-\d{2})$/i;
-// screen/home.txt and owner.md are files, "owner said so" is not
+// screen/home.txt and owner.md are files, "owner said so" is not; "research notes/a.md" is one when it exists
 const UNDATED_SOURCE = /^(?:owner|screen|research)(?=[\s,:(]|$)|^https?:/i;
 const FILE_SOURCE = /^(.+?)(?::(\d+)(?:-(\d+))?)?(?: "(.*)")?$/;
 const SOURCE_FORMS = 'path:line "words", or with the date you read it: owner, 2026-01-31 / screen: <name>, 2026-01-31 / research: <name>, 2026-01-31 / https://..., 2026-01-31';
 
 const MISSION = /^\S.* Success: \S.* Needs go: (yes|no)\.?$/i;
 // verbs that delete, send or sign up: the strong ones anywhere, the others where a mission's order to act stands. An
-// order, booking or payment on a local or staging build needs no go, so its verbs are not here
+// order, booking or payment on a local or staging build mostly needs no go (Brief, "Go:"), so its verbs are not here
 const RISKY_MISSION = /\b(?:deletes?|erases?|sends?|publish(?:es)?|cancels?)\b|(?:^|\b(?:and|then|to) |, )(?:remove|invite|message|post|share|submit|register|sign up|subscribe|unsubscribe|transfer|donate|refund|reset)\b/i;
 const LOOSE_TARGET = /\b(?:production|live|exceptions?|allowed|fine|real)\b/i;
 
@@ -87,6 +89,7 @@ function stop(message) {
 }
 
 const isFolder = folder => fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() === true;
+const isFile = file => fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 const oneLine = text => text.replace(/\s+/g, ' ').trim();
 const forwardSlashes = text => text.replaceAll('\\', '/');
 // /c/Users/me, as Git Bash writes C:\Users\me
@@ -172,9 +175,11 @@ function closingEnd(text, start) {
 // assumption; null without one.
 function readMark(text) {
   const starts = [];
+  const quotes = [...text.matchAll(QUOTED_WORDS)].map(match => ({ from: match.index, to: match.index + match[0].length }));
   let end = 0;
   for (const { index } of text.matchAll(MARK_START)) {
     if (index < end) continue; // words of a quote inside the mark before
+    if (quotes.some(({ from, to }) => from < index && index < to)) continue; // words of a quote in the trait
     starts.push(index);
     end = closingEnd(text, index);
   }
@@ -292,12 +297,13 @@ function sourceProblem(source, needsQuote, app, file) {
   }
   // a date behind a path changes nothing: the file is still checked
   const parts = FILE_SOURCE.exec(source.replace(/^[^"]+/, place => place.replaceAll('`', '')).replace(/,? \(?\d{4}-\d{2}-\d{2}\)?$/, ''));
-  if (!parts || UNDATED_SOURCE.test(source)) return `write a source as ${SOURCE_FORMS}`;
+  if (!parts) return `write a source as ${SOURCE_FORMS}`;
   const [, writtenPath, firstLine, lastLine, quote] = parts;
   const place = { relative: forwardSlashes(writtenPath), firstLine, lastLine, quote };
   // the message must not repeat private data that stands where a path belongs
   const shown = PRIVATE_DATA.some(([, isIn]) => isIn(source)) ? '(not shown)' : place.relative;
   try {
+    if (UNDATED_SOURCE.test(source) && !isFile(path.resolve(app, place.relative))) return `write a source as ${SOURCE_FORMS}`;
     return fileSourceProblem(place, shown, needsQuote, app, noteByHand);
   } catch (error) {
     if (!error.code) throw error;
@@ -392,7 +398,7 @@ function checkMissions(section, file, report) {
     if (!needsGo) report('a mission reads "1. <what>. Success: <what is seen>. Needs go: yes" (or no)', item.lineNumber);
     const risky = RISKY_MISSION.exec(item.text.split(' Success: ')[0]);
     if (needsGo === 'no' && risky) {
-      hints.push(`${file}:${item.lineNumber}: "${oneLine(risky[0].replace(/^[, ]+/, ''))}" with "Needs go: no" is right only for invented data on a local or staging build, with nothing deleted or sent`);
+      hints.push(`${file}:${item.lineNumber}: "${oneLine(risky[0].replace(/^[, ]+/, ''))}" with "Needs go: no" is right only for invented data on a local or staging build, with nothing deleted and no message sent`);
     }
   }
 }
@@ -508,7 +514,7 @@ function checkTwins(profiles, template, kind) {
 
 function checkIndex(options, template, files, report) {
   const filePath = path.join(options.directory, INDEX_FILE);
-  if (!fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+  if (!isFile(filePath)) {
     report('file is missing');
     return;
   }

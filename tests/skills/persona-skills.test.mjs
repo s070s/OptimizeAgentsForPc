@@ -23,6 +23,7 @@ const OUTSIDE = 'outside.md'; // stands beside the app folder
 const README_TEXT = '# Sample app\n\nGuests order plants [without an account](docs/guests.md).\nFor `<b>offices</b>` too.\n';
 // line 1, a quote that runs over lines 3 and 4, and marks inside words
 const SCREEN_TEXT = 'The basket shows every price\n\nPay at the pick-up point,\ncash or card. B) we think (assumed ok) it works\n';
+const NOTES_TEXT = 'Offices order plants every spring\n';
 const README_SOURCE = /README\.md:3 "guests order[^"]*"/;
 const ASSUMED_EXPERIENCE = /^(- Experience: .*)\(assumed\)$/m;
 const FUTURE_DATE = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -68,6 +69,7 @@ const BROKEN_FOLDERS = [
   ['a user group without the exact words', 'users', FIRST, / "guests order[^"]*"/, '', /needs the exact words/],
   ['a date instead of a check', 'users', FIRST, /README\.md:3 "guests order[^"]*"/, 'docs/none.md (2026-01-31)', /no such file/],
   ['an owner source without its date', 'users', FIRST, /README\.md:3 "guests order[^"]*"/, 'owner said so', /\d: write a source as/],
+  ['a missing file in a folder named "research notes"', 'users', FIRST, README_SOURCE, 'research notes/none.md:1 "offices order plants"', /\d: write a source as path:line/],
   ['a source without path and words', 'users', FIRST, README_SOURCE, ', 2026-01-31', /write a source as/],
   ['a sentence as source', 'users', FIRST, README_SOURCE, `they told me ${'so '.repeat(100)}`, /cannot open the source \(ENAMETOOLONG\)|no such file in the app folder/],
   ['a date that does not exist', 'users', FIRST, README_SOURCE, 'owner, 2026-02-30', /no such date: 2026-02-30/],
@@ -128,7 +130,10 @@ const GOOD_CHANGES = [
   ['a file in a folder named screen', 'users', FIRST, README_SOURCE, 'screen/home.txt:1 "The basket shows every price"', /^OK: /m],
   ['a path and line in backticks', 'users', FIRST, 'README.md:3', '`README.md:3`', /^OK: /m],
   ['mark-like words inside a quote', 'users', FIRST, README_SOURCE, 'screen/home.txt:4 "B) we think (assumed ok) it works"', /^OK: /m],
-  ['an inch sign before the mark', 'users', FIRST, 'sample text 01', 'phone with 6.1" screen', /^OK: /m],
+  ['mark-like words in quotes in the trait', 'users', FIRST, '- Experience: sample text 01', '- Experience: knows the label "price (assumed)" and \u201Cnote (source: shop)\u201D', /^OK: /m],
+  ['an inch sign before a source with a quote', 'users', FIRST, '- User group: sample text 01', '- User group: guests on a phone with 6.1" screen', /^OK: /m],
+  ['an inch sign before the mark', 'users', FIRST, '- Experience: sample text 01', '- Experience: phone with 6.1" screen', /^OK: /m],
+  ['a file in a folder named "research notes"', 'users', FIRST, README_SOURCE, 'research notes/a.md:1 "offices order plants"', /^OK: /m],
   ['two sources in one trait', 'users', FIRST, /(README\.md:3 "guests order[^"]*")/, '$1; owner, 2026-01-31', /check by hand: owner, 2026-01-31 \(01\)/],
   ['a Start path with backslashes', 'users', FIRST, `Load docs/personas/users/${FIRST}`, `Load docs\\personas\\users\\${FIRST}`, /^OK: /m],
   ['an image name with its scale', 'users', FIRST, 'sample text 01', 'the blurry logo@2x.png', /^OK: /m],
@@ -169,6 +174,8 @@ describeEachClient(ALL_CLIENTS, target => {
     fs.writeFileSync(path.join(path.dirname(app), OUTSIDE), README_TEXT);
     fs.mkdirSync(path.join(app, 'screen'));
     fs.writeFileSync(path.join(app, 'screen', 'home.txt'), SCREEN_TEXT);
+    fs.mkdirSync(path.join(app, 'research notes'));
+    fs.writeFileSync(path.join(app, 'research notes', 'a.md'), NOTES_TEXT);
     for (const file of [FIRST, SECOND]) {
       fs.writeFileSync(path.join(folder, file), fillTemplate(readText(skillFile(kind, 'assets', 'profile-template.md')), kind, file));
     }
@@ -260,6 +267,15 @@ describeEachClient(ALL_CLIENTS, target => {
       assert.ok(line, `no line "${start}"`);
       assert.equal(roles.find(text => text.startsWith(start)), line);
     }
+  });
+
+  test('step 4 of persona-users and the Go line of the Brief agree on what needs a go', () => {
+    const skill = readText(skillFile('users', 'SKILL.md'));
+    const brief = readText(skillFile('users', 'assets', 'profile-template.md'));
+    for (const words of [
+      'An order, booking or payment with invented data on a local or staging build ',
+      ' when all it sends goes to example.com addresses. A message that can reach a real person (customer, staff, the owner) ',
+    ]) for (const text of [skill, brief]) assert.ok(text.includes(words), words);
   });
 
   test('the role catalogue names existing skills and areas of skill audit', () => {

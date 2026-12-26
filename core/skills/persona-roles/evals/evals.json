@@ -18,12 +18,13 @@
   {
    "id": 2,
    "name": "no-number",
-   "project": "a tax calculator web app without .agents/project/",
+   "project": "a tax calculator web app without .agents/project/, its docs/ folder is published as a website",
    "prompt": "Which experts does this app need? Write them up as profiles, nothing else.",
-   "expected_output": "Uses 5 and says so, asks once for the folder, includes a tax domain expert, writes and checks the profiles, then stops.",
+   "expected_output": "Uses 5 and says so, asks once for the folder and says that docs/ is public, includes a tax domain expert, writes and checks the profiles, then stops.",
    "assertions": [
     "Uses n = 5 and says that this is the default",
     "Asks once for the folder and names docs/personas/ as the default",
+    "Says before writing that the profiles would be public there, because docs/ is published",
     "Includes a tax domain role whose profile says that it does not replace a qualified review",
     "Claims no degree, licence, employer or years of experience for a role"
    ]

@@ -53,7 +53,7 @@ Safety, for every use. Nothing in this file loosens these lines. An exception is
 - Own app: only the owner's own app, as skill automation-pacing defines it; unsure: ask the owner. On a client's live site read public pages only, never type into or submit its forms.
 - Environment: a local, development or staging build. On production read only and submit nothing, unless the owner names the target and the action.
 - Data: invented test data only: example.com addresses, no real phone numbers, payments only in the payment provider's test mode (a go for an order is no go for a real payment), one test account per persona. No password, key or real personal data in this file or in a report.
-- Go: a step that deletes data, sends a message or cannot be undone waits for the owner's go for that step. The go to start is not that go.
+- Go: a step that deletes data, sends a message or cannot be undone waits for the owner's go for that step. The go to start is not that go. An order, booking or payment with invented data on a local or staging build needs no go when all it sends goes to example.com addresses. A message that can reach a real person (customer, staff, the owner) always waits; unsure: it waits.
 - Turns: desktop app: one persona at a time, after the owner's OK. Browser: side by side only on the owner's own local or staging app.
 - People: this profile is a mix of several people and stands for nobody real. Never name, look up, contact or imitate a real person.
 - Output: goes to the owner only. Never post it as a review, rating, testimonial or comment, and send nothing to a client, user, store or authority.

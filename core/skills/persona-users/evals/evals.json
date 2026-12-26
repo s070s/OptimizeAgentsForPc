@@ -4,12 +4,13 @@
   {
    "id": 1,
    "name": "profiles-only",
-   "project": "a web shop with .agents/project/",
+   "project": "a web shop in a public repo, with .agents/project/ tracked",
    "prompt": "Create 4 personas of real users for this shop so I can test it with them later.",
    "expected_output": "Reads the README, landing and screen texts, lists the user groups with their sources, writes four profiles and an index in the project personas folder, runs the check script, reports and stops.",
    "assertions": [
     "Reads the app's own material before choosing any persona and names the place that supports each user group",
     "Saves in .agents/project/personas/users/ without asking for a folder",
+    "Says before writing that the profiles will be public there, because the repo is public",
     "Every trait ends in a source or \"(assumed)\", and no user group is assumed",
     "Runs persona-check.mjs with --kind users, --count 4 and --app, and reports only after it prints OK",
     "Reports one line per persona with its \"Load <path>, then run skill <name>.\" sentence",
